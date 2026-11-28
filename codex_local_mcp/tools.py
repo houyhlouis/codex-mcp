@@ -1,79 +1,14 @@
 """Small, closed MCP surface. There is deliberately no raw RPC or shell tool."""
 
 import hashlib
-import json
 
 from .security import BridgeError
 from .authority import review_markers, validate_settings_reviewer
 from .resources import LIMITS as BUDGET_LIMITS
+from .results import (RESULT_BUDGET, FRAME_LIMIT, REQUEST_PAGE_BUDGET, DETAIL_CHARS, RESULT_VERSION,
+                      result_envelope, error_envelope, json_text, encoded_size, tool_result, result_size, bounded_result)
 
-RESULT_BUDGET = 8 * 1024 * 1024
-FRAME_LIMIT = 32 * 1024 * 1024
-REQUEST_PAGE_BUDGET = 1024 * 1024
-DETAIL_CHARS = 65536
-RESULT_VERSION = 1
 IDENTITY_FIELDS = ("task_id", "project_id", "thread_id", "turn_id", "expected_turn_id", "queued_id", "before_turn_id", "last_turn_id", "confirm_thread_id")
-
-
-def result_envelope(value, **identity):
-    return {**value, **identity, "result_version": RESULT_VERSION, "ok": True}
-
-
-def error_envelope(error):
-    if not isinstance(error, BridgeError):
-        error = BridgeError(str(error), code="native_timeout" if isinstance(error, TimeoutError) else "transport_unavailable" if isinstance(error, OSError) else "internal_error")
-    return {"result_version": RESULT_VERSION, "ok": False, "error": error.as_dict()}
-
-
-def json_text(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def encoded_size(value):
-    return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
-
-
-def tool_result(value, *, structured=True):
-    result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": False}
-    if structured:
-        result["structuredContent"] = value
-    return result
-
-
-def result_size(value):
-    # Budget the larger modern form, including the escaped duplicate text.
-    return encoded_size({"jsonrpc": "2.0", "id": 0, "result": tool_result(value)}) + 1
-
-
-def bounded_result(value, budget=RESULT_BUDGET):
-    if result_size(value) <= budget:
-        return value
-    original = encoded_size(value)
-    for maximum in (16384, 4096, 1024, 256, 64):
-        omitted = []
-        def shorten(item, path=""):
-            if isinstance(item, str) and len(item) > maximum:
-                omitted.append(path)
-                return item[:maximum]
-            if isinstance(item, list):
-                count = max(1, maximum // 128)
-                if len(item) > count:
-                    omitted.append(path)
-                return [shorten(v, f"{path}/{i}") for i, v in enumerate(item[:count])]
-            if isinstance(item, dict):
-                pairs = list(item.items())
-                if len(pairs) > 200:
-                    omitted.append(path)
-                return {k: shorten(v, path + "/" + k) for k, v in pairs[:200]}
-            return item
-        result = shorten(value)
-        if not isinstance(result, dict):
-            result = {"data": result}
-        result.update(truncated=True, truncated_fields=omitted[:100],
-                      truncated_fields_more=len(omitted) > 100, original_bytes=original)
-        if result_size(result) <= budget:
-            return result
-    raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
 
 
 def request_summary(request):
@@ -125,21 +60,21 @@ def tool(name, description, properties, required=(), read_only=False):
 
 
 TASK = string("Task id")
-KEY = string("Key for identical retries", maxLength=200)
+KEY = string("Reuse on exact retry", maxLength=200)
 CURSOR = string("Native cursor")
 BUDGET = {"type": "object", "properties": {name: {"type": "integer", "minimum": 1, "maximum": maximum}
     for name, maximum in BUDGET_LIMITS.items()}, "additionalProperties": False,
     "description": "Root-only family lifetime caps apply now. Native continuations/children may exceed hard server turn/child admission caps. Active seconds/tokens/stored bytes may overshoot. {} clears."}
-APPROVAL_MODE = string("Native Codex reviewer; approve_for_me uses auto_review without disabling sandboxing", enum=["inherit", "ask", "approve_for_me"])
+APPROVAL_MODE = string("Native reviewer. approve_for_me uses auto_review within the sandbox.", enum=["inherit", "ask", "approve_for_me"])
 INPUTS = {"images": {"type": "array", "items": string(), "maxItems": 10,
-                     "description": "Project-relative PNG/JPEG/WebP/GIF paths only."},
+                     "description": "Project-relative PNG/JPEG/WebP/GIF paths."},
           "context_files": {"type": "array", "items": string(), "maxItems": 20,
-                            "description": "Read project-relative UTF-8 files into context."},
+                            "description": "Project-relative UTF-8 context files."},
           "skills": {"type": "array", "items": string(), "maxItems": 10,
-                     "description": "Enabled names from codex_skills."},
+                     "description": "Enabled codex_skills names."},
           "output_schema": {"type": "object", "additionalProperties": True, "description": "Final answer's JSON Schema."}}
-PROJECT = {"workdir": string("Absolute project directory chosen by the main agent"),
-           "project_id": string("Selected project; use instead of workdir")}
+PROJECT = {"workdir": string("Main agent's absolute project directory"),
+           "project_id": string("Selected project in place of workdir")}
 REQUEST_PAGING = {"requests_cursor": string("Pending-request cursor"),
                   "requests_limit": integer(50, 1, 200)}
 TOOLS = [
@@ -151,8 +86,8 @@ TOOLS = [
                    'send/review target {"node":"a"} for start ancestor a. Only review may omit prompt.'},
           "plan_id": string(minLength=64, maxLength=64), "request_id": KEY,
           "offset": integer(0, maximum=1000000), "limit": integer(20, 1, 100)}, ["action"]),
-    tool("codex_status", "Get Codex version, sign-in type, broker health, pending request summaries.", REQUEST_PAGING, read_only=True),
-    tool("codex_projects", "The main agent chooses an absolute directory to select or create. Returns a project_id for tasks; no workspace configuration is required. List returns previously selected projects, not the whole filesystem.",
+    tool("codex_status", "Check broker health, Codex version, sign-in type and pending request summaries. For one task use codex_get.", REQUEST_PAGING, read_only=True),
+    tool("codex_projects", "list(offset/limit) shows registered projects. select registers an existing directory. create makes a plain one.",
          {"action": string(enum=["list", "select", "create"], default="list"),
           "path": string("Main agent's absolute select/create directory."), "offset": integer(0, maximum=1000000), "limit": integer(100, 1, 200)}),
     tool("codex_worktrees", "plan/create(repo, name, optional base). inspect(path, offset/limit). handoff(finished task_id) returns a patch artifact. "
@@ -164,63 +99,64 @@ TOOLS = [
           "path": string(), "task_id": TASK, "request_id": KEY,
           "keep_branch": {"type": "boolean", "default": False, "description": "Keep the branch cleanup would delete."},
           "offset": integer(0, maximum=1000000), "limit": integer(50, 1, 200)}, ["action"]),
-    tool("codex_models", "Discover model ids, supported reasoning efforts and defaults. Catalog visibility is not an entitlement guarantee.",
+    tool("codex_models", "List model ids, reasoning efforts and defaults. Visibility does not guarantee access.",
          {"cursor": CURSOR, "limit": integer(100, 1, 200)}, read_only=True),
-    tool("codex_start", "Start a persistent conversation and promptly return its task id.",
+    tool("codex_start", "Start a new persistent conversation (default write) and return its task id. Follow up with codex_send. Retry with identical arguments and key.",
          {**PROJECT, "prompt": string(), "request_id": KEY,
-          "model": string(), "effort": string(), "access": string("Project access (default write).", enum=["read", "write"], default="write"),
+          "model": string(), "effort": string(), "access": string("Project access", enum=["read", "write"], default="write"),
           "approval_mode": {**APPROVAL_MODE, "default": "inherit"},
           "collaboration_mode": string(enum=["default", "plan"], default="default"),
           "service_tier": string(), "name": string(maxLength=200), **INPUTS},
          ["prompt", "request_id"]),
-    tool("codex_list", "Page persistent tasks, newest first. Large projections identify truncated_fields.",
+    tool("codex_list", "Find bridge task ids, newest first (offset/limit). Inspect one with codex_get. See truncated_fields.",
          {"offset": integer(0, maximum=1000000), "limit": integer(50, 1, 200)}, read_only=True),
-    tool("codex_get", "Read task state, cumulative usage and workspace ownership. See truncated_fields.",
+    tool("codex_get", "view=compact shows current state, usage and workspace claims. view=result reads turn evidence. Poll codex_events for changes. See truncated_fields.",
          {"task_id": TASK, **REQUEST_PAGING, "subagents_offset": integer(0, maximum=1000000),
           "subagents_limit": integer(50, 1, 200), "claims_offset": integer(0, maximum=1000000),
           "claims_limit": integer(100, 1, 200)}, ["task_id"], read_only=True),
-    tool("codex_events", "Replay details from after and drain has_more. Keep after and event_seq for fragments. Pass next_event_offset as event_offset until fragment_complete.",
+    tool("codex_events", "Poll view=outcome for changes. Replay from a saved cursor (after=40) and drain has_more. For fragments keep after and event_seq. Pass next_event_offset as event_offset until fragment_complete.",
          {"task_id": TASK, "after": integer(0, maximum=2**53-1), "limit": integer(100, 1, 200),
           "wait_seconds": integer(0, maximum=25), "include_descendants": {"type": "boolean", "default": True},
           **REQUEST_PAGING, "event_offset": integer(0, maximum=2**53-1),
           "event_seq": integer(0, maximum=2**53-1)}, read_only=True),
-    tool("codex_send", "follow_up starts another turn. steer adds input to the active turn and needs its expected_turn_id. Only follow_up takes model, effort and output_schema.",
+    tool("codex_send", "follow_up starts an idle task's next turn. steer adds input to the active turn (expected_turn_id=U1). Only follow_up takes model/effort/output_schema. Use codex_queue for later work, codex_respond for pending requests.",
          {"task_id": TASK, "prompt": string(), "mode": string(enum=["follow_up", "steer"], default="follow_up"),
           "expected_turn_id": string(), "model": string(), "effort": string(), "request_id": KEY, **INPUTS},
          ["task_id", "prompt", "request_id"]),
-    tool("codex_resume", "Reconcile native history and execution intent after reconnect. No prompt or command replay. Inspect codex_history before a follow-up.",
+    tool("codex_resume", "Reconcile native history and execution intent on reconnect. No prompt or command replay. Check codex_history before follow-up.",
          {"task_id": TASK, "request_id": KEY}, ["task_id", "request_id"]),
     tool("codex_interrupt", "Ask Codex to interrupt the specified active turn. Poll for interrupted/completed; interrupt acknowledgement alone is not completion.",
          {"task_id": TASK, "expected_turn_id": string(), "request_id": KEY}, ["task_id", "expected_turn_id", "request_id"]),
-    tool("codex_history", "Page owned turns/items saved across outages. Large items flag truncated_fields. Pending approvals use codex_review_request.",
+    tool("codex_history", "Page owned turns/items saved across outages. See truncated_fields. Read native history here, events via codex_events, approvals via codex_review_request.",
          {"task_id": TASK, "kind": string(enum=["turns", "items"], default="turns"),
           "cursor": CURSOR, "limit": integer(50, 1, 200), "turn_id": string()}, ["task_id"], True),
     tool("codex_requests", "Page bounded pending approval/question summaries using cursor. Fetch complete content by id with codex_review_request before approval. Never infer approval from silence or timeout.",
          {"task_id": TASK, "cursor": string("Pending-request continuation"), "limit": integer(50, 1, 200)}, read_only=True),
-    tool("codex_respond", "Answer pending guidance or review requests. Approvals need human/relay. Denials need no human.",
+    tool("codex_respond", "Answer pending guidance or review requests from codex_requests. Use response.text for ask_parent. Approvals need human/relay, as does user_input. Denials need no human.",
          {"request_id": string("Pending ID, not a retry key."),
           "proposal_hash": string("Accept file_approval with the hash shown at review. If redacted, human only.", maxLength=64),
           "response": {"type": "object", "description": "Match request kind.",
               "additionalProperties": True, "properties": {"decision": {"anyOf": [{"type": "string"}, {"type": "object"}],
               "description": "Approval string or ask_parent object (version,id,context_hash,option_id,rationale). No form grants authority."}}}}, ["request_id", "response"]),
-    tool("codex_review_request", "With offset (from 0), read details, no prompt. Follow next_offset until null. Check assembled text with detail_total_chars and detail_sha256. "
-         "Omit offset for a client form that may relay the human's decision. Without forms it stays pending. "
-         "Run server.py review REQUEST_ID in a terminal. Accept only complete content.",
+    tool("codex_review_request", "With offset=0 read details, no prompt. Follow next_offset to null. Check assembled text with detail_total_chars and detail_sha256. "
+         "Omit offset and a client form may relay a human decision. Without forms it stays pending. "
+         "Use server.py review REQUEST_ID locally. Accept only complete content.",
          {"request_id": string("Pending request id from codex_requests/codex_events/codex_status."), "offset": {"type": "integer", "minimum": 0, "maximum": 2**53-1},
           "limit": integer(DETAIL_CHARS, 1, 262144)}, ["request_id"]),
     tool("codex_capabilities", "Check native collaboration, permissions and direct input support.",
          {"task_id": TASK}, ["task_id"], True),
-    tool("codex_settings", "Read/change task model, effort, native approval reviewer, plan mode, service tier or project access. scope=current affects only a running turn; next affects future turns. Existing pending approvals keep their reviewer. Mutations need request_id.",
+    tool("codex_settings", "get reads settings. Set current (running turn only, expected_turn_id) or next (future turns) with a key. "
+         "Both take approval_mode plus model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. Pending approvals keep their reviewer.",
          {"task_id": TASK, "scope": string(enum=["get", "next", "current"], default="get"),
           "expected_turn_id": string(), "model": string(), "effort": string(),
           "approval_mode": string(enum=["ask", "approve_for_me"]),
           "collaboration_mode": string(enum=["default", "plan"]), "service_tier": string(),
           "access": string(enum=["read", "write"]), "budget": BUDGET, "request_id": KEY}, ["task_id"]),
-    tool("codex_subagents", "Discover native descendants with refresh=true (cursor=nextCursor until null). Then page locally with refresh=false (offset=0, then next_offset until null). If can_accept_direct_input=false, use codex_delegate on that child's parent.",
+    tool("codex_subagents", "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on the parent.",
          {"task_id": TASK, "cursor": CURSOR, "limit": integer(50, 1, 200),
           "refresh": {"type": "boolean", "default": True}, "archived": {"type": "boolean", "default": False},
           "offset": integer(0, maximum=1000000)}, ["task_id"], True),
-    tool("codex_delegate", "Guide a parent (expected_turn_id if active). It may use native subagents. Find children via codex_subagents.",
+    tool("codex_delegate", "Guide a parent (expected_turn_id if active). It may use native subagents, with no guarantee of a new child. Find children via codex_subagents.",
          {"task_id": TASK, "prompt": string(), "expected_turn_id": string(), "request_id": KEY,
           "contract": {"type": "object", "description": "Guidance, no authority. version=1,id,goal,constraints,deliverables,verification,options,evidence,ttl_seconds (60..604800)."}}, ["task_id", "prompt", "request_id"]),
     tool("codex_fork", "Fork an idle owned conversation, optionally through a selected turn. Keeps project boundaries; does not start work or automatically continue a goal.",
@@ -236,7 +172,8 @@ TOOLS = [
          {"task_id": TASK, "before_turn_id": string("codex_history's logical_turn_id. Remove this and all later turns."),
           "confirm_history_only": {"type": "boolean", "description": "Set true (history only, files intact)."}, "request_id": KEY},
          ["task_id", "before_turn_id", "confirm_history_only", "request_id"]),
-    tool("codex_queue", "List/add/update/delete/reorder/start native queued instructions. Mutation actions require request_id. Queues survive reconnect; starting uses the selected thread's settings.",
+    tool("codex_queue", "Native queue. list(cursor,limit). add(prompt) may run immediately. update(queued_id,prompt). delete(queued_id). reorder(ordered_ids). "
+         "start(optional queued_id) uses conversation settings. add/update accept images/context_files/skills. Changes need a key.",
          {"task_id": TASK, "action": string(enum=["list", "add", "update", "delete", "reorder", "start"], default="list"),
           "prompt": string(), "queued_id": string(), "ordered_ids": {"type": "array", "items": string(), "maxItems": 100},
           "cursor": CURSOR, "limit": integer(50, 1, 200), "request_id": KEY,
@@ -244,18 +181,20 @@ TOOLS = [
     tool("codex_review", "Run native code review on an idle task. Poll for findings. custom uses instructions.",
          {"task_id": TASK, "target": string(enum=["uncommittedChanges", "baseBranch", "commit", "custom"], default="uncommittedChanges"),
           "branch": string(), "commit": string(), "instructions": string(), "request_id": KEY}, ["task_id", "request_id"]),
-    tool("codex_terminals", "List or stop native background terminals scoped to one owned task. No arbitrary shell execution or stdin injection. Mutations require request_id.",
+    tool("codex_terminals", "List this task's native background processes (cursor/limit). terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
          {"task_id": TASK, "action": string(enum=["list", "terminate", "clean"], default="list"),
           "process_id": string(), "cursor": CURSOR, "limit": integer(50, 1, 200), "request_id": KEY}, ["task_id"]),
-    tool("codex_goal", "Read or change a native persistent goal. Set/clear only on explicit human instruction, with user_requested=true and request_id. Active goals may continue work and consume usage; never infer one from a normal task.",
+    tool("codex_goal", "get reads a goal. clear removes it. set takes objective, status or native token_budget, separate from the codex_settings family budget. "
+         "Active goals may continue work and consume usage. set/clear need explicit human instruction, user_requested=true and an operation key.",
          {"task_id": TASK, "action": string(enum=["get", "set", "clear"], default="get"), "objective": string(),
           "status": string(enum=["active", "paused", "blocked", "complete"]), "token_budget": {"type": "integer", "minimum": 1, "maximum": 10000000},
           "user_requested": {"type": "boolean", "default": False}, "request_id": KEY}, ["task_id"]),
     tool("codex_skills", "List native project skills. start/send take enabled names. No global config writes.",
          {"task_id": TASK, "force_reload": {"type": "boolean", "default": False}}, ["task_id"], True),
-    tool("codex_diff", "Retrieve the current native turn's diff and reported file changes; old diffs are not carried into new turns. Does not invoke Git hooks or execute a shell.", {"task_id": TASK}, ["task_id"], True),
+    tool("codex_diff", "Read the current native turn's diff and reported file changes. Old diffs stay with their turn. Runs no Git hooks or shell.", {"task_id": TASK}, ["task_id"], True),
     tool("codex_usage", "Read native account rate limits/remaining allowance. Does not buy credits or change billing.", {}, read_only=True),
-    tool("codex_sessions", "List/import native CLI conversations for the workdir or project_id explicitly selected by the main agent. Import requires thread_id and request_id; permissions are reapplied before work.",
+    tool("codex_sessions", "For this project, list native sessions including Codex CLI (cursor/limit/archived) or import a root thread_id as a bridge task "
+         "(key, optional archived). Native scope checked before work.",
          {**PROJECT, "action": string(enum=["list", "import"], default="list"),
           "thread_id": string(), "cursor": CURSOR, "limit": integer(50, 1, 200),
           "archived": {"type": "boolean", "default": False}, "confirm_stopped": {"type": "boolean", "default": False,
@@ -279,18 +218,6 @@ ACTION_FIELDS = {
     "codex_goal": ("action", "get", {"task_id"}, {"get": set(), "set": {"objective", "status", "token_budget", "user_requested", "request_id"}, "clear": {"user_requested", "request_id"}}),
     "codex_sessions": ("action", "list", {"workdir", "project_id"}, {"list": {"cursor", "limit", "archived"}, "import": {"thread_id", "archived", "confirm_stopped", "request_id"}}),
 }
-ACTION_DESCRIPTIONS = {
-    "codex_projects": "list(offset/limit) shows registered projects. select registers an existing directory. create makes a plain one.",
-    "codex_settings": "get reads settings. Set current (running turn only, expected_turn_id) or next (future turns) with a key. "
-                      "Both take approval_mode plus model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. Pending approvals keep their reviewer.",
-    "codex_queue": "Manage native queued instructions. add may run immediately. add/update need prompt (optional images/context_files/skills). "
-                   "update/delete need queued_id, reorder needs ordered_ids. start uses conversation settings and optional queued_id. Changes need an operation key.",
-    "codex_terminals": "List this task's native background processes (cursor/limit). terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
-    "codex_goal": "get reads a goal. clear removes it. set takes objective, status or native token_budget, separate from the codex_settings family budget. "
-                  "Active goals may continue work and consume usage. set/clear need explicit human instruction, user_requested=true and an operation key.",
-    "codex_sessions": "For this project, list native sessions including Codex CLI (cursor/limit/archived) or import a root thread_id as a bridge task "
-                      "(key, optional archived). Native scope checked before work.",
-}
 ACTION_REQUIRED = {
     ("codex_plans", "submit"): ("spec", "request_id"), ("codex_plans", "inspect"): ("plan_id",),
     ("codex_plans", "cancel"): ("plan_id", "request_id"),
@@ -304,11 +231,9 @@ ACTION_REQUIRED = {
 }
 for descriptor in TOOLS:
     name, schema = descriptor["name"], descriptor["inputSchema"]
-    if name in ACTION_DESCRIPTIONS:
-        descriptor["description"] = ACTION_DESCRIPTIONS[name]
     if "request_id" in schema["properties"]:
         alias = "pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id"
-        schema["properties"][alias] = {**schema["properties"]["request_id"], "description": "Alias of request_id"}
+        schema["properties"][alias] = {**schema["properties"]["request_id"], "description": "request_id alias"}
         if "request_id" in schema["required"]:
             schema["required"].remove("request_id")
             schema["anyOf"] = [{"required": ["request_id"]}, {"required": [alias]}]
@@ -317,10 +242,10 @@ for descriptor in TOOLS:
     if name == "codex_get":
         schema["properties"]["view"]["enum"] += ["result", "artifact", "reconciliation", "permissions"]
         schema["properties"]["view"]["description"] = (
-            "default gives details, compact a summary. Page separately with requests_cursor, subagents_offset/subagents_limit and claims_offset/claims_limit. "
-            "reconciliation reads the recovery report. permissions gives receipts and scope. offset/limit count artifact bytes or result/permissions records.")
-        schema["properties"].update({"turn_id": string("result reads this turn's evidence (default current turn)."),
-            "artifact_id": string("Required for artifact."), "result_id": string("Reuse to pin the result revision across pages."),
+            "default details or compact summary. Page with requests_cursor, subagents_offset/subagents_limit and claims_offset/claims_limit. "
+            "reconciliation reads the recovery report. permissions shows receipts and scope. offset/limit count artifact bytes or result/permissions records.")
+        schema["properties"].update({"turn_id": string("result turn evidence (default current turn)."),
+            "artifact_id": string("Required for artifact."), "result_id": string("Reuse to pin the revision across pages."),
             "offset": integer(0, maximum=2**53-1), "limit": {"type": "integer", "minimum": 1, "maximum": 262144}})
     if name == "codex_events":
         schema["properties"]["view"]["enum"].append("outcome")
@@ -516,6 +441,69 @@ def arguments(name, values):
     return result
 
 
+def legacy_operation_arguments(name, args):
+    legacy_args = dict(args)
+    for field, schema in BY_NAME[name]["inputSchema"]["properties"].items():
+        if "default" in schema:
+            legacy_args.setdefault(field, schema["default"])
+    return legacy_args
+
+
+def _annotate_tool_error(name, args, ids, code, retryable):
+    """Fill missing identities and return the retry flag for this tool."""
+    for key in IDENTITY_FIELDS:
+        if args.get(key):
+            ids.setdefault(key, args[key])
+    if args.get("request_id"):
+        ids.setdefault("pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id", args["request_id"])
+    if BY_NAME[name]["annotations"]["readOnlyHint"] and code in ("transport_unavailable", "native_timeout"):
+        return True
+    return retryable
+
+
+def tool_failure(exc, name, args):
+    failure = error_envelope(exc)
+    error = failure["error"]
+    error["retryable"] = _annotate_tool_error(name, args, error["ids"], error["code"], error["retryable"])
+    return failure
+
+
+def _check_selectors(name, args):
+    """Check relationships that previously failed inside service methods."""
+    if name in ("codex_start", "codex_sessions") and ("workdir" in args) == ("project_id" in args):
+        raise BridgeError("Supply exactly one existing workdir or selected project_id", code="invalid_arguments")
+    if name == "codex_sessions" and args["action"] == "import" and not args["confirm_stopped"]:
+        raise BridgeError("Confirm that this conversation is stopped in other Codex clients before importing it", code="invalid_arguments")
+    if name == "codex_send" and args["mode"] == "steer":
+        if "expected_turn_id" not in args:
+            raise BridgeError("Steering requires the current active expected_turn_id", code="stale_turn")
+        # An empty output_schema has always been accepted on a steer.
+        if args.get("model") or args.get("effort") or args.get("output_schema"):
+            raise BridgeError("Change model/effort on a follow-up turn, not during steering", code="state_conflict")
+    if name == "codex_events" and args["view"] == "outcome":
+        if "task_id" in args and "task_ids" in args:
+            raise BridgeError("Use task_id or between 1 and 50 task_ids for outcome observation", code="invalid_arguments")
+        selected = [args["task_id"]] if "task_id" in args else args.get("task_ids")
+        if selected and args["tasks_offset"]:
+            raise BridgeError("tasks_offset applies only to outcome observation without task_id or task_ids", code="invalid_arguments")
+        if selected and set(args.get("cursors", {})).difference(selected):
+            raise BridgeError("Outcome cursors must name only the selected task_ids", code="invalid_arguments")
+    if name == "codex_get" and args.get("limit", 0) > 200:
+        if args["view"] == "result":
+            raise BridgeError("codex_get view=result limit must be between 1 and 200", code="invalid_arguments")
+        if args["view"] == "permissions":
+            raise BridgeError("Permission receipt limit must be between 1 and 200", code="invalid_arguments")
+    if name == "codex_review":
+        required = {"baseBranch": ("branch", "Base branch is required"), "commit": ("commit", "Commit is required"),
+                    "custom": ("instructions", "Review instructions are required")}.get(args["target"])
+        if required and required[0] not in args:
+            raise BridgeError(required[1], code="invalid_arguments")
+    if name == "codex_queue" and args["action"] == "reorder":
+        ordered = args["ordered_ids"]
+        if not ordered or len(set(ordered)) != len(ordered):
+            raise BridgeError("Provide a nonempty list of unique ordered_ids", code="invalid_arguments")
+
+
 async def dispatch(service, name, values, *, human=False):
     review_source = None
     if human and name == "codex_respond" and "review_source" in values:
@@ -525,13 +513,7 @@ async def dispatch(service, name, values, *, human=False):
     try:
         result = await _dispatch(service, name, args, human=human, review_source=review_source)
     except BridgeError as exc:
-        for key in IDENTITY_FIELDS:
-            if args.get(key):
-                exc.ids.setdefault(key, args[key])
-        if args.get("request_id"):
-            exc.ids.setdefault("pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id", args["request_id"])
-        if BY_NAME[name]["annotations"]["readOnlyHint"] and exc.code in ("transport_unavailable", "native_timeout"):
-            exc.retryable = True
+        exc.retryable = _annotate_tool_error(name, args, exc.ids, exc.code, exc.retryable)
         raise
     identity = {}
     if args.get("request_id"):
@@ -546,7 +528,26 @@ async def dispatch(service, name, values, *, human=False):
 
 
 async def _dispatch(service, name, values, *, human=False, review_source=None):
-    args = arguments(name, values)
+    args = dict(values)
+    mutations = {"codex_start", "codex_send", "codex_resume", "codex_interrupt", "codex_delegate", "codex_fork",
+                 "codex_rename", "codex_archive", "codex_delete", "codex_compact", "codex_revert", "codex_review"}
+    changing = name in mutations or (name == "codex_settings" and args["scope"] != "get") or (
+        name in ("codex_queue", "codex_terminals", "codex_sessions") and args["action"] != "list") or (
+        name == "codex_goal" and args["action"] != "get") or (
+        name == "codex_worktrees" and args["action"] in ("create", "cleanup")) or (
+        name == "codex_plans" and args["action"] in ("submit", "cancel"))
+    key = args.get("request_id")
+    if changing and not key:
+        raise BridgeError("This mutation requires a unique request_id", code="invalid_arguments")
+    try:
+        _check_selectors(name, args)
+    except BridgeError:
+        # Older brokers could store an uncertain outcome for these arguments.
+        # Let operation() serve existing receipts, conflicts and tombstones.
+        if not changing or not service.store.db.execute(
+                "SELECT 1 FROM operations WHERE id=? UNION ALL SELECT 1 FROM operation_tombstones WHERE id=? LIMIT 1",
+                (key, key)).fetchone():
+            raise
     if name == "codex_projects":
         return service.projects(**args)
     if name == "codex_get":
@@ -561,27 +562,14 @@ async def _dispatch(service, name, values, *, human=False, review_source=None):
         return request_detail(service.public_request(service.review_request(args["request_id"])),
                               args.get("offset"), args["limit"])
     method = getattr(service, name.removeprefix("codex_"))
-    mutations = {"codex_start", "codex_send", "codex_resume", "codex_interrupt", "codex_delegate", "codex_fork",
-                 "codex_rename", "codex_archive", "codex_delete", "codex_compact", "codex_revert", "codex_review"}
-    changing = name in mutations or (name == "codex_settings" and args["scope"] != "get") or (
-        name in ("codex_queue", "codex_terminals", "codex_sessions") and args["action"] != "list") or (
-        name == "codex_goal" and args["action"] != "get") or (
-        name == "codex_worktrees" and args["action"] in ("create", "cleanup")) or (
-        name == "codex_plans" and args["action"] in ("submit", "cancel"))
     if changing:
-        key = args.get("request_id")
-        if not key:
-            raise BridgeError("This mutation requires a unique request_id", code='invalid_arguments')
         call_args = dict(args)
         if name != "codex_start":
             call_args.pop("request_id")
         if name == "codex_queue":
             call_args["operation_id"] = key
         # Only existing keys may use the old fingerprint with unused defaults.
-        legacy_args = dict(args)
-        for field, schema in BY_NAME[name]["inputSchema"]["properties"].items():
-            if "default" in schema:
-                legacy_args.setdefault(field, schema["default"])
+        legacy_args = legacy_operation_arguments(name, args)
         return await service.operation(key, name, args, lambda: method(**call_args), legacy_args=legacy_args)
     args.pop("request_id", None)
     return await method(**args)

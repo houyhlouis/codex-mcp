@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -15,11 +16,20 @@ from codex_local_mcp import __version__
 from codex_local_mcp.config import environment_identity, load_config
 from codex_local_mcp.broker import HealthUnavailable, health_snapshot, read_health, read_status, ping_existing
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.diagnostics import REPORT_SCHEMA, STEPS, diagnose, render, schema_probe, validate_report
+from codex_local_mcp.diagnostics import REPORT_SCHEMA, STEPS, database_check_seconds, diagnose, readable_size, render, schema_probe, validate_report
 from codex_local_mcp.contract import NATIVE_METHODS, NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS
 from codex_local_mcp.platforms import IS_WINDOWS
 from codex_local_mcp.store import Store, SCHEMA_VERSION
 from tests.helpers import install_fake_codex, temp_root, write_config
+
+
+class DatabaseCheckLimitTest(unittest.TestCase):
+    def test_floor_scaling_and_cap(self):
+        mib = 1024 * 1024
+        for size, seconds in ((0, 2), (64 * mib - 1, 2), (64 * mib, 3), (413 * mib, 8),
+                              (58 * 64 * mib - 1, 59), (58 * 64 * mib, 60), (100_000 * mib, 60)):
+            with self.subTest(size=size):
+                self.assertEqual(database_check_seconds(size), seconds)
 
 
 class DoctorTest(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +80,10 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         report = await self.report()
         self.assertIn("codex_tested", self.codes(report))
         self.assertIn("database_ok", self.codes(report))
+        database = report["facts"]["database"]
+        self.assertEqual(database["quick_check"], "ok")
+        self.assertEqual(database["check_seconds_allowed"], 2)
+        self.assertGreaterEqual(database["check_seconds_used"], 0)
         self.assertIn("signin_unchecked", self.codes(report))
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
         self.assertEqual({p.name for p in self.state.iterdir()}, files)
@@ -196,6 +210,39 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["facts"]["database"]["counts"], {"tasks": 0, "requests": 0, "events": 0, "open_claims": 0})
         self.assertEqual(report["facts"]["database"]["backups"][0]["name"], "state.sqlite3.pre-v4-123.bak")
 
+    async def test_database_timeout_reports_size_and_budget_without_reporting_success(self):
+        with closing(Store(self.state)) as store, store.db:
+            record = json.dumps({"path": str(self.base)})
+            store.db.executemany("INSERT INTO projects(id, data) VALUES (?, ?)", ((str(i), record) for i in range(2000)))
+        path = self.state / "state.sqlite3"
+        before = {p.name: p.read_bytes() for p in self.state.iterdir()}
+        connect = sqlite3.connect
+        for query in ("PRAGMA quick_check", "SELECT data FROM projects"):
+            with self.subTest(query=query), patch("codex_local_mcp.diagnostics.time") as clock:
+                clock.monotonic.return_value = 100.0
+                def advance(sql):
+                    if sql == query:
+                        clock.monotonic.return_value = 102.25
+                def traced_connect(*args, **kwargs):
+                    db = connect(*args, **kwargs)
+                    db.set_trace_callback(advance)
+                    return db
+                with patch("codex_local_mcp.diagnostics.sqlite3.connect", side_effect=traced_connect):
+                    report = await self.report()
+                findings = [f for f in report["findings"] if f["code"].startswith("database_")]
+                self.assertEqual([f["code"] for f in findings], ["database_check_timeout"])
+                finding = findings[0]
+                self.assertEqual(finding["severity"], "warning")
+                self.assertEqual(finding["message"], f"Doctor did not finish checking the {readable_size(path.stat().st_size)} database at {path} within 2 s.")
+                self.assertNotIn("state folder", finding["next_step"].lower())
+                self.assertIn("  What to do: " + finding["next_step"], render(report))
+                database = report["facts"]["database"]
+                self.assertEqual(database["check_seconds_allowed"], 2)
+                self.assertEqual(database["check_seconds_used"], 2.25)
+                self.assertEqual("quick_check" in database, query == "SELECT data FROM projects")
+                self.assertEqual({p.name: p.read_bytes() for p in self.state.iterdir()}, before)
+                self.start_mock.assert_not_awaited()
+
     async def test_wal_without_shared_memory_is_not_opened_or_changed(self):
         store = Store(self.state)
         store.close()
@@ -203,7 +250,10 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         wal.write_bytes(b"not opened by doctor")
         before = {path.name: path.read_bytes() for path in self.state.iterdir()}
         report = await self.report()
-        self.assertIn("database_unchecked", self.codes(report))
+        finding = next(f for f in report["findings"] if f["code"] == "database_unchecked")
+        self.assertEqual(finding["next_step"], "Leave the write log in place. Run doctor again after the background server next opens the database.")
+        self.assertNotIn("check_seconds_allowed", report["facts"]["database"])
+        self.assertNotIn("check_seconds_used", report["facts"]["database"])
         self.assertEqual({path.name: path.read_bytes() for path in self.state.iterdir()}, before)
 
     async def test_broker_identity_and_environment_mismatch_name_only_safe_inputs(self):

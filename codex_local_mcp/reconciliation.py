@@ -4,20 +4,53 @@ import asyncio
 import hashlib
 import json
 import time
+from itertools import chain
+from typing import Literal
 
 from .evidence import canonical
 from .lifecycle import TERMINAL
 from .security import BridgeError, redact
 from .supervision import touch
 from . import processes, workspace_processes, native_turns
-from .tools import bounded_result
+from .results import bounded_result
 
 JOURNAL_LIMIT = 150
 ITEM_LIMIT = 100
+SUMMARY_PAGE_LIMIT = 2
 OPERATION_LIMIT = 20
 OPERATION_ROW_BYTES = 65536
 OPERATION_BYTES = 256 * 1024
 RECOVERY_SECONDS = 5
+
+
+def classify_native_claims(
+    task, native, goal, turn, queue, terminals, not_loaded, same_path
+) -> tuple[str, str | None, dict[str, bool]] | Literal["invalid_shape", "invalid_state"]:
+    """Return (native_status, goal_status, states) or the validation branch that failed."""
+    if (not isinstance(native, dict) or not isinstance(native.get("status"), dict)
+            or not isinstance(goal, dict) or any(not isinstance(t, dict) for t in terminals)):
+        return "invalid_shape"
+    native_status = native.get("status", {}).get("type")
+    goal_value = goal.get("goal")
+    goal_status = goal_value.get("status") if isinstance(goal_value, dict) else None
+    if (native_status not in ("active", "idle", "notLoaded") or "goal" not in goal
+            or native.get("id") != task["thread_id"]
+            or (task.get("turn_id") is not None and not turn)
+            or (turn is not None and (not isinstance(turn, dict) or not turn.get("id")
+                or not isinstance(turn.get("status"), str) or turn["status"] not in TERMINAL | {"inProgress"}))
+            or not native.get("cwd") or not same_path(native["cwd"], task.get("native_cwd", task["project"]))
+            or (goal_value is not None and goal_status not in ("active", "paused", "blocked", "complete"))):
+        return "invalid_state"
+    running = bool(turn and turn.get("status") == "inProgress")
+    # The native list has no portable completion-status field.
+    background = bool(terminals)
+    # A consumed queue entry can be between removal and turn/started. An
+    # active thread with no current running turn remains a background claim.
+    active_thread = native_status == "active" and not running
+    states = {"goal": bool(goal_value and goal_status == "active"), "queue": bool(queue),
+              "turn": running, "background": background or active_thread,
+              "uncertain": not_loaded and (not turn or turn["status"] not in TERMINAL)}
+    return native_status, goal_status, states
 
 
 def operation_outcome(store, key, acknowledgement, error_code=None):
@@ -45,10 +78,49 @@ def projection_item(item):
     return redact(result)
 
 
-def journal(service, task_id, turn_id):
+def page_items(page, turn_id):
+    data = page["data"]
+    if not isinstance(data, list):
+        raise TypeError("Expected a list of native items")
+    items, skipped = [], len(data) > ITEM_LIMIT
+    for entry in data[:ITEM_LIMIT]:
+        if not isinstance(entry, dict) or entry.get("turnId") not in (None, turn_id):
+            skipped = True
+            continue
+        raw = entry.get("item", entry)
+        if not isinstance(raw, dict) or not isinstance(raw.get("type"), str) or not isinstance(raw.get("id"), str):
+            skipped = True
+            continue
+        if raw["type"] == "agentMessage" and not isinstance(raw.get("text"), str):
+            skipped = True
+            continue
+        items.append(raw)
+    return items, skipped
+
+
+def journal(service, task_id, turn_id, *, native_order=(), prior_summary=None):
     result, omitted, size = [], False, 0
     scope = native_turns.for_task(service.store, task_id)
     rows = service.store.db.execute("SELECT seq,kind,LENGTH(CAST(data AS BLOB)) bytes FROM events WHERE task_id=? ORDER BY seq DESC LIMIT ?", (task_id, JOURNAL_LIMIT + 1)).fetchall()
+    # Give the latest message's completed observation a slot in this same
+    # budget, even if it predates the window. Older databases can also have a
+    # citation from an earlier rebuild when the item has no indexed completion.
+    for item in native_order:
+        if item["type"] != "agentMessage":
+            continue
+        saved = service.store.db.execute("""SELECT e.seq,e.kind,LENGTH(CAST(e.data AS BLOB)) bytes
+            FROM evidence_entries x JOIN events e ON e.seq=x.source_seq AND e.task_id=x.task_id
+            WHERE x.task_id=? AND x.turn_id=? AND x.category='agent_claims' AND x.item_key=?
+                AND e.kind='item/completed'""", (task_id, turn_id, item["id"])).fetchone()
+        if saved is None and not item.get("text"):
+            continue
+        if saved is None and prior_summary and prior_summary.get("source") == "journal" and prior_summary.get("turn_id") == turn_id:
+            saved = service.store.db.execute("""SELECT seq,kind,LENGTH(CAST(data AS BLOB)) bytes FROM events
+                WHERE task_id=? AND seq=? AND kind='item/completed' AND json_extract(data,'$.item.id')=?""",
+                (task_id, prior_summary.get("event_seq"), item["id"])).fetchone()
+        if saved and saved["bytes"] <= 65536:
+            rows = [saved, *(row for row in rows if row["seq"] != saved["seq"])]
+        break
     for row in rows[:JOURNAL_LIMIT]:
         if row["bytes"] > 65536 or size + row["bytes"] > 2 * 1024 * 1024:
             omitted = True
@@ -58,7 +130,7 @@ def journal(service, task_id, turn_id):
         if not isinstance(data, dict) or native_turns.event_id(data, scope) != turn_id:
             continue
         result.append({"event_seq": row["seq"], "method": row["kind"], "data": data})
-    return list(reversed(result)), omitted or len(rows) > JOURNAL_LIMIT
+    return sorted(result, key=lambda entry: entry["event_seq"]), omitted or len(rows) > JOURNAL_LIMIT
 
 
 def operations(service, task_id):
@@ -187,25 +259,64 @@ def report(service, task_id):
         "next_steps": actions, "automatic_retry": False, "replay_permitted": False}
 
 
+def merge_native_item(store, task, known, item, unknown):
+    """Return whether native history supplied the merged copy of this item."""
+    previous = known.get(item["id"])
+    if previous and previous[1].get("method") == "item/completed":
+        if projection_item(previous[0]) != item:
+            unknown.append("journal_native_disagreement")
+        return False
+    if previous and item["type"] == "commandExecution" and (previous[0].get("exitCode") is not None or previous[0].get("status") in ("completed", "failed", "declined")):
+        if item.get("exitCode") not in (None, previous[0].get("exitCode")):
+            unknown.append("journal_native_disagreement")
+        return False
+    digest = hashlib.sha256(canonical(item)).hexdigest()
+    key = (task["id"], task["turn_id"], item["id"])
+    cached = store.db.execute("SELECT sha256,source_seq FROM recovered_items WHERE task_id=? AND turn_id=? AND item_id=?", key).fetchone()
+    seq = cached["source_seq"] if cached and cached["sha256"] == digest and store.db.execute("SELECT 1 FROM events WHERE seq=?", (cached["source_seq"],)).fetchone() else None
+    if seq is None:
+        seq = store.event(task["id"], "bridge/recovered_item", {"threadId": task["thread_id"], "turnId": task["turn_id"],
+            "item": item, "source": "native_history", "observed_at": time.time()})
+        store.db.execute("INSERT OR REPLACE INTO recovered_items VALUES (?,?,?,?,?)", (*key, digest, seq))
+    if previous and previous[1]["source"] == "journal" and previous[0].get("status") in ("completed", "failed", "declined"):
+        return False
+    known[item["id"]] = (item, {"source": "native_history", "event_seq": seq, "turn_id": task["turn_id"]})
+    return True
+
+
 async def reconcile(service, task_id, *, failure=None):
     head = service.task(task_id, allow_deleted=True, light=True)
     generation = service.backend.generation
-    unknown, native_items, partial = [], [], False
+    unknown, native_items, recent_messages = [], [], []
+    partial, recent_skipped, summary_verified = False, False, False
     if failure is not None:
         unknown.append("resume_failed:" + getattr(failure, "code", type(failure).__name__))
     elif head.get("turn_id") and head.get("verified_generation") == generation and service.backend.alive:
         try:
             async with asyncio.timeout(RECOVERY_SECONDS):
-                page = await service.backend.call("thread/items/list", {"threadId": head["thread_id"], "turnId": head["turn_id"],
-                    "cursor": None, "limit": ITEM_LIMIT, "sortDirection": "asc"})
-            partial = bool(page.get("nextCursor")) or len(page.get("data", [])) > ITEM_LIMIT
-            for entry in page.get("data", [])[:ITEM_LIMIT]:
-                if entry.get("turnId") not in (None, head["turn_id"]):
-                    partial = True
-                    continue
-                item = projection_item(entry.get("item", entry))
-                if item:
-                    native_items.append(item)
+                params = {"threadId": head["thread_id"], "turnId": head["turn_id"], "limit": ITEM_LIMIT}
+                page = await service.backend.call("thread/items/list", {**params, "cursor": None, "sortDirection": "asc"})
+                items, skipped = page_items(page, head["turn_id"])
+                native_items = [projected for item in items if (projected := projection_item(item))]
+                partial = bool(page.get("nextCursor")) or skipped
+                summary_verified = not partial
+                if page.get("nextCursor"):
+                    # Keep the command/file window. Look for the summary from
+                    # the newest end, even when the middle of the turn is huge.
+                    boundary = items[-1]["id"] if items and not skipped else None
+                    cursor = None
+                    for _ in range(SUMMARY_PAGE_LIMIT):
+                        page = await service.backend.call("thread/items/list", {**params, "cursor": cursor, "sortDirection": "desc"})
+                        items, skipped = page_items(page, head["turn_id"])
+                        messages = [projection_item(item) for item in items if item["type"] == "agentMessage"]
+                        recent_messages.extend(messages)
+                        recent_skipped |= skipped
+                        cursor = page.get("nextCursor")
+                        if any(item["id"] == boundary for item in items):
+                            summary_verified = not recent_skipped
+                            break
+                        if not cursor or any(item.get("text") for item in messages):
+                            break
         except (BridgeError, OSError, TimeoutError, KeyError, TypeError, AttributeError) as exc:
             unknown.append("native_items_unavailable:" + getattr(exc, "code", type(exc).__name__))
     sources, fields, rebuilt = {}, {}, False
@@ -215,7 +326,9 @@ async def reconcile(service, task_id, *, failure=None):
         if current["revision"] != head["revision"] or generation != service.backend.generation:
             unknown.append("concurrent_update")
         elif failure is None and current.get("turn_id"):
-            entries, journal_partial = journal(service, task_id, current["turn_id"])
+            entries, journal_partial = journal(service, task_id, current["turn_id"],
+                native_order=chain(recent_messages, reversed(native_items)),
+                prior_summary=current.get("projection_sources", {}).get("summary"))
             if journal_partial:
                 unknown.append("journal_window_incomplete")
             known = {}
@@ -225,36 +338,31 @@ async def reconcile(service, task_id, *, failure=None):
                     kind = item.get("type")
                     if kind in ("commandExecution", "fileChange", "agentMessage") and item.get("id"):
                         previous = known.get(item["id"])
-                        if not previous or entry["method"] != "item/started" or (previous[1].get("method") != "item/completed" and previous[0].get("status") not in ("completed", "failed", "declined")):
-                            known[item["id"]] = (item, {"source": "native_history" if entry["method"] == "bridge/recovered_item" else "journal",
-                                "event_seq": entry["event_seq"], "turn_id": current["turn_id"], "method": entry["method"]})
+                        if previous and previous[1].get("method") == "item/completed" and entry["method"] != "item/completed":
+                            continue
+                        if previous and entry["method"] == "item/started" and previous[0].get("status") in ("completed", "failed", "declined"):
+                            continue
+                        known[item["id"]] = (item, {"source": "native_history" if entry["method"] == "bridge/recovered_item" else "journal",
+                            "event_seq": entry["event_seq"], "turn_id": current["turn_id"], "method": entry["method"]})
                 elif entry["method"] == "turn/diff/updated":
                     fields.update(diff=entry["data"].get("diff", ""), diff_turn_id=current["turn_id"])
                     sources["diff"] = {"source": "journal", "event_seq": entry["event_seq"], "turn_id": current["turn_id"]}
                 elif entry["method"] == "turn/plan/updated":
                     fields["plan"] = entry["data"].get("plan", [])
                     sources["plan"] = {"source": "journal", "event_seq": entry["event_seq"], "turn_id": current["turn_id"]}
+            native_summary = None
             for item in native_items:
-                previous = known.get(item["id"])
-                if previous and previous[1].get("method") == "item/completed":
-                    if projection_item(previous[0]) != item:
-                        unknown.append("journal_native_disagreement")
-                    continue
-                if previous and item["type"] == "commandExecution" and (previous[0].get("exitCode") is not None or previous[0].get("status") in ("completed", "failed", "declined")):
-                    if item.get("exitCode") not in (None, previous[0].get("exitCode")):
-                        unknown.append("journal_native_disagreement")
-                    continue
-                digest = hashlib.sha256(canonical(item)).hexdigest()
-                cached = service.store.db.execute("SELECT sha256,source_seq FROM recovered_items WHERE task_id=? AND turn_id=? AND item_id=?",
-                    (task_id, current["turn_id"], item["id"])).fetchone()
-                seq = cached["source_seq"] if cached and cached["sha256"] == digest and service.store.db.execute("SELECT 1 FROM events WHERE seq=?", (cached["source_seq"],)).fetchone() else None
-                if seq is None:
-                    seq = service.store.event(task_id, "bridge/recovered_item", {"threadId": current["thread_id"], "turnId": current["turn_id"],
-                        "item": item, "source": "native_history", "observed_at": time.time()})
-                    service.store.db.execute("INSERT OR REPLACE INTO recovered_items VALUES (?,?,?,?,?)", (task_id, current["turn_id"], item["id"], digest, seq))
-                if not previous or previous[1]["source"] != "journal" or previous[0].get("status") not in ("completed", "failed", "declined"):
-                    known[item["id"]] = (item, {"source": "native_history", "event_seq": seq, "turn_id": current["turn_id"]})
-                    native_supplied = True
+                native_supplied |= merge_native_item(service.store, current, known, item, unknown)
+                merged = known[item["id"]]
+                if item["type"] == merged[0]["type"] == "agentMessage" and merged[0].get("text"):
+                    native_summary = merged
+            for item in recent_messages:
+                native_supplied |= merge_native_item(service.store, current, known, item, unknown)
+                merged = known[item["id"]]
+                if merged[0]["type"] == "agentMessage" and merged[0].get("text"):
+                    native_summary = merged
+                    summary_verified = not recent_skipped
+                    break
             commands, files = {c.get("id"): c for c in current.get("commands", [])}, set(current.get("files", []))
             command_sources, file_sources = [], []
             summaries = []
@@ -275,8 +383,10 @@ async def reconcile(service, task_id, *, failure=None):
                         unknown.append("summary_truncated")
             if summaries:
                 observed = [entry for entry in summaries if entry[1]["source"] == "journal"]
-                item, source = (observed or summaries)[-1]
+                item, source = native_summary or (observed or summaries)[-1]
                 fields["summary"], sources["summary"] = item["text"], source
+            if not summary_verified or (native_summary is None and (summaries or current.get("summary"))):
+                unknown.append("summary_may_be_stale")
             fields.update(commands=list(commands.values())[-100:], files=sorted(files)[:200])
             if len(commands) > 100 or len(files) > 200 or partial:
                 unknown.append("native_projection_incomplete")

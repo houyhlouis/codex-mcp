@@ -22,7 +22,7 @@ Your MCP client launches `server.py serve` and talks to it over stdin/stdout. On
 
 | Command | Purpose |
 |---|---|
-| `server.py serve` | The MCP server. Put this in your client configuration. |
+| `server.py serve` | The MCP server. Put this in your client configuration; optional `--tool-profile core` (default `full`). |
 | `server.py status` | Start the broker if needed and show Codex version and sign-in status. |
 | `server.py start` | Start the broker if needed and print its process ID. |
 | `server.py stop` | Stop the broker and wait until it has exited. |
@@ -102,6 +102,22 @@ A client works if it can start a **stdio** server and speaks one of the MCP vers
 
 **What has been tested** is listed under [What has been verified](#what-has-been-verified).
 
+### Tool profiles
+
+`server.py serve` accepts an optional `--tool-profile {full,core}` flag (with the installed package: `codex-local-mcp serve --tool-profile core`). The default is `full`, which exposes all 34 tools; an invalid value is refused on the command line with exit code 2. Other commands (`call`, `review`, `doctor`, `status`, `stop`, …) do not take `--tool-profile` and always see all 34 tools.
+
+`full` remains the default for every existing and new configuration. The `core` profile is **optional and not yet recommended** for new setups: no paired evaluation with a real model has been run, because no live model was used in this round.
+
+To try `core` in a client configuration, add `"--tool-profile", "core"` right after `"serve"` in the `args` list and leave the rest of the entry unchanged (including `"-3"` on Windows or `"python3"` for WSL). For Claude Code:
+
+```bash
+claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" serve --tool-profile core
+```
+
+`core` lists 17 core tools (`codex_status`, `codex_projects`, `codex_models`, `codex_start`, `codex_list`, `codex_get`, `codex_events`, `codex_send`, `codex_resume`, `codex_interrupt`, `codex_history`, `codex_requests`, `codex_respond`, `codex_review_request`, `codex_subagents`, `codex_delegate`, `codex_diff`) and sends shorter server instructions. See [Tool profiles](tools.md#tool-profiles) for the full-only list, catalog byte sizes and refusal details.
+
+The profile is fixed for a connection and cannot be switched while connected. To change it, update the client configuration, let the client restart the MCP server, reconnect, and refresh the client's cached tool list. The profile is not a security boundary and is not stored in the settings file: a `core` frontend and a `full` frontend with the same settings share one broker and see the same tasks.
+
 ## Installing as a Python package (optional)
 
 Running `server.py` from the folder needs no installation. If you prefer a command on your `PATH`, install the package from the downloaded folder:
@@ -170,7 +186,7 @@ The MCP server then connects to that broker instead of starting its own.
 ## Verifying an installation
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.2.4
+python3 server.py --version     # codex-local-mcp 0.3.0
 python3 server.py status        # "signed_in": true, codex_version 0.167.0+
 python3 server.py call codex_models --args '{"limit": 3}'
 ```

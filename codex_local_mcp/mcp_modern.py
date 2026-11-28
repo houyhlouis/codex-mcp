@@ -2,9 +2,11 @@
 from . import __version__
 from .broker import ensure_broker, rpc
 from .contract import MCP_MODERN_VERSION, MCP_VERSIONS, MCP_TASKS_EXTENSION, MCP_MODERN_CATALOG_BUDGET
+from .mcp_presentation import INSTRUCTIONS, instructions_for
+from .profiles import ToolProfile, catalog_for
 from .security import BridgeError, redact
 from .tools import (BY_NAME, arguments, error_envelope, result_envelope, tool_result, tool_catalog,
-                    encoded_size, RESULT_BUDGET)
+                    encoded_size, RESULT_BUDGET, tool_failure)
 from .protocol_tasks import ProtocolTasks
 
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -25,6 +27,7 @@ def has_tasks(capabilities):
 class ModernMCP:
     def __init__(self, host):
         self.host, self.config = host, host.config
+        self.profile = ToolProfile(getattr(host, "profile", ToolProfile.FULL))
 
     async def result(self, request_id, value, *, catalog=False):
         value = {**value, "_meta": {**value.get("_meta", {}), META_SERVER: {"name": "codex-local-mcp", "version": __version__}}}
@@ -75,14 +78,14 @@ class ModernMCP:
                 await ensure_broker(self.config)
                 value = await rpc(self.config, "mcp_tasks", name=action, args=values)
             elif method == "server/discover":
-                from .mcp import INSTRUCTIONS
                 value = {"resultType": "complete", "supportedVersions": list(MCP_VERSIONS), "capabilities": {
-                    "tools": {}, "extensions": {MCP_TASKS_EXTENSION: {}}}, "instructions": INSTRUCTIONS,
+                    "tools": {}, "extensions": {MCP_TASKS_EXTENSION: {}}}, "instructions": instructions_for(self.profile),
                     "ttlMs": 0, "cacheScope": "private"}
             elif method == "tools/list":
                 if params.get("cursor"):
                     raise BridgeError("No tools/list cursor is available", code="invalid_arguments")
-                value = {"resultType": "complete", "tools": tool_catalog(MCP_MODERN_VERSION), "ttlMs": 0, "cacheScope": "private"}
+                value = {"resultType": "complete", "tools": catalog_for(MCP_MODERN_VERSION, self.profile),
+                         "ttlMs": 0, "cacheScope": "private"}
             elif method == "ping":
                 value = {"resultType": "complete"}
             elif method == "tools/call":
@@ -95,13 +98,16 @@ class ModernMCP:
             error = exc if isinstance(exc, BridgeError) else BridgeError("Modern MCP request failed", code="internal_error")
             if isinstance(params, dict) and isinstance(params.get("taskId"), str):
                 error.ids.setdefault("mcp_task_id", params["taskId"])
-            code = -32602 if error.code in ("invalid_arguments", "invalid_response", "not_found", "stale_request", "stale_proposal", "stale_turn", "human_review_required", "person_review_required", "state_conflict") else -32603
+            code = -32602 if error.code in (
+                "invalid_arguments", "invalid_response", "tool_not_in_profile", "not_found", "stale_request",
+                "stale_proposal", "stale_turn", "human_review_required", "person_review_required", "state_conflict") else -32603
             await self.error(request_id, code, error)
 
     async def call_tool(self, params, capabilities):
         name = params.get("name")
         if not isinstance(name, str) or name not in BY_NAME:
             raise BridgeError("Unknown tool", code="invalid_arguments")
+        self.profile.check_tool(name)
         args = arguments(name, params.get("arguments", {}))
         responding = "inputResponses" in params or "requestState" in params
         if responding and name == "codex_review_request" and not isinstance(params.get("requestState"), str):
@@ -125,5 +131,4 @@ class ModernMCP:
             # be mistaken for a successful human decision.
             if responding or (isinstance(exc, BridgeError) and exc.code in ("invalid_arguments", "stale_request", "stale_proposal")):
                 raise
-            from .mcp import tool_failure
             return {"resultType": "complete", **tool_result(tool_failure(exc, name, args), structured=True), "isError": True}
