@@ -14,7 +14,6 @@ LIMITS = {"max_turns": 1000000, "max_active_seconds": 31536000, "max_tokens": 10
           "max_output_bytes": 10**12, "max_children": 10000}
 SOFT = ("max_active_seconds", "max_tokens", "max_output_bytes")
 TABLES = ("resource_families", "resource_threads", "resource_turns", "resource_reservations", "resource_storage", "resource_interrupts", "resource_totals")
-INTERRUPT_ALERTS = ("failed", "unknown", "skipped")
 
 
 def atomic(function):
@@ -143,20 +142,7 @@ class Resources:
 
     def policy(self, family):
         row = self.db.execute("SELECT * FROM resource_families WHERE family_id=?", (family,)).fetchone()
-        if not row:
-            return {}, None
-        stop = json.loads(row["stop"]) if row["stop"] else None
-        if stop and "interrupt" not in stop:
-            # v0.2.4 recorded one attempt per turn, without a stop summary.
-            prior = self.db.execute("""SELECT task_id,turn_id,state FROM resource_interrupts WHERE family_id=?
-                ORDER BY (state!='acknowledged') DESC,rowid DESC LIMIT 1""", (family,)).fetchone()
-            stop["interrupt"] = self.interrupt_detail(*prior, 1) if prior else None
-        elif stop and (detail := stop.get("interrupt")) and detail["state"] == "requested":
-            # A v0.2.4 disconnect can retire this row while preserving our JSON.
-            if self.db.execute("""SELECT 1 FROM resource_interrupts WHERE family_id=? AND task_id=?
-                    AND turn_id=? AND state='unknown'""", (family, detail["task_id"], detail["turn_id"])).fetchone():
-                stop["interrupt"] = self.interrupt_detail(detail["task_id"], detail["turn_id"], "unknown", detail["attempts"])
-        return json.loads(row["budget"]), stop
+        return (json.loads(row["budget"]), json.loads(row["stop"]) if row["stop"] else None) if row else ({}, None)
 
     @atomic
     def changed(self, task_id):
@@ -588,12 +574,7 @@ class Resources:
 
     def disconnect(self):
         with self.store.transaction():
-            pending = self.db.execute("""SELECT family_id,task_id,turn_id,state FROM resource_interrupts
-                WHERE state IN ('requested','unsent')""").fetchall()
-            for family, task_id, turn_id, state in pending:
-                last = self.last_interrupt_event(task_id, turn_id)
-                self.interrupt_state(family, task_id, turn_id, last.get("budget_stop_id"), last.get("attempts", 1), previous=state,
-                    state="unknown" if state == "requested" else "skipped")
+            self.db.execute("UPDATE resource_interrupts SET state='unknown' WHERE state='requested'")
             for row in self.db.execute("SELECT task_id,gaps FROM resource_threads WHERE tokens IS NOT NULL").fetchall():
                 gaps = set(json.loads(row["gaps"]))
                 if "usage_restart_gap" not in gaps:
@@ -604,51 +585,6 @@ class Resources:
             for row in rows:
                 touch(self.store, row[0])
         self.connection = str(uuid.uuid4())
-
-    @staticmethod
-    def interrupt_detail(task_id, turn_id, state, attempts):
-        detail = {"task_id": task_id, "turn_id": turn_id, "state": state, "attempts": attempts}
-        if state in INTERRUPT_ALERTS:
-            detail["next_steps"] = [f"codex_get task_id={task_id}",
-                f"codex_interrupt task_id={task_id} expected_turn_id={turn_id}"]
-        return detail
-
-    def last_interrupt_event(self, task_id, turn_id):
-        row = self.db.execute("""SELECT data FROM events WHERE task_id=? AND kind='bridge/budget_interrupt'
-            AND json_extract(data,'$.turn_id')=? ORDER BY seq DESC LIMIT 1""", (task_id, turn_id)).fetchone()
-        return json.loads(row[0]) if row else {}
-
-    def interrupt_current(self, family, target, stop_id, state):
-        return self.db.execute("""SELECT 1 FROM resource_interrupts i
-            JOIN tasks t ON t.id=i.task_id AND t.root_task_id=i.family_id
-            JOIN resource_families f ON f.family_id=i.family_id
-            WHERE i.family_id=? AND i.task_id=? AND i.turn_id=? AND i.state=? AND t.thread_id=?
-            AND json_extract(t.projection,'$.turn_id')=i.turn_id AND t.status IN ('running','waiting','interrupting')
-            AND json_extract(f.stop,'$.active')=1 AND json_extract(f.stop,'$.stop_id') IS ?""",
-            (family, target.task_id, target.turn_id, state, target.thread_id, stop_id)).fetchone() is not None
-
-    @atomic
-    def interrupt_state(self, family, task_id, turn_id, stop_id, attempts, *, previous, state):
-        key = (family, task_id, turn_id)
-        if previous is None:
-            changed = self.db.execute("INSERT OR IGNORE INTO resource_interrupts VALUES (?,?,?,?)", (*key, state))
-        else:
-            changed = self.db.execute("""UPDATE resource_interrupts SET state=?
-                WHERE family_id=? AND task_id=? AND turn_id=? AND state=?""", (state, *key, previous))
-        if not changed.rowcount:
-            return False
-        detail = self.interrupt_detail(task_id, turn_id, state, attempts)
-        self.store.event(task_id, "bridge/budget_interrupt", {**detail, "budget_stop_id": stop_id})
-        _, stop = self.policy(family)
-        if stop:
-            # Keep a sibling's unresolved outcome visible after a successful interrupt.
-            prior = stop.get("interrupt") or {}
-            same_target = (prior.get("task_id"), prior.get("turn_id")) == (task_id, turn_id)
-            show_outcome = state in INTERRUPT_ALERTS or prior.get("state") not in INTERRUPT_ALERTS
-            if same_target or (stop.get("stop_id") == stop_id and show_outcome):
-                stop["interrupt"] = detail
-                self.db.execute("UPDATE resource_families SET stop=? WHERE family_id=?", (json.dumps(stop), family))
-        return True
 
     def set_budget(self, task_id, value):
         budget = validate_budget(value)
@@ -671,19 +607,9 @@ class Resources:
         if prior and prior["active"]:
             return prior
         what, observed, limit = crossed
-        interrupt = None
-        if prior:
-            # Re-arming a limit on a still-running turn cannot reset its interrupt record.
-            row = self.db.execute("""SELECT i.task_id,i.turn_id,i.state FROM tasks t JOIN resource_interrupts i
-                ON i.family_id=t.root_task_id AND i.task_id=t.id AND i.turn_id=json_extract(t.projection,'$.turn_id')
-                WHERE t.root_task_id=? AND t.status IN ('running','waiting','interrupting')
-                ORDER BY (i.state IN ('failed','unknown','skipped')) DESC,i.rowid DESC LIMIT 1""", (family,)).fetchone()
-            if row:
-                interrupt = self.interrupt_detail(*row, self.last_interrupt_event(row[0], row[1]).get("attempts", 1))
         stopped = {"reason": "budget", "what": what, "observed": observed, "limit": limit, "may_overshoot": True,
             "message": "Cooperative budget stop; may overshoot. Commands already executed are not rolled back", "at": time.time(), "active": True,
-            "evidence_ref": {"tool": "codex_get", "arguments": {"task_id": family, "view": "result"}},
-            "stop_id": str(uuid.uuid4()), "interrupt": interrupt}
+            "evidence_ref": {"tool": "codex_get", "arguments": {"task_id": family, "view": "result"}}}
         self.db.execute("UPDATE resource_families SET stop=?,revision=revision+1 WHERE family_id=?", (json.dumps(stopped), family))
         self.store.event(family, "bridge/budget_stop", stopped)
         return stopped

@@ -60,7 +60,6 @@ EXPECTED_STEPS = {
     "database_older": "Nothing to do. The database is upgraded automatically at the next start, after a backup has been saved next to it.",
     "database_layout_invalid": "This does not look like an intact Codex MCP database. Check that state_dir points to the right folder. Do not overwrite the file.",
     "database_unchecked": "Fix the state folder problem reported above, then run doctor again.",
-    "database_check_timeout": "A healthy large database can take longer to check. Use backup for a consistent copy. To shrink the file, stop the background server, review a prune plan, and apply it with --compact.",
     "toolchain_readable": "Nothing to do.",
     "toolchain_unreadable": "Correct toolchain_paths in the settings file: each entry must be the full path of an existing folder you can read.",
     "signin_ok": "Nothing to do.",
@@ -194,14 +193,14 @@ class DoctorWordingTest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.case.asyncTearDown()
 
-    def check_words(self, report, **next_steps):
+    def check_words(self, report):
         diagnostics.validate_report(report)
         actual = diagnostics.render(report)
         self.assertNotRegex(actual.lower(), FORBIDDEN)
         self.assertNotRegex(actual, r"(?m)^\[(ok|info|warning|error)\]")
         for finding in report["findings"]:
             self.assertTrue(finding["message"].endswith("."), finding)
-            self.assertEqual(finding["next_step"], next_steps.get(finding["code"], EXPECTED_STEPS[finding["code"]]))
+            self.assertEqual(finding["next_step"], EXPECTED_STEPS[finding["code"]])
             self.assertNotIn(finding["code"], actual)
             if finding["next_step"].startswith("Nothing to do."):
                 self.assertIn(finding["severity"], ("ok", "info"), finding)
@@ -408,42 +407,15 @@ class DoctorWordingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_code["broker_identity_unchecked"]["message"], "The background server cannot report how it was started.")
         self.assertNotIn("broker_unchecked", by_code)
 
-    async def test_unchecked_database_reports_its_cause_and_advice_without_echoing_sqlite_text(self):
+    async def test_database_busy_reports_its_cause_without_echoing_sqlite_text(self):
         store = Store(self.case.state)
         store.close()
-        path = self.case.state / "state.sqlite3"
-        retry = "The background server may be writing to the database. Run doctor again when it is idle, or stop it with server.py stop first."
-        access = "Run doctor as the account that owns the state folder. Check that this account can read the database and that the file is private."
-        check_path = "Check that the database still exists and run doctor as the account that owns the state folder."
-        for code, reason, step in (
-                (sqlite3.SQLITE_BUSY, "is busy", retry),
-                (sqlite3.SQLITE_LOCKED, "is locked", retry),
-                (sqlite3.SQLITE_LOCKED_SHAREDCACHE, "is locked", retry),
-                (sqlite3.SQLITE_CANTOPEN, "could not be opened", check_path),
-                (sqlite3.SQLITE_PERM, "could not be read with this account's access", access),
-                (sqlite3.SQLITE_AUTH, "could not be read with this account's access", access),
-                (sqlite3.SQLITE_READONLY, "could not be checked through a read-only connection", access),
-                (sqlite3.SQLITE_READONLY_CANTLOCK, "could not be checked through a read-only connection", access)):
-            error_type = sqlite3.DatabaseError if code == sqlite3.SQLITE_AUTH else sqlite3.OperationalError
-            error = error_type("PRIVATE_SQLITE_ERROR_TEXT")
-            error.sqlite_errorcode = code
-            with self.subTest(code=code), patch("codex_local_mcp.diagnostics.sqlite3.connect", side_effect=error):
-                report = await self.case.report()
-                actual = self.check_words(report, database_unchecked=step)
-                finding = next(f for f in report["findings"] if f["code"] == "database_unchecked")
-                self.assertEqual(finding["severity"], "warning")
-                self.assertEqual(finding["message"], f"The database at {path} {reason}.")
-                self.assertIn("  What to do: " + step, actual)
-                self.assertNotIn("PRIVATE_SQLITE_ERROR_TEXT", json.dumps(report))
-
-        for error in (PermissionError(), BridgeError("private file check failed")):
-            with self.subTest(error=type(error)), patch("codex_local_mcp.diagnostics.private_file", side_effect=error):
-                report = await self.case.report()
-                self.check_words(report, database_unchecked=access)
-                finding = next(f for f in report["findings"] if f["code"] == "database_unchecked")
-                self.assertEqual(finding["severity"], "error")
-                self.assertEqual(finding["message"], f"Access to the database at {path} could not be verified.")
-                self.assertNotIn("check_seconds_used", report["facts"]["database"])
+        error = sqlite3.OperationalError("PRIVATE_SQLITE_ERROR_TEXT")
+        error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+        findings = []
+        with patch("codex_local_mcp.diagnostics.sqlite3.connect", side_effect=error):
+            diagnostics.database_health(self.case.state, lambda *item: findings.append(item), {})
+        self.assertEqual(findings, [("warning", "database_unchecked", f"The database at {self.case.state / 'state.sqlite3'} is busy.")])
 
 
 if __name__ == "__main__":

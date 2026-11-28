@@ -11,7 +11,7 @@ import time
 import traceback
 from pathlib import Path
 
-from .security import BridgeError, exception_code, private_dir, private_file, redact
+from .security import BridgeError, private_dir, private_file, redact
 from .service import Service
 from .backend import OptionalCapabilityUnavailable
 from .store import Store
@@ -22,14 +22,6 @@ from . import __version__
 from .config import environment_identity
 
 MAX_FRAME = FRAME_LIMIT
-RPC_TIMEOUT = 90
-UNIX_WRITE_TIMEOUT = 5  # Seconds to deliver a response to a local reader.
-UNIX_CLOSE_TIMEOUT = 1  # Maximum time to flush a closing stream before aborting.
-
-
-class BrokerReplyTimeout(BridgeError, TimeoutError):
-    """A Unix request reached the write step but its reply missed the deadline."""
-    code = "native_timeout"
 
 
 def identity_mismatch(home_differs=False, *, ids=None, details=None):
@@ -54,12 +46,11 @@ def check_peer(sock):
 async def _close_writer(writer, timeout=None):
     try:
         writer.close()
-        grace = UNIX_CLOSE_TIMEOUT if timeout is None else min(timeout, UNIX_CLOSE_TIMEOUT)
-        async with asyncio.timeout(grace):
+        if timeout is None:
             await writer.wait_closed()
+        else:
+            await asyncio.wait_for(writer.wait_closed(), timeout)
     except BaseException as exc:
-        if isinstance(exc, (TimeoutError, asyncio.CancelledError)):
-            writer.transport.abort()
         # A stream's close future may itself own this exception.
         traceback.clear_frames(exc.__traceback__)
         raise
@@ -91,19 +82,10 @@ async def run_broker(config):
     clients = set()
     recovery = asyncio.create_task(service.reconcile_startup())
 
-    def tracked(handler):
-        async def run(*args):
-            current = asyncio.current_task()
-            clients.add(current)
-            try:
-                return await handler(*args)
-            finally:
-                clients.discard(current)
-                current = args = None  # A cancelled Task can retain its traceback.
-        return run
-
     async def handle_payload(raw):
         request = {}
+        current = asyncio.current_task()
+        clients.add(current)
         try:
             request = json.loads(raw)
             if not isinstance(request, dict) or (request.get("config") != config.fingerprint and request.get("method") not in ("stop", "health")):
@@ -136,7 +118,7 @@ async def run_broker(config):
             raise
         except Exception as exc:
             response = {"error": redact(str(exc))[:16384]}
-            error = exc if isinstance(exc, BridgeError) else BridgeError(str(exc), code=exception_code(exc))
+            error = exc if isinstance(exc, BridgeError) else BridgeError(str(exc), code="native_timeout" if isinstance(exc, TimeoutError) else "transport_unavailable" if isinstance(exc, OSError) else "internal_error")
             args = request.get("args") if isinstance(request, dict) else None
             if isinstance(args, dict):
                 for key in (*IDENTITY_FIELDS, "operation_id", "pending_request_id"):
@@ -147,6 +129,9 @@ async def run_broker(config):
                     error.ids.setdefault("pending_request_id" if pending else "operation_id", args["request_id"])
             response["error_data"] = error.as_dict()
             error = None  # BridgeError may carry this request's traceback.
+        finally:
+            clients.discard(current)
+            current = None  # A cancelled Task can retain its own traceback.
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
         if len(encoded) + 1 > MAX_FRAME:
             error = BridgeError("Result exceeds the transport frame limit; request a smaller page", code="result_too_large")
@@ -156,19 +141,13 @@ async def run_broker(config):
     async def handle(reader, writer):
         try:
             check_peer(writer.get_extra_info("socket"))
-            # An accept already queued when the listener closed may start late.
-            if stopping.is_set():
-                return
             raw = await asyncio.wait_for(reader.readline(), 10)
             result = await handle_payload(raw)
-            async with asyncio.timeout(UNIX_WRITE_TIMEOUT):
-                writer.write(result + b"\n")
-                await writer.drain()
+            writer.write(result + b"\n")
+            await writer.drain()
         except (BridgeError, OSError, TimeoutError, ValueError) as exc:
             # Rejected peers, oversized frames and vanished clients only end
             # this connection; they must not log unhandled-task tracebacks.
-            if isinstance(exc, TimeoutError):
-                writer.transport.abort()
             traceback.clear_frames(exc.__traceback__)
         finally:
             try:
@@ -183,7 +162,7 @@ async def run_broker(config):
     try:
         if IS_WINDOWS:
             from .windows import PipeServer
-            server = PipeServer(config.endpoint, tracked(handle_payload), MAX_FRAME)
+            server = PipeServer(config.endpoint, handle_payload, MAX_FRAME)
             server.start()
         else:
             if config.socket.exists() or config.socket.is_symlink():
@@ -191,7 +170,7 @@ async def run_broker(config):
                 if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
                     raise BridgeError("Refusing to remove an unexpected broker socket path")
                 config.socket.unlink()
-            server = await asyncio.start_unix_server(tracked(handle), config.endpoint, limit=MAX_FRAME)
+            server = await asyncio.start_unix_server(handle, config.endpoint, limit=MAX_FRAME)
             os.chmod(config.socket, 0o600)
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -217,10 +196,7 @@ async def run_broker(config):
         release_lock(lock)
 
 
-async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
-    if not IS_WINDOWS:
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + (RPC_TIMEOUT if timeout is None else timeout)
+async def rpc(config, method, *, name=None, args=None, timeout=90):
     private_dir(config.state_dir)
     identities = {k: v for k, v in (args or {}).items() if k in (*IDENTITY_FIELDS, "operation_id", "pending_request_id")}
     if (args or {}).get("request_id"):
@@ -239,25 +215,13 @@ async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
     info = config.socket.lstat()
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise BridgeError("Broker socket is not private or user-owned")
-    payload += b"\n"
-    writer = None
-    write_started = False
+    reader, writer = await asyncio.open_unix_connection(str(config.socket), limit=MAX_FRAME)
     try:
-        async with asyncio.timeout_at(deadline):
-            if loop.time() >= deadline:
-                raise TimeoutError
-            reader, writer = await asyncio.open_unix_connection(str(config.socket), limit=MAX_FRAME)
-            check_peer(writer.get_extra_info("socket"))
-            # Peer checks and ready streams need never yield to the deadline.
-            if loop.time() >= deadline:
-                raise TimeoutError
-            write_started = True
-            writer.write(payload)
-            await writer.drain()
-            line = await reader.readline()
-            if loop.time() >= deadline:
-                raise TimeoutError
-        if not line.endswith(b"\n"):
+        check_peer(writer.get_extra_info("socket"))
+        writer.write(payload + b"\n")
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), timeout)
+        if not line:
             raise BridgeError("Broker disconnected; reconnect and inspect task state before retrying", code="transport_unavailable", ids=identities)
         response = json.loads(line)
         if "error" in response:
@@ -265,23 +229,10 @@ async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
         return response["result"]
     except BaseException as exc:
         traceback.clear_frames(exc.__traceback__)
-        if writer is not None and isinstance(exc, (TimeoutError, asyncio.CancelledError)):
-            writer.transport.abort()
-            writer = None
-        if isinstance(exc, TimeoutError):
-            if write_started:
-                raise BrokerReplyTimeout("Timed out waiting for the broker reply. Inspect task state before retrying.",
-                                         ids=identities) from exc
-            raise BridgeError("Broker request timed out before it was sent", code="transport_unavailable",
-                              retryable=True, uncertain=False, ids=identities,
-                              next_steps=["Reconnect and retry the same request"]) from exc
         raise
     finally:
         try:
-            if writer is not None:
-                await _close_writer(writer, deadline - loop.time())
-        except TimeoutError:
-            pass  # Aborting a stalled close preserves the reply or the original error.
+            await _close_writer(writer)
         finally:
             reader = writer = None
 

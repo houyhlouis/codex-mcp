@@ -224,7 +224,7 @@ def acknowledge(service, task_id):
 
 
 def deletion_state(store, task, *, requested):
-    from .results import bounded_result
+    from .tools import bounded_result
     state = task.get("process_state")
     if not state or not state.get("previous_backend_unverified"):
         claim = next((c for c in store.claims(task_id=task["id"]) if c["data"].get("reason") == REASON), None)

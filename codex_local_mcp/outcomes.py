@@ -8,7 +8,7 @@ import json
 
 from .lifecycle import TERMINAL
 from .security import BridgeError
-from .results import result_size, REQUEST_PAGE_BUDGET
+from .tools import result_size, REQUEST_PAGE_BUDGET
 
 TASK_LIMIT = 50
 OUTCOME_BUDGET = 2 * 1024 * 1024

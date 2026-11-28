@@ -154,8 +154,7 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
                        "question": "item/tool/requestUserInput", "permission": "item/permissions/requestApproval",
                        "unknown": "future/unknownApproval"}
             extras = {
-                "parent": {"tool": "ask_parent", "callId": "c1",
-                           "arguments": {"question": thread.get("fixture_question", "Which test?")}},
+                "parent": {"tool": "ask_parent", "callId": "c1", "arguments": {"question": "Which test?"}},
                 "approval": {"itemId": "c1", "command": "printf fixture", "cwd": thread["options"]["cwd"],
                              "availableDecisions": ["accept", "decline", "cancel"]},
                 "file_approval": {"itemId": "patch", "availableDecisions": ["accept", "decline", "cancel"]},
@@ -165,8 +164,7 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
                                "permissions": {"network": {"enabled": True}}}, "unknown": {}}
             if prompt == "file_approval":
                 event("item/started", {**common, "item": {"id": "patch", "type": "fileChange", "status": "inProgress", "changes": [
-                    {"path": "source.txt", "kind": {"type": "update", "move_path": "destination.txt"},
-                     "diff": thread.get("fixture_patch", "+ fixture")}]}})
+                    {"path": "source.txt", "kind": {"type": "update", "move_path": "destination.txt"}, "diff": "+ fixture"}]}})
             turn["fixture_response"] = await ask(methods[prompt], {**common, **extras[prompt]})
         await asyncio.sleep(0.025)
         item = {"id": str(uuid.uuid4()), "type": "commandExecution", "command": "python -m unittest",
@@ -229,13 +227,6 @@ async def main():
                 continue
             result = {}
             if method == "initialize":
-                # Optional synthetic snapshot with loaded threads and live, interruptible jobs.
-                for thread in threads.values():
-                    if thread.pop("fixture_loaded", False):
-                        loaded.add(thread["id"])
-                    prompt = thread.pop("fixture_drive", None)
-                    if prompt:
-                        jobs[thread["id"]] = asyncio.create_task(drive(thread, thread["turns"][-1], prompt))
                 persist()
                 result = {"userAgent": "fixture/0.167.0", "codexHome": str(Path.cwd()), "platformFamily": "fixture", "platformOs": "fixture"}
             elif method == "model/list":

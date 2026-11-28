@@ -246,7 +246,7 @@ class ModernMCPTest(ServiceHarness):
         self.assertIn("content_redacted: true", form["message"])
         with self.store.transaction():
             self.store.update("requests", request["id"], {"content_redacted": False})
-        with patch("codex_local_mcp.mcp_presentation.RESULT_BUDGET", 32):
+        with patch("codex_local_mcp.mcp.RESULT_BUDGET", 32):
             response = (await self.request("tasks/get", {"taskId": created["taskId"]}))["result"]
         form = next(iter(response["inputRequests"].values()))["params"]
         self.assertNotIn("accept", form["requestedSchema"]["properties"]["decision"]["enum"])

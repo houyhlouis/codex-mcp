@@ -271,7 +271,7 @@ class PromptAdapterTest(ServiceHarness):
     async def test_oversized_redacted_proposals_keep_terminal_guidance_without_acceptance(self):
         _, _, request = await self.proposal()
         adapter = self.legacy()
-        with patch("codex_local_mcp.mcp_presentation.RESULT_BUDGET", 32):
+        with patch("codex_local_mcp.mcp.RESULT_BUDGET", 32):
             pending = await asyncio.wait_for(adapter.review(request["id"]), 5)
         self.assertIn("acceptance is disabled", pending["next_step"])
         self.assertIn("local review command", pending["next_step"])
@@ -279,7 +279,7 @@ class PromptAdapterTest(ServiceHarness):
         for execution in (False, True):
             with self.subTest(execution=execution):
                 created, task, request = await self.proposal(execution=execution)
-                with patch("codex_local_mcp.mcp_presentation.RESULT_BUDGET", 32):
+                with patch("codex_local_mcp.mcp.RESULT_BUDGET", 32):
                     prompt = await self.modern_prompt(created, request)
                     form = next(iter(prompt["inputRequests"].values()))["params"]
                     self.assertEqual(form["requestedSchema"]["properties"]["decision"]["enum"], ["decline", "cancel"])

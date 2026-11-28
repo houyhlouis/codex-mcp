@@ -336,14 +336,6 @@
       "uncertain": false,
       "when": "Database layout belongs to a newer release"
     },
-    "tool_not_in_profile": {
-      "next_steps": [
-        "Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."
-      ],
-      "retryable": false,
-      "uncertain": false,
-      "when": "Tool is unavailable in the selected frontend profile"
-    },
     "transport_unavailable": {
       "next_steps": [
         "Reconnect and inspect codex_get; use codex_resume to reconcile"

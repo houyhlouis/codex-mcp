@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 
 from . import decisions
 from .lifecycle import TERMINAL
-from .mcp_presentation import review_form, review_notice
 from .security import BridgeError, redact
 from .tools import arguments, dispatch, result_envelope, error_envelope, tool_result, encoded_size, RESULT_BUDGET, request_summary
 
@@ -363,10 +362,12 @@ class ProtocolTasks:
 
     @staticmethod
     def denial_form(reason, request):
+        from .mcp import review_notice
         return {"mode": "form", "message": review_notice(request) + "\n" + reason + " No acceptance is available; review in the terminal.",
             "requestedSchema": {"type": "object", "properties": {"decision": {"type": "string", "enum": ["decline", "cancel"]}}, "required": ["decision"]}}
 
     def plan(self, request, *, deny_only=False):
+        from .mcp import review_form
         if request["kind"] == "parent_question":
             return None, None, "Parent questions are answered through codex_respond"
         form, convert, reason = review_form(self.service.public_request(request))

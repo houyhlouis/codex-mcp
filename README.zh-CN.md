@@ -132,8 +132,6 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 
 Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`。现成的配置文件：[examples/mcp.json](examples/mcp.json) 和 [examples/mcp.windows.json](examples/mcp.windows.json)。
 
-默认情况下，服务器会列出全部 34 个工具；另有可选的精简工具列表（`--tool-profile core`，尚未用真实模型评估），见[工具集配置](docs/installation.zh-CN.md#工具集配置)。
-
 ### 第 6 步（可选）：告诉主代理工作流程
 
 把 [examples/CLAUDE.md](examples/CLAUDE.md) 复制到项目的 `CLAUDE.md`（或你的代理使用的说明文件）。它说明了如何轮询进度、回答问题和处理审批。
@@ -243,7 +241,7 @@ flowchart LR
 python3 -m unittest discover -v
 ```
 
-离线测试使用模拟的 Codex 进程，不消耗模型额度。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行这些测试，并对照已测试的 Codex 版本检查原生协议。详见 [docs/development.md](docs/development.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
+离线测试使用模拟的 Codex 进程，不消耗模型额度。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行这些测试。详见 [docs/development.md](docs/development.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可证
 

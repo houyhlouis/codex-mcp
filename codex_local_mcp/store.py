@@ -5,10 +5,10 @@ import hashlib
 import os
 import sqlite3
 import time
+import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .projects import project_record
 from .security import BridgeError, private_file, private_dir, redact
 from .lifecycle import ACTIVE, STATUSES, TERMINAL
 from .tools import json_text, result_size, request_summary, DETAIL_CHARS
@@ -34,6 +34,11 @@ V1_COLUMNS = {"tasks": {"id", "data"}, "projects": {"id", "data"},
               "metadata": {"key", "value"}, "requests": {"id", "data"},
               "events": {"seq", "task_id", "kind", "at", "data"},
               "operations": {"id", "fingerprint", "state", "result", "task_id"}}
+
+
+def project_record(path):
+    key = str(uuid.uuid5(uuid.NAMESPACE_URL, "codex-mcp:" + os.path.normcase(str(path))))
+    return {"id": key, "project_id": key, "path": str(path), "created_at": time.time()}
 
 
 def migrate_projects(db):

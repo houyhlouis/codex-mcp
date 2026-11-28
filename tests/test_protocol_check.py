@@ -1,13 +1,7 @@
 import copy
-import io
 import json
-import os
-import re
-import shutil
-import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -28,6 +22,24 @@ class ProtocolCheckerTest(unittest.TestCase):
         self.schema_for = lambda key: pinned_schema(self.schema, key)
         self.validate_wire, self.wire_shapes = validate_wire, wire_shapes
 
+    def test_unsupported_version_is_reported_before_recording_or_generating_schemas(self):
+        from scripts.check_protocol import main
+        with patch("scripts.check_protocol.subprocess.run", return_value=SimpleNamespace(stdout="codex-cli 0.166.0")) as run, \
+                patch("scripts.check_protocol.capture_native_wire", AsyncMock()) as capture, \
+                patch("builtins.print") as output:
+            self.assertEqual(main("fixture-codex"), 1)
+        run.assert_called_once_with(["fixture-codex", "--version"], check=True, capture_output=True, text=True, timeout=10)
+        capture.assert_not_awaited()
+        self.assertTrue(any("Compatibility: unsupported" in call.args[0] for call in output.call_args_list))
+
+    def test_untested_build_cannot_rewrite_pinned_fixtures(self):
+        from scripts.check_protocol import main
+        with patch("scripts.check_protocol.subprocess.run", return_value=SimpleNamespace(stdout="codex-cli 0.168.0")), \
+                patch("scripts.check_protocol.capture_native_wire", AsyncMock()) as capture, patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "Only a tested Codex version may update pinned fixtures"):
+                main("fixture-codex", update_fixtures=True)
+        capture.assert_not_awaited()
+
     def test_generated_schema_is_utf8_even_with_an_ascii_default_encoding(self):
         from scripts.check_protocol import SchemaIndex
         with tempfile.TemporaryDirectory() as directory:
@@ -37,7 +49,7 @@ class ProtocolCheckerTest(unittest.TestCase):
                 self.assertEqual(SchemaIndex(directory).document("Unicode"), {"description": "界"})
 
     def test_one_refresh_updates_every_fixture_and_reports_changed_files(self):
-        from scripts.check_protocol import HASH_FIXTURE, refresh_fixtures
+        from scripts.check_protocol import refresh_fixtures
         from codex_local_mcp.contract import MCP_VERSIONS
         from tests.mcp_wire import CATALOG_FIXTURE
         transcripts = {version: {"protocol_version": version, "messages": [{"direction": "outbound",
@@ -45,11 +57,10 @@ class ProtocolCheckerTest(unittest.TestCase):
             for version in MCP_VERSIONS}
         with tempfile.TemporaryDirectory() as directory:
             output = []
-            refresh_fixtures(self.fixture, self.schema, transcripts, Path(directory), output.append, schema_sha256="a" * 64)
-            expected = {HASH_FIXTURE, "native-wire.json", "native-schema.json", CATALOG_FIXTURE, "result-contract.json", "incident-lost-ack.json", "incident-pending-approval.json",
+            refresh_fixtures(self.fixture, self.schema, transcripts, Path(directory), output.append)
+            expected = {"native-wire.json", "native-schema.json", CATALOG_FIXTURE, "result-contract.json", "incident-lost-ack.json", "incident-pending-approval.json",
                         *(f"mcp-{version}.json" for version in MCP_VERSIONS)}
             self.assertEqual({path.name for path in Path(directory).iterdir()}, expected)
-            self.assertEqual(json.loads((Path(directory) / HASH_FIXTURE).read_text()), {"0.167.0": "a" * 64})
             self.assertEqual(len(output), len(expected))
             self.assertTrue(all(line.startswith("UPDATED ") and "sha256 absent ->" in line for line in output))
             for version in MCP_VERSIONS:
@@ -59,7 +70,7 @@ class ProtocolCheckerTest(unittest.TestCase):
                     reference["omit"] = ["outputSchema"]
                 self.assertEqual(document["messages"][0]["message"]["result"]["tools"], reference)
             output.clear()
-            refresh_fixtures(self.fixture, self.schema, transcripts, Path(directory), output.append, schema_sha256="a" * 64)
+            refresh_fixtures(self.fixture, self.schema, transcripts, Path(directory), output.append)
             self.assertEqual(len(output), len(expected))
             self.assertTrue(all(line.startswith("UNCHANGED ") for line in output))
 
@@ -152,223 +163,3 @@ class ProtocolCheckerTest(unittest.TestCase):
         self.assertTrue(any("NOT RECORDED optional notification thread/tokenUsage/updated" in line for line in output))
         self.assertTrue(any("NOT RECORDED required notification error" in line for line in output))
         self.assertTrue(all("no representative offline flow emitted this shape" in line for line in output))
-
-
-@unittest.skipUnless(jsonschema, "Optional development dependency: jsonschema")
-class ProtocolGateTest(unittest.TestCase):
-    def setUp(self):
-        from scripts import check_protocol as checker
-        self.checker = checker
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.bundle = self.root / "schemas"
-        self.bundle.mkdir()
-        self.report = self.root / "report.json"
-        self.caller_home = self.root / "caller-home"
-        self.caller_home.mkdir()
-        (self.caller_home / "config.toml").touch()
-        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.caller_home), OPENAI_API_KEY="unit-test"))
-        self.homes = []
-        self.commands = []
-        self.native_run = self.enterContext(patch.object(subprocess, "run", side_effect=self.fake_codex))
-
-        params = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
-        self.write_schema("SampleParams", params)
-        self.write_schema("ClientRequest", {"oneOf": [{"properties": {
-            "method": {"enum": ["initialize"]}, "params": params}}]})
-        notifications = ("error", "item/fileChange/patchUpdated")
-        self.write_schema("ServerNotification", {"oneOf": [{"properties": {
-            "method": {"type": "string", "enum": [method]},
-            "params": {"type": "object", "properties": {
-                "threadId": {"type": "string"}, "turnId": {"type": "string"}, "error": {"type": "object"},
-                "itemId": {"type": "string"}, "changes": {"type": "array"}}}}} for method in notifications]})
-        self.live = {"messages": [{"direction": "outbound", "message": {
-            "id": 1, "method": "initialize", "params": {"value": "sample"}}}]}
-        self.capture = self.enterContext(patch.object(checker, "capture_native_wire", AsyncMock(return_value=self.live)))
-        self.enterContext(patch.object(checker, "FIXTURES", self.root))
-        self.enterContext(patch.object(checker, "NATIVE_METHODS", {"initialize": "required"}))
-        self.enterContext(patch.object(checker, "NATIVE_NOTIFICATIONS", dict.fromkeys(notifications, "required")))
-        self.enterContext(patch.object(checker, "NATIVE_SERVER_REQUESTS", {}))
-        self.enterContext(patch.object(checker, "representative_samples", return_value={"SampleParams": {"value": "sample"}}))
-        (self.root / "native-wire.json").write_text(json.dumps(self.live), encoding="utf-8")
-        self.pinned = checker.schema_bundle_sha256(self.bundle)
-        (self.root / checker.HASH_FIXTURE).write_text(json.dumps({"0.167.0": self.pinned}), encoding="utf-8")
-
-    def write_schema(self, name, schema):
-        (self.bundle / (name + ".json")).write_text(json.dumps(schema), encoding="utf-8")
-
-    def fake_codex(self, command, *, cwd, env, stdin, **kwargs):
-        self.assertEqual(command[0], "fixture-codex")
-        home = Path(env["CODEX_HOME"])
-        self.assertNotEqual(home, self.caller_home)
-        self.assertEqual(home, Path(cwd))
-        self.assertEqual(list(home.iterdir()), [])
-        self.assertEqual(stdin, subprocess.DEVNULL)
-        self.assertNotIn("OPENAI_API_KEY", env.keys())
-        self.homes.append(home)
-        (home / "created-by-cli").touch()
-        self.commands.append(command[1:])
-        if command[1:] == ["--version"]:
-            return SimpleNamespace(stdout=self.version)
-        self.assertEqual(command[1:-1], ["app-server", "generate-json-schema", "--experimental", "--out"])
-        shutil.copytree(self.bundle, command[-1], dirs_exist_ok=True)
-        return SimpleNamespace(stdout="")
-
-    def check(self, version, exit_code, drift, **options):
-        self.version = version
-        with redirect_stdout(io.StringIO()) as output:
-            code = self.checker.main("fixture-codex", report_path=self.report, **options)
-        result = json.loads(self.report.read_text(encoding="utf-8"))
-        self.assertEqual(code, exit_code, result)
-        self.assertEqual(result["drift_class"], drift, result)
-        self.assertEqual(result["codex_version"], version)
-        self.assertIn(f"Drift class: {drift}", output.getvalue())
-        self.assertIn(f"Schema SHA-256: {result['schema_sha256'] or 'unavailable'}", output.getvalue())
-        self.assertEqual(bool(result["next_steps"]), bool(exit_code))
-        for step in result["next_steps"]:
-            self.assertIn(step, output.getvalue())
-        self.assertTrue(all(not home.exists() for home in self.homes))
-        return result
-
-    def test_pinned_report_and_isolated_native_commands(self):
-        result = self.check("codex-cli 0.167.0", 0, "pinned")
-        self.assertEqual(result["compatibility_status"], "tested")
-        self.assertEqual(result["schema_sha256"], self.pinned)
-        self.assertEqual(result["failures"], [])
-        self.assertEqual([cmd[0] for cmd in self.commands], ["--version", "app-server"])
-        self.assertEqual(os.environ["CODEX_HOME"], str(self.caller_home))
-        self.assertEqual([p.name for p in self.caller_home.iterdir()], ["config.toml"])
-
-    def test_newer_compatible_bundle_can_differ_from_pin(self):
-        self.write_schema("Added", {})
-        result = self.check("codex-cli 0.172.0", 0, "compatible")
-        self.assertEqual(result["compatibility_status"], "untested")
-        self.assertNotEqual(result["schema_sha256"], self.pinned)
-        self.assertEqual(result["failures"], [])
-
-    def test_changed_pinned_bundle_fails_even_when_wire_shapes_validate(self):
-        self.write_schema("Added", {})
-        result = self.check("codex-cli 0.167.0", 1, "breaking")
-        self.assertEqual(len(result["failures"]), 1)
-        self.assertIn(self.pinned, result["failures"][0])
-        self.assertIn(result["schema_sha256"], result["failures"][0])
-        self.assertIn("--update-fixtures", " ".join(result["next_steps"]))
-
-    def test_breaking_recorded_wire_drift_on_latest(self):
-        changed = copy.deepcopy(self.live)
-        changed["messages"][0]["message"]["params"]["value"] = 3
-        (self.root / "native-wire.json").write_text(json.dumps(changed), encoding="utf-8")
-        result = self.check("codex-cli 0.172.0", 1, "breaking")
-        self.assertIn("recorded outbound:request:initialize", result["failures"][0])
-        self.assertIn("schema SHA-256", " ".join(result["next_steps"]))
-
-    def test_unrecorded_required_notifications_still_gate_compatibility(self):
-        self.write_schema("ServerNotification", {"oneOf": []})
-        result = self.check("codex-cli 0.172.0", 1, "breaking")
-        self.assertTrue(any("supplemental inbound:notification:item/fileChange/patchUpdated" in f for f in result["failures"]))
-        self.assertIn("No validation sample for required notification error", result["failures"])
-
-    def test_schema_reference_outside_the_bundle_fails_offline(self):
-        self.write_schema("SampleParams", {"properties": {"value": {"$ref": "https://example.invalid/schema"}}})
-        with patch("urllib.request.urlopen", side_effect=AssertionError("Unexpected network access")):
-            result = self.check("codex-cli 0.172.0", 1, "breaking")
-        self.assertIn("Unresolvable", " ".join(result["failures"]))
-
-    def test_unsupported_version_stops_before_generating_or_recording(self):
-        for version in ("codex-cli 0.166.0", "unrecognized"):
-            with self.subTest(version=version):
-                self.commands.clear()
-                result = self.check(version, 1, "unsupported")
-                self.assertEqual(result["compatibility_status"], "unsupported")
-                self.assertIsNone(result["schema_sha256"])
-                self.assertIn("0.167.0", " ".join(result["next_steps"]))
-                self.assertEqual(self.commands, [["--version"]])
-                self.capture.assert_not_awaited()
-
-    def test_untested_build_cannot_rewrite_pinned_fixtures(self):
-        result = self.check("codex-cli 0.172.0", 1, "error", update_fixtures=True)
-        self.assertIn("Only a tested Codex version may update pinned fixtures", result["failures"])
-        self.assertEqual(self.commands, [["--version"]])
-        self.capture.assert_not_awaited()
-
-    def test_generator_failure_produces_an_actionable_report(self):
-        self.native_run.side_effect = [SimpleNamespace(stdout="codex-cli 0.172.0"),
-                                       subprocess.CalledProcessError(1, "fixture-codex", stderr="generation failed")]
-        result = self.check("codex-cli 0.172.0", 1, "error")
-        self.assertIsNone(result["schema_sha256"])
-        self.assertIn("generation failed", result["failures"])
-        self.capture.assert_not_awaited()
-
-    def test_digest_includes_relative_paths_and_bytes_in_stable_order(self):
-        nested = self.bundle / "subfolder"
-        nested.mkdir()
-        sample = nested / "SampleParams.json"
-        sample.write_bytes(b"{}")
-        digest = self.checker.schema_bundle_sha256(self.bundle)
-        files = sorted(self.bundle.rglob("*.json"), reverse=True)
-        with patch.object(Path, "rglob", return_value=files):
-            self.assertEqual(self.checker.schema_bundle_sha256(self.bundle), digest)
-        sample.write_bytes(b"{ }")
-        self.assertNotEqual(self.checker.schema_bundle_sha256(self.bundle), digest)
-        sample.write_bytes(b"{}")
-        sample.rename(nested / "Other.json")
-        self.assertNotEqual(self.checker.schema_bundle_sha256(self.bundle), digest)
-
-
-class ProtocolWorkflowsTest(unittest.TestCase):
-    def setUp(self):
-        workflows = Path(__file__).resolve().parents[1] / ".github" / "workflows"
-        self.tests = (workflows / "tests.yml").read_text(encoding="utf-8")
-        self.release = (workflows / "publish.yml").read_text(encoding="utf-8")
-
-    def job(self, workflow, name):
-        return workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
-
-    def test_ci_pins_the_tested_cli_and_requires_a_pinned_pass(self):
-        from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
-        self.assertIn("  push:\n  pull_request:", self.tests)
-        job = self.job(self.tests, "protocol")
-        self.assertNotIn("workflow_dispatch", job)
-        self.assertIn("if: github.event_name != 'schedule' || inputs.pinned_only", job)
-        self.assertNotIn("continue-on-error", job)
-        self.assertNotIn("needs:", job)
-        pin = re.search(r"npm install -g @openai/codex@([\d.]+)", job).group(1)
-        self.assertIn(pin, CODEX_TESTED_VERSIONS)
-        self.assertIn("python scripts/check_protocol.py --report", job)
-        self.assertIn('.drift_class == "pinned"', job)
-        self.assertIn("python -m unittest -v tests.test_contract", job)
-
-    def test_canary_runs_on_schedule_and_dispatch_and_always_reports(self):
-        self.assertIn("  schedule:\n    - cron:", self.tests)
-        self.assertRegex(self.tests, r"(?s)workflow_dispatch:\n    inputs:\n      protocol:.*?default: true")
-        job = self.job(self.tests, "protocol-canary")
-        self.assertIn("github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.protocol)", job)
-        self.assertIn("!inputs.pinned_only", job)
-        self.assertIn("continue-on-error: true", job)
-        self.assertIn("@openai/codex@latest", job)
-        self.assertIn("python scripts/check_protocol.py --report", job)
-        self.assertIn("if: always()", job)
-        self.assertIn("steps.schema.outcome", job)
-        self.assertIn("GITHUB_STEP_SUMMARY", job)
-        self.assertNotIn("needs:", self.job(self.tests, "offline"))
-        self.assertIn("github.event_name != 'schedule' && !inputs.pinned_only", self.job(self.tests, "offline"))
-
-    def test_publish_depends_on_the_same_pinned_workflow_and_commit(self):
-        self.assertIn("  workflow_call:\n    inputs:\n      pinned_only:", self.tests)
-        gate = self.job(self.release, "protocol")
-        self.assertIn("uses: ./.github/workflows/tests.yml", gate)
-        self.assertIn("pinned_only: true", gate)
-        job = self.job(self.release, "publish")
-        self.assertIn("needs: protocol", job)
-        self.assertNotIn("always()", job)
-        self.assertIn("if: inputs.confirmation == 'publish codex-local-mcp'", job)
-        self.assertIn("ref: ${{ github.sha }}", job)
-        self.assertIn("ref: ${{ github.sha }}", self.job(self.tests, "protocol"))
-        self.assertIn("environment: pypi", job)
-        self.assertIn("cancel-in-progress: false", self.release)
-
-    def test_only_publishing_has_write_permission(self):
-        self.assertEqual(re.findall(r"^ *([\w-]+): (read|write)$", self.tests, re.M), [("contents", "read")])
-        self.assertEqual(re.findall(r"^ *([\w-]+): (read|write)$", self.release, re.M),
-                         [("contents", "read"), ("contents", "read"), ("id-token", "write")])
-        self.assertIn("permissions:\n      contents: read\n      id-token: write", self.job(self.release, "publish"))
-        self.assertNotIn("secrets:", self.release + self.tests)

@@ -159,7 +159,7 @@ python3 server.py review PENDING_ID
 {"task_id": "TASK", "prompt": "根据规格说明和截图提出修复方案。", "context_files": ["docs/spec.md"], "images": ["screenshots/bug.png"], "request_id": "context-1"}
 ```
 
-- `context_files`：最多 20 个 UTF-8 文本文件，每个最多 256 KiB（262,144 字节），总计最多 512 KiB（524,288 字节），均按磁盘上的字节数计算（包含开头的 UTF-8 字节顺序标记）。如果文件不是有效的 UTF-8 文本，调用会在任何操作开始之前被拒绝，返回 `invalid_arguments`（`Context file "notes/bad.txt" is not valid UTF-8 text`，其中为传入的路径）；不会向 Codex 发送任何内容，不会创建任务，也不会占用工作区。修复文件后，请换一个新的 `request_id` 重新调用。
+- `context_files`：最多 20 个 UTF-8 文本文件，每个 256 KiB，总计 512 KiB。
 - `images`：最多 10 个 PNG、JPEG、WebP 或 GIF 文件，每个 20 MiB。Codex 读取前会先复制到私有存储中。
 - `skills`：来自 `codex_skills` 的技能名称。
 - `output_schema`（仅 start/send）：Codex 最终回答的 JSON Schema。

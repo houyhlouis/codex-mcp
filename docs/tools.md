@@ -2,13 +2,12 @@
 
 [Back to README](../README.md) · [Usage guide](usage.md)
 
-The server exposes 34 tools by default (`--tool-profile full`). A server started with `--tool-profile core` lists 17 of them; see [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`; see [Results and errors](#results-and-errors).
+The server exposes 34 tools. All arguments are JSON objects, and unknown fields are rejected. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`; see [Results and errors](#results-and-errors).
 
 There is deliberately no tool for arbitrary shell commands, file reads, configuration changes, login/logout, tokens or raw Codex protocol calls.
 
 - [Two kinds of `request_id`](#two-kinds-of-request_id)
 - [Results and errors](#results-and-errors)
-- [Tool profiles](#tool-profiles)
 - [Projects, status and models](#projects-status-and-models)
 - [Tasks](#tasks)
 - [Progress and history](#progress-and-history)
@@ -26,7 +25,7 @@ There is deliberately no tool for arbitrary shell commands, file reads, configur
 
 | Where | Meaning |
 |---|---|
-| Tools that change something (`codex_start`, `codex_send`, `codex_fork`, …) | An **operation key** that you choose. Repeating a call with the same key and identical arguments returns the saved result instead of doing the work twice. The same key with different arguments is rejected. If the first attempt failed or its outcome is uncertain, the key stays blocked; inspect the task, then use a new key. A call that the server refuses before it has sent anything to Codex (the project is busy, the turn has changed, the task is in the wrong state) is saved as a finished refusal: the same key returns the same error, and nothing is left unknown. The first answer and every retry with the same key are identical, including a rejection caused by an unexpected local error (use a new key after fixing the cause). |
+| Tools that change something (`codex_start`, `codex_send`, `codex_fork`, …) | An **operation key** that you choose. Repeating a call with the same key and identical arguments returns the saved result instead of doing the work twice. The same key with different arguments is rejected. If the first attempt failed or its outcome is uncertain, the key stays blocked; inspect the task, then use a new key. A call that the server refuses before it has sent anything to Codex (the project is busy, the turn has changed, the task is in the wrong state) is saved as a finished refusal: the same key returns the same error, and nothing is left unknown. |
 | `codex_respond`, `codex_review_request` | The **pending request ID** that the server returned for a question or approval. |
 
 Because one name for two things is easy to mix up, each kind also has a name of its own:
@@ -39,8 +38,6 @@ Because one name for two things is easy to mix up, each kind also has a name of 
 Use either name. `request_id` keeps working. If you send both, they must be equal. Results repeat the value under the clear name and add `request_id_kind`, which is `"operation"` or `"pending_request"`.
 
 Multi-action tools (`codex_projects`, `codex_settings`, `codex_queue`, `codex_terminals`, `codex_goal`, `codex_sessions`) need an operation key only for actions that change something. Each action accepts only its own arguments. An argument that belongs to a different action is rejected with a message such as `codex_queue action=delete: argument prompt does not apply`, so that a mistake is not silently ignored. The one exception is an argument that only repeats its default value, which some clients add to every call: it is ignored.
-
-A call refused because of invalid or conflicting arguments is not recorded under its operation key, so that key stays unused and the corrected call may use it (a key already recorded by an earlier call still returns its stored result, conflict or refusal).
 
 ## Results and errors
 
@@ -83,7 +80,6 @@ Some errors add fields, for example `native_code` when Codex itself refused the 
 | Code | Meaning | What to do |
 |---|---|---|
 | `invalid_arguments` | An argument is missing, unknown, out of range, or does not belong to the chosen action | Correct the call |
-| `tool_not_in_profile` | The tool exists, but this server was started with a profile that hides it (returned as JSON-RPC error `-32602` before anything is sent to the broker or Codex) | Restart the MCP server with `--tool-profile full` (or without `--tool-profile`), reconnect the client and refresh its cached tools |
 | `invalid_response` | The answer sent with `codex_respond` does not fit the request | See [response formats](#response-formats-for-codex_respond) |
 | `not_found` | Unknown task, pending request or project | Refresh with `codex_list`, `codex_requests` or `codex_projects` |
 | `operation_conflict` | The operation key was already used with different arguments | Use a new key for new work |
@@ -125,9 +121,9 @@ Some errors add fields, for example `native_code` when Codex itself refused the 
 | Code | Meaning | What to do |
 |---|---|---|
 | `operation_uncertain` | An earlier attempt with this key may or may not have taken effect | Inspect with `codex_get` and `codex_events`, then use a new key if work is still needed |
-| `native_timeout` | Sending a message to Codex or waiting for its reply exceeded the 30-second limit (`uncertain: false` if nothing was sent yet; otherwise `uncertain: true`), or the broker's reply did not arrive in time (always `uncertain: true`) | See [Timeouts talking to Codex](#timeouts-talking-to-codex) and [Timeouts talking to the broker](#timeouts-talking-to-the-broker). Read-only tools stay retryable |
-| `transport_unavailable` | The connection to the broker or to Codex was lost, or a broker request timed out before it was sent (`uncertain: false`, `retryable: true` when nothing reached the broker) | Reconnect; inspect the task before retrying if `uncertain: true`, then `codex_resume` if Codex disconnected. See [Timeouts talking to the broker](#timeouts-talking-to-the-broker) |
-| `native_protocol_incompatible` | Codex sent a message this version cannot handle safely, or a reply without the expected shape (for example to `thread/read` during `codex_resume`). The task's folder stays held until a later check succeeds | Check `codex_status` and `codex_history`, then retry `codex_resume` with a new `request_id` |
+| `native_timeout` | Sending a message to Codex or waiting for its reply exceeded the 30-second limit (`uncertain: false` if nothing was sent yet; otherwise `uncertain: true`) | See [Timeouts talking to Codex](#timeouts-talking-to-codex). Read-only tools stay retryable |
+| `transport_unavailable` | The connection to the broker or to Codex was lost | Reconnect, inspect the task, then `codex_resume` |
+| `native_protocol_incompatible` | Codex sent a message this version cannot handle safely | Check `codex_status` and `codex_history` |
 | `internal_error` | An unexpected failure inside the server | Inspect the task before repeating anything; look at `broker.log` |
 
 **Codex refused or lacks a feature**
@@ -166,76 +162,6 @@ Every request to Codex has one 30-second limit that covers waiting to send, send
 | After sending, waiting for the answer | `Codex {method} response timed out; action outcome may be uncertain. Do not blindly retry` (with the method name filled in) | Unchanged from 0.2.3. `uncertain: true`, `next_steps: ["Inspect codex_get and codex_history; do not blindly retry"]`. The connection stays open, other requests continue, and a late answer is ignored |
 
 Read-only tools stay retryable as before. When the connection fails or changes while sending or waiting, the existing `transport_unavailable` errors apply (for example `Codex connection failed during native write` or `Codex connection changed during native write`).
-
-#### Timeouts talking to the broker
-
-On macOS and Linux, the MCP frontend talks to the broker over a private Unix socket (Windows uses named pipes and is unchanged). One deadline covers connecting, sending the request and waiting for the reply: 90 seconds for tool calls and 2 seconds for the internal `ping`. Closing a connection waits at most 1 second, then the connection is cut. On the broker side, reading a request has a 10-second limit, delivering the response has a 5-second limit, and closing has a 1-second limit, so a client that stops reading its response cannot block `stop` or shutdown.
-
-Work the broker has already accepted keeps running when the client gives up waiting. Repeating the same call with the same `request_id`/`operation_id` returns the stored result instead of running it twice.
-
-| When the limit is reached | Error code and message | What it means |
-|---|---|---|
-| Before the request was sent | `transport_unavailable`: `Broker request timed out before it was sent` | Nothing reached the broker. `retryable: true`, `uncertain: false`, `next_steps: ["Reconnect and retry the same request"]` |
-| Waiting for the broker's reply | `native_timeout`: `Timed out waiting for the broker reply. Inspect task state before retrying.` | The request may have run (`uncertain: true`). `retryable` is `false` for tools that change something and `true` for read-only tools. Inspect the task (`codex_get`, `codex_events`) before repeating, or repeat with the same `request_id` to get the stored result |
-| Broker disconnected or reply cut off | `transport_unavailable`: `Broker disconnected; reconnect and inspect task state before retrying` | Covers both a lost connection and a reply that was cut off before it was complete |
-
-For human review through an MCP form (`codex_review_request` without `offset`), if the broker's reply is lost after the human's decision was submitted, the call fails with the uncertain broker timeout above. `Review timed out; no approval was sent` is returned only when the human did not answer the form within 300 seconds (nothing was sent). On MCP 2026-07-28 task handles, a broker reply timeout carries the error code `native_timeout` (the JSON-RPC error code stays `-32603`).
-
-#### Conflicting arguments refused early
-
-These conflicting or incomplete argument combinations are refused at the start, before anything is sent to Codex, read from disk or recorded under the operation key:
-
-| Combination | Code | Message |
-|---|---|---|
-| `codex_start` or `codex_sessions` with both or neither of `workdir` and `project_id` | `invalid_arguments` | `Supply exactly one existing workdir or selected project_id` |
-| `codex_sessions` `action: "import"` without `confirm_stopped: true` | `invalid_arguments` | `Confirm that this conversation is stopped in other Codex clients before importing it` |
-| `codex_send` `mode: "steer"` without `expected_turn_id` | `stale_turn` | `Steering requires the current active expected_turn_id` |
-| `codex_send` `mode: "steer"` with `model`, `effort` or a non-empty `output_schema` | `state_conflict` | `Change model/effort on a follow-up turn, not during steering` |
-| `codex_events` `view: "outcome"` with both `task_id` and `task_ids` | `invalid_arguments` | `Use task_id or between 1 and 50 task_ids for outcome observation` |
-| `codex_events` `view: "outcome"` with `task_id`/`task_ids` and a non-zero `tasks_offset` | `invalid_arguments` | `tasks_offset applies only to outcome observation without task_id or task_ids` |
-| `codex_events` `view: "outcome"` with `cursors` for a task that is not selected | `invalid_arguments` | `Outcome cursors must name only the selected task_ids` |
-| `codex_get` `view: "result"` with `limit` above 200 | `invalid_arguments` | `codex_get view=result limit must be between 1 and 200` |
-| `codex_get` `view: "permissions"` with `limit` above 200 | `invalid_arguments` | `Permission receipt limit must be between 1 and 200` |
-| `codex_review` target `baseBranch`, `commit` or `custom` without `branch`, `commit` or `instructions` | `invalid_arguments` | `Base branch is required` / `Commit is required` / `Review instructions are required` |
-| `codex_queue` `action: "reorder"` with an empty `ordered_ids` or repeated ids | `invalid_arguments` | `Provide a nonempty list of unique ordered_ids` |
-
-Because the refusal happens during argument validation, the call is not recorded under its `request_id`/`operation_id`, and the corrected call may reuse that key (a key already recorded by an earlier call still returns its stored result, conflict or refusal). When a call has more than one problem, one of these argument errors may be reported before a later error such as a missing task.
-
-## Tool profiles
-
-`serve` accepts an optional `--tool-profile {full,core}` option: `python3 server.py [--config FILE] serve [--tool-profile {full,core}]` (or `codex-local-mcp serve --tool-profile core` when installed as a package). The default is `full`. An invalid value is refused by the command line with exit code 2. Other commands (`call`, `review`, `doctor`, `status`, `stop`, …) do not take `--tool-profile` and always see all 34 tools.
-
-`full` stays the default for every existing and new configuration. The `core` profile is **optional and not yet recommended** to new users: no paired evaluation with a real model has been run, because no live model was used in this round.
-
-To configure a client with `core`, add `"--tool-profile", "core"` right after `"serve"` in the `args` list and keep the rest of the entry unchanged (for example `"-3"` on Windows and `"python3"` for WSL). For Claude Code: `claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" serve --tool-profile core`. Without the option, or with `--tool-profile full`, the server behaves the same as before.
-
-- **`full` (default):** lists all 34 tools.
-- **`core`:** lists 17 core tools, in the same order and with the exact same definitions as in `full`:
-  `codex_status`, `codex_projects`, `codex_models`, `codex_start`, `codex_list`, `codex_get`, `codex_events`, `codex_send`, `codex_resume`, `codex_interrupt`, `codex_history`, `codex_requests`, `codex_respond`, `codex_review_request`, `codex_subagents`, `codex_delegate`, `codex_diff`.
-- **Only in `full` (17 full-only tools):**
-  `codex_capabilities`, `codex_skills`, `codex_usage`, `codex_settings`, `codex_queue`, `codex_review`, `codex_terminals`, `codex_goal`, `codex_sessions`, `codex_plans`, `codex_worktrees`, `codex_fork`, `codex_rename`, `codex_archive`, `codex_delete`, `codex_compact`, `codex_revert`.
-
-**Server instructions.** The instructions sent when the client connects (`initialize` and `server/discover`) match the profile. `core` sends a shorter text that names only core tools, states that the 17 full-only tools require restarting the MCP server with `--tool-profile full` (or without `--tool-profile`), reconnecting the client and refreshing its cached tools, and keeps the same safety rules (never infer approval from silence or a timeout; reuse `request_id` only for an identical retry; after a restart use `codex_resume` and read `codex_history` before sending more work).
-
-**Calling a hidden tool.** Calling one of the 17 full-only tools on a `core` server is refused **before anything is sent to the broker or Codex**, with JSON-RPC error code `-32602` (the same code as for an unknown tool name). The error data carries `error.code`: `tool_not_in_profile`, `retryable: false`, `uncertain: false` and `next_steps`: `["Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."]`. Example message:
-
-```text
-Tool codex_queue is not available in the core tool profile. Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client.
-```
-
-The server never substitutes another tool. A tool name that is unknown in `full` too still returns `Unknown tool`.
-
-**Fixed per connection, and not a security boundary.** The profile cannot be switched while connected: update the client configuration, let the client restart the MCP server, reconnect, and refresh the client's cached tool list. The profile is **not a security boundary** — it only limits which tools this connection lists. It is not stored in the settings file and does not change the broker identity, so a `core` frontend and a `full` frontend with the same settings share one broker and see the same tasks.
-
-**Catalog size (UTF-8 bytes):**
-
-| MCP revision | `full` compact `{"tools":[...]}` | `core` compact `{"tools":[...]}` | `full` `tools/list` result | `core` `tools/list` result |
-|---|---:|---:|---:|---:|
-| 2024-11-05, 2025-03-26 | 34,662 | 17,344 | 37,369 | 18,687 |
-| 2025-06-18, 2025-11-25 | 49,224 | 25,234 | 53,435 | 27,390 |
-| 2026-07-28 | 49,224 | 25,234 | 53,596 | 27,551 |
-
-`core` lists about 49 % fewer bytes than `full`. Fewer bytes alone do not show that a model picks the right tool more often; that is what a paired evaluation with a real model would measure.
 
 ## Projects, status and models
 
@@ -278,7 +204,7 @@ If a tool needs an optional Codex feature that the installed Codex does not have
 | `codex_list` | none | `offset` (0), `limit` (50), `view` (`default`) | Tasks, newest first |
 | `codex_get` | `task_id` | `view` (`default`, `compact`, `result`, `artifact`, `reconciliation` or `permissions`), `turn_id`, `result_id`, `artifact_id`, `offset`, `limit`, `requests_cursor`, `requests_limit` (50), `subagents_offset` (0), `subagents_limit` (50), `claims_offset` (0), `claims_limit` (100) | Status, latest summary, changed files, last 100 commands with exit codes, plan, usage, pending requests, subagents, and what still reserves the project |
 
-`summary` is the latest agent message written by Codex and can be an interim message while work is running. After a disconnect, `codex_resume` sets `summary` to the latest agent message of the turn in the order of Codex's saved history (using the server's journal copy when it holds richer text for that same message). Reading Codex's history during recovery stays within the existing 5-second limit: the first 100 items of the turn in order, plus up to two pages of 100 items from the newest end for longer turns. A command's exit code 0 does not by itself prove that all requested tests passed; read the output and the final report.
+`summary` is the latest message written by Codex and can be an interim message while work is running. A command's exit code 0 does not by itself prove that all requested tests passed; read the output and the final report.
 
 **Steering (`codex_send` with `mode: "steer"`).** Pass the running turn's ID as `expected_turn_id`. Without it, the call fails with `stale_turn` (`Steering requires the current active expected_turn_id`). `model`, `effort` and a non-empty `output_schema` are refused when steering (`state_conflict`: `Change model/effort on a follow-up turn, not during steering`). An empty `{}` schema is ignored.
 
@@ -332,12 +258,10 @@ Each observed item has a `source` with the sequence number of the journal event 
 
 The result has an `artifact` object with `data` (base64), `sha256`, `size_bytes` and `next_offset`. Call again with `offset` set to `next_offset` until it is `null`. Here `offset` and `limit` count bytes (65,536 by default, 262,144 at most). Without `artifact_id`, the error is `invalid_arguments` (`codex_get view=artifact: argument artifact_id is required`).
 
-For a `captured` artifact, the first read checks the full size and SHA-256 once and later pages come from that checked copy in the broker's memory, so reading a large artifact page by page is fast. Live files (`live_file`) are still re-read and checked on every page, and reading an artifact of another task or one removed by task deletion or cleanup still fails with `artifact_not_found` (`Artifact is not retained for this task`).
-
 | Kind | Meaning |
 |---|---|
 | `captured` | Bytes saved when the turn finished. They never change |
-| `live_file` | A changed file that is read from the project and checked on every page when you ask for it. If the file has changed since the turn, the call fails with `artifact_version_mismatch` and returns nothing, so you never get different content under the same reference |
+| `live_file` | A changed file that is read from the project when you ask for it. If the file has changed since the turn, the call fails with `artifact_version_mismatch` and returns nothing, so you never get different content under the same reference |
 
 - Only files that Codex reported changing in that task can become artifacts. There is no argument for a file path.
 - Text is redacted like every other result (valid UTF-8 text, and JSON text field by field). Content that is not valid UTF-8 (such as an image or another binary file) is stored and returned byte for byte without redaction, with `content_redacted` set to `false`. `content_redacted` tells you when text was redacted, and `sha256` is the hash of the bytes you receive.
@@ -359,8 +283,8 @@ After a restart, a lost reply or an `uncertain` status, the question is always t
 | `operations` | The recent calls that changed something, at most 20. Each has `requested`, an `acknowledgement` (`acknowledged`, `pending`, `unknown`, `rejected` or `failed`) and `effect_observed`. When an effect was observed, `effect_source` says where: `native_queue` (the instruction is in Codex's queue) or `turn_record` (the call is linked to a turn that Codex reported; `effect_turn_status` gives that turn's status) |
 | `os_process_check` | On Linux: how many [leftover processes](#leftover-processes-on-linux) the server sees in the project right now (`processes_total`, up to ten `pids`). `next_steps` then has an entry with `action: "stop_processes"` |
 | `rebuilt` | What `codex_resume` filled in again from Codex's history, such as the list of commands |
-| `projection_sources` | Where each restored part came from: the server's own journal or Codex's history. `projection_sources.summary` (also `reconciliation.projection_sources.summary`) reports `source` (`journal` or `native_history`), `event_seq` and `turn_id` (plus `method` for journal entries) |
-| `unknown` | What could not be established, for example `operation_acknowledgement_unknown`, `journal_native_disagreement`, `native_projection_incomplete` (command and file lists may be incomplete, even when the final answer is confirmed), or `summary_may_be_stale` (recovery could not confirm that `summary` is the latest message, for example because Codex's history could not be read or a long turn's history could not be read completely) |
+| `projection_sources` | Where each restored part came from: the server's own journal or Codex's history |
+| `unknown` | What could not be established, for example `operation_acknowledgement_unknown` or `journal_native_disagreement` |
 | `next_steps` | What is safe to do now, each as a ready-made tool call with a reason |
 | `report_stale` | `true` when the task has changed since the report was made. Call `codex_resume` for a fresh one |
 
@@ -392,7 +316,7 @@ How to use event cursors:
 - Events include Codex's messages, completed items, command output, file changes, plans, usage, automatic-review results and `bridge/*` lifecycle events. Raw private reasoning is never included.
 - Pending requests are part of every page, so missed notifications cannot hide them. At most `requests_limit` are included. If `pending_requests_has_more` is true, call again with `requests_cursor` set to `pending_requests_next_cursor`.
 - If Codex produces output faster than it can be stored, some streamed text and output deltas are skipped, and a `bridge/event_gap` event says how many (`dropped_events`). Approvals, completed items and final results are never skipped. `codex_history` has the complete output.
-- A `bridge/protocol_error` event means that Codex sent a message this version does not understand. The affected task becomes `needs_resume`; call `codex_resume` and check `codex_history` before continuing. An event from a failed recovery check (with `"scope": "task"` and a `recovery` hint such as `Inspect codex_history and retry codex_resume with a new operation_id`) does not change the task's status and keeps every workspace claim unchanged; inspect `codex_history` and retry `codex_resume` with a new `request_id`.
+- A `bridge/protocol_error` event means that Codex sent a message this version does not understand. The affected task becomes `needs_resume`. Call `codex_resume` and check `codex_history` before continuing.
 - An event that is too large for one page arrives in pieces. The page then contains `fragment`, `fragment_complete: false`, `event_seq` and `next_event_offset`. Keep `after` and `event_seq` the same and pass the returned `next_event_offset` as the argument `event_offset`, until `fragment_complete` is `true`. Only then use the new `cursor`.
 
 ### Compact view
@@ -584,26 +508,11 @@ All are positive integers and optional. Without a budget there is no limit.
 Family budget max_turns reached: observed 1, limit 1. Use codex_settings on the root task to raise the limit or set budget={} to clear it
 ```
 
-**When a soft limit is crossed**, the server records a `budget_stop` on the task and interrupts the family's running turns:
+**When a soft limit is crossed**, the server interrupts the running turn once, in the normal way, and records a `budget_stop` on the task:
 
 ```text
 Cooperative budget stop; may overshoot. Commands already executed are not rolled back
 ```
-
-If an interrupt could definitely not be sent (for example `Codex native message timed out before it was sent`, or Codex was disconnected before the write), the server retries it after 1, 2 and 4 seconds, for at most 4 attempts in total (the delays are fixed; there is no new setting or tool argument). Each retry happens only if the same task, turn and Codex connection are still current and the stop is still active. An interrupt whose delivery or answer is uncertain is never sent again automatically. A turn that changed in the meantime is not interrupted by the old attempt (the new turn is still covered by the normal budget checks). After a broker restart, an attempt that was being sent becomes `unknown` and a pending retry becomes `skipped`; nothing is retried across a restart.
-
-`budget_stop` (in `codex_get`, and in `codex_get` with `view: "reconciliation"` under `reconciliation.budget_stop`) includes `stop_id` (an ID of this stop) and `interrupt` (`{state, task_id, turn_id, attempts}` for the most relevant interrupt attempt of the stop, or `null`):
-
-| `interrupt.state` | Meaning |
-|---|---|
-| `requested` | The interrupt is being sent |
-| `unsent` | The interrupt could not be sent; a retry is pending |
-| `acknowledged` | Codex accepted the interrupt (whether the turn really stopped is shown by the task status) |
-| `failed` | All 4 attempts could not be sent |
-| `unknown` | Delivery or answer is uncertain |
-| `skipped` | The turn, the connection or the stop changed before the attempt |
-
-For `failed`, `unknown` and `skipped`, `interrupt.next_steps` names the exact manual steps, for example `codex_get task_id=T1` and `codex_interrupt task_id=T1 expected_turn_id=U1`. Call `codex_interrupt` with a new `request_id`/`operation_id`. Each state change is also recorded in `codex_events` as a `bridge/budget_interrupt` event with `state`, `task_id`, `turn_id`, `attempts` and `budget_stop_id`.
 
 A soft limit is checked at certain points, so the family can go beyond it before the stop takes effect. Output that arrives in one large piece, for example, is counted only once it has arrived. Nothing that was done is undone. After a stop, new work in the family is refused with `budget_exceeded`. Everything needed to look and recover still works: reading, `codex_resume`, interrupting, answering or denying pending requests, stopping background terminals, archiving, deleting, and changing the budget. Raising or removing the limit lifts the stop.
 
@@ -724,7 +633,7 @@ Accepted by `codex_start`, `codex_send` and `codex_queue` (`add`/`update`):
 
 | Field | Meaning and limits |
 |---|---|
-| `context_files` | Up to 20 project-relative UTF-8 text files whose contents are added to the prompt as context; at most 262,144 bytes (256 KiB) each and 524,288 bytes (512 KiB) in total, both inclusive, measured in bytes on disk (a leading UTF-8 byte-order mark counts toward the limits and is kept). Exceeding the total fails with `invalid_arguments` (`Combined context files exceed 512 KiB`). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the given project-relative path; file content is never shown; `retryable: false`, `uncertain: false`): nothing is sent to Codex, no task is created, no workspace is reserved and task status is unchanged. Refusals are recorded under their `request_id`/`operation_id`, so send the corrected call with a new key (`codex_delegate` has no `context_files` argument) |
+| `context_files` | Up to 20 project-relative UTF-8 files whose contents are added to the prompt as context; 256 KiB each, 512 KiB in total |
 | `images` | Up to 10 project-relative paths with extension `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (any letter case), 20 MiB each. Not URLs or image data. Copied to private storage before Codex reads them |
 | `skills` | Up to 10 names of enabled skills from `codex_skills` (not paths). Each name must identify one enabled skill |
 | `output_schema` | A JSON Schema for the final answer (`codex_start` and follow-up `codex_send` only; a non-empty schema is refused when steering) |
@@ -921,7 +830,7 @@ Every path in the patch must be inside the project: the changed file, the destin
 
 ## MCP 2026-07-28 and Tasks
 
-A client that speaks MCP 2026-07-28 gets the same 34 tools (or the same 17 core tools with `--tool-profile core`). Nothing changes for clients on older versions. Three things work differently on the new version.
+A client that speaks MCP 2026-07-28 gets the same 34 tools. Nothing changes for clients on older versions. Three things work differently on the new version.
 
 **No handshake.** Every request names its protocol version and the client's capabilities. `server/discover` is answered without starting the broker or Codex. Only the stdio transport is supported.
 

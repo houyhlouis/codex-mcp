@@ -31,7 +31,7 @@ python3 server.py doctor
 - 配置文件、状态文件夹和实际生效的 Codex 主目录（`CODEX_HOME`），以及状态文件夹是否私有；
 - 当前环境中本地套接字（Windows 上是命名管道）能否使用；
 - 是否有 broker 在运行，以及它是否由不同的版本、不同的设置或不同的 Codex 主目录启动；
-- 状态数据库：版本、大小、一次快速的完整性检查（限时 2 秒，每满 64 MiB 加 1 秒，最多 60 秒）、各数据表是否与其版本相符，以及旁边找到的备份文件。
+- 状态数据库：版本、大小、一次快速的完整性检查、各数据表是否与其版本相符，以及旁边找到的备份文件。
 
 | 选项 | 额外作用 |
 |---|---|
@@ -53,18 +53,6 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 
 当只有主目录不同时，`doctor` 会报告错误 `broker_identity_mismatch` 并说明 `The differences are CODEX_HOME.`，同时保留警告 `broker_environment_mismatch`。如果正在运行的 broker 早于 0.2.4，它会指出缺少 `support for checking CODEX_HOME`。
 
-如果数据库完整性检查仍未在限时内完成，`doctor` 会报告警告 `database_check_timeout`（`Doctor did not finish checking the SIZE database at PATH within N s.`，其中 `SIZE` 格式如 `413.0 MiB`）。给出的下一步建议是：`A healthy large database can take longer to check. Use backup for a consistent copy. To shrink the file, stop the background server, review a prune plan, and apply it with --compact.`（健康的大型数据库检查耗时可能更长；可用 `backup` 备份一致性副本，若要缩小文件，先停止后台服务，审查 `prune` 计划，再用 `--compact` 应用）。加上 `--json` 时，`facts.database.check_seconds_allowed` 记录允许的秒数上限，`facts.database.check_seconds_used` 记录实际耗时（秒，精确到毫秒）。
-
-如果 `doctor` 因其他原因无法检查数据库，会报告 `database_unchecked`，并按具体原因给出建议：
-
-| 消息 | 级别 | 处理方法 |
-|---|---|---|
-| `The database at PATH is busy.` / `The database at PATH is locked.` | warning | 后台服务可能正在写入数据库。等它空闲后再运行 `doctor`，或先运行 `server.py stop` 停止它。 |
-| `The database at PATH could not be opened.` | warning | 确认数据库仍然存在，并以拥有状态文件夹的账户运行 `doctor`。 |
-| `The database at PATH could not be read with this account's access.` / `The database at PATH could not be checked through a read-only connection.` | warning | 以拥有状态文件夹的账户运行 `doctor`。检查该账户能否读取数据库，且文件权限为私有。 |
-| `Access to the database at PATH could not be verified.` | error | 同上，检查账户权限和文件私有性（打开数据库时遇到操作系统权限错误也会报告此项）。 |
-| `The database at PATH has a write log but no shared-memory file. This check did not create one.` | info | 保留写日志（write log）不要删除。等后台服务下次打开数据库后再运行 `doctor`。 |
-
 ## 常见问题
 
 | 现象 | 原因与解决方法 |
@@ -73,17 +61,12 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `codex_binary=... is a relative path` | 在 `codex_binary` 中写 Codex 程序的绝对路径。见[如何查找 Codex](configuration.zh-CN.md#如何查找-codex)。 |
 | `Codex 0.167.0 or newer is required` | 运行 `codex update`，然后运行 `python3 server.py stop`。 |
 | `optional_native_capability_unavailable: ...` | 已安装的 Codex 缺少这个工具需要的某个可选功能。请改用其他控制方式，或者安装经过测试的 Codex 版本，然后运行 `python3 server.py stop`。 |
-| `Tool … is not available in the core tool profile. …` | 该 MCP 服务器以 `--tool-profile core` 启动，隐藏了 17 个仅在 `full` 工具集中提供的工具（`tool_not_in_profile`，JSON-RPC `-32602`，`retryable: false`，`uncertain: false`；在任何内容到达 broker 或 Codex 之前就被拒绝）。请将客户端配置改为 `--tool-profile full`（或去掉 `--tool-profile`），重启 MCP 服务器，重新连接客户端并刷新其缓存的工具列表。见[工具集配置](installation.zh-CN.md#工具集配置)和[工具参考中的 Tool profiles](tools.md#tool-profiles)（英文）。 |
 | `Codex event ingress budget exceeded` | Codex 产生事件的速度超过了保存速度，为了不超出内存限制，与 Codex 的连接被重置。请调用 `codex_resume`，然后查看 `codex_history`。 |
 | `Task has a native protocol error` | Codex 发来了当前版本无法理解的消息。请调用 `codex_resume` 并检查 `codex_history`。如果再次出现，你的 Codex 很可能比测试过的版本更新：请查看 `server.py status` 输出中的 `compatibility`。 |
-| `native_protocol_incompatible: thread/read in <Codex version>: <reason>. Inspect codex_status and codex_history before resuming` | Codex 对 `thread/read`（在 `codex_resume` 或重连后、启动时的自动检查中发送）返回了不符合预期结构的回复（同一 `request_id` 下 `retryable: false`，`uncertain: true`）。原因会指出缺失或无效的字段（`result must contain a thread object`、`thread.status must be an object`、`thread.status.type must be a string`、`thread.id must be a nonempty string` 或 `thread.cwd must be a nonempty path string without a NUL character`）。服务器不会释放任何工作区占用，不会将任何回合标记为已结束，也不会重放任何提示或命令，任务状态不变。任务所在文件夹会继续保持占用（失败的 `codex_resume` 会添加原因为 `operation_outcome` 的 `uncertain` 占用，且带 `view: "reconciliation"` 的 `codex_get` 会在 `reconciliation.unknown` 中列出 `resume_failed:native_protocol_incompatible` 并报告 `reconciliation.rebuilt: false`；自动检查会记录 `"scope": "task"` 的 `bridge/protocol_error` 事件并在稍后重试），直到后续格式正确的回复验证了该会话（通过再次调用 `codex_resume`，或对空闲任务由后续自动检查验证；运行中的回合仍保留自身占用）。请检查 `codex_status`（Codex 版本和 `compatibility`）和 `codex_history`，然后换一个新的 `request_id` 重试 `codex_resume`。如果持续出现，说明已安装的 Codex 可能发送了当前版本无法理解的回复：请安装经过测试的 Codex 版本（0.167.0），或运行 `python3 scripts/check_protocol.py`（见[开发文档中的 Optional compatibility checks](development.md#optional-compatibility-checks)（英文））。 |
 | `Native thread scope is unverified; resume before ...` | 自上次重启或重新连接以来，这个会话还没有与 Codex 核对过。请先对该任务调用 `codex_resume`，再重复这个操作。在此期间，待处理的审批会保持待处理状态，你仍然可以拒绝它。 |
 | `Codex connection changed ...; resume before retrying` | 操作发送途中 Codex 重启了。请调用 `codex_resume`，查看 `codex_get`，再决定是否重复该操作。 |
 | `Codex native message timed out before it was sent` | 等待向 Codex 发送消息达到 30 秒上限，没有任何内容发出（`retryable: true`，`uncertain: false`）。请先刷新任务或请求状态再重试。遇到此超时的待处理审批回答仍为 `pending`，重新回答即可。 |
 | `Codex native write timed out. The outcome is uncertain.` | 向 Codex 写入消息时达到 30 秒上限，结果未知（`uncertain: true`）。服务器已关闭与 Codex 的连接，并按断开连接后的流程恢复：正在运行的任务需要调用 `codex_resume`，发送途中的审批回答也已过期（带 `view: "permissions"` 的 `codex_get` 会显示 `decision_receipts[].delivery: "uncertain"`）。重复任何操作之前，请先调用 `codex_resume` 并检查 `codex_get` 和 `codex_history`。 |
-| `Broker request timed out before it was sent` | 仅 macOS 和 Linux。连接 broker 或向其发送请求在内容到达 broker 之前达到了时间上限（工具调用 90 秒，内部 `ping` 2 秒；`transport_unavailable`，`retryable: true`，`uncertain: false`）。重新连接并重试同一请求即可。见[工具参考中的 Timeouts talking to the broker](tools.md#timeouts-talking-to-the-broker)（英文）。 |
-| `Timed out waiting for the broker reply. Inspect task state before retrying.` | 仅 macOS 和 Linux。等待 broker 回复达到了 90 秒上限（`native_timeout`，`uncertain: true`；会改变状态的工具 `retryable: false`，只读工具 `retryable: true`）。broker 已接受的工作会继续运行。请用 `codex_get` 和 `codex_events` 检查任务，或用相同的 `request_id` 重复调用以取回已保存的结果。在 `codex_review_request` 提交人工决定后如果丢失了 broker 回复，也会返回此错误。见[工具参考中的 Timeouts talking to the broker](tools.md#timeouts-talking-to-the-broker)（英文）。 |
-| `Context file "…" is not valid UTF-8 text` | `context_files` 中的某个文件不是有效的 UTF-8 文本（`invalid_arguments`，`retryable: false`，`uncertain: false`）。调用在任何操作开始之前就被拒绝：没有向 Codex 发送任何内容，没有创建任务，也没有占用工作区。修复或移除该文件后，请换一个新的 `request_id` 重新调用（重复旧的 `request_id` 仍会返回同样的拒绝）。 |
 | `Drive-relative approval paths are not supported` | 补丁或权限请求使用了 `C:folder\file` 这样的 Windows 路径。请拒绝它；Codex 应该使用项目内的路径。 |
 | `/mcp` 或客户端的服务器列表中没有 `codex`，或显示失败 | 在终端中运行客户端配置里的那条命令（把 `serve` 换成 `status`），查看错误信息。确认 `server.py` 的路径是绝对路径。 |
 | `A broker started by a different version or configuration is still running` | 你更新了代码或修改了设置（0.2.3 或更早版本的 broker 在任何身份不一致时也会返回这条消息）。运行 `python3 server.py stop`（如有 `--config` 请加上相同参数），然后重试。 |
@@ -112,7 +95,7 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `Turn was not found in bounded native history; inspect codex_history before reverting` | 服务器查看了最近 500 个回合，没有找到这一回合。在 `codex_history` 中核对 ID。 |
 | `Git changed during version verification; retry after the installation finishes.` | 服务器检查 Git 版本时，Git 程序被替换了，通常是因为 Git 正在更新。等更新完成后再重试。 |
 | `Family budget ... reached: observed ..., limit ...` | 任务组的[预算](tools.md#family-usage-and-budgets)（英文）已用完，或软限制让它停了下来。在根任务上用 `codex_settings`（`scope: "next"`，`budget`）提高或去掉限制，然后换一个新的 `request_id` 重试。 |
-| `Cooperative budget stop; may overshoot` | 超过了某个软预算限制，服务器向 Codex 发送了中断请求（如果确定未能发出，会在 1、2、4 秒后重试，最多 4 次）。查看 `codex_get` 中的 `budget_stop` 和 `family_usage`。如果未能中断该回合（`budget_stop.interrupt.state` 为 `failed`、`unknown` 或 `skipped`），请按 `budget_stop.interrupt.next_steps` 中的步骤处理（例如调用 `codex_get`，并用新的 `request_id` 调用 `codex_interrupt`）。已经执行的操作不会被撤销。 |
+| `Cooperative budget stop; may overshoot` | 超过了某个软预算限制，正在运行的回合被中断。查看 `codex_get` 中的 `budget_stop` 和 `family_usage`。已经执行的操作不会被撤销。 |
 | `expected_turn_id requires an active matching turn` | 传给 `codex_delegate` 的回合已经结束。父任务空闲时不要传 `expected_turn_id`。 |
 | `Managed worktree actions require worktrees = true` | 在设置文件中设置 `worktrees = true`，然后重启 broker。 |
 | `Worktree changes need the main checkout to be idle` | 有任务正在仓库的主检出目录中工作。等它结束后，换一个新的 `request_id` 重试。见[工具参考中的 Worktrees](tools.md#worktrees)（英文）。 |

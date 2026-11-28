@@ -26,12 +26,9 @@ your project / OpenAI model service
 |---|---|
 | [`cli.py`](../codex_local_mcp/cli.py) | Command-line entry point (`serve`, `start`, `stop`, `status`, `doctor`, `backup`, `prune`, `incident-export`, `review`, `call`) |
 | [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | The checks behind `doctor`. Read-only by default |
-| [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio server, protocol negotiation, progress notifications, form elicitation (the form itself is built in `mcp_presentation.py`) |
+| [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio server, protocol negotiation, progress notifications, form elicitation |
 | [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py), [`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | The separate adapter for MCP 2026-07-28: per-request capabilities, review forms and the Tasks extension |
-| [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | Server instructions and human-review notice, form and schema shared by both MCP adapters and `review` |
-| [`profiles.py`](../codex_local_mcp/profiles.py) | Static frontend tool profiles (`full` and `core`); the broker always serves all 34 tools |
-| [`tools.py`](../codex_local_mcp/tools.py) | The 34 tool schemas, argument normalization and validation, error annotation and the dispatch allowlist (result envelopes and size limits are in `results.py`) |
-| [`results.py`](../codex_local_mcp/results.py) | Result envelopes (`result_version`, `ok`), size accounting, truncation and response and frame size limits |
+| [`tools.py`](../codex_local_mcp/tools.py) | The 34 tool schemas, the argument validator and the dispatch allowlist |
 | [`broker.py`](../codex_local_mcp/broker.py) | Starting, finding and stopping the broker; the private IPC transport |
 | [`service.py`](../codex_local_mcp/service.py) | Task operations, approval routing, event replay, recovery |
 | [`lifecycle.py`](../codex_local_mcp/lifecycle.py) | Task states and turn transitions. The only place that changes a task's status |
@@ -39,18 +36,16 @@ your project / OpenAI model service
 | [`backend.py`](../codex_local_mcp/backend.py) | The Codex app-server process, its permission profiles and the bounded event queue |
 | [`contract.py`](../codex_local_mcp/contract.py) | Supported Codex and MCP versions, and which Codex methods are required or optional |
 | [`store.py`](../codex_local_mcp/store.py) | SQLite persistence, schema versions and upgrades |
-| [`projects.py`](../codex_local_mcp/projects.py) | Project identity from folder paths, stored project records and managed-worktree availability checks |
 | [`authority.py`](../codex_local_mcp/authority.py) | Explains what a request would allow, and holds the one rule for who may accept it |
 | [`decisions.py`](../codex_local_mcp/decisions.py), [`guidance_retention.py`](../codex_local_mcp/guidance_retention.py) | Structured questions and delegation contracts, and how long their records are kept |
 | [`reconciliation.py`](../codex_local_mcp/reconciliation.py) | The report on what was requested, what happened and what is unknown after an interruption |
 | [`outcomes.py`](../codex_local_mcp/outcomes.py), [`supervision.py`](../codex_local_mcp/supervision.py) | The outcome view for watching several tasks, and the small indexed tables behind it and behind decision receipts |
 | [`evidence.py`](../codex_local_mcp/evidence.py) | Turn results: what Codex reported for a turn, with sources, and the artifacts that hold large content |
-| [`artifact_cache.py`](../codex_local_mcp/artifact_cache.py) | Process-local, bounded LRU cache (at most 128 artifacts and 64 MiB) of fully checked artifact bytes, used by `evidence.py` |
 | [`incidents.py`](../codex_local_mcp/incidents.py) | `incident-export`: the structure of a task without its content |
 | [`retention.py`](../codex_local_mcp/retention.py) | The operator's `backup` and `prune` commands: plans, protected data, removal |
 | [`processes.py`](../codex_local_mcp/processes.py) | What is remembered about work that was running when contact with Codex was lost, and the scan of an old journal for unfinished commands |
 | [`plans.py`](../codex_local_mcp/plans.py), [`execution_plans.py`](../codex_local_mcp/execution_plans.py) | Plans: checking a plan and deciding which steps may run (no side effects), and storing and starting the steps through the normal operations |
-| [`resources.py`](../codex_local_mcp/resources.py) | Family usage accounting and budgets: counters, admission reservations, cooperative stops (including bounded retry state for unsent budget interrupts) |
+| [`resources.py`](../codex_local_mcp/resources.py) | Family usage accounting and budgets: counters, admission reservations, cooperative stops |
 | [`worktrees.py`](../codex_local_mcp/worktrees.py), [`managed_worktrees.py`](../codex_local_mcp/managed_worktrees.py) | The restricted Git helper that prepares, hands off and removes worktrees, and its connection to projects, reservations and artifacts |
 | [`procscan.py`](../codex_local_mcp/procscan.py), [`workspace_processes.py`](../codex_local_mcp/workspace_processes.py) | Linux only: finds leftover Codex sandbox processes of a project by reading `/proc`, and holds the project while any exist. Never signals a process |
 | [`security.py`](../codex_local_mcp/security.py) | Path checks, private files and folders, redaction |
@@ -64,7 +59,6 @@ your project / OpenAI model service
 - The broker starts `codex app-server` on demand. One app-server hosts all conversations.
 - `server.py stop` asks the broker to shut down and waits until the process has exited. On shutdown, the broker stops Codex.
 - The broker records a fingerprint of the server version, settings and canonical effective Codex home (`CODEX_HOME`, or `~/.codex` when unset or empty), and runs `codex app-server` with that captured home. A client with a different fingerprint is refused before any tool runs, while `server.py stop` and the health report remain reachable.
-- The tool profile (`--tool-profile full` or `core`, default `full`) is a frontend option fixed per connection and is not part of the broker's identity, so frontends with different profiles and the same settings share one broker.
 
 ## A conversation, step by step
 
@@ -111,15 +105,13 @@ The server never calls the main agent's model itself. The main agent has to poll
 - Changes to a task go through `lifecycle.py` and update single fields of the newest record. A slow call to Codex can therefore never write an old copy of a task over newer events. Results such as the diff carry the ID of the turn they belong to.
 - A project is reserved through *workspace claims* stored in the database, not through the task status alone. A queued instruction or an active goal therefore keeps the project reserved between turns and across restarts. When a turn ends, the broker checks Codex by itself and releases the claims that Codex confirms are finished. See [Why a project stays busy](tools.md#why-a-project-stays-busy).
 - Starting work takes a short global lock, only to check the limits and record the operation key. Calls to Codex then run under one lock per task family. Interrupts and answers bypass that lock, so a slow call for one project does not delay stopping another.
-- On macOS and Linux, each frontend-to-broker Unix socket request shares one deadline across connecting, sending and waiting for the reply (90 seconds for tool calls, 2 seconds for internal `ping`), with at most 1 second to close. The broker allows 10 seconds to read a request, 5 seconds to deliver its response and 1 second to close, so a stalled client cannot block `stop` or shutdown.
 - Outbound messages to Codex are bounded by a 30-second limit covering waiting to send, sending and (for requests) waiting for the reply. A timeout before anything is written is retryable, whereas a timeout while writing closes the shared Codex connection and triggers recovery so one stuck write cannot block other task families.
-- When a cooperative soft-limit budget stop fails before its interrupt is sent to Codex, the broker retries after 1, 2 and 4 seconds (up to 4 attempts in total) while the same task, turn, Codex connection and active stop remain current; uncertain interrupts are reported in `budget_stop.interrupt` and never repeated automatically.
 - Events from Codex wait in a bounded queue (1,024 events or 4 MiB). When it is full, only streamed progress deltas are dropped, and a `bridge/event_gap` marker is journaled. If the protected events alone would exceed the limit, the broker disconnects from Codex and the active tasks become `needs_resume`.
 - A message from Codex that this version does not understand is contained to its own task where that is safe. A malformed request is rejected and grants nothing.
 - Every tool result stays under 8 MiB. Long lists are paged and large requests are summarised, with the full content available on request.
 - The database carries a schema version. An upgrade runs in one transaction after a backup has been made; if it fails, the previous state is kept.
 - Each task and pending request is stored as one JSON record. The fields that are looked up often (Codex's conversation ID, parent and root task, status, project) are also stored in indexed columns, and both are written in the same transaction. Finding the task that an event belongs to is therefore one index lookup, however long the history is. A conversation ID can belong to only one task; the database enforces this.
-- Large output is stored once. An artifact that holds output from the journal is a reference to the journal event; only file content, which is not in the journal, is stored separately. A read checks a captured artifact's full size and SHA-256 once per broker run and serves later pages from the checked copy in memory (except journal artifacts from nested turns, which are rebuilt and checked on each read), while every read checks task ownership and source-event identity and live files are re-read and checked on every page. A journal event cannot be cleaned up while an artifact still refers to it.
+- Large output is stored once. An artifact that holds output from the journal is a reference to the journal event, checked by hash when it is read; only file content, which is not in the journal, is stored separately. A journal event cannot be cleaned up while an artifact still refers to it.
 - Cleaning up is never automatic. `prune` works on a stopped broker, from a plan that is checked again before it is applied. A removed operation result leaves a small marker behind, so its key can never run the work a second time, and a cursor into removed events gets an explicit error.
 - Every answer to a request leaves a decision receipt: which request, which proposal hash, which decision, when, and through which channel. The channel is set by the trusted adapter (client prompt or terminal), never by tool arguments. A receipt is a record, not a reusable permission.
 - Watching tasks does not read history. Each change to a task, request or reservation advances a per-task counter in the same transaction, and the outcome view compares counters.
@@ -141,4 +133,4 @@ The app-server protocol is the only Codex interface with typed, two-way approval
 | Driving the terminal UI | Screen scraping and synthetic keystrokes lose typed request IDs and decisions |
 | The old `codex mcp-server` | Removed from current Codex versions |
 
-Request and response shapes are checked against the schema generated by the installed Codex (`scripts/check_protocol.py`). The messages that the bridge really sends are recorded by the tests and checked the same way. CI runs this check with the tested Codex on every push and pull request and before publishing, records a SHA-256 hash of the generated schema bundle, and runs it weekly with the newest Codex without blocking.
+Request and response shapes are checked against the schema generated by the installed Codex (`scripts/check_protocol.py`). The messages that the bridge really sends are recorded by the tests and checked the same way.

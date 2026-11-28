@@ -7,7 +7,6 @@ import time
 import uuid
 from pathlib import Path
 
-from .artifact_cache import ArtifactCache
 from .security import BridgeError, read_project_file, redact
 from .lifecycle import TERMINAL
 from . import native_turns
@@ -177,7 +176,6 @@ def observe(db, task_id, method, params, seq, *, capture_files=True, redaction_c
 class Evidence:
     def __init__(self, store):
         self.store, self.db = store, store.db
-        self._cache = ArtifactCache()
 
     def hydrate_history(self, task_id, turn_id, fallback_status):
         status, seen = fallback_status, False
@@ -281,7 +279,7 @@ class Evidence:
         # One position pages the combined categories; nothing is silently lost.
         entries = [(key, entry) for key in CATEGORIES for entry in value[key]]
         page = entries[offset:offset + limit]
-        from .results import result_size
+        from .tools import result_size
         while True:
             result = {**value, **{key: [v for k, v in page if k == key] for key in CATEGORIES},
                       "counts": {key: len(value[key]) for key in CATEGORIES},
@@ -297,14 +295,25 @@ class Evidence:
             raise BridgeError("Artifact offset must be a nonnegative integer", code="invalid_arguments")
         if not 1 <= limit <= MAX_READ_BYTES:
             raise BridgeError("Artifact limit must be between 1 and 262144 bytes", code="invalid_arguments")
-        # Path and source_seq follow the BLOB in SQLite's record. Reading them for a
-        # captured file would walk its overflow pages even without selecting content.
-        row = self._retained_row("""SELECT id,task_id,turn_id,kind,sha256,size_bytes,redaction_count,source_locator,
-            CASE WHEN source_locator IS NOT NULL THEN source_seq END AS source_seq,
-            CASE WHEN kind='live_file' THEN path END AS path,
-            CASE WHEN kind='live_file' THEN file_version END AS file_version FROM artifacts""", artifact_id, task["id"])
-        data = self._live_bytes(task, row) if row["kind"] == "live_file" else self._captured_bytes(row)
-        if offset > len(data):
+        row = self.db.execute("SELECT * FROM artifacts WHERE id=? AND task_id=?", (artifact_id, task["id"])).fetchone()
+        if not row:
+            raise BridgeError("Artifact is not retained for this task", code="artifact_not_found", ids={"artifact_id": artifact_id, "task_id": task["id"]})
+        if row["kind"] == "live_file":
+            try:
+                data = read_project_file(task["project"], row["path"], ARTIFACT_BYTES)
+            except (OSError, BridgeError) as exc:
+                raise BridgeError("Live file no longer matches the captured artifact version", code="artifact_version_mismatch", ids={"artifact_id": artifact_id}) from exc
+            if hashlib.sha256(data).hexdigest() != row["file_version"]:
+                raise BridgeError("Live file no longer matches the captured artifact version", code="artifact_version_mismatch", ids={"artifact_id": artifact_id})
+            data, _ = file_bytes(data)
+        elif row["source_locator"] is not None:
+            data = self.journal_bytes(row)
+        else:
+            data = bytes(row["content"])
+        if hashlib.sha256(data).hexdigest() != row["sha256"] or len(data) != row["size_bytes"]:
+            raise BridgeError("Live file no longer matches the captured artifact version" if row["kind"] == "live_file" else "Captured artifact failed its integrity check",
+                              code="artifact_version_mismatch", ids={"artifact_id": artifact_id})
+        if offset < 0 or offset > len(data):
             raise BridgeError("Artifact offset is beyond its bytes", code="invalid_arguments")
         end = min(len(data), offset + limit)
         return {"artifact_id": artifact_id, "task_id": task["id"], "turn_id": row["turn_id"], "kind": row["kind"],
@@ -312,54 +321,11 @@ class Evidence:
                 "content_redacted": bool(row["redaction_count"]), "redaction_count": row["redaction_count"],
                 "data": base64.b64encode(data[offset:end]).decode("ascii"), "next_offset": end if end < len(data) else None}
 
-    def _retained_row(self, query, artifact_id, task_id):
-        row = self.db.execute(query + " WHERE id=? AND task_id=?", (artifact_id, task_id)).fetchone()
-        if row is None:
-            raise BridgeError("Artifact is not retained for this task", code="artifact_not_found",
-                              ids={"artifact_id": artifact_id, "task_id": task_id})
-        return row
-
-    def _captured_bytes(self, row):
-        version = tuple(row)
-        if row["source_locator"] is not None:
-            source = self._source_event(row, "task_id,kind,at")
-            data = self._cache.get((*version, *source))
-            return data if data is not None else self.journal_bytes(row, version=version)
-
-        # A hit serves the verified copy even if the stored BLOB has since been
-        # damaged in place. Eviction or restart forces a new full check.
-        data = self._cache.get(version)
-        if data is None:
-            data = self._retained_row("SELECT content FROM artifacts", row["id"], row["task_id"])[0]
-            if not isinstance(data, bytes) or len(data) != row["size_bytes"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
-                raise BridgeError("Captured artifact failed its integrity check",
-                                  code="artifact_version_mismatch", ids={"artifact_id": row["id"]})
-            self._cache.put(version, data)
-        return data
-
-    def _live_bytes(self, task, row):
-        message = "Live file no longer matches the captured artifact version"
-        ids = {"artifact_id": row["id"]}
-        try:
-            raw = read_project_file(task["project"], row["path"], ARTIFACT_BYTES)
-        except (OSError, BridgeError) as exc:
-            raise BridgeError(message, code="artifact_version_mismatch", ids=ids) from exc
-        if hashlib.sha256(raw).hexdigest() == row["file_version"]:
-            data, _ = file_bytes(raw)
-            if len(data) == row["size_bytes"] and hashlib.sha256(data).hexdigest() == row["sha256"]:
-                return data
-        raise BridgeError(message, code="artifact_version_mismatch", ids=ids)
-
-    def _source_event(self, artifact, columns):
-        event = self.db.execute(f"SELECT {columns} FROM events WHERE seq=?", (artifact["source_seq"],)).fetchone()
-        if not event:
-            raise BridgeError("Journal artifact source event is no longer available", code="artifact_version_mismatch",
-                              ids={"artifact_id": artifact["id"], "event_seq": artifact["source_seq"]})
-        return event
-
-    def journal_bytes(self, artifact, *, version=None):
-        event = self._source_event(artifact, "task_id,kind,at,data")
+    def journal_bytes(self, artifact):
+        event = self.db.execute("SELECT task_id,kind,data FROM events WHERE seq=?", (artifact["source_seq"],)).fetchone()
         ids = {"artifact_id": artifact["id"], "event_seq": artifact["source_seq"]}
+        if not event:
+            raise BridgeError("Journal artifact source event is no longer available", code="artifact_version_mismatch", ids=ids)
         try:
             locator = json.loads(artifact["source_locator"])
             params = redact(json.loads(event["data"]))
@@ -383,11 +349,6 @@ class Evidence:
                 raise ValueError
             if len(data) != artifact["size_bytes"] or hashlib.sha256(data).hexdigest() != artifact["sha256"]:
                 raise ValueError
+            return data
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError) as exc:
             raise BridgeError("Journal artifact source no longer matches its captured version", code="artifact_version_mismatch", ids=ids) from exc
-        # A distinct native root can depend on ownership records in other
-        # turns, tasks and events. Revalidate that uncommon shape on each read.
-        turn = params.get("turn")
-        if version is not None and not (isinstance(turn, dict) and turn.get("rootTurnId") and turn["rootTurnId"] != turn["id"]):
-            self._cache.put((*version, event["task_id"], event["kind"], event["at"]), data)
-        return data

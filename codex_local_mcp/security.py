@@ -7,9 +7,6 @@ from pathlib import Path, PureWindowsPath
 from .platforms import IS_WINDOWS, canonical_system_path
 
 
-FULL_PROFILE_RESTART = "Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."
-
-
 class BridgeError(Exception):
     # This table is the public error-code registry. The defaults describe an
     # identical call, not a new operation id or a changed human decision.
@@ -20,7 +17,6 @@ class BridgeError(Exception):
         "unsupported_task_operation": ("MCP task operation is not supported", False, False, ("Use tasks/get, tasks/update or tasks/cancel for a returned execution id",)),
         "mcp_capability_required": ("Required per-request MCP capability is absent", False, False, ("Declare the required capability on this request or use ordinary tools",)),
         "mcp_version_unsupported": ("Per-request MCP version is unsupported", False, False, ("Select a supported version from server/discover",)),
-        "tool_not_in_profile": ("Tool is unavailable in the selected frontend profile", False, False, (FULL_PROFILE_RESTART,)),
         "incident_preview_mismatch": ("Incident changed or preview confirmation is missing", False, False, ("Preview the incident again and confirm its exact preview_id",)),
         "internal_error": ("Unexpected internal failure; side effects cannot be ruled out", False, True, ("Inspect codex_status, codex_get and codex_events before repeating a mutation",)),
         "invalid_arguments": ("Invalid tool arguments or action fields", False, False, ("Correct the arguments before calling again",)),
@@ -102,16 +98,6 @@ class BridgeError(Exception):
         return cls(data["message"], code=data["code"], retryable=data["retryable"],
                    uncertain=data["uncertain"], next_steps=data["next_steps"], ids=data.get("ids"),
                    details={k: v for k, v in data.items() if k not in {"code", "message", "retryable", "uncertain", "next_steps", "ids"}})
-
-
-def exception_code(exc):
-    if isinstance(exc, BridgeError):
-        return exc.code
-    if isinstance(exc, TimeoutError):
-        return "native_timeout"
-    if isinstance(exc, OSError):
-        return "transport_unavailable"
-    return "internal_error"
 
 
 def within(path, root):

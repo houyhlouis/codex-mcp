@@ -37,7 +37,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -48,7 +48,7 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -118,7 +118,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Check broker health, Codex version, sign-in type and pending request summaries. For one task use codex_get.",
+      "description": "Get Codex version, sign-in type, broker health, pending request summaries.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -363,7 +363,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -392,7 +392,7 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -464,7 +464,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "List model ids, reasoning efforts and defaults. Visibility does not guarantee access.",
+      "description": "Discover model ids, supported reasoning efforts and defaults. Catalog visibility is not an entitlement guarantee.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -539,7 +539,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Start a new persistent conversation (default write) and return its task id. Follow up with codex_send. Retry with identical arguments and key.",
+      "description": "Start a persistent conversation and promptly return its task id.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -557,7 +557,7 @@
         "properties": {
           "access": {
             "default": "write",
-            "description": "Project access",
+            "description": "Project access (default write).",
             "enum": [
               "read",
               "write"
@@ -568,7 +568,7 @@
           },
           "approval_mode": {
             "default": "inherit",
-            "description": "Native reviewer. approve_for_me uses auto_review within the sandbox.",
+            "description": "Native Codex reviewer; approve_for_me uses auto_review without disabling sandboxing",
             "enum": [
               "inherit",
               "ask",
@@ -589,7 +589,7 @@
             "type": "string"
           },
           "context_files": {
-            "description": "Project-relative UTF-8 context files.",
+            "description": "Read project-relative UTF-8 files into context.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -604,7 +604,7 @@
             "type": "string"
           },
           "images": {
-            "description": "Project-relative PNG/JPEG/WebP/GIF paths.",
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths only.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -624,7 +624,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -635,7 +635,7 @@
             "type": "object"
           },
           "project_id": {
-            "description": "Selected project in place of workdir",
+            "description": "Selected project; use instead of workdir",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -646,7 +646,7 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -657,7 +657,7 @@
             "type": "string"
           },
           "skills": {
-            "description": "Enabled codex_skills names.",
+            "description": "Enabled names from codex_skills.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -667,7 +667,7 @@
             "type": "array"
           },
           "workdir": {
-            "description": "Main agent's absolute project directory",
+            "description": "Absolute project directory chosen by the main agent",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -737,7 +737,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Find bridge task ids, newest first (offset/limit). Inspect one with codex_get. See truncated_fields.",
+      "description": "Page persistent tasks, newest first. Large projections identify truncated_fields.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -834,7 +834,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "view=compact shows current state, usage and workspace claims. view=result reads turn evidence. Poll codex_events for changes. See truncated_fields.",
+      "description": "Read task state, cumulative usage and workspace ownership. See truncated_fields.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -880,7 +880,7 @@
             "type": "integer"
           },
           "result_id": {
-            "description": "Reuse to pin the revision across pages.",
+            "description": "Reuse to pin the result revision across pages.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -904,14 +904,14 @@
             "type": "string"
           },
           "turn_id": {
-            "description": "result turn evidence (default current turn).",
+            "description": "result reads this turn's evidence (default current turn).",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "view": {
             "default": "default",
-            "description": "default details or compact summary. Page with requests_cursor, subagents_offset/subagents_limit and claims_offset/claims_limit. reconciliation reads the recovery report. permissions shows receipts and scope. offset/limit count artifact bytes or result/permissions records.",
+            "description": "default gives details, compact a summary. Page separately with requests_cursor, subagents_offset/subagents_limit and claims_offset/claims_limit. reconciliation reads the recovery report. permissions gives receipts and scope. offset/limit count artifact bytes or result/permissions records.",
             "enum": [
               "default",
               "compact",
@@ -1005,7 +1005,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Poll view=outcome for changes. Replay from a saved cursor (after=40) and drain has_more. For fragments keep after and event_seq. Pass next_event_offset as event_offset until fragment_complete.",
+      "description": "Replay details from after and drain has_more. Keep after and event_seq for fragments. Pass next_event_offset as event_offset until fragment_complete.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1169,7 +1169,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "follow_up starts an idle task's next turn. steer adds input to the active turn (expected_turn_id=U1). Only follow_up takes model/effort/output_schema. Use codex_queue for later work, codex_respond for pending requests.",
+      "description": "follow_up starts another turn. steer adds input to the active turn and needs its expected_turn_id. Only follow_up takes model, effort and output_schema.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1186,7 +1186,7 @@
         ],
         "properties": {
           "context_files": {
-            "description": "Project-relative UTF-8 context files.",
+            "description": "Read project-relative UTF-8 files into context.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -1206,7 +1206,7 @@
             "type": "string"
           },
           "images": {
-            "description": "Project-relative PNG/JPEG/WebP/GIF paths.",
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths only.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -1231,7 +1231,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -1247,13 +1247,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "skills": {
-            "description": "Enabled codex_skills names.",
+            "description": "Enabled names from codex_skills.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -1334,7 +1334,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Reconcile native history and execution intent on reconnect. No prompt or command replay. Check codex_history before follow-up.",
+      "description": "Reconcile native history and execution intent after reconnect. No prompt or command replay. Inspect codex_history before a follow-up.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1351,13 +1351,13 @@
         ],
         "properties": {
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -1455,13 +1455,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -1538,7 +1538,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Page owned turns/items saved across outages. See truncated_fields. Read native history here, events via codex_events, approvals via codex_review_request.",
+      "description": "Page owned turns/items saved across outages. Large items flag truncated_fields. Pending approvals use codex_review_request.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1736,7 +1736,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Answer pending guidance or review requests from codex_requests. Use response.text for ask_parent. Approvals need human/relay, as does user_input. Denials need no human.",
+      "description": "Answer pending guidance or review requests. Approvals need human/relay. Denials need no human.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1753,7 +1753,7 @@
         ],
         "properties": {
           "pending_request_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1853,7 +1853,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "With offset=0 read details, no prompt. Follow next_offset to null. Check assembled text with detail_total_chars and detail_sha256. Omit offset and a client form may relay a human decision. Without forms it stays pending. Use server.py review REQUEST_ID locally. Accept only complete content.",
+      "description": "With offset (from 0), read details, no prompt. Follow next_offset until null. Check assembled text with detail_total_chars and detail_sha256. Omit offset for a client form that may relay the human's decision. Without forms it stays pending. Run server.py review REQUEST_ID in a terminal. Accept only complete content.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1881,7 +1881,7 @@
             "type": "integer"
           },
           "pending_request_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2153,13 +2153,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2247,7 +2247,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on the parent.",
+      "description": "Discover native descendants with refresh=true (cursor=nextCursor until null). Then page locally with refresh=false (offset=0, then next_offset until null). If can_accept_direct_input=false, use codex_delegate on that child's parent.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2370,7 +2370,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Guide a parent (expected_turn_id if active). It may use native subagents, with no guarantee of a new child. Find children via codex_subagents.",
+      "description": "Guide a parent (expected_turn_id if active). It may use native subagents. Find children via codex_subagents.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2396,7 +2396,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2407,7 +2407,7 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2511,13 +2511,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2615,13 +2615,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2725,13 +2725,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2829,13 +2829,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2933,13 +2933,13 @@
         ],
         "properties": {
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3042,13 +3042,13 @@
             "type": "boolean"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3130,7 +3130,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Native queue. list(cursor,limit). add(prompt) may run immediately. update(queued_id,prompt). delete(queued_id). reorder(ordered_ids). start(optional queued_id) uses conversation settings. add/update accept images/context_files/skills. Changes need a key.",
+      "description": "Manage native queued instructions. add may run immediately. add/update need prompt (optional images/context_files/skills). update/delete need queued_id, reorder needs ordered_ids. start uses conversation settings and optional queued_id. Changes need an operation key.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3149,7 +3149,7 @@
             "type": "string"
           },
           "context_files": {
-            "description": "Project-relative UTF-8 context files.",
+            "description": "Read project-relative UTF-8 files into context.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3165,7 +3165,7 @@
             "type": "string"
           },
           "images": {
-            "description": "Project-relative PNG/JPEG/WebP/GIF paths.",
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths only.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3181,7 +3181,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3206,13 +3206,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "skills": {
-            "description": "Enabled codex_skills names.",
+            "description": "Enabled names from codex_skills.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3314,13 +3314,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3436,7 +3436,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3447,7 +3447,7 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3534,13 +3534,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3701,7 +3701,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Read the current native turn's diff and reported file changes. Old diffs stay with their turn. Runs no Git hooks or shell.",
+      "description": "Retrieve the current native turn's diff and reported file changes; old diffs are not carried into new turns. Does not invoke Git hooks or execute a shell.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3883,19 +3883,19 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Alias of request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "project_id": {
-            "description": "Selected project in place of workdir",
+            "description": "Selected project; use instead of workdir",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Key for identical retries",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3906,7 +3906,7 @@
             "type": "string"
           },
           "workdir": {
-            "description": "Main agent's absolute project directory",
+            "description": "Absolute project directory chosen by the main agent",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"

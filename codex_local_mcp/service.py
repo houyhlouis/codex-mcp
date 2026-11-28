@@ -12,13 +12,12 @@ from contextvars import ContextVar
 from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
-from . import projects
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
 from .contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, native_message_error
 from .extensions import ExtendedControls
-from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
-from .security import BridgeError, exception_code, project_path, redact, within, same_path
-from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
+from .lifecycle import ACTIVE, TERMINAL, Lifecycle
+from .security import BridgeError, project_path, redact, within, same_path
+from .tools import bounded_result, request_summary, result_size, REQUEST_PAGE_BUDGET
 from . import reconciliation, outcomes, authority, decisions, processes, procscan, workspace_processes, native_turns
 from .supervision import request_description, touch, save_receipt
 from .managed_worktrees import ManagedWorktrees, WorktreeOperationError
@@ -49,7 +48,6 @@ PARENT_TOOL = {"type": "function", "name": "ask_parent",
 ADMISSION_RECONCILE_SECONDS = 5
 RECONCILE_INTERVAL = 5
 RECONCILE_MAX_INTERVAL = 300
-BUDGET_INTERRUPT_RETRY_DELAYS = (1, 2, 4)
 RECOVERY_REASONS = frozenset({"broker_restart", "schema_upgrade", "backend_disconnected",
     "reconciliation_failed", "unknown_native_intent", "operation_outcome", "stored_state_unavailable",
     "native_state_unavailable", "conversation_not_loaded", "native_state_changed"})
@@ -623,10 +621,13 @@ class Service(ExtendedControls):
                 "next_offset": offset + len(records) if offset + len(records) < len(visible) else None}
 
     def register_project(self, path):
-        key = projects.project_id(path)
+        key = str(uuid.uuid5(uuid.NAMESPACE_URL, "codex-mcp:" + os.path.normcase(str(path))))
         if self.store.db.execute("SELECT id FROM projects WHERE id=?", (key,)).fetchone():
             record = self.store.get("projects", key)
-            projects.require_available(record)
+            if record.get("removed"):
+                raise BridgeError("Managed worktree project was removed; inspect or create a managed worktree before reusing it", code="state_conflict")
+            if record.get("worktree_state") == "incomplete":
+                raise BridgeError("Managed worktree is incomplete; use codex_worktrees inspect or cleanup before starting work", code="state_conflict")
             return record
         record = {"id": key, "project_id": key, "path": str(path), "created_at": time.time()}
         return self.store.save("projects", record)
@@ -635,16 +636,21 @@ class Service(ExtendedControls):
         if bool(workdir) == bool(project_id):
             raise BridgeError("Supply exactly one existing workdir or selected project_id", code='invalid_arguments')
         descriptor = self.store.get("projects", project_id) if project_id else None
-        if descriptor:
-            projects.require_available(descriptor)
+        if descriptor and descriptor.get("removed"):
+            raise BridgeError("Managed worktree project was removed; inspect or create a managed worktree before reusing it", code="state_conflict")
+        if descriptor and descriptor.get("worktree_state") == "incomplete":
+            raise BridgeError("Managed worktree is incomplete; use codex_worktrees inspect or cleanup before starting work", code="state_conflict")
         value = workdir if workdir else descriptor["path"]
         if workdir:
             candidate = project_path(self.config, workdir, allow_missing=create)
-            key = projects.project_id(candidate)
+            key = str(uuid.uuid5(uuid.NAMESPACE_URL, "codex-mcp:" + os.path.normcase(str(candidate))))
             present = self.store.db.execute("SELECT id FROM projects WHERE id=?", (key,)).fetchone()
             if present:
                 known = self.store.get("projects", key)
-                projects.require_available(known)
+                if known.get("removed"):
+                    raise BridgeError("Managed worktree project was removed; inspect or create a managed worktree before reusing it", code="state_conflict")
+                if known.get("worktree_state") == "incomplete":
+                    raise BridgeError("Managed worktree is incomplete; use codex_worktrees inspect or cleanup before starting work", code="state_conflict")
         path = project_path(self.config, value, create=create)
         if not register:
             return {"path": str(path)}
@@ -908,10 +914,7 @@ class Service(ExtendedControls):
                 sequence = self.reconciliation_sequence(task_id)
                 fresh = task_id in self.reconciliation_fresh
                 self.reconciliation_fresh.discard(task_id)
-                try:
-                    await self.reconcile_claims(task_id, explicit=fresh)
-                except NativeCompatibilityError:
-                    pass  # The task journal and retry delay already record the failed check.
+                await self.reconcile_claims(task_id, explicit=fresh)
                 failed = self.reconciliation_failures.get(task_id)
                 if self.store.task_head(task_id)["revision"] != revision or (failed and failed.get("source") != workspace_processes.SOURCE and failed["observed_sequence"] != sequence):
                     self.reset_reconciliation(task_id)
@@ -1005,23 +1008,19 @@ class Service(ExtendedControls):
 
     def reconciliation_failed(self, task_id, reason, *, expected_revision=None, error=None):
         task = self.store.task_head(task_id)
-        if task.get("deleted") or task_id in self.protocol_quarantine:
+        claims = self.store.claims(task_id=task_id)
+        if task.get("deleted") or task_id in self.protocol_quarantine or not claims:
             return
-        malformed = isinstance(error, NativeCompatibilityError)
-        if not malformed:
-            claims = self.store.claims(task_id=task_id)
-            if not claims:
-                return
-            if all(workspace_processes.held(c) for c in claims):
-                # A delayed/failed OS read cannot invalidate already proven native
-                # inactivity or create a new native-uncertainty reservation.
-                self.os_process_observations[task["project"]] = {"available": False, "reason": "proc_unreadable",
-                    "processes": [], "truncated": False, "scanned": 0}
-                self.remember_process_check(task_id)
-                return
-            if processes.pending(task) and self.process_acknowledgement.get() != task_id:
-                processes.hold(self, task_id)
-                return
+        if all(workspace_processes.held(c) for c in claims):
+            # A delayed/failed OS read cannot invalidate already proven native
+            # inactivity or create a new native-uncertainty reservation.
+            self.os_process_observations[task["project"]] = {"available": False, "reason": "proc_unreadable",
+                "processes": [], "truncated": False, "scanned": 0}
+            self.remember_process_check(task_id)
+            return
+        if processes.pending(task) and self.process_acknowledgement.get() != task_id:
+            processes.hold(self, task_id)
+            return
         data = {"reason": reason}
         if error is not None:
             data["error"] = redact(str(error))[:512]
@@ -1033,18 +1032,13 @@ class Service(ExtendedControls):
         signature = json.dumps(data, sort_keys=True)
         same = (previous.get("generation") == self.backend.generation
             and previous.get("sequence") == sequence and previous.get("signature") == signature)
-        if malformed:
-            # An invalid read supplies no new evidence about ownership or turn status.
-            if not same:
-                self.store.event(task_id, "bridge/protocol_error", {"code": error.code, **error.details,
-                    "scope": "task", "reason": data["error"], "recovery": "Inspect codex_history and retry codex_resume with a new operation_id"})
-        elif not self.store.claim(task_id, "uncertain", "uncertain", data, expected_revision=expected_revision, if_changed=True):
-            if previous:
-                self.reconciliation_failures[task_id] = previous
-            return
-        self.reconciliation_failures[task_id] = {"generation": self.backend.generation, "sequence": self.reconciliation_sequence(task_id),
-            "observed_sequence": sequence, "signature": signature,
-            "delay": min(previous["delay"] * 2, RECONCILE_MAX_INTERVAL) if same else RECONCILE_INTERVAL}
+        applied = self.store.claim(task_id, "uncertain", "uncertain", data, expected_revision=expected_revision, if_changed=True)
+        if applied:
+            self.reconciliation_failures[task_id] = {"generation": self.backend.generation, "sequence": self.reconciliation_sequence(task_id),
+                "observed_sequence": sequence, "signature": signature,
+                "delay": min(previous["delay"] * 2, RECONCILE_MAX_INTERVAL) if same else RECONCILE_INTERVAL}
+        elif previous:
+            self.reconciliation_failures[task_id] = previous
 
     async def wait_for_reconciliation(self, task_ids):
         async def wait():
@@ -1125,23 +1119,6 @@ class Service(ExtendedControls):
         with self.track_background(self.reconciliation_calls, task_id):
             return await self._reconcile_claims(task_id, explicit=explicit, check_only=check_only, recovery=recovery, _attempt=_attempt)
 
-    async def read_reconciliation_thread(self, thread_id):
-        result = await self.backend.call("thread/read", {"threadId": thread_id, "includeTurns": False})
-        thread = result.get("thread") if isinstance(result, dict) else None
-        if not isinstance(thread, dict):
-            reason = "result must contain a thread object"
-        elif not isinstance(thread.get("status"), dict):
-            reason = "thread.status must be an object"
-        elif not isinstance(thread["status"].get("type"), str):
-            reason = "thread.status.type must be a string"
-        elif not isinstance(thread.get("id"), str) or not thread["id"]:
-            reason = "thread.id must be a nonempty string"
-        elif not isinstance(thread.get("cwd"), str) or not thread["cwd"] or "\x00" in thread["cwd"]:
-            reason = "thread.cwd must be a nonempty path string without a NUL character"
-        else:
-            return thread
-        raise NativeCompatibilityError("thread/read", self.backend.version, reason)
-
     async def _reconcile_claims(self, task_id, *, explicit=False, check_only=False, recovery=False, _attempt=0):
         if explicit and not _attempt:
             self.reset_reconciliation(task_id)
@@ -1182,9 +1159,9 @@ class Service(ExtendedControls):
             unavailable = required & self.backend.unavailable_methods
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
-            native = await self.read_reconciliation_thread(task["thread_id"])
+            native = (await self.backend.call("thread/read", {"threadId": task["thread_id"], "includeTurns": False}))["thread"]
             reading_thread = False
-            not_loaded = native["status"]["type"] == "notLoaded"
+            not_loaded = native.get("status", {}).get("type") == "notLoaded"
             methods = self.reconciliation_methods(task) - ({"thread/backgroundTerminals/list"} if not_loaded else set())
             unavailable = methods & self.backend.unavailable_methods
             if unavailable:
@@ -1221,9 +1198,9 @@ class Service(ExtendedControls):
             unavailable = methods & self.backend.unavailable_methods
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
-            final = await self.read_reconciliation_thread(task["thread_id"])
-            if (final["id"] != native["id"] or final["cwd"] != native["cwd"]
-                    or final["status"]["type"] != native["status"]["type"]):
+            final = (await self.backend.call("thread/read", {"threadId": task["thread_id"], "includeTurns": False}))["thread"]
+            if (final.get("id") != native.get("id") or final.get("cwd") != native.get("cwd")
+                    or final.get("status", {}).get("type") != native.get("status", {}).get("type")):
                 self.reconciliation_failed(task_id, "native_state_changed", expected_revision=snapshot.get("uncertain", 0),
                     error="Native thread activity changed during the check; workspace ownership was retained")
                 if explicit and not recovery and _attempt < 2:
@@ -1237,8 +1214,6 @@ class Service(ExtendedControls):
                 exc = "Stored conversation could not be read; workspace ownership was retained" if reading_thread else "Native workspace state could not be read; inspect history and re-check with codex_resume"
             self.reconciliation_failed(task_id, reason, error=exc,
                                        expected_revision=snapshot.get("uncertain", 0))
-            if isinstance(exc, NativeCompatibilityError):
-                raise
             return
         if (not self.backend.alive or generation != self.backend.generation
                 or task_id in self.protocol_quarantine or self.protocol_epochs.get(task_id, 0) != protocol_epoch
@@ -1249,12 +1224,31 @@ class Service(ExtendedControls):
                     return await self.reconcile_claims(task_id, explicit=True, check_only=check_only, _attempt=_attempt + 1)
                 self.schedule_reconciliation(task_id)
             return
-        decision = reconciliation.classify_native_claims(task, native, goal, turn, queue, terminals, not_loaded, same_path)
-        if isinstance(decision, str):
+        if (not isinstance(native, dict) or not isinstance(native.get("status"), dict)
+                or not isinstance(goal, dict) or any(not isinstance(t, dict) for t in terminals)):
             self.reconciliation_failed(task_id, "unknown_native_intent", expected_revision=snapshot.get("uncertain", 0))
             return
-        native_status, goal_status, states = decision
-        running = states["turn"]
+        native_status = native.get("status", {}).get("type")
+        goal_value = goal.get("goal")
+        goal_status = goal_value.get("status") if isinstance(goal_value, dict) else None
+        if (native_status not in ("active", "idle", "notLoaded") or "goal" not in goal
+                or native.get("id") != task["thread_id"]
+                or (task.get("turn_id") is not None and not turn)
+                or (turn is not None and (not isinstance(turn, dict) or not turn.get("id")
+                    or not isinstance(turn.get("status"), str) or turn["status"] not in TERMINAL | {"inProgress"}))
+                or not native.get("cwd") or not same_path(native["cwd"], task.get("native_cwd", task["project"]))
+                or (goal_value is not None and goal_status not in ("active", "paused", "blocked", "complete"))):
+            self.reconciliation_failed(task_id, "unknown_native_intent", expected_revision=snapshot.get("uncertain", 0))
+            return
+        running = bool(turn and turn.get("status") == "inProgress")
+        # The native list has no portable completion-status field.
+        background = bool(terminals)
+        # A consumed queue entry can be between removal and turn/started. An
+        # active thread with no current running turn remains a background claim.
+        active_thread = native_status == "active" and not running
+        states = {"goal": bool(goal_value and goal_status == "active"), "queue": bool(queue),
+                  "turn": running, "background": background or active_thread,
+                  "uncertain": not_loaded and (not turn or turn["status"] not in TERMINAL)}
         checked = not not_loaded and not processes.relevant(self.store.task_head(task_id))
         observation = {"generation": generation, "observed_at": time.time(),
             "thread_status": native_status, "latest_turn": {"id": turn["id"], "status": turn["status"],
@@ -1353,9 +1347,9 @@ class Service(ExtendedControls):
 
     async def stored_descendant_inactive(self, thread, project):
         """Inspect an unadopted stored child without joining or resuming it."""
-        native = await self.read_reconciliation_thread(thread["id"])
-        if (native["id"] != thread["id"] or native["status"]["type"] != "notLoaded"
-                or not within(Path(native["cwd"]).resolve(), Path(project))):
+        native = (await self.backend.call("thread/read", {"threadId": thread["id"], "includeTurns": False}))["thread"]
+        if (native.get("id") != thread["id"] or native.get("status", {}).get("type") != "notLoaded"
+                or not native.get("cwd") or not within(Path(native["cwd"]).resolve(), Path(project))):
             return False
         owner = self.task_for_thread(thread["id"])
         scope = native_turns.for_task(self.store, owner["id"]) if owner else None
@@ -1509,9 +1503,6 @@ class Service(ExtendedControls):
     def budget_later(self, family, seconds, token):
         return asyncio.get_running_loop().call_later(seconds, self.budget_expired, family, token)
 
-    def wait_budget_retry(self, seconds):
-        return asyncio.sleep(seconds)
-
     def cancel_budget_timer(self, family):
         previous = self.budget_timers.pop(family, None)
         if previous:
@@ -1560,70 +1551,28 @@ class Service(ExtendedControls):
                     if not crossed:
                         return
                     stopped = self.resources.stop(family, crossed)
-            stop_id = stopped.get("stop_id")  # A stop persisted by v0.2.4 has no id.
-            for _, task in self.store.records("tasks", family_id=family, statuses=("running", "waiting", "interrupting"), light=True):
-                if not task.get("turn_id") or not self.resources.interrupt_state(family, task["id"], task["turn_id"],
-                        stop_id, 1, previous=None, state="requested"):
+            for _, task in self.store.records("tasks", family_id=family, light=True):
+                key = task["id"]
+                if task["status"] not in ("running", "waiting", "interrupting") or not task.get("turn_id"):
                     continue
-                target = TurnIdentity(task["id"], task["thread_id"], task["turn_id"])
-                # Track the turn worker through shutdown without occupying the family's checkpoint slot.
-                job = asyncio.create_task(self.budget_interrupt(family, stop_id, target, self.backend.generation))
-                self.budget_tasks[target] = job
-                job.add_done_callback(lambda done, key=target: self._finish_task(self.budget_tasks, key, done))
+                turn_id = task["turn_id"]
+                with self.store.transaction():
+                    sent = self.store.db.execute("INSERT OR IGNORE INTO resource_interrupts VALUES (?,?,?,'requested')", (family, key, turn_id))
+                if not sent.rowcount:
+                    continue
+                try:
+                    await self.interrupt(key, turn_id)
+                except (BridgeError, OSError, TimeoutError):
+                    state = "unknown"
+                else:
+                    state = "acknowledged"
+                with self.store.transaction():
+                    self.store.db.execute("UPDATE resource_interrupts SET state=? WHERE family_id=? AND task_id=? AND turn_id=?", (state, family, key, turn_id))
             await self.wake()
         finally:
             self.refresh_budget_timer(family)
             self.operation_context.reset(context)
             self.current_operation.reset(operation)
-
-    async def budget_interrupt(self, family, stop_id, target, generation):
-        def current(state):
-            return (not self.shutting_down and self.backend.generation == generation
-                and self.resources.interrupt_current(family, target, stop_id, state))
-
-        def before_send():
-            nonlocal passed_write_guard
-            if not current("requested"):
-                raise BridgeError("Budget stop or interrupt target changed before the native write", code="stale_turn")
-            passed_write_guard = True
-
-        def record(previous, state, attempts):
-            return self.resources.interrupt_state(family, target.task_id, target.turn_id, stop_id, attempts,
-                previous=previous, state=state)
-
-        if not current("requested"):
-            record("requested", "skipped", 1)
-            return
-        for attempts, delay in enumerate((0, *BUDGET_INTERRUPT_RETRY_DELAYS), 1):
-            if attempts > 1:
-                await self.wait_budget_retry(delay)
-                if not current("unsent"):
-                    record("unsent", "skipped", attempts - 1)
-                    return
-                if not record("unsent", "requested", attempts):
-                    return
-            passed_write_guard = False
-            try:
-                await self.send_interrupt(target.task_id, target.turn_id, before_send=before_send)
-            except RpcError:
-                state = "unknown"  # A native error reply proves receipt.
-            except BridgeError as exc:
-                if exc.code == "stale_turn" and not passed_write_guard:
-                    state = "skipped"
-                elif exc.uncertain is False and not passed_write_guard:
-                    state = "unsent" if attempts <= len(BUDGET_INTERRUPT_RETRY_DELAYS) else "failed"
-                else:
-                    state = "unknown"
-            except Exception:
-                state = "unknown"
-            else:
-                state = "acknowledged"
-            if not record("requested", state, attempts):
-                return  # Disconnect already retired the in-flight attempt.
-            if state == "acknowledged":
-                self.observe_interrupt_ack(target)
-            if state != "unsent":
-                return
 
     def _finish_task(self, mapping, key, task):
         if mapping.get(key) is task:
@@ -1710,8 +1659,6 @@ class Service(ExtendedControls):
                     if isinstance(failure, BridgeError) and failure.code == "budget_exceeded" and args.get("task_id"):
                         self.schedule_budget_check(args["task_id"])
                     try:
-                        if not isinstance(failure, BridgeError):
-                            raise BridgeError.from_dict(data) from failure
                         raise failure
                     finally:
                         failure = None
@@ -1773,14 +1720,13 @@ class Service(ExtendedControls):
                         failure["error_data"] = exc.as_dict()
                     else:
                         failure["error_data"] = BridgeError(str(exc) or type(exc).__name__,
-                            code=exception_code(exc)).as_dict()
+                            code="native_timeout" if isinstance(exc, TimeoutError) else "transport_unavailable" if isinstance(exc, OSError) else "internal_error").as_dict()
                     if rejected:
                         failure["operation_rejected"] = True
                         reconciliation.operation_outcome(self.store, key, "rejected", failure["error_data"]["code"])
                     self.resources.finish(key, rejected=rejected or not context["execution_write"], uncertain=not rejected and context["execution_write"])
-                    failure = redact(failure)
                     self.store.db.execute("UPDATE operations SET state=?,result=? WHERE id=?",
-                        ("done" if rejected else "uncertain", json.dumps(failure), key))
+                        ("done" if rejected else "uncertain", json.dumps(redact(failure)), key))
                     row = self.store.db.execute("SELECT task_id FROM operations WHERE id=?", (key,)).fetchone()
                     if row:
                         touch(self.store, row[0])
@@ -1791,8 +1737,6 @@ class Service(ExtendedControls):
                 self.operation_context.reset(cache_context)
             if isinstance(exc, BridgeError) and exc.code == "budget_exceeded" and row and row[0]:
                 self.schedule_budget_check(row[0])
-            if rejected and not isinstance(exc, BridgeError):
-                raise BridgeError.from_dict(failure["error_data"]) from exc
             raise
         else:
             context["phase"] = "finished"
@@ -1820,10 +1764,8 @@ class Service(ExtendedControls):
             values = locals().copy()
             values.pop("self")
             return await self.operation(request_id, "codex_start", values, lambda: self.start(**values))
-        project = Path(self.select_project(workdir, project_id, register=False)["path"])
-        inputs = self.text_input(project, prompt, context_files)
-        with self.store.transaction():
-            descriptor = self.register_project(project)
+        descriptor = self.select_project(workdir, project_id)
+        project = Path(descriptor["path"])
         await self.check_capacity(str(project))
         requested_settings = {"model": model, "effort": effort, "access": access, "approval_mode": approval_mode,
                               "collaboration_mode": collaboration_mode, "service_tier": service_tier}
@@ -1837,7 +1779,7 @@ class Service(ExtendedControls):
                 "summary": "", "files": [], "commands": [], "plan": [], "usage": None,
                 "approval_mode": approval_mode, "collaboration_mode": collaboration_mode,
                 "service_tier": service_tier, "name": name, "archived": False, "requested_settings": requested_settings}
-        await self.add_input_attachments(task, inputs, images, skills)
+        inputs = await self.build_input(task, prompt, images, context_files, skills)
         with self.store.transaction():
             task = self.lifecycle.create(task)
             self.resources.bind(request_id, task["id"])
@@ -2196,11 +2138,10 @@ class Service(ExtendedControls):
                    images=None, context_files=None, skills=None, output_schema=None):
         task = self.task(task_id)
         self.assert_writable_session(task)
-        inputs = self.text_input(task["project"], prompt, context_files)
         self.resources.assert_execution(task_id)
         if task.get("can_accept_direct_input") is False:
             raise BridgeError("This native child does not accept direct input; use codex_delegate on its parent", code='state_conflict')
-        await self.add_input_attachments(task, inputs, images, skills)
+        inputs = await self.build_input(task, prompt, images, context_files, skills)
         if mode == "steer":
             if task["status"] not in ("running", "waiting") or not expected_turn_id or task["turn_id"] != expected_turn_id:
                 raise BridgeError("Steering requires the current active expected_turn_id", code='stale_turn')
@@ -2226,7 +2167,7 @@ class Service(ExtendedControls):
             effort if effort else (None if model and model != task["model"] else task["effort"]))
         return await self.start_turn(task, prompt, inputs, output_schema)
 
-    async def send_interrupt(self, task_id, expected_turn_id, *, before_send=None):
+    async def interrupt(self, task_id, expected_turn_id):
         task = self.task(task_id)
         processes.require_acknowledgement(task)
         if task["status"] not in ("running", "waiting", "interrupting") or task["turn_id"] != expected_turn_id:
@@ -2234,16 +2175,9 @@ class Service(ExtendedControls):
         if not self.backend.alive:
             raise BridgeError("Codex disconnected; resume to reconcile its history", code='state_conflict')
         identity = self.lifecycle.identity(task_id)
-        await self.backend.call("turn/interrupt", {"threadId": task["thread_id"], "turnId": expected_turn_id}, before_send=before_send)
-        return identity
-
-    def observe_interrupt_ack(self, identity):
+        await self.backend.call("turn/interrupt", {"threadId": task["thread_id"], "turnId": expected_turn_id})
         self.lifecycle.interrupting(identity)
-        self.schedule_reconciliation(identity.task_id)
-
-    async def interrupt(self, task_id, expected_turn_id):
-        identity = await self.send_interrupt(task_id, expected_turn_id)
-        self.observe_interrupt_ack(identity)
+        self.schedule_reconciliation(task_id)
         return self.get(task_id)
 
     async def history(self, task_id, kind="turns", cursor=None, limit=50, turn_id=None):
@@ -2479,7 +2413,64 @@ class Service(ExtendedControls):
             await self.wake()
             return
         if "id" in msg:
-            return await self._handle_native_request(msg, task, method, params, turn_id if task else None)
+            if not task or method not in REQUEST_KINDS:
+                await self.backend.respond(msg["id"], error={"code": -32601,
+                    "message": "Unsupported or unowned request; no permission granted"})
+                with self.store.transaction():
+                    self.store.event(task["id"] if task else None, "bridge/request_rejected", {"method": method})
+                await self.wake()
+                return
+            if method == "item/tool/call" and params.get("tool") != "ask_parent":
+                await self.backend.respond(msg["id"], {"success": False,
+                    "contentItems": [{"type": "inputText", "text": "Unknown bridge tool"}]})
+                return
+            if method == "item/fileChange/requestApproval":
+                proposal = self.file_proposals.get(self.proposal_key(params))
+                # Request-supplied patches cannot replace the current native item.
+                params = {**params, "proposedChanges": proposal["changes"] if proposal else []}
+            content, redaction = self.review_content(params)
+            request = {"id": str(uuid.uuid4()), "task_id": task["id"], "method": method,
+                       "kind": REQUEST_KINDS[method], "params": content, **redaction,
+                       "rpc_id": msg["id"], "generation": self.backend.generation,
+                       "status": "pending", "created_at": time.time()}
+            request["parent_task_id"] = task.get("parent_task_id")
+            request["root_task_id"] = task.get("root_task_id", task["id"])
+            request["requires_human"] = request["kind"] != "parent_question"
+            request["blocking"] = params.get("isBlocking", True)
+            if request["kind"] == "file_approval":
+                request.update(proposal_hash=proposal["hash"] if proposal else None,
+                               proposal_revision=proposal["revision"] if proposal else None)
+            else:
+                request.update(proposal_hash=hashlib.sha256(json.dumps([self.backend.generation, method, params],
+                    sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(), proposal_revision=1)
+            self.raw_requests[request["id"]] = params
+            with self.store.transaction():
+                if turn_id:
+                    task = self.begin_turn(task["id"], turn_id, source="implicit")
+                if request["kind"] == "parent_question" and "envelope" in params["arguments"]:
+                    try:
+                        record = decisions.bind(self, task, params["arguments"]["envelope"], kind="question", request_id=request["id"],
+                            question=params["arguments"]["question"], context=params["arguments"].get("context"))
+                    except decisions.DecisionError as exc:
+                        self.raw_requests.pop(request["id"], None)
+                        rejected = exc
+                    else:
+                        request.update(decision_envelope=record, decision_summary=decisions.summary(record))
+                        rejected = None
+                else:
+                    rejected = None
+                if rejected is not None:
+                    self.store.event(task["id"], "bridge/decision_rejected", {"code": rejected.code, "turnId": turn_id})
+                else:
+                    request.update(self.request_authority(request, params, task))
+                    request = self.store.save("requests", request)
+                    self.store.event(task["id"], "bridge/request", self.public_request(request))
+                    self.lifecycle.wait(task["id"], params.get("turnId"), request["blocking"])
+            if rejected is not None:
+                await self.backend.respond(msg["id"], {"success": False, "contentItems": [{"type": "inputText", "text": json.dumps(rejected.as_dict())}]})
+            self.schedule_budget_check(task["id"])
+            await self.wake()
+            return
         # Raw internal reasoning and legacy duplicate event streams are not public progress.
         if method.startswith("codex/event/") or method == "item/reasoning/textDelta":
             return
@@ -2562,66 +2553,6 @@ class Service(ExtendedControls):
             if task.get("root_task_id"):
                 self.schedule_reconciliation(task["root_task_id"])
         await self.wake()
-
-    async def _handle_native_request(self, msg, task, method, params, turn_id):
-        if not task or method not in REQUEST_KINDS:
-            await self.backend.respond(msg["id"], error={"code": -32601,
-                "message": "Unsupported or unowned request; no permission granted"})
-            with self.store.transaction():
-                self.store.event(task["id"] if task else None, "bridge/request_rejected", {"method": method})
-            await self.wake()
-            return
-        if method == "item/tool/call" and params.get("tool") != "ask_parent":
-            await self.backend.respond(msg["id"], {"success": False,
-                "contentItems": [{"type": "inputText", "text": "Unknown bridge tool"}]})
-            return
-        if method == "item/fileChange/requestApproval":
-            proposal = self.file_proposals.get(self.proposal_key(params))
-            # Request-supplied patches cannot replace the current native item.
-            params = {**params, "proposedChanges": proposal["changes"] if proposal else []}
-        content, redaction = self.review_content(params)
-        request = {"id": str(uuid.uuid4()), "task_id": task["id"], "method": method,
-                   "kind": REQUEST_KINDS[method], "params": content, **redaction,
-                   "rpc_id": msg["id"], "generation": self.backend.generation,
-                   "status": "pending", "created_at": time.time()}
-        request["parent_task_id"] = task.get("parent_task_id")
-        request["root_task_id"] = task.get("root_task_id", task["id"])
-        request["requires_human"] = request["kind"] != "parent_question"
-        request["blocking"] = params.get("isBlocking", True)
-        if request["kind"] == "file_approval":
-            request.update(proposal_hash=proposal["hash"] if proposal else None,
-                           proposal_revision=proposal["revision"] if proposal else None)
-        else:
-            request.update(proposal_hash=hashlib.sha256(json.dumps([self.backend.generation, method, params],
-                sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(), proposal_revision=1)
-        self.raw_requests[request["id"]] = params
-        with self.store.transaction():
-            if turn_id:
-                task = self.begin_turn(task["id"], turn_id, source="implicit")
-            if request["kind"] == "parent_question" and "envelope" in params["arguments"]:
-                try:
-                    record = decisions.bind(self, task, params["arguments"]["envelope"], kind="question", request_id=request["id"],
-                        question=params["arguments"]["question"], context=params["arguments"].get("context"))
-                except decisions.DecisionError as exc:
-                    self.raw_requests.pop(request["id"], None)
-                    rejected = exc
-                else:
-                    request.update(decision_envelope=record, decision_summary=decisions.summary(record))
-                    rejected = None
-            else:
-                rejected = None
-            if rejected is not None:
-                self.store.event(task["id"], "bridge/decision_rejected", {"code": rejected.code, "turnId": turn_id})
-            else:
-                request.update(self.request_authority(request, params, task))
-                request = self.store.save("requests", request)
-                self.store.event(task["id"], "bridge/request", self.public_request(request))
-                self.lifecycle.wait(task["id"], params.get("turnId"), request["blocking"])
-        if rejected is not None:
-            await self.backend.respond(msg["id"], {"success": False, "contentItems": [{"type": "inputText", "text": json.dumps(rejected.as_dict())}]})
-        self.schedule_budget_check(task["id"])
-        await self.wake()
-        return
 
     def complete_turn(self, task_id, turn_id, native):
         task = self.task(task_id, light=True)

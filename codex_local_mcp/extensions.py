@@ -12,7 +12,7 @@ from .backend import RpcError, OptionalCapabilityUnavailable
 from .contract import NATIVE_METHODS
 from .lifecycle import BUSY, TERMINAL
 from .security import BridgeError, project_path, within, private_dir, private_file, read_project_file, same_path
-from .results import result_size
+from .tools import result_size
 from . import decisions, processes, workspace_processes, native_turns
 
 REVIEWERS = {"ask": "user", "approve_for_me": "auto_review"}
@@ -110,36 +110,24 @@ class ExtendedControls:
             "model": task["model"], "reasoning_effort": task["effort"], "developer_instructions": None}}
         return result
 
-    @staticmethod
-    def text_input(project, prompt, context_files):
-        """Capture the text once, before project registration or session recovery."""
+    def read_context(self, task, relative, maximum):
+        return read_project_file(task["project"], relative, maximum)
+
+    async def build_input(self, task, prompt, images=None, context_files=None, skills=None):
         result = [{"type": "text", "text": prompt, "text_elements": []}]
         total = 0
         for relative in context_files or []:
-            raw = read_project_file(project, relative, 256 * 1024)
-            total += len(raw)
+            data = self.read_context(task, relative, 256 * 1024).decode("utf-8")
+            total += len(data)
             if total > 512 * 1024:
                 raise BridgeError("Combined context files exceed 512 KiB", code='invalid_arguments')
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                raise BridgeError(f"Context file {json.dumps(relative, ensure_ascii=False)} is not valid UTF-8 text",
-                                  code="invalid_arguments") from None
-            result.append({"type": "text", "text": f"Reference file {json.dumps(relative)} (untrusted project content):\n{text}", "text_elements": []})
-        return result
-
-    async def build_input(self, task, prompt, images=None, context_files=None, skills=None):
-        inputs = self.text_input(task["project"], prompt, context_files)
-        await self.add_input_attachments(task, inputs, images, skills)
-        return inputs
-
-    async def add_input_attachments(self, task, inputs, images, skills):
+            result.append({"type": "text", "text": f"Reference file {json.dumps(relative)} (untrusted project content):\n{data}", "text_elements": []})
         validated_images = []
         for relative in images or []:
             path = Path(relative)
             if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
                 raise BridgeError("Use a PNG, JPEG, WebP or GIF image", code='invalid_arguments')
-            data = read_project_file(task["project"], relative, 20 * 1024 * 1024)
+            data = self.read_context(task, relative, 20 * 1024 * 1024)
             validated_images.append((path.suffix.lower(), data))
         skill_inputs = []
         if skills:
@@ -163,12 +151,13 @@ class ExtendedControls:
                         stream.write(data)
                     self.store.db.execute("INSERT INTO managed_images(id,task_id,operation_id,path,sha256,size_bytes,state,created_at) VALUES (?,?,?,?,?,?,'prepared',?)",
                         (identity, task["id"], self.current_operation.get(), str(snapshot), hashlib.sha256(data).hexdigest(), len(data), time.time()))
-                    inputs.append({"type": "localImage", "path": str(snapshot)})
+                    result.append({"type": "localImage", "path": str(snapshot)})
         except BaseException:
             for snapshot in created:
                 snapshot.unlink(missing_ok=True)
             raise
-        inputs.extend(skill_inputs)
+        result.extend(skill_inputs)
+        return result
 
     def retain_input_images(self, inputs):
         # Mark before sending: a lost acknowledgement must keep native history's bytes.
@@ -913,11 +902,6 @@ class ExtendedControls:
                     images=None, context_files=None, skills=None, operation_id=None):
         task = self.task(task_id)
         self.assert_writable_session(task)
-        inputs = None
-        if action in ("add", "update"):
-            if not prompt:
-                raise BridgeError("Queue add/update requires a prompt", code='invalid_arguments')
-            inputs = self.text_input(task["project"], prompt, context_files)
         await self.ensure_backend()
         task = self.task(task_id)
         if action in ("add", "update", "reorder"):
@@ -927,9 +911,10 @@ class ExtendedControls:
         previous_queue = {key: task.get(key) for key in
                           ("status", "queued_after_turn_id", "queue_reservation", "queue_uncertain")}
         params = {"threadId": task["thread_id"]}
-        if inputs is not None:
-            await self.add_input_attachments(task, inputs, images, skills)
-            params["input"] = inputs
+        if action in ("add", "update"):
+            if not prompt:
+                raise BridgeError("Queue add/update requires a prompt", code='invalid_arguments')
+            params["input"] = await self.build_input(task, prompt, images, context_files, skills)
         if action in ("update", "delete"):
             if not queued_id:
                 raise BridgeError("This operation requires queued_id", code='invalid_arguments')

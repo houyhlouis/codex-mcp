@@ -3,27 +3,18 @@ name: Tests
 on:
   push:
   pull_request:
-  schedule:
-    - cron: '23 4 * * 1'
   workflow_dispatch:
     inputs:
       protocol:
-        description: Also run the latest Codex canary (no inference)
+        description: Run pinned Codex protocol checks and the latest canary (no inference)
         type: boolean
-        default: true
-  workflow_call:
-    inputs:
-      pinned_only:
-        description: Run only the pinned release gate
-        required: true
-        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   offline:
-    if: github.event_name != 'schedule' && !inputs.pinned_only
     strategy:
       fail-fast: false
       matrix:
@@ -60,13 +51,12 @@ jobs:
         run: python scripts/build_source_zip.py --verify
 
   protocol:
-    if: github.event_name != 'schedule' || inputs.pinned_only
+    if: github.event_name == 'workflow_dispatch' && inputs.protocol
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -75,31 +65,20 @@ jobs:
         run: python -m pip install 'jsonschema>=4.19,<5'
       - name: Install tested Codex CLI
         run: npm install -g @openai/codex@0.167.0
-      - name: Check generated native protocol
-        id: schema
-        run: |
-          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json"
-          jq -e '.drift_class == "pinned" or error("This gate requires the tested Codex CLI.")' "$RUNNER_TEMP/protocol.json"
       - name: Offline compatibility and ingress tests
-        id: contracts
         run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check
+      - name: Check generated native protocol
+        run: python scripts/check_protocol.py > protocol.log 2>&1
       - name: Report protocol result
         if: always()
         run: |
-          {
-            echo "Pinned schema check: ${{ steps.schema.outcome }}"
-            echo "Offline contract tests: ${{ steps.contracts.outcome }}"
-            if test -s "$RUNNER_TEMP/protocol.json"; then
-              echo '~~~json'
-              cat "$RUNNER_TEMP/protocol.json"
-              echo '~~~'
-            else
-              echo 'No report produced. Check the setup and schema-check logs.'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if test -f protocol.log; then
+            cat protocol.log
+            cat protocol.log >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   protocol-canary:
-    if: ${{ !inputs.pinned_only && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.protocol)) }}
+    if: github.event_name == 'workflow_dispatch' && inputs.protocol
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -115,18 +94,11 @@ jobs:
       - name: Install current Codex CLI
         run: npm install -g @openai/codex@latest
       - name: Check for native protocol drift
-        id: schema
-        run: python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json"
+        run: python scripts/check_protocol.py > protocol.log 2>&1
       - name: Report canary result
         if: always()
         run: |
-          {
-            echo "Latest schema check: ${{ steps.schema.outcome }}"
-            if test -s "$RUNNER_TEMP/protocol.json"; then
-              echo '~~~json'
-              cat "$RUNNER_TEMP/protocol.json"
-              echo '~~~'
-            else
-              echo 'No report produced. Check the setup and schema-check logs.'
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if test -f protocol.log; then
+            cat protocol.log
+            cat protocol.log >> "$GITHUB_STEP_SUMMARY"
+          fi

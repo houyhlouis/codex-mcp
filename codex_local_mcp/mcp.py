@@ -11,16 +11,31 @@ import sys
 import uuid
 
 from . import __version__
-from .broker import BrokerReplyTimeout, ensure_broker, rpc
-from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
-from .profiles import ToolProfile, catalog_for
+from .broker import ensure_broker, rpc
 from .security import BridgeError, redact
-from .tools import BY_NAME, IDENTITY_FIELDS, arguments, tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size, tool_catalog, result_envelope, error_envelope, tool_failure
+from .tools import BY_NAME, IDENTITY_FIELDS, arguments, tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size, tool_catalog, result_envelope, error_envelope
 from .platforms import stdio_lines
 from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS
 from .backend import OptionalCapabilityUnavailable
 
 VERSIONS = MCP_VERSIONS
+INSTRUCTIONS = """Choose/create a project directory with codex_projects, then pass its
+project_id or an existing absolute workdir to codex_start. No workspace config is
+required. Select supported options using codex_models. Save task ids
+and event cursors. Poll codex_events (wait_seconds up to 25) until a turn completes,
+respond to ask_parent requests, and relay human approvals through
+codex_review_request or the local review command. Never interpret silence as
+approval. Reuse request_id only for identical control operations. Use codex_get
+for summaries and command evidence. On reconnect, replay from the saved cursor;
+after a backend restart, resume and inspect history before sending more work.
+Native approve_for_me is selectable with approval_mode; it uses Codex's reviewer,
+not approval_relay. Use codex_delegate for native delegation and codex_subagents
+to discover children; parent event polling includes their progress and requests.
+Check family_status and child statuses before treating delegated work as done.
+Respect can_accept_direct_input on children. Use settings, fork, queue, review,
+compact, archive and history controls for the corresponding native workflows.
+Queued instructions can be consumed immediately: inspect before editing/retrying.
+"""
 
 
 def reject_constant(value):
@@ -55,9 +70,8 @@ async def fetch_review_request(config, request_id, exchange=None):
 
 
 class MCP:
-    def __init__(self, config, profile=ToolProfile.FULL):
+    def __init__(self, config):
         self.config = config
-        self.profile = ToolProfile(profile)
         self.version = None
         self.ready = False
         self.capabilities = {}
@@ -174,7 +188,7 @@ class MCP:
                 self.capabilities = params.get("capabilities", {})
                 await self.result(request_id, {"protocolVersion": self.version,
                     "serverInfo": {"name": "codex-local-mcp", "version": __version__},
-                    "capabilities": {"tools": {"listChanged": False}}, "instructions": instructions_for(self.profile)})
+                    "capabilities": {"tools": {"listChanged": False}}, "instructions": INSTRUCTIONS})
             elif method == "ping":
                 await self.result(request_id, {})
             elif not self.ready:
@@ -183,7 +197,7 @@ class MCP:
                 if params.get("cursor"):
                     await self.error(request_id, -32602, "No tools/list cursor is available")
                     return
-                await self.result(request_id, {"tools": catalog_for(self.version, self.profile)})
+                await self.result(request_id, {"tools": tool_catalog(self.version)})
             elif method == "tools/call":
                 await self.call_tool(request_id, params)
             else:
@@ -200,7 +214,6 @@ class MCP:
             name = params.get("name")
             if not isinstance(name, str):
                 raise BridgeError("Tool name must be a string", code='invalid_response')
-            self.profile.check_tool(name)
             args = arguments(name, params.get("arguments", {}))
         except BridgeError as exc:
             await self.error(request_id, -32602, str(exc), error_envelope(exc))
@@ -261,9 +274,71 @@ class MCP:
             if req["kind"] == "file_approval" and response.get("decision") == "accept":
                 args["proposal_hash"] = req.get("proposal_hash")
             return await rpc(self.config, "review", args=args)
-        except BrokerReplyTimeout:
-            raise  # The broker may already have sent the human's decision.
         except TimeoutError:
             return {"status": "pending", "request_id": request_id, "next_step": "Review timed out; no approval was sent"}
         finally:
             self.pending_ui.pop(ui_id, None)
+
+
+def tool_failure(exc, name, args):
+    failure = error_envelope(exc)
+    if BY_NAME[name]["annotations"]["readOnlyHint"] and failure["error"]["code"] in ("transport_unavailable", "native_timeout"):
+        failure["error"]["retryable"] = True
+    ids = failure["error"]["ids"]
+    for key in IDENTITY_FIELDS:
+        if args.get(key):
+            ids.setdefault(key, args[key])
+    if args.get("request_id"):
+        ids.setdefault("pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id", args["request_id"])
+    return failure
+
+
+def review_notice(req):
+    lines = ["Codex requests human review. Nothing is approved by default.",
+        "content_redacted: " + json.dumps(bool(req.get("content_redacted"))),
+        "redaction_count: " + str(req.get("redaction_count", 0))]
+    if req.get("review_warning"):
+        lines.append(req["review_warning"])
+    return "\n".join(lines)
+
+
+def review_form(req):
+    """One form policy for legacy UI, modern MRTR and task input."""
+    if any(q.get("isSecret") for q in req["params"].get("questions", [])):
+        return None, None, "Secret answers require Codex's native authentication or the provider's browser flow"
+    schema, convert = review_schema(req)
+    message = review_notice(req) + "\n" + json.dumps(req, ensure_ascii=False)
+    if encoded_size({"message": message, "requestedSchema": schema}) > RESULT_BUDGET:
+        return None, None, "Complete proposal exceeds the human UI budget; acceptance is disabled. Use the local review command."
+    return {"mode": "form", "message": message, "requestedSchema": schema}, convert, None
+
+
+def review_schema(req):
+    kind, params = req["kind"], req["params"]
+    if kind == "user_input":
+        properties = {q["id"]: {"type": "string", "title": q.get("header") or q["id"],
+                      "description": q.get("question", "") + "\n" + json.dumps(q.get("options") or [])}
+                      for q in params["questions"]}
+        return {"type": "object", "properties": properties, "required": list(properties)}, lambda c: {
+            "answers": {key: {"answers": [value]} for key, value in c.items()}}
+    if kind == "parent_question":
+        return {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}, lambda c: c
+    if kind == "elicitation" and params.get("mode") in ("form", "openai/form"):
+        schema = params["requestedSchema"]
+        if any(any(word in key.lower() for word in ("password", "secret", "token", "api_key")) for key in schema.get("properties", {})):
+            raise BridgeError("Sensitive form requires direct local review in Codex", code='invalid_response')
+        return schema, lambda c: {"action": "accept", "content": c}
+    choices = ["decline", "cancel", "accept"]
+    if kind in ("command_approval", "file_approval") and params.get("availableDecisions") is not None:
+        choices = [x for x in choices if x in params["availableDecisions"]]
+    schema = {"type": "object", "properties": {"decision": {"type": "string", "enum": choices,
+        "description": "accept grants this request once; decline denies it; cancel cancels it"}}, "required": ["decision"]}
+
+    def convert(content):
+        decision = content["decision"]
+        if kind == "permissions":
+            return {"permissions": params["permissions"] if decision == "accept" else {}, "scope": "turn"}
+        if kind == "elicitation":
+            return {"action": decision, "content": None}
+        return {"decision": decision}
+    return schema, convert
