@@ -11,7 +11,7 @@ from codex_local_mcp import mcp_presentation, profiles, tools
 from codex_local_mcp.supervision import save_receipt
 from scripts import routing_eval as runner
 from scripts.routing import judging, protocol
-from scripts.routing.fixture import trial_fixture
+from scripts.routing.fixture import WORKDIR, trial_fixture
 from scripts.routing.report import interval, wilson
 
 
@@ -161,6 +161,19 @@ class RoutingControlsTest(unittest.TestCase):
 
 
 class RoutingBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_virtual_replaces_raw_and_json_escaped_windows_paths(self):
+        temp = r"C:\Users\Renée\AppData\Local\Temp\cmcp-routing-abc123"
+        project = temp + r"\parser"
+        public_temp = '/fixture/"temp"'
+
+        def snapshot(root, cwd):
+            request = {"cwd": cwd, "roots": [root, cwd + r"\src"]}
+            return {"request": request, "previews": [json.dumps(request), json.dumps(request, ensure_ascii=False)]}
+
+        async with trial_fixture("RT-01") as f:
+            f.path_aliases.update({temp: public_temp, project: WORKDIR})
+            self.assertEqual(f.virtual(snapshot(temp, project)), snapshot(public_temp, WORKDIR))
+
     async def test_fixture_files_and_state_are_disjoint(self):
         arms = protocol.load_arms()
         async with trial_fixture("RT-01") as a, trial_fixture("RT-01") as b:

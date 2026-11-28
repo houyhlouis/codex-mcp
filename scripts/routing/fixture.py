@@ -149,14 +149,25 @@ class Fixture:
                 await asyncio.sleep(0)
 
     def virtual(self, value):
-        if isinstance(value, dict):
-            return {k: self.virtual(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [self.virtual(v) for v in value]
-        if isinstance(value, str):
-            for local, public in self.path_aliases.items():
-                value = value.replace(local, public)
-        return value
+        aliases = self.path_aliases.copy()
+        for local, public in self.path_aliases.items():
+            # Request previews retain Unicode. Other JSON strings can contain ASCII escapes.
+            for ensure_ascii in (False, True):
+                escaped = json.dumps(local, ensure_ascii=ensure_ascii)[1:-1]
+                aliases[escaped] = json.dumps(public, ensure_ascii=ensure_ascii)[1:-1]
+        longest_first = sorted(aliases, key=len, reverse=True)
+
+        def replace(item):
+            if isinstance(item, dict):
+                return {k: replace(v) for k, v in item.items()}
+            if isinstance(item, list):
+                return [replace(v) for v in item]
+            if isinstance(item, str):
+                for local in longest_first:
+                    item = item.replace(local, aliases[local])
+            return item
+
+        return replace(value)
 
     def project_selectors(self, args):
         out = dict(args)
