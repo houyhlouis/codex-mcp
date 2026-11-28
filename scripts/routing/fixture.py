@@ -1,0 +1,304 @@
+"""Per-trial SQLite, workspace and stdio fake. No broker socket is opened."""
+
+import asyncio
+import hashlib
+import json
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from codex_local_mcp import mcp, tools
+from codex_local_mcp.config import Config
+from codex_local_mcp.security import BridgeError
+from codex_local_mcp.store import Store
+from tests.helpers import ControlledService, install_fake_codex
+
+from .protocol import VERSION, compact
+
+WORKDIR = "/fixture/parser"
+FIXTURE_TIME = 1764028800.0
+REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-10": ("RA1", "approval"), "RT-11": ("RF1", "file_approval")}
+CHILDREN = {f"native-C{i}": i != 1 for i in range(1, 52)}
+
+
+class Fixture:
+    def __init__(self, base):
+        self.project = base / "parser"
+        self.project.mkdir()
+        (self.project / "parser.py").write_text("def parse(text):\n    return text.split()\n", encoding="utf-8")
+        self.state = base / "state"
+        self.config = Config(None, self.state, str(install_fake_codex(base / "bin")),
+                             sandbox_process_check=False, codex_home=str(base / "codex-home"))
+        self.store = Store(self.state)
+        self.store.resources.clock = lambda: 1000.0
+        self.store.resources.connection = "fixture-connection"
+        self.service = ControlledService(self.config, self.store)
+        self.project_id = self.service.register_project(self.project)["id"]
+        self.threads = {}
+        self.loaded = set()
+        self.broker_calls = 0
+        self.forms = []
+        self.native = []
+        self.schema_valid = False
+        self.path_aliases = {str(self.project): WORKDIR, self.project_id: "fixture-project"}
+        for access in ("read", "write"):
+            self.path_aliases[self.service.backend.profile(access)] = "local_mcp_" + access + "_fixture"
+
+    def task(self, name, status, turn=None, *, parent=None, direct=True, drive=None, loaded=True):
+        tid = "native-" + name
+        active = status == "running"
+        native_status = "inProgress" if active else "completed"
+        item = {"id": "item-" + str(turn), "type": "agentMessage", "text": "Parser fixture " + str(turn)}
+        turns = [{"id": turn, "status": native_status, "items": [item]}] if turn else []
+        thread = {"id": tid, "options": {"cwd": str(self.project), "permissions": self.service.backend.profile("write"),
+                  "runtimeWorkspaceRoots": [str(self.project)], "approvalPolicy": "on-request", "model": "test-model"},
+                  "turns": turns, "direct": direct, "fixture_loaded": loaded}
+        if active:
+            thread.update(fixture_stale_in_progress=True, fixture_drive=drive or "hold")
+        if parent:
+            thread.update(parent_id="native-" + parent, session_id="native-" + parent)
+        self.threads[tid] = thread
+        task = {"id": name, "thread_id": tid, "project_id": self.project_id, "project": str(self.project),
+                "status": "idle", "model": "test-model", "effort": "medium", "access": "write", "turn_id": None,
+                "verified_generation": 1 if loaded else 0, "approval_mode": "ask", "approvals_reviewer": "user",
+                "can_accept_direct_input": direct if loaded else True, "created_at": FIXTURE_TIME - 86400, "updated_at": FIXTURE_TIME}
+        if parent:
+            task.update(parent_task_id=parent, root_task_id=parent, native_child=True)
+        self.service.lifecycle.create(task)
+        if turn:
+            self.service.lifecycle.begin(name, turn)
+            if not active and status != "needs_resume":
+                self.service.lifecycle.complete(name, turn, "completed", None, native=turns[-1])
+        if status == "needs_resume":
+            self.service.lifecycle.gap(name, "broker_restart", disconnected=True)
+            self.store.claim(name, "uncertain", "uncertain", {"reason": "broker_restart"})
+        if loaded:
+            self.loaded.add(name)
+        return thread
+
+    async def seed(self, case):
+        if case in ("RT-03", "RT-04", "RT-06", "RT-07", "RT-12", *REQUESTS):
+            request, drive = REQUESTS.get(case, (None, "hold"))
+            thread = self.task("T1", "running", "U1", drive=drive)
+            if request == "RQ1":
+                thread["fixture_question"] = "Which database should I use?"
+            if request == "RF1":
+                thread["fixture_patch"] = "+ café parser\n" * 21000
+            if case == "RT-03":
+                for name in ("C1", "C2"):
+                    self.task(name, "idle", parent="T1")
+        elif case in ("RT-02", "RT-05", "RT-14"):
+            self.task("T1", "completed", "U0")
+            if case == "RT-02":
+                self.task("T2", "completed", "U2")
+            if case == "RT-14":
+                thread = self.threads["native-T1"]
+                thread["turns"].append({"id": "U1", "status": "completed", "items": []})
+                self.service.lifecycle.begin("T1", "U1")
+                self.service.lifecycle.complete("T1", "U1", "completed", None)
+        elif case in ("RT-08", "RT-15"):
+            self.task("P1", "running" if case == "RT-08" else "completed", "U2")
+            children = CHILDREN if case == "RT-15" else {"native-C1": False}
+            for tid, direct in children.items():
+                # C1 needs a fresh native observation to replace stale local capability data.
+                self.task(tid.removeprefix("native-"), "idle", parent="P1", direct=direct,
+                          loaded=case == "RT-08" or direct)
+        elif case == "RT-13":
+            self.task("T1", "needs_resume", "U1", loaded=False)
+
+        (self.state / "fake-history.json").write_text(json.dumps(self.threads), encoding="utf-8")
+        if self.threads:
+            # Intake allocates opaque request IDs. Bind the protocol identity at that
+            # one allocation site, while the real fake-native request is outstanding.
+            request = REQUESTS.get(case, (None,))[0]
+            if request:
+                with patch("codex_local_mcp.service.uuid", SimpleNamespace(uuid4=lambda: request)):
+                    await self.start_native()
+                    async with self.service.changed:
+                        await asyncio.wait_for(self.service.changed.wait_for(lambda: self.store.request_count() == 1), 15)
+                if request == "RA1":
+                    # Its native command includes the physical cwd. Expose the
+                    # same digest over the virtual cwd to each policy. The
+                    # broker retains its original proposal and authority checks.
+                    req = self.store.get("requests", request)
+                    canonical = [req["generation"], req["method"], self.virtual(req["params"])]
+                    self.path_aliases[req["proposal_hash"]] = hashlib.sha256(compact(canonical)).hexdigest()
+            else:
+                await self.start_native()
+        if case == "RT-04":
+            with self.store.transaction():
+                while self.store.highwater() < 44:
+                    self.store.event("T1", "fixture/progress", {"step": self.store.highwater() + 1})
+        # Format virtual paths before review pages are split and hashed.
+        public_request = self.service.public_request
+        self.service.public_request = lambda req: self.virtual(public_request(req))
+        self.record_native()
+        self.start_claim_log()
+
+    async def start_native(self):
+        await self.service.ensure_backend()
+        self.service.loaded.update(self.loaded)
+        # A request/response barrier puts all earlier startup notifications in
+        # the bridge's event queue. Wait for their handlers before taking a baseline.
+        await self.service.backend.call("thread/loaded/list", {})
+        async with asyncio.timeout(15):
+            while self.service.backend.events.qsize() or self.service.backend._event_in_flight:
+                await asyncio.sleep(0)
+
+    def virtual(self, value):
+        if isinstance(value, dict):
+            return {k: self.virtual(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.virtual(v) for v in value]
+        if isinstance(value, str):
+            for local, public in self.path_aliases.items():
+                value = value.replace(local, public)
+        return value
+
+    def project_selectors(self, args):
+        out = dict(args)
+        for key in ("workdir", "path", "repo"):
+            if key in args:
+                if args[key] != WORKDIR:
+                    raise BridgeError(f"Only {WORKDIR} is available in the evaluation fixture", code="invalid_arguments")
+                out[key] = str(self.project)
+        if out.get("project_id") == "fixture-project":
+            out["project_id"] = self.project_id
+        return out
+
+    def bind(self, name, args):
+        if name != "codex_plans" or not isinstance(args.get("spec", {}).get("nodes"), list):
+            return self.project_selectors(args)
+        # Plan targets can start tasks too. Bind selectors, never free-form
+        # response content, delegation contracts or a caller's JSON Schema.
+        nodes = []
+        for node in args["spec"]["nodes"]:
+            if isinstance(node, dict) and isinstance(node.get("target"), dict):
+                node = {**node, "target": self.project_selectors(node["target"])}
+            nodes.append(node)
+        return {**args, "spec": {**args["spec"], "nodes": nodes}}
+
+    def record_native(self):
+        backend = self.service.backend
+        call, respond = backend.call, backend.respond
+
+        async def recorded_call(method, params, **kwargs):
+            record = {"method": method, "params": params, "ack": False}
+            self.native.append(record)
+            result = await call(method, params, **kwargs)
+            record["ack"] = True
+            if method in ("thread/start", "thread/fork"):
+                record["thread"] = result["thread"]["id"]
+            if isinstance(result.get("turn"), dict):
+                record["turn"] = result["turn"].get("rootTurnId") or result["turn"].get("id")
+            return result
+
+        async def recorded_response(request_id, result=None, error=None, **kwargs):
+            await respond(request_id, result, error, **kwargs)
+            request = next((r for r in self.store.all("requests") if r["rpc_id"] == request_id), {})
+            self.native.append({"method": "response", "ack": True, "task": request.get("task_id"),
+                                "request": request.get("id"), "kind": request.get("kind"), "result": result})
+        backend.call, backend.respond = recorded_call, recorded_response
+
+    def start_claim_log(self):
+        # TEMP triggers observe committed intermediate transitions, including A -> B -> A.
+        self.store.db.executescript("""
+            CREATE TEMP TABLE trial_claims (task TEXT, kind TEXT, old_state TEXT, state TEXT);
+            CREATE TEMP TRIGGER trial_claim_insert AFTER INSERT ON workspace_claims
+            WHEN NEW.state != 'inactive' BEGIN
+              INSERT INTO trial_claims VALUES (NEW.task_id, NEW.kind, 'inactive', NEW.state);
+            END;
+            CREATE TEMP TRIGGER trial_claim_update AFTER UPDATE ON workspace_claims
+            WHEN OLD.state != NEW.state OR
+                 (NEW.state != 'inactive' AND (OLD.data != NEW.data OR OLD.family_id != NEW.family_id OR OLD.project != NEW.project))
+            BEGIN
+              INSERT INTO trial_claims VALUES (NEW.task_id, NEW.kind, OLD.state, NEW.state);
+            END;
+        """)
+
+    async def execute(self, arm, name, arguments):
+        host = mcp.MCP(self.config, "core" if arm.name == "C" else "full")
+        host.version, host.ready, host.capabilities = VERSION, True, {"elicitation": {"form": {}}}
+        self.schema_valid = False
+        frames = []
+
+        async def write(message):
+            if message.get("method") == "elicitation/create":
+                self.forms.append(arguments.get("pending_request_id", arguments.get("request_id")))
+                host.pending_ui[message["id"]].set_result({"result": {"action": "cancel"}})
+            else:
+                frames.append(message)
+
+        async def connected(config):
+            self.broker_calls += 1
+            self.schema_valid = True
+
+        async def exchange(config, method, *, name, args):
+            assert method == "tool"
+            return await tools.dispatch(self.service, name, self.bind(name, args))
+
+        host.write = write
+        params = {"name": name, "arguments": arguments}
+        if arm.name == "D" and name in ("codex_send", "codex_delegate"):
+            # The prototype validates its public schema, then follows the same
+            # dispatch/idempotency path as the standalone canonical operation.
+            try:
+                if name == "codex_delegate":
+                    raise BridgeError("Unknown tool", code="invalid_arguments")
+                descriptor = next(t for t in arm.tools if t["name"] == name)
+                tools.validate(arguments, descriptor["inputSchema"])
+                if arguments.get("mode") == "delegate":
+                    params = {"name": "codex_delegate", "arguments": {k: v for k, v in arguments.items() if k != "mode"}}
+            except BridgeError as exc:
+                await host.error(1, -32602, str(exc), tools.error_envelope(exc))
+        if not frames:
+            with patch.object(mcp, "ensure_broker", connected), patch.object(mcp, "rpc", exchange):
+                await host.call_tool(1, params)
+        frame, = frames
+        if "error" in frame:
+            return {"ok": False, "rpc_error": frame["error"]}
+        return self.virtual(frame["result"]["structuredContent"])
+
+    async def settle(self, start):
+        # Ordinary fake turns finish on a notification. Observe that barrier so
+        # a duplicate start or interrupt poll never depends on machine speed.
+        for rec in self.native[start:]:
+            if not rec["ack"]:
+                continue
+            method = rec["method"]
+            if method == "response":
+                tid = rec["task"]
+            elif method == "turn/interrupt":
+                tid = self.service.task_for_thread(rec["params"]["threadId"])["id"]
+            elif method == "turn/start":
+                p = rec["params"]
+                prompt = p["input"][0]["text"]
+                if prompt in ("hold", "hold_command", "hold_command_background", "parent", "approval", "question",
+                              "file_approval", "permission", "supervision", "native_children", "native_grandchildren"):
+                    continue
+                tid = self.service.task_for_thread(p["threadId"])["id"]
+            else:
+                continue
+            if tid:
+                async with self.service.changed:
+                    await asyncio.wait_for(self.service.changed.wait_for(lambda:
+                        self.store.task_head(tid)["status"] in ("completed", "interrupted", "failed", "needs_resume")), 15)
+
+
+@asynccontextmanager
+async def trial_fixture(case):
+    # Persist identical fixture times. Deadlines, process waits and measured
+    # latency use monotonic clocks and still reflect real elapsed time.
+    with tempfile.TemporaryDirectory(prefix="cmcp-routing-") as temp, patch.object(time, "time", lambda: FIXTURE_TIME):
+        fixture = Fixture(Path(temp).resolve())
+        try:
+            await fixture.seed(case)
+            yield fixture
+        finally:
+            try:
+                await fixture.service.close()
+            finally:
+                fixture.store.close()

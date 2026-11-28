@@ -9,7 +9,7 @@ python3 -m unittest discover -v
 python3 -m compileall -q codex_local_mcp tests scripts server.py
 ```
 
-Both must pass. CI runs them on all three platforms. Optional checks (protocol schema, official MCP SDK) and live tests are described in [docs/development.md](docs/development.md).
+Both must pass. CI runs them on all three platforms and also runs the pinned protocol check on Ubuntu on every push and pull request. Running the protocol check locally, the official MCP SDK check and the live tests are described in [docs/development.md](docs/development.md).
 
 ## Where to make a change
 
@@ -17,17 +17,18 @@ Both must pass. CI runs them on all three platforms. Optional checks (protocol s
 
 | If you change | Look at | Tests to read and extend |
 |---|---|---|
-| A tool's arguments, a result field or an error code | `tools.py`, `security.py` (`BridgeError.CODES`) | `test_mcp_contract.py`, `test_result_contract.py`. Then regenerate the [fixtures](docs/development.md#pinned-fixtures) |
-| What a task does: start, send, resume, states | `service.py`, `lifecycle.py` | `test_service.py`, `test_lifecycle.py`, `test_stabilization.py` |
+| A tool's arguments, a result field or an error code | `tools.py`, `results.py`, `security.py` (`BridgeError.CODES`) | `test_mcp_contract.py`, `test_result_contract.py`, `test_operation_identity.py`, `test_admission_failure_consistency.py`, `test_catalog_sources.py`, `test_catalog_clarity.py`, `test_selector_validation.py`, `test_error_mapping.py`, `test_results_module.py`. Then regenerate the [fixtures](docs/development.md#pinned-fixtures) |
+| What a task does: start, send, resume, states | `service.py`, `lifecycle.py` | `test_service.py`, `test_lifecycle.py`, `test_stabilization.py`, `test_context_preflight.py`, `test_budget_interrupt_retry.py`, `test_native_request_intake.py` |
 | Approvals, permissions, who may answer | `service.py`, `authority.py` | `test_approval_proposals.py`, `test_permission_receipts.py` |
 | Settings, subagents, queue, goals, forks | `extensions.py` | `test_extensions.py`, `test_workspace_claims.py` |
-| The connection to Codex and its messages | `backend.py`, `contract.py` | `test_backend_contract.py`, `test_native_wire.py`, and `scripts/check_protocol.py` |
-| Stored data and upgrades | `store.py` and the module that owns the table | `test_store.py`, `test_state7.py`, `test_state8.py`. An upgrade must not read the whole event journal |
-| Turn results, artifacts, cleanup, backup | `evidence.py`, `retention.py` | `test_evidence_results.py`, `test_retention.py`, `test_maintenance_cli.py` |
-| Recovery reports and watching tasks | `reconciliation.py`, `outcomes.py` | `test_reconciliation_report.py`, `test_outcomes.py` |
-| The MCP side: handshake, prompts, MCP 2026-07-28, Tasks | `mcp.py`, `mcp_modern.py`, `protocol_tasks.py` | `test_mcp.py`, `test_mcp_modern.py`, `test_modern_wire.py` |
-| Starting and finding the broker; Windows pipes and permissions | `broker.py`, `platforms.py`, `windows.py` | `test_platforms.py`, `test_windows_pipes.py`, `test_pipe_control.py` |
-| `doctor`, `incident-export` | `diagnostics.py`, `incidents.py` | `test_diagnostics.py`, `test_incidents.py`, `test_incident_request_bound.py` |
+| The connection to Codex and its messages | `backend.py`, `contract.py`, `tests/fixtures/native-schema-hashes.json` | `test_backend_contract.py`, `test_native_wire.py`, `test_protocol_check.py`, and `scripts/check_protocol.py` |
+| Stored data and upgrades | `store.py`, `projects.py` (project identity) and the module that owns the table | `test_store.py`, `test_project_identity.py`, `test_state7.py`, `test_state8.py`. An upgrade must not read the whole event journal |
+| Turn results, artifacts, cleanup, backup | `evidence.py`, `artifact_cache.py`, `retention.py` | `test_evidence_results.py`, `test_artifact_paging.py`, `test_retention.py`, `test_maintenance_cli.py` |
+| Recovery reports and watching tasks | `reconciliation.py`, `outcomes.py` | `test_reconciliation_report.py`, `test_claim_decision.py`, `test_outcomes.py`, `test_recovery_summary.py`, `test_thread_read_shape.py` |
+| The MCP side: handshake, profiles, prompts, MCP 2026-07-28, Tasks | `mcp.py`, `mcp_modern.py`, `protocol_tasks.py`, `mcp_presentation.py`, `profiles.py` | `test_mcp.py`, `test_mcp_modern.py`, `test_modern_wire.py`, `test_presentation.py`, `test_tool_profiles.py`, `test_tool_profiles_ipc.py` |
+| Starting and finding the broker; Windows pipes and permissions | `broker.py`, `platforms.py`, `windows.py` | `test_platforms.py`, `test_windows_pipes.py`, `test_pipe_control.py`, `test_broker_deadlines.py` |
+| `doctor`, `incident-export` | `diagnostics.py`, `incidents.py` | `test_diagnostics.py`, `test_doctor_wording.py`, `test_incidents.py`, `test_incident_request_bound.py` |
+| Routing evaluation harness | `scripts/routing_eval.py`, `scripts/routing/` | `test_routing_eval.py` |
 | Documentation | `README*.md`, `docs/`, `examples/` | `test_documentation_contract.py` checks every JSON example, tool name and internal link |
 
 Two things make the tests trustworthy, and a change must keep both:

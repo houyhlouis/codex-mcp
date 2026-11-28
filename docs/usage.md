@@ -159,7 +159,7 @@ Plan mode (`collaboration_mode: "plan"`) makes Codex propose a plan without impl
 {"task_id": "TASK", "prompt": "Use the spec and screenshot to propose a fix.", "context_files": ["docs/spec.md"], "images": ["screenshots/bug.png"], "request_id": "context-1"}
 ```
 
-- `context_files`: up to 20 UTF-8 text files, 256 KiB each and 512 KiB in total.
+- `context_files`: up to 20 UTF-8 text files, at most 256 KiB (262,144 bytes) each and 512 KiB (524,288 bytes) in total, measured in bytes on disk (including any leading UTF-8 byte-order mark). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the path you gave); nothing is sent to Codex, no task is created and no workspace is reserved. Fix the file and send the call again with a new `request_id`.
 - `images`: up to 10 PNG, JPEG, WebP or GIF files, 20 MiB each. They are copied to private storage before Codex reads them.
 - `skills`: names from `codex_skills`.
 - `output_schema` (start/send only): a JSON Schema for Codex's final answer.

@@ -102,7 +102,7 @@ class ManagedWorktrees:
     def registered(self, report):
         path = self.boundaries(report)
         # Reuse the same project id as normal directory selection.
-        from .store import project_record
+        from .projects import project_record
         descriptor = project_record(path)
         present = self.store.db.execute("SELECT id FROM projects WHERE id=?", (descriptor["id"],)).fetchone()
         info = {k: report[k] for k in ("repo", "common_dir", "branch", "path")}

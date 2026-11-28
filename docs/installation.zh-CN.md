@@ -22,7 +22,7 @@ MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。�
 
 | 命令 | 用途 |
 |---|---|
-| `server.py serve` | MCP 服务器，写进客户端配置的就是这一条 |
+| `server.py serve` | MCP 服务器，写进客户端配置的就是这一条；可选 `--tool-profile core`（默认 `full`） |
 | `server.py status` | 必要时启动 broker，并显示 Codex 版本和登录状态 |
 | `server.py start` | 必要时启动 broker，并输出其进程 ID |
 | `server.py stop` | 停止 broker，并等待它完全退出 |
@@ -102,6 +102,22 @@ Windows：
 
 **已测试的范围**见[已验证的范围](#已验证的范围)。
 
+### 工具集配置
+
+`server.py serve` 支持可选参数 `--tool-profile {full,core}`（以 Python 包安装后为 `codex-local-mcp serve --tool-profile core`）。默认值为 `full`，会列出全部 34 个工具；传入无效值会在命令行被拒绝（退出码 2）。其他命令（`call`、`review`、`doctor`、`status`、`stop` 等）不接受 `--tool-profile`，始终可以看到全部 34 个工具。
+
+所有现有和新配置都仍以 `full` 为默认项。`core` 工具集是**可选的，目前不建议**新用户选用：本轮未使用真实模型，因此尚未针对真实模型运行成对评估。
+
+如需在客户端配置中试用 `core`，请在 `args` 列表中紧跟 `"serve"` 之后加入 `"--tool-profile", "core"`，其余部分保持不变（例如 Windows 的 `"-3"` 和 WSL 的 `"python3"` 前缀）。在 Claude Code 中为：
+
+```bash
+claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" serve --tool-profile core
+```
+
+`core` 会列出 17 个核心工具（`codex_status`、`codex_projects`、`codex_models`、`codex_start`、`codex_list`、`codex_get`、`codex_events`、`codex_send`、`codex_resume`、`codex_interrupt`、`codex_history`、`codex_requests`、`codex_respond`、`codex_review_request`、`codex_subagents`、`codex_delegate`、`codex_diff`）并发送更短的服务器说明。完整与精简列表、目录字节数和拒绝详情见[工具参考中的 Tool profiles](tools.md#tool-profiles)（英文）。
+
+工具集配置在一次连接期间固定不变，不能在连接中切换。要切换它，请修改客户端配置，让客户端重启 MCP 服务器，重新连接并刷新客户端缓存的工具列表。它不是安全边界，也不会写入配置文件：使用相同设置的 `core` 前端和 `full` 前端会共享同一个 broker，并看到相同的任务。
+
 ## 以 Python 包安装（可选）
 
 直接在文件夹中运行 `server.py` 无需安装。如果你希望在 `PATH` 中有一个命令，可以从下载的文件夹安装这个包：
@@ -170,7 +186,7 @@ python3 server.py start
 ## 验证安装
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.2.4
+python3 server.py --version     # codex-local-mcp 0.3.0
 python3 server.py status        # "signed_in": true，codex_version 为 0.167.0 或更新
 python3 server.py call codex_models --args '{"limit": 3}'
 ```

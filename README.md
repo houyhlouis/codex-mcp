@@ -141,6 +141,8 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 
 On Windows use `"command": "py"` and `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`. Ready-made files: [examples/mcp.json](examples/mcp.json) and [examples/mcp.windows.json](examples/mcp.windows.json).
 
+By default, the server lists all 34 tools; an optional smaller tool list (`--tool-profile core`, not yet evaluated with a real model) is documented under [tool profiles](docs/installation.md#tool-profiles).
+
 ### Step 6 (optional): Teach your agent the workflow
 
 Copy [examples/CLAUDE.md](examples/CLAUDE.md) into your project's `CLAUDE.md` (or your agent's instructions file). It explains how to poll for progress, answer questions and treat approvals.
@@ -250,7 +252,7 @@ The sandbox applies to the commands Codex runs, not to Codex itself: the Codex p
 python3 -m unittest discover -v
 ```
 
-The offline suite uses a simulated Codex process and uses no model quota. [CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) runs it on Windows, macOS and Linux with Python 3.11 and 3.14 after every push. See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+The offline suite uses a simulated Codex process and uses no model quota. [CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) runs it on Windows, macOS and Linux with Python 3.11 and 3.14 after every push, and also checks the native protocol against the tested Codex version. See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

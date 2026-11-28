@@ -16,7 +16,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  protocol:
+    if: inputs.confirmation == 'publish codex-local-mcp'
+    uses: ./.github/workflows/tests.yml
+    with:
+      pinned_only: true
+
   publish:
+    needs: protocol
     if: inputs.confirmation == 'publish codex-local-mcp'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -27,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
