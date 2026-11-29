@@ -7,7 +7,9 @@ import sys
 from . import __version__
 from .broker import ensure_broker, rpc, run_broker, stop_broker
 from .config import load_config
-from .mcp import MCP, review_schema, fetch_review_request
+from .mcp import MCP, fetch_review_request
+from .mcp_presentation import review_schema
+from .profiles import ToolProfile
 from .security import BridgeError, redact
 
 
@@ -124,7 +126,7 @@ async def execute(args):
         return report["exit_code"]
     config = load_config(args.config, legacy_stop=args.command == "stop")
     if args.command == "serve":
-        await MCP(config).run()
+        await MCP(config, args.tool_profile).run()
         return
     if args.command == "broker":
         await run_broker(config)
@@ -158,7 +160,10 @@ def main():
         "status": "Show the Codex version, sign-in type and pending requests",
     }
     for name, text in commands.items():
-        sub.add_parser(name, help=text, description=text)
+        cmd = sub.add_parser(name, help=text, description=text)
+        if name == "serve":
+            cmd.add_argument("--tool-profile", choices=tuple(ToolProfile), default=ToolProfile.FULL,
+                             help="Tools available on this frontend connection (default: full)")
     cmd = sub.add_parser("call", help="Call an allowlisted tool for diagnosis")
     cmd.add_argument("tool")
     cmd.add_argument("--args", default="{}", help="JSON object; '-' reads stdin (use for sensitive input)")

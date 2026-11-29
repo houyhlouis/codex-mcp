@@ -8,7 +8,7 @@ from pathlib import Path
 from . import plans, processes
 from .lifecycle import TERMINAL
 from .security import BridgeError, redact, within
-from .tools import dispatch, bounded_result, error_envelope, arguments, BY_NAME
+from .tools import dispatch, bounded_result, error_envelope, arguments, BY_NAME, legacy_operation_arguments
 
 TABLES = ("plans", "plan_nodes")
 EXPIRED_PREFIX = "dependency_plan_expired:"
@@ -101,7 +101,7 @@ class Scheduler:
                 self.db.execute("UPDATE plans SET revision=revision+1,updated_at=? WHERE id=?", (self.clock(), identity))
 
     def submit(self, spec):
-        from .store import project_record
+        from .projects import project_record
         try:
             canonical = plans.validate(spec)
             for node in canonical["nodes"]:
@@ -314,10 +314,7 @@ class Scheduler:
         data = json.loads(node["data"])
         tool = data["tool"]
         values = arguments(tool, data["dispatch_arguments"])
-        legacy = dict(values)
-        for field, schema in BY_NAME[tool]["inputSchema"]["properties"].items():
-            if "default" in schema:
-                legacy.setdefault(field, schema["default"])
+        legacy = legacy_operation_arguments(tool, values)
         return operation["fingerprint"] in {self.service.operation_fingerprint(tool, value) for value in (values, legacy)}
 
     def identity_conflict(self, identity, node):

@@ -66,6 +66,7 @@ STEPS = {
     "database_older": "Nothing to do. The database is upgraded automatically at the next start, after a backup has been saved next to it.",
     "database_layout_invalid": "This does not look like an intact Codex MCP database. Check that state_dir points to the right folder. Do not overwrite the file.",
     "database_unchecked": "Fix the state folder problem reported above, then run doctor again.",
+    "database_check_timeout": "A healthy large database can take longer to check. Use backup for a consistent copy. To shrink the file, stop the background server, review a prune plan, and apply it with --compact.",
     "toolchain_readable": "Nothing to do.",
     "toolchain_unreadable": "Correct toolchain_paths in the settings file: each entry must be the full path of an existing folder you can read.",
     "signin_ok": "Nothing to do.",
@@ -86,6 +87,16 @@ STEPS = {
     "process_check_unchecked": "Fix the state folder or database problem reported above, then run doctor again.",
     "sandbox_processes_running": "Nothing to do.",
     "sandbox_processes_untracked": "Stop these processes with kill PID. Nothing else is needed.",
+}
+_DATABASE_BUSY_STEP = "The background server may be writing to the database. Run doctor again when it is idle, or stop it with server.py stop first."
+_DATABASE_ACCESS_STEP = "Run doctor as the account that owns the state folder. Check that this account can read the database and that the file is private."
+_DATABASE_UNCHECKED_REASONS = {
+    sqlite3.SQLITE_BUSY: ("is busy", _DATABASE_BUSY_STEP),
+    sqlite3.SQLITE_LOCKED: ("is locked", _DATABASE_BUSY_STEP),
+    sqlite3.SQLITE_CANTOPEN: ("could not be opened", "Check that the database still exists and run doctor as the account that owns the state folder."),
+    sqlite3.SQLITE_PERM: ("could not be read with this account's access", _DATABASE_ACCESS_STEP),
+    sqlite3.SQLITE_AUTH: ("could not be read with this account's access", _DATABASE_ACCESS_STEP),
+    sqlite3.SQLITE_READONLY: ("could not be checked through a read-only connection", _DATABASE_ACCESS_STEP),
 }
 VERSION_TIMEOUT = 10
 LEVEL = {"ok": 0, "info": 0, "warning": 1, "error": 2}
@@ -190,6 +201,11 @@ def inspect_state(state):
     return facts, safe
 
 
+def database_check_seconds(size_bytes):
+    """Keep the two-second budget for small files, then allow one second per full 64 MiB."""
+    return min(60, 2 + size_bytes // (64 * 1024 * 1024))
+
+
 def database_health(state, add, facts):
     path = state / "state.sqlite3"
     database = facts["database"] = {"supported_schema": SCHEMA_VERSION, "exists": path.exists(),
@@ -202,18 +218,22 @@ def database_health(state, add, facts):
     if path.is_symlink() or not path.is_file():
         add("error", "database_layout_invalid", f"The database path {path} is not a regular file, or it is a link.")
         return
-    database["bytes"] = path.stat().st_size
+    size = database["bytes"] = path.stat().st_size
     db = None
+    started = None
     try:
         os.close(private_file(path, os.O_RDONLY))
         wal = (state / "state.sqlite3-wal").exists()
         if wal and not (state / "state.sqlite3-shm").exists():
-            add("info", "database_unchecked", f"The database at {path} has a write log but no shared-memory file. This check did not create one.")
+            add("info", "database_unchecked", f"The database at {path} has a write log but no shared-memory file. This check did not create one.",
+                "Leave the write log in place. Run doctor again after the background server next opens the database.")
             return
         immutable = not wal and lock_status(state / "broker.lock") in ("free", "absent")
+        allowed = database["check_seconds_allowed"] = database_check_seconds(size)
+        started = time.monotonic()
+        deadline = started + allowed
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else ""), uri=True, timeout=1)
-        deadline = time.monotonic() + 2
-        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         db.execute("PRAGMA query_only=ON")
         version = database["schema_version"] = db.execute("PRAGMA user_version").fetchone()[0]
         integrity = database["quick_check"] = db.execute("PRAGMA quick_check").fetchone()[0]
@@ -238,35 +258,38 @@ def database_health(state, add, facts):
             return
         database["counts"] = {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in ("tasks", "requests", "events")}
         database["counts"]["open_claims"] = db.execute("SELECT count(*) FROM workspace_claims WHERE state!='inactive'").fetchone()[0] if "workspace_claims" in tables else None
-        add("info" if version < SCHEMA_VERSION else "ok", "database_older" if version < SCHEMA_VERSION else "database_ok",
-            f"The database was written by an older version and will be upgraded automatically at the next start ({readable_size(database['bytes'])})."
-            if version < SCHEMA_VERSION else f"The database uses layout version {version}, and its check passed ({readable_size(database['bytes'])}).")
         projects = []
-        for row in db.execute("SELECT data FROM projects"):
-            try:
+        try:
+            for row in db.execute("SELECT data FROM projects"):
                 value = json.loads(row[0])
                 project = value.get("path") if isinstance(value, dict) else None
                 if not isinstance(project, str) or "\x00" in project or not Path(project).is_absolute():
-                    return None
+                    projects = None
+                    break
                 projects.append(project)
-            except (ValueError, TypeError):
-                return None
-        return list(dict.fromkeys(projects))
-    except sqlite3.OperationalError as exc:
-        code = "database_unchecked" if getattr(exc, "sqlite_errorcode", None) in (
-            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_CANTOPEN,
-            sqlite3.SQLITE_PERM, sqlite3.SQLITE_AUTH, sqlite3.SQLITE_READONLY) else "database_layout_invalid"
-        reason = {sqlite3.SQLITE_BUSY: "is busy", sqlite3.SQLITE_LOCKED: "is locked",
-            sqlite3.SQLITE_INTERRUPT: "took too long to check", sqlite3.SQLITE_CANTOPEN: "could not be opened",
-            sqlite3.SQLITE_PERM: "could not be read with this account's access", sqlite3.SQLITE_AUTH: "could not be read with this account's access",
-            sqlite3.SQLITE_READONLY: "could not be checked through a read-only connection"}.get(getattr(exc, "sqlite_errorcode", None))
-        add("warning" if code == "database_unchecked" else "error", code,
-            f"The database at {path} {reason}." if reason else f"The database at {path} could not be fully checked.")
-    except (sqlite3.DatabaseError, OSError):
-        add("error", "database_corrupt", f"The file at {path} could not be read as a healthy SQLite database.")
-    except BridgeError:
-        add("error", "database_unchecked", f"Access to the database at {path} could not be verified.")
+        except (ValueError, TypeError):
+            projects = None
+        add("info" if version < SCHEMA_VERSION else "ok", "database_older" if version < SCHEMA_VERSION else "database_ok",
+            f"The database was written by an older version and will be upgraded automatically at the next start ({readable_size(size)})."
+            if version < SCHEMA_VERSION else f"The database uses layout version {version}, and its check passed ({readable_size(size)}).")
+        return list(dict.fromkeys(projects)) if projects is not None else None
+    except (BridgeError, PermissionError):
+        add("error", "database_unchecked", f"Access to the database at {path} could not be verified.", _DATABASE_ACCESS_STEP)
+    except (sqlite3.DatabaseError, OSError) as exc:
+        # Extended SQLite result codes carry the primary code in the low byte.
+        primary = getattr(exc, "sqlite_errorcode", 0) & 0xff
+        if primary == sqlite3.SQLITE_INTERRUPT:
+            add("warning", "database_check_timeout", f"Doctor did not finish checking the {readable_size(size)} database at {path} within {allowed} s.")
+        elif primary in _DATABASE_UNCHECKED_REASONS:
+            reason, next_step = _DATABASE_UNCHECKED_REASONS[primary]
+            add("warning", "database_unchecked", f"The database at {path} {reason}.", next_step)
+        elif isinstance(exc, sqlite3.OperationalError):
+            add("error", "database_layout_invalid", f"The database at {path} could not be fully checked.")
+        else:
+            add("error", "database_corrupt", f"The file at {path} could not be read as a healthy SQLite database.")
     finally:
+        if started is not None:
+            database["check_seconds_used"] = round(time.monotonic() - started, 3)
         if db is not None:
             db.close()
 
@@ -399,8 +422,8 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
         "codex_compatibility": {"version": None, "status": "could_not_check", "reason": "Codex version could not be checked"}}
     if temporary_error is not None:
         facts["temporary_probes"]["creation_error"] = temporary_error
-    def add(severity, code, message):
-        findings.append({"severity": severity, "code": code, "message": redact(message), "next_step": STEPS[code]})
+    def add(severity, code, message, next_step=None):
+        findings.append({"severity": severity, "code": code, "message": redact(message), "next_step": next_step or STEPS[code]})
     add("ok", "bridge_version", f"Codex MCP server {__version__}.")
     add("ok" if sys.version_info >= (3, 11) else "error", "python_version", f"Python {facts['python_version']}.")
     path, data, config = Path(filename).expanduser().absolute() if filename else None, {}, None
