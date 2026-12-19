@@ -31,6 +31,12 @@ def request_summary(request):
     return summary
 
 
+def pending_review(request):
+    """A frontend without a human form can only leave the proposal pending."""
+    return {"status": "pending", "request": request_summary(request),
+            "next_step": "Client has no form elicitation. Run the local review command, or relay a denial with codex_respond."}
+
+
 def request_detail(request, offset=None, limit=DETAIL_CHARS):
     if offset is None and result_size(request) <= RESULT_BUDGET:
         return {**request, "detail_complete": True}
@@ -61,8 +67,8 @@ def tool(name, description, properties, required=(), read_only=False):
                         "idempotentHint": read_only, "openWorldHint": True}}
 
 
-TASK = string("Task id")
-KEY = string("Reuse on exact retry", maxLength=200)
+TASK = string("Task ID")
+KEY = string("Retry key", maxLength=200)
 
 
 @dataclass(frozen=True)
@@ -87,10 +93,11 @@ class Selector:
     common: dict[str, dict]
     properties: dict[str, dict]
     choices: dict[str, Choice]
+    description: str = ""
 
     def inputs(self):
         key = {"request_id": KEY} if self.operation_key else {}
-        selector = string(enum=list(self.choices), default=self.default)
+        selector = string(self.description, enum=list(self.choices), default=self.default)
         return {"properties": {**self.common, self.field: selector, **self.properties, **key},
                 "required": (*self.common, *key),
                 "read_only": all(choice.effect == "read" for choice in self.choices.values())}
@@ -98,7 +105,7 @@ class Selector:
 
 PROJECT_ACTIONS = Selector(
     "action", "list", operation_key=False, common={},
-    properties={"path": string("Main agent's absolute select/create directory."),
+    properties={"path": string("Required absolute path for select/create."),
                 "offset": integer(0, maximum=1000000), "limit": integer(100, 1, 200)},
     choices={
         "list": Choice("read", optional=("offset", "limit")),
@@ -107,6 +114,7 @@ PROJECT_ACTIONS = Selector(
     })
 REVIEW_TARGETS = Selector(
     "target", "uncommittedChanges", operation_key=True, common={"task_id": TASK},
+    description="Only branch for baseBranch, commit SHA for commit or instructions for custom.",
     properties={"branch": string(), "commit": string(), "instructions": string()},
     choices={
         "uncommittedChanges": Choice("start_turn"),
@@ -117,138 +125,167 @@ REVIEW_TARGETS = Selector(
 SELECTORS = {"codex_projects": PROJECT_ACTIONS, "codex_review": REVIEW_TARGETS}
 
 
-CURSOR = string("Native cursor")
+CURSOR = string("nextCursor")
 BUDGET = {"type": "object", "properties": {name: {"type": "integer", "minimum": 1, "maximum": maximum}
     for name, maximum in BUDGET_LIMITS.items()}, "additionalProperties": False,
-    "description": "Root-only family lifetime caps apply now. Native continuations/children may exceed hard server turn/child admission caps. Active seconds/tokens/stored bytes may overshoot. {} clears."}
-APPROVAL_MODE = string("Native reviewer. approve_for_me uses auto_review within the sandbox.", enum=["inherit", "ask", "approve_for_me"])
+    "description": "Root-only family lifetime caps apply now. Native children and continuations may exceed admission caps. Seconds/tokens/bytes may overshoot. {} clears."}
+APPROVAL_MODE = string("approve_for_me uses native auto_review in sandbox.", enum=["inherit", "ask", "approve_for_me"])
 INPUTS = {"images": {"type": "array", "items": string(), "maxItems": 10,
-                     "description": "Project-relative PNG/JPEG/WebP/GIF paths."},
+                     "description": "Project-relative PNG/JPEG/WebP/GIF paths"},
           "context_files": {"type": "array", "items": string(), "maxItems": 20,
-                            "description": "Project-relative UTF-8 context files."},
+                            "description": "Project-relative UTF-8 context files"},
           "skills": {"type": "array", "items": string(), "maxItems": 10,
-                     "description": "Enabled codex_skills names."},
+                     "description": "Enabled codex_skills names"},
           "output_schema": {"type": "object", "additionalProperties": True, "description": "Final answer's JSON Schema."}}
-PROJECT = {"workdir": string("Main agent's absolute project directory"),
-           "project_id": string("Selected project in place of workdir")}
-REQUEST_PAGING = {"requests_cursor": string("Pending-request cursor"),
+PROJECT = {"workdir": string("Absolute project path"),
+           "project_id": string("Instead of workdir")}
+REQUEST_PAGING = {"requests_cursor": string("Inbox cursor"),
                   "requests_limit": integer(50, 1, 200)}
 TOOLS = [
-    tool("codex_plans", "submit (spec/key) can start Codex work via ordinary task admission. cancel (plan_id/key) stops new steps and asks running steps to interrupt. "
-         "Inspect by plan_id, list by offset/limit. Uncertain outcomes await explicit resume.",
+    tool("codex_plans", "Submit (spec/key) can start work on admission. "
+         "Cancel (plan_id/key) stops new steps and asks running steps to interrupt. Inspect by plan_id, list by offset/limit. "
+         "Resume uncertain tasks.",
          {"action": string(enum=["submit", "inspect", "list", "cancel"]),
-          "spec": {"type": "object", "description": '{"version":1,"name":"job","nodes":[{"id":"a","action":"start","target":{"project_id":"P"},"prompt":"Test"}]}. '
-                   "1-16 nodes. Optional max_parallel 1-4 (default 2). after lists dependency ids. start targets project_id or absolute workdir. "
+          "spec": {"type": "object", "description": '{"version":1,"name":"p","nodes":[{"id":"a","action":"start","target":{"project_id":"P"},"prompt":"Go"}]}. '
+                   '1-16 nodes. max_parallel 1-4 (default 2). after lists dependency IDs. start takes project_id or absolute workdir. '
                    'send/review target {"node":"a"} for start ancestor a. Only review may omit prompt.'},
           "plan_id": string(minLength=64, maxLength=64), "request_id": KEY,
           "offset": integer(0, maximum=1000000), "limit": integer(20, 1, 100)}, ["action"]),
     tool("codex_status", "Check broker health, Codex version, sign-in type and pending request summaries. For one task use codex_get.", REQUEST_PAGING, read_only=True),
-    tool("codex_projects", "list(offset/limit) shows registered projects. select registers an existing directory. create makes a plain one.",
+    tool("codex_projects", "List projects by offset/limit. select registers an existing directory. create also makes it on disk. Stable ID. No key.",
          **PROJECT_ACTIONS.inputs()),
-    tool("codex_worktrees", "plan/create(repo, name, optional base). inspect(path, offset/limit). handoff(finished task_id) returns a patch artifact. "
-         "cleanup(key) removes the managed folder. "
+    tool("codex_worktrees", "Plan a Git checkout (repo, name). Repeat with plan_id and key to create. Inspect by path. "
+         "Handoff by finished task_id returns a patch artifact. Cleanup by project_id and key removes checkout. "
          "All but inspect need worktrees=true. Never merges/pushes.",
          {"action": string(enum=["plan", "create", "inspect", "handoff", "cleanup"]),
           "repo": string("Absolute repository"), "project_id": string("Instead of repo/path. Needed for cleanup."), "name": string(maxLength=64),
-          "base": string(default="HEAD", maxLength=1024), "plan_id": string("Plan result for create (key required).", minLength=64, maxLength=64),
+          "base": string(default="HEAD", maxLength=1024), "plan_id": string("Plan receipt for create.", minLength=64, maxLength=64),
           "path": string(), "task_id": TASK, "request_id": KEY,
           "keep_branch": {"type": "boolean", "default": False, "description": "Keep the branch cleanup would delete."},
           "offset": integer(0, maximum=1000000), "limit": integer(50, 1, 200)}, ["action"]),
     tool("codex_models", "List model ids, reasoning efforts and defaults. Visibility does not guarantee access.",
          {"cursor": CURSOR, "limit": integer(100, 1, 200)}, read_only=True),
-    tool("codex_start", "Start a new persistent conversation (default write) and return its task id. Follow up with codex_send. Retry with identical arguments and key.",
+    tool("codex_start", "Start a new persistent conversation (default write) and return its task ID for codex_send. "
+         "Retry with identical arguments and key.",
          {**PROJECT, "prompt": string(), "request_id": KEY,
           "model": string(), "effort": string(), "access": string("Project access", enum=["read", "write"], default="write"),
           "approval_mode": {**APPROVAL_MODE, "default": "inherit"},
           "collaboration_mode": string(enum=["default", "plan"], default="default"),
           "service_tier": string(), "name": string(maxLength=200), **INPUTS},
          ["prompt", "request_id"]),
-    tool("codex_list", "Find bridge task ids, newest first (offset/limit). Inspect one with codex_get. See truncated_fields.",
+    tool("codex_list", "Find bridge task ids newest first (offset/limit). Inspect via codex_get. See truncated_fields.",
          {"offset": integer(0, maximum=1000000), "limit": integer(50, 1, 200)}, read_only=True),
-    tool("codex_get", "view=compact shows current state, usage and workspace claims. view=result reads turn evidence. Poll codex_events for changes. See truncated_fields.",
+    tool("codex_get", "Read task state, usage and workspace claims (view=compact) or turn evidence (view=result). See truncated_fields. "
+         "Poll codex_events.",
          {"task_id": TASK, **REQUEST_PAGING, "subagents_offset": integer(0, maximum=1000000),
           "subagents_limit": integer(50, 1, 200), "claims_offset": integer(0, maximum=1000000),
           "claims_limit": integer(100, 1, 200)}, ["task_id"], read_only=True),
-    tool("codex_events", "Poll view=outcome for changes. Replay from a saved cursor (after=40) and drain has_more. For fragments keep after and event_seq. Pass next_event_offset as event_offset until fragment_complete.",
+    tool("codex_events", "Wait up to 25 seconds for bridge changes. Includes descendants by default. Replay journal from after. "
+         "Finish fragments then use cursor as after. Drain has_more.",
          {"task_id": TASK, "after": integer(0, maximum=2**53-1), "limit": integer(100, 1, 200),
           "wait_seconds": integer(0, maximum=25), "include_descendants": {"type": "boolean", "default": True},
-          **REQUEST_PAGING, "event_offset": integer(0, maximum=2**53-1),
-          "event_seq": integer(0, maximum=2**53-1)}, read_only=True),
-    tool("codex_send", "follow_up starts an idle task's next turn. steer adds input to the active turn (expected_turn_id=U1). Only follow_up takes model/effort/output_schema. Use codex_queue for later work, codex_respond for pending requests.",
+          **REQUEST_PAGING,
+          "event_offset": {**integer(0, maximum=2**53-1), "description": "Use next_event_offset until fragment_complete."},
+          "event_seq": {**integer(0, maximum=2**53-1), "description": "Keep after and this sequence for fragments."}}, read_only=True),
+    tool("codex_send", "follow_up starts an idle task's turn. Only follow_up takes model/effort/output_schema. "
+         "steer adds input to the active turn. Answer requests via codex_respond. Queue later work via codex_queue.",
          {"task_id": TASK, "prompt": string(), "mode": string(enum=["follow_up", "steer"], default="follow_up"),
-          "expected_turn_id": string(), "model": string(), "effort": string(), "request_id": KEY, **INPUTS},
+          "expected_turn_id": string("Required for steer. Ignored on follow_up."),
+          "model": string(), "effort": string(), "request_id": KEY, **INPUTS},
          ["task_id", "prompt", "request_id"]),
-    tool("codex_resume", "Reconcile native history and execution intent on reconnect. No prompt or command replay. Check codex_history before follow-up.",
+    tool("codex_resume", "On reconnect after restart, reconcile local task state, execution intent and workspace claims. "
+         "No prompt or command replay. Check codex_history before idle follow-up.",
          {"task_id": TASK, "request_id": KEY}, ["task_id", "request_id"]),
-    tool("codex_interrupt", "Ask Codex to interrupt the specified active turn. Poll for interrupted/completed; interrupt acknowledgement alone is not completion.",
+    tool("codex_interrupt", "Request interruption of the active turn. Poll for interrupted/completed after acknowledgement.",
          {"task_id": TASK, "expected_turn_id": string(), "request_id": KEY}, ["task_id", "expected_turn_id", "request_id"]),
-    tool("codex_history", "Page owned turns/items saved across outages. See truncated_fields. Read native history here, events via codex_events, approvals via codex_review_request.",
+    tool("codex_history", "Page native history across outages (owned turns/items). See truncated_fields. Journal via codex_events. "
+         "Proposals via codex_review_request.",
          {"task_id": TASK, "kind": string(enum=["turns", "items"], default="turns"),
-          "cursor": CURSOR, "limit": integer(50, 1, 200), "turn_id": string()}, ["task_id"], True),
-    tool("codex_requests", "Page bounded pending approval/question summaries using cursor. Fetch complete content by id with codex_review_request before approval. Never infer approval from silence or timeout.",
-         {"task_id": TASK, "cursor": string("Pending-request continuation"), "limit": integer(50, 1, 200)}, read_only=True),
-    tool("codex_respond", "Answer pending guidance or review requests from codex_requests. Use response.text for ask_parent. Approvals need human/relay, as does user_input. Denials need no human.",
-         {"request_id": string("Pending ID, not a retry key."),
-          "proposal_hash": string("Accept file_approval with the hash shown at review. If redacted, human only.", maxLength=64),
+          "cursor": string("Native nextCursor"), "limit": integer(50, 1, 200), "turn_id": string()}, ["task_id"], True),
+    tool("codex_requests", "List pending IDs and kinds. Read proposals via codex_review_request before approval. Silence never grants consent.",
+         {"task_id": TASK, "cursor": string("Next inbox page."), "limit": integer(50, 1, 200)}, read_only=True),
+    tool("codex_respond", "Answer one pending ID from codex_requests. Use response.text for ask_parent. "
+         "Approvals need human/relay, as does user_input. Denials need no human.",
+         {"request_id": string("Pending ID only."),
+          "proposal_hash": string("Accept file_approval with reviewed hash. If redacted, human only.", maxLength=64),
           "response": {"type": "object", "description": "Match request kind.",
               "additionalProperties": True, "properties": {"decision": {"anyOf": [{"type": "string"}, {"type": "object"}],
               "description": "Approval string or ask_parent object (version,id,context_hash,option_id,rationale). No form grants authority."}}}}, ["request_id", "response"]),
-    tool("codex_review_request", "With offset=0 read details, no prompt. Follow next_offset to null. Check assembled text with detail_total_chars and detail_sha256. "
-         "Omit offset and a client form may relay a human decision. Without forms it stays pending. "
-         "Use server.py review REQUEST_ID locally. Accept only complete content.",
-         {"request_id": string("Pending request id from codex_requests/codex_events/codex_status."), "offset": {"type": "integer", "minimum": 0, "maximum": 2**53-1},
-          "limit": integer(DETAIL_CHARS, 1, 262144)}, ["request_id"]),
-    tool("codex_capabilities", "Check native collaboration, permissions and direct input support.",
+    tool("codex_review_request", "Read a pending proposal or relay a human decision. Without mode, pass offset to read or omit it for a form. "
+         "Without forms it stays pending. Run server.py review REQUEST_ID. Follow next_offset to null. "
+         "Verify complete assembled text with detail_total_chars and detail_sha256 before accepting. "
+         "Start code reviews via codex_review.",
+         {"request_id": string("Pending ID from codex_requests/codex_events/codex_status."),
+          "mode": {"type": "string", "enum": ["details", "prompt"],
+                   "description": "details never prompts. prompt asks a human and forbids offset."},
+          "offset": {"type": "integer", "minimum": 0, "maximum": 2**53-1, "description": "Character index, default 0 for details."},
+          "limit": {**integer(DETAIL_CHARS, 1, 262144), "description": "Characters per page."}}, ["request_id"]),
+    tool("codex_capabilities", "Check task support for direct input, collaboration and permissions. "
+         "For models, health or children see codex_models, codex_status or codex_subagents.",
          {"task_id": TASK}, ["task_id"], True),
     tool("codex_settings", "get reads settings. Set current (running turn only, expected_turn_id) or next (future turns) with a key. "
-         "Both take approval_mode plus model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. Pending approvals keep their reviewer.",
+         "Both take approval_mode and model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. "
+         "Pending approvals keep their reviewer.",
          {"task_id": TASK, "scope": string(enum=["get", "next", "current"], default="get"),
           "expected_turn_id": string(), "model": string(), "effort": string(),
           "approval_mode": string(enum=["ask", "approve_for_me"]),
           "collaboration_mode": string(enum=["default", "plan"]), "service_tier": string(),
           "access": string(enum=["read", "write"]), "budget": BUDGET, "request_id": KEY}, ["task_id"]),
-    tool("codex_subagents", "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on the parent.",
+    tool("codex_subagents", "Discover native descendants (refresh=true, cursor=nextCursor until null). "
+         "Page locally (refresh=false, offset=0 then next_offset until null). "
+         "For can_accept_direct_input=false use codex_delegate on parent.",
          {"task_id": TASK, "cursor": CURSOR, "limit": integer(50, 1, 200),
           "refresh": {"type": "boolean", "default": True}, "archived": {"type": "boolean", "default": False},
           "offset": integer(0, maximum=1000000)}, ["task_id"], True),
-    tool("codex_delegate", "Guide a parent (expected_turn_id if active). It may use native subagents, with no guarantee of a new child. Find children via codex_subagents.",
+    tool("codex_delegate", "Prompt an existing parent to delegate. Starts a turn if idle or steers with expected_turn_id if active. May use quota. "
+         "No child guaranteed. Check codex_subagents.",
          {"task_id": TASK, "prompt": string(), "expected_turn_id": string(), "request_id": KEY,
-          "contract": {"type": "object", "description": "Guidance, no authority. version=1,id,goal,constraints,deliverables,verification,options,evidence,ttl_seconds (60..604800)."}}, ["task_id", "prompt", "request_id"]),
-    tool("codex_fork", "Fork an idle owned conversation, optionally through a selected turn. Keeps project boundaries; does not start work or automatically continue a goal.",
+          "contract": {"type": "object", "description": "Guidance, no authority. Needs version=1,id. "
+                       "Optional goal,constraints,deliverables,verification,options,evidence,ttl_seconds (60..604800)."}},
+         ["task_id", "prompt", "request_id"]),
+    tool("codex_fork", "Fork an idle conversation through an optional turn. Same project. Starts no work or goal.",
          {"task_id": TASK, "name": string(maxLength=200), "last_turn_id": string(), "request_id": KEY}, ["task_id", "request_id"]),
-    tool("codex_rename", "Rename an owned native conversation.", {"task_id": TASK, "name": string(maxLength=200), "request_id": KEY}, ["task_id", "name", "request_id"]),
-    tool("codex_archive", "Archive or restore an idle conversation and its native descendants. Transcripts are retained.",
+    tool("codex_rename", "Rename an owned native conversation. Updates local metadata, keeps IDs. Reuse key on exact retry. Copy via codex_fork.",
+         {"task_id": TASK, "name": string("Display name (1-200 characters).", maxLength=200), "request_id": KEY}, ["task_id", "name", "request_id"]),
+    tool("codex_archive", "Archive or restore an idle native family. Keeps transcripts.",
          {"task_id": TASK, "action": string(enum=["archive", "unarchive"], default="archive"), "request_id": KEY}, ["task_id", "request_id"]),
-    tool("codex_delete", "Permanently delete an owned native conversation and descendants. Requires the exact native thread_id in confirm_thread_id and an idle family. Local bridge audit records remain.",
-         {"task_id": TASK, "confirm_thread_id": string(), "request_id": KEY}, ["task_id", "confirm_thread_id", "request_id"]),
-    tool("codex_compact", "Request native history compaction for an idle conversation; may consume model usage. Poll completion events.",
+    tool("codex_delete", "Permanently delete an idle owned conversation and descendants. Local audit remains.",
+         {"task_id": TASK, "confirm_thread_id": string("Exact native thread_id."), "request_id": KEY},
+         ["task_id", "confirm_thread_id", "request_id"]),
+    tool("codex_compact", "Compact idle native history. May use quota. Poll for completion.",
          {"task_id": TASK, "request_id": KEY}, ["task_id", "request_id"]),
-    tool("codex_revert", "Trim native history. Never reverts files. Local event audit stays.",
-         {"task_id": TASK, "before_turn_id": string("codex_history's logical_turn_id. Remove this and all later turns."),
-          "confirm_history_only": {"type": "boolean", "description": "Set true (history only, files intact)."}, "request_id": KEY},
+    tool("codex_revert", "Trim native history. Files and local audit stay.",
+         {"task_id": TASK, "before_turn_id": string("codex_history logical_turn_id to remove with all later turns."),
+          "confirm_history_only": {"type": "boolean", "description": "Set true for history only."}, "request_id": KEY},
          ["task_id", "before_turn_id", "confirm_history_only", "request_id"]),
-    tool("codex_queue", "Native queue. list(cursor,limit). add(prompt) may run immediately. update(queued_id,prompt). delete(queued_id). reorder(ordered_ids). "
-         "start(optional queued_id) uses conversation settings. add/update accept images/context_files/skills. Changes need a key.",
+    tool("codex_queue", "Queue prompts. Use codex_send to steer or follow up now. list(cursor,limit). add(prompt) may run immediately. "
+         "update needs prompt. Only add/update take images/context_files/skills. start uses conversation settings. "
+         "Changes need a key.",
          {"task_id": TASK, "action": string(enum=["list", "add", "update", "delete", "reorder", "start"], default="list"),
-          "prompt": string(), "queued_id": string(), "ordered_ids": {"type": "array", "items": string(), "maxItems": 100},
+          "prompt": string(), "queued_id": string("Listed ID for update/delete, optional for start."),
+          "ordered_ids": {"type": "array", "items": string(), "maxItems": 100, "description": "Reorder by distinct IDs, at least one."},
           "cursor": CURSOR, "limit": integer(50, 1, 200), "request_id": KEY,
           **{k: v for k, v in INPUTS.items() if k != "output_schema"}}, ["task_id"]),
-    tool("codex_review", "Run native code review on an idle task. Poll for findings. custom uses instructions.",
+    tool("codex_review", "Start a native code review turn on an idle task. May use quota. Poll codex_events. Read findings via codex_get. "
+         "For approvals use codex_review_request.",
          **REVIEW_TARGETS.inputs()),
-    tool("codex_terminals", "List this task's native background processes (cursor/limit). terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
+    tool("codex_terminals", "List this task's native background processes. terminate(process_id,key) stops one. clean(key) stops all. "
+         "No shell or stdin.",
          {"task_id": TASK, "action": string(enum=["list", "terminate", "clean"], default="list"),
           "process_id": string(), "cursor": CURSOR, "limit": integer(50, 1, 200), "request_id": KEY}, ["task_id"]),
-    tool("codex_goal", "get reads a goal. clear removes it. set takes objective, status or native token_budget, separate from the codex_settings family budget. "
-         "Active goals may continue work and consume usage. set/clear need explicit human instruction, user_requested=true and an operation key.",
+    tool("codex_goal", "get reads a goal. clear removes it. "
+         "set takes objective, status or native token_budget separate from codex_settings family budget. "
+         "Active goals can continue work and consume usage. "
+         "set/clear need explicit human instruction, user_requested=true and an operation key.",
          {"task_id": TASK, "action": string(enum=["get", "set", "clear"], default="get"), "objective": string(),
           "status": string(enum=["active", "paused", "blocked", "complete"]), "token_budget": {"type": "integer", "minimum": 1, "maximum": 10000000},
           "user_requested": {"type": "boolean", "default": False}, "request_id": KEY}, ["task_id"]),
-    tool("codex_skills", "List native project skills. start/send take enabled names. No global config writes.",
+    tool("codex_skills", "List native project skills for start/send. No global changes.",
          {"task_id": TASK, "force_reload": {"type": "boolean", "default": False}}, ["task_id"], True),
-    tool("codex_diff", "Read the current native turn's diff and reported file changes. Old diffs stay with their turn. Runs no Git hooks or shell.", {"task_id": TASK}, ["task_id"], True),
-    tool("codex_usage", "Read native account rate limits/remaining allowance. Does not buy credits or change billing.", {}, read_only=True),
-    tool("codex_sessions", "For this project, list native sessions including Codex CLI (cursor/limit/archived) or import a root thread_id as a bridge task "
-         "(key, optional archived). Native scope checked before work.",
+    tool("codex_diff", "Read current native turn diff and reported file changes. Old diffs via codex_get. Runs no Git hooks or shell.", {"task_id": TASK}, ["task_id"], True),
+    tool("codex_usage", "Read account rate limits and allowance. No billing changes.", {}, read_only=True),
+    tool("codex_sessions", "List native project sessions beyond codex_list, including Codex CLI. "
+         "Import a stopped root thread_id with a key to register or reuse a task. Native scope checked before work.",
          {**PROJECT, "action": string(enum=["list", "import"], default="list"),
           "thread_id": string(), "cursor": CURSOR, "limit": integer(50, 1, 200),
           "archived": {"type": "boolean", "default": False}, "confirm_stopped": {"type": "boolean", "default": False,
@@ -288,26 +325,27 @@ for descriptor in TOOLS:
     name, schema = descriptor["name"], descriptor["inputSchema"]
     if "request_id" in schema["properties"]:
         alias = "pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id"
-        schema["properties"][alias] = {**schema["properties"]["request_id"], "description": "request_id alias"}
+        schema["properties"][alias] = {**schema["properties"]["request_id"], "description": "Or request_id"}
         if "request_id" in schema["required"]:
             schema["required"].remove("request_id")
             schema["anyOf"] = [{"required": ["request_id"]}, {"required": [alias]}]
     if name in ("codex_get", "codex_list", "codex_events"):
-        schema["properties"]["view"] = string("Detail or compact supervision view", enum=["default", "compact"], default="default")
+        schema["properties"]["view"] = string("Details or summary.", enum=["default", "compact"], default="default")
     if name == "codex_get":
         schema["properties"]["view"]["enum"] += ["result", "artifact", "reconciliation", "permissions"]
         schema["properties"]["view"]["description"] = (
-            "default details or compact summary. Page with requests_cursor, subagents_offset/subagents_limit and claims_offset/claims_limit. "
-            "reconciliation reads the recovery report. permissions shows receipts and scope. offset/limit count artifact bytes or result/permissions records.")
-        schema["properties"].update({"turn_id": string("result turn evidence (default current turn)."),
-            "artifact_id": string("Required for artifact."), "result_id": string("Reuse to pin the revision across pages."),
+            "default details or compact summary. Page via requests_cursor, subagents_offset/subagents_limit, claims_offset/claims_limit. "
+            "reconciliation for recovery report. permissions for receipts and scope. offset/limit in artifact bytes or result/permissions records.")
+        schema["properties"].update({"turn_id": string("Result evidence by turn (default current)."),
+            "artifact_id": string("Required for artifact."), "result_id": string("Reuse to pin revision across pages."),
             "offset": integer(0, maximum=2**53-1), "limit": {"type": "integer", "minimum": 1, "maximum": 262144}})
     if name == "codex_events":
         schema["properties"]["view"]["enum"].append("outcome")
         schema["properties"].update({"task_ids": {"type": "array", "items": TASK, "minItems": 1, "maxItems": 50},
-            "cursors": {"type": "object", "additionalProperties": string(maxLength=2048)},
+            "cursors": {"type": "object", "additionalProperties": string(maxLength=2048),
+                        "description": "Reuse opaque outcome tokens unchanged per task and scope."},
             "tasks_offset": integer(0, maximum=1000000)})
-        schema["properties"]["view"]["description"] = "outcome coalesces state for task_ids. Return opaque cursors unchanged."
+        schema["properties"]["view"]["description"] = "Journal, compact headers or coalesced state for task_ids (view=outcome)."
 
 BY_NAME = {t["name"]: t for t in TOOLS}
 _TOOL_FIELDS = frozenset(key for tool in TOOLS for key in tool["inputSchema"]["properties"])
@@ -443,6 +481,12 @@ def arguments(name, values):
             if "request_id" in result and result["request_id"] != result[alias]:
                 raise BridgeError(f"{alias} and request_id must match when both are supplied", code="invalid_arguments")
             result["request_id"] = result.pop(alias)
+    if name == "codex_review_request":
+        # Preserve the legacy distinction between zero (passive) and omission (interactive).
+        if result.get("mode") == "details":
+            result.setdefault("offset", 0)
+        elif result.get("mode") == "prompt" and "offset" in result:
+            raise BridgeError("codex_review_request mode=prompt: argument offset does not apply", code="invalid_arguments")
     allowed = None
     if name in ACTION_FIELDS:
         selector, default, common, actions = ACTION_FIELDS[name]
@@ -625,8 +669,11 @@ async def _dispatch(service, name, values, *, human=False, review_source=None):
     if name == "codex_respond":
         return await service.respond(**args, human=human, review_source=review_source)
     if name == "codex_review_request":
-        return request_detail(service.public_request(service.review_request(args["request_id"])),
-                              args.get("offset"), args["limit"])
+        request = service.public_request(service.review_request(args["request_id"]))
+        # MCP frontends handle prompts. Direct calls have no form capability.
+        if args.get("mode") == "prompt":
+            return pending_review(request)
+        return request_detail(request, args.get("offset"), args["limit"])
     method = getattr(service, name.removeprefix("codex_"))
     if needs_operation:
         call_args = dict(args)

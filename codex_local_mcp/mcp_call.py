@@ -10,6 +10,11 @@ INVALID_PARAMS = frozenset({
 })
 
 
+def has_form(capabilities):
+    value = capabilities.get("elicitation")
+    return isinstance(value, dict) and (value == {} or isinstance(value.get("form"), dict))
+
+
 def _identify(profile, version, params):
     """Reject malformed calls and unauthorized continuations before tool validation."""
     name = params.get("name")
@@ -48,6 +53,9 @@ async def invoke_tool(config, profile, version, params, ensure_broker, execute):
     name, values, responding = _identify(profile, version, params)
     try:
         args = arguments(name, values)
+        # Explicit details and legacy paged reads both normalize to an offset.
+        if responding and "offset" in args:
+            raise BridgeError("A detail read cannot answer a human review form", code="invalid_arguments")
     except BridgeError as exc:
         if version < "2025-11-25" or responding:
             raise

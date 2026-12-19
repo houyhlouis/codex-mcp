@@ -12,11 +12,12 @@ import uuid
 
 from . import __version__
 from .broker import ensure_broker, rpc
-from .mcp_call import invoke_tool
+from .mcp_call import has_form, invoke_tool
 from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
 from .profiles import ToolProfile, catalog_for
 from .security import BridgeError, redact
-from .tools import tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size, result_envelope, error_envelope, tool_failure
+from .tools import (pending_review, tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size,
+                    result_envelope, error_envelope, tool_failure)
 from .platforms import stdio_lines
 from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS
 from .backend import OptionalCapabilityUnavailable
@@ -225,12 +226,8 @@ class MCP:
 
     async def review(self, request_id):
         req = await fetch_review_request(self.config, request_id)
-        elicitation = self.capabilities.get("elicitation")
-        supported = elicitation is not None and (elicitation == {} or "form" in elicitation)
-        if not supported or self.version < "2025-06-18":
-            from .tools import request_summary
-            return {"status": "pending", "request": request_summary(req),
-                    "next_step": "Client has no form elicitation. Run the local review command, or relay a denial with codex_respond."}
+        if not has_form(self.capabilities) or self.version < "2025-06-18":
+            return pending_review(req)
         form, convert, fallback = review_form(req)
         if form is None:
             return {"status": "pending", "request_id": request_id, "next_step": fallback}

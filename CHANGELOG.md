@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Optional `mode` selector (`"details"` or `"prompt"`) on `codex_review_request` to separate read-only inspection from human-review prompts while preserving legacy `offset` behavior and all approval and continuation safeguards.
+- Clearer `core` versus `full` profile guidance directing hidden workflows (queueing later work, project skill discovery, and starting code reviews) to a `full` connection, along with updated catalog size figures.
+- Extended offline routing harness in `scripts/routing/protocol-v2.json` (`RT-17` through `RT-29`), authorized `full`-profile reconnect handoff support, and acceptance gating in `scripts/routing/evidence.py`.
+
 ### Fixed
 
 - Reduced redundant task decodes, execution-handle SQL, deep-page project checks and model paging, while unifying operation delivery phases, claim reconciliation and review/project selector rules. These Stage 3 changes require no schema migration or catalog change.

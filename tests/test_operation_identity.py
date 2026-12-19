@@ -47,7 +47,11 @@ class LegacyArgumentsTest(unittest.TestCase):
             "codex_resume": [task_key],
             "codex_interrupt": [{**task_key, "expected_turn_id": "turn"}],
             "codex_respond": [{"pending_request_id": "pending", "response": {"decision": "decline"}}],
-            "codex_review_request": [{"pending_request_id": "pending", "offset": 0, "limit": 100}],
+            "codex_review_request": [
+                {"pending_request_id": "pending", "offset": 0, "limit": 100},
+                {"request_id": "pending"},
+                {"pending_request_id": "pending", "request_id": "pending", "mode": "details"},
+                {"request_id": "pending", "mode": "prompt"}],
             "codex_settings": [task, {**task_key, "scope": "next", "access": "read"},
                 {**task_key, "scope": "current", "expected_turn_id": "turn", "model": "small"}],
             "codex_delegate": [{**task_key, "prompt": "Investigate"}],
@@ -78,7 +82,16 @@ class LegacyArgumentsTest(unittest.TestCase):
             properties = tools.BY_NAME[name]["inputSchema"]["properties"]
             for selector in ("action", "mode", "scope", "target"):
                 if selector in properties:
-                    self.assertEqual({args[selector] for args in normalized}, set(properties[selector]["enum"]), name)
+                    if (name, selector) == ("codex_review_request", "mode"):
+                        # Legacy reads and forms must not acquire an operation mode or key.
+                        self.assertEqual(normalized[0], {"request_id": "pending", "offset": 0, "limit": 100})
+                        self.assertEqual(normalized[1], {"request_id": "pending", "limit": tools.DETAIL_CHARS})
+                        self.assertEqual({args["request_id"] for args in normalized}, {"pending"})
+                        self.assertFalse(any({"pending_request_id", "operation_id"} & args.keys() for args in normalized))
+                        choices = normalized[2:]
+                    else:
+                        choices = normalized
+                    self.assertEqual({args[selector] for args in choices}, set(properties[selector]["enum"]), name)
             for args in normalized:
                 with self.subTest(tool=name, args=args):
                     original = dict(args)

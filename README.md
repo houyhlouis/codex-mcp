@@ -181,7 +181,9 @@ Codex asks for approval before actions outside its sandbox, such as running a co
 | `ask` | You. The request is shown as a prompt in your MCP client, or you review it in a terminal |
 | `approve_for_me` | Codex's built-in automatic reviewer. It can approve or deny; the sandbox stays on |
 
-The main agent can always *deny* a request, but it cannot *approve* one on your behalf unless you explicitly enable `approval_relay` in the [configuration](docs/configuration.md). If your client cannot show prompts, review the request in a terminal:
+To inspect or resolve an existing pending approval proposal, call `codex_review_request` with its `pending_request_id` (while `codex_review` starts a new code review). Pass `mode` set to `"details"` to read the proposal in pages starting at `offset` `0` without prompting. Pass `mode` set to `"prompt"` without `offset` (even `0` is forbidden) to request a human decision. Omitting `mode` keeps legacy behavior where passing `offset` reads passively and omitting `offset` follows the form prompt path.
+
+The main agent can always *deny* a request, but it cannot *approve* one on your behalf unless you explicitly enable `approval_relay` in the [configuration](docs/configuration.md). If your client cannot show prompts, review the request in a terminal with the command below.
 
 ```bash
 python3 server.py review REQUEST_ID

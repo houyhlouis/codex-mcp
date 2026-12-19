@@ -12,7 +12,8 @@ from . import decisions
 from .lifecycle import TERMINAL
 from .mcp_presentation import review_form, review_notice
 from .security import BridgeError, redact
-from .tools import arguments, dispatch, result_envelope, error_envelope, tool_result, encoded_size, RESULT_BUDGET, request_summary
+from .tools import (arguments, dispatch, result_envelope, error_envelope, tool_result, encoded_size, RESULT_BUDGET,
+                    pending_review, request_summary)
 
 PREFIX = "mcp_execution:"
 EXECUTION_LIMIT, TERMINAL_AGE_SECONDS, POLL_INTERVAL_MS, INPUT_LIMIT = 1024, 86400, 1000, 32
@@ -292,7 +293,9 @@ class ProtocolTasks:
             "cancel": {"taskId"}, "review_begin": {"request_id"}, "review_answer": {"request_id", "requestState", "inputResponses"}}
         if action not in shapes:
             raise BridgeError("Unsupported MCP task operation", code="unsupported_task_operation")
-        if (not isinstance(params, dict) or set(params) - (shapes[action] | {"form"}) or not shapes[action] <= params.keys()
+        optional = {"form", "mode"} if action in ("review_begin", "review_answer") else {"form"}
+        if (not isinstance(params, dict) or set(params) - (shapes[action] | optional) or not shapes[action] <= params.keys()
+                or ("mode" in params and params["mode"] != "prompt")
                 or type(params.get("form", False)) is not bool):
             raise BridgeError("Invalid MCP task operation parameters", code="invalid_arguments")
         form = params.get("form", False)
@@ -305,8 +308,9 @@ class ProtocolTasks:
         if action == "cancel":
             return await self.cancel(params["taskId"])
         if action == "review_begin":
-            return await self.review_begin(params["request_id"], form=form)
-        return await self.review_answer(params["requestState"], params["request_id"], params["inputResponses"], form=form)
+            return await self.review_begin(params["request_id"], form=form, mode=params.get("mode"))
+        return await self.review_answer(params["requestState"], params["request_id"], params["inputResponses"],
+                                        form=form, mode=params.get("mode"))
 
     @staticmethod
     def eligible(name, args):
@@ -525,6 +529,8 @@ class ProtocolTasks:
                 if form and binding.get("issued") and time.time() < binding.get("expires_at", 0):
                     plan, _, _ = self.plan(request, deny_only=binding.get("deny_only", False))
                     human = plan is not None and hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest() == binding.get("form_hash")
+                if binding.get("review_mode") == "prompt" and not human:
+                    raise BridgeError("The issued human form expired or changed", code="stale_request")
             else:
                 if scoped:
                     raise BridgeError("Thread-scoped elicitation needs ordinary human review; use codex_review_request", code="human_review_required")
@@ -692,12 +698,10 @@ class ProtocolTasks:
                 update_execution(self.store, execution_id, {"cancel_requested": True}, expected=latest["revision"])
         return {"resultType": "complete"}
 
-    async def review_begin(self, request_id, *, form=False):
+    async def review_begin(self, request_id, *, form=False, mode=None):
         request = self.service.review_request(request_id)
-        pending = {"status": "pending", "request": request_summary(decisions.public_request(request)),
-            "next_step": "Client has no form elicitation. Run the local review command, or relay a denial with codex_respond."}
-        plan, _, denied = self.plan(request)
-        if not form or plan is None:
+        if not form or self.plan(request)[0] is None:
+            pending = pending_review(decisions.public_request(request))
             if form:
                 pending["next_step"] = "Use codex_respond for parent questions; otherwise use the local review command"
             return {"resultType": "complete", **tool_result(result_envelope(pending, pending_request_id=request_id, request_id_kind="pending_request"), structured=True)}
@@ -708,20 +712,32 @@ class ProtocolTasks:
         issued, bindings, _ = self.prepare_inputs(record, [request], True)
         if encoded_size({"resultType": "input_required", "requestState": record["id"], "inputRequests": issued}) > RESULT_BUDGET - 2048:
             issued, bindings, _ = self.prepare_inputs(record, [request], True, deny_only=True)
+        # Bind intent privately. A pre-mode form can only be resumed without a mode.
+        for binding in bindings.values():
+            binding["review_mode"] = mode
         record = update_execution(self.store, record["id"], {"inputs": bindings}, expected=record["revision"])
         return {"resultType": "input_required", "requestState": record["id"], "inputRequests": issued}
 
-    async def review_answer(self, request_state, request_id, responses, *, form=False):
+    async def review_answer(self, request_state, request_id, responses, *, form=False, mode=None):
         try:
             record = read_execution(self.store, request_state)
         except BridgeError as exc:
             if exc.code == "not_found":
                 raise BridgeError("Review state expired or unknown; fetch codex_review_request again", code="stale_request") from exc
             raise
-        if record.get("tool_name") != "codex_review_request" or any(binding["request_id"] != request_id for binding in record["inputs"].values()):
-            raise BridgeError("Review state belongs to a different request", code="stale_request")
+        if (record.get("tool_name") != "codex_review_request" or record["state"] != "input_required"
+                or len(record["inputs"]) != 1):
+            raise BridgeError("No active human review matches this state", code="stale_request")
+        binding, = record["inputs"].values()
+        if (binding.get("issued") is not True or binding.get("request_id") != request_id
+                or binding.get("generation") != record["generation"] or binding.get("turn_id") != record["turn_id"]
+                or binding.get("review_mode") != mode):
+            raise BridgeError("Review state belongs to a different request or mode", code="stale_request")
         if not isinstance(responses, dict) or set(responses) != set(record["inputs"]):
             raise BridgeError("Review response does not match the issued elicitation", code="stale_request")
+        if mode == "prompt" and not form:
+            raise BridgeError("Prompt responses require form elicitation on this request", code="human_review_required",
+                next_steps=["Restore form support, run server.py review REQUEST_ID locally, or deny with codex_respond"])
         record, results = await self.apply_inputs(record, responses, form=form)
         update_execution(self.store, record["id"], {"state": "completed"}, expected=record["revision"])
         result = results[0] if results else {"status": "pending", "request_id": request_id,

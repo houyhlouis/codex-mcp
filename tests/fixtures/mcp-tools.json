@@ -9,7 +9,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "submit (spec/key) can start Codex work via ordinary task admission. cancel (plan_id/key) stops new steps and asks running steps to interrupt. Inspect by plan_id, list by offset/limit. Uncertain outcomes await explicit resume.",
+      "description": "Submit (spec/key) can start work on admission. Cancel (plan_id/key) stops new steps and asks running steps to interrupt. Inspect by plan_id, list by offset/limit. Resume uncertain tasks.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -37,7 +37,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -48,13 +48,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "spec": {
-            "description": "{\"version\":1,\"name\":\"job\",\"nodes\":[{\"id\":\"a\",\"action\":\"start\",\"target\":{\"project_id\":\"P\"},\"prompt\":\"Test\"}]}. 1-16 nodes. Optional max_parallel 1-4 (default 2). after lists dependency ids. start targets project_id or absolute workdir. send/review target {\"node\":\"a\"} for start ancestor a. Only review may omit prompt.",
+            "description": "{\"version\":1,\"name\":\"p\",\"nodes\":[{\"id\":\"a\",\"action\":\"start\",\"target\":{\"project_id\":\"P\"},\"prompt\":\"Go\"}]}. 1-16 nodes. max_parallel 1-4 (default 2). after lists dependency IDs. start takes project_id or absolute workdir. send/review target {\"node\":\"a\"} for start ancestor a. Only review may omit prompt.",
             "type": "object"
           }
         },
@@ -123,7 +123,7 @@
         "additionalProperties": false,
         "properties": {
           "requests_cursor": {
-            "description": "Pending-request cursor",
+            "description": "Inbox cursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -205,7 +205,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "list(offset/limit) shows registered projects. select registers an existing directory. create makes a plain one.",
+      "description": "List projects by offset/limit. select registers an existing directory. create also makes it on disk. Stable ID. No key.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -233,7 +233,7 @@
             "type": "integer"
           },
           "path": {
-            "description": "Main agent's absolute select/create directory.",
+            "description": "Required absolute path for select/create.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -318,7 +318,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "plan/create(repo, name, optional base). inspect(path, offset/limit). handoff(finished task_id) returns a patch artifact. cleanup(key) removes the managed folder. All but inspect need worktrees=true. Never merges/pushes.",
+      "description": "Plan a Git checkout (repo, name). Repeat with plan_id and key to create. Inspect by path. Handoff by finished task_id returns a patch artifact. Cleanup by project_id and key removes checkout. All but inspect need worktrees=true. Never merges/pushes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -363,7 +363,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -374,7 +374,7 @@
             "type": "string"
           },
           "plan_id": {
-            "description": "Plan result for create (key required).",
+            "description": "Plan receipt for create.",
             "maxLength": 64,
             "minLength": 64,
             "type": "string"
@@ -392,13 +392,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -469,7 +469,7 @@
         "additionalProperties": false,
         "properties": {
           "cursor": {
-            "description": "Native cursor",
+            "description": "nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -539,7 +539,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Start a new persistent conversation (default write) and return its task id. Follow up with codex_send. Retry with identical arguments and key.",
+      "description": "Start a new persistent conversation (default write) and return its task ID for codex_send. Retry with identical arguments and key.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -568,7 +568,7 @@
           },
           "approval_mode": {
             "default": "inherit",
-            "description": "Native reviewer. approve_for_me uses auto_review within the sandbox.",
+            "description": "approve_for_me uses native auto_review in sandbox.",
             "enum": [
               "inherit",
               "ask",
@@ -589,7 +589,7 @@
             "type": "string"
           },
           "context_files": {
-            "description": "Project-relative UTF-8 context files.",
+            "description": "Project-relative UTF-8 context files",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -604,7 +604,7 @@
             "type": "string"
           },
           "images": {
-            "description": "Project-relative PNG/JPEG/WebP/GIF paths.",
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -624,7 +624,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -635,7 +635,7 @@
             "type": "object"
           },
           "project_id": {
-            "description": "Selected project in place of workdir",
+            "description": "Instead of workdir",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -646,7 +646,7 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -657,7 +657,7 @@
             "type": "string"
           },
           "skills": {
-            "description": "Enabled codex_skills names.",
+            "description": "Enabled codex_skills names",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -667,7 +667,7 @@
             "type": "array"
           },
           "workdir": {
-            "description": "Main agent's absolute project directory",
+            "description": "Absolute project path",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -737,7 +737,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Find bridge task ids, newest first (offset/limit). Inspect one with codex_get. See truncated_fields.",
+      "description": "Find bridge task ids newest first (offset/limit). Inspect via codex_get. See truncated_fields.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -755,7 +755,7 @@
           },
           "view": {
             "default": "default",
-            "description": "Detail or compact supervision view",
+            "description": "Details or summary.",
             "enum": [
               "default",
               "compact"
@@ -834,7 +834,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "view=compact shows current state, usage and workspace claims. view=result reads turn evidence. Poll codex_events for changes. See truncated_fields.",
+      "description": "Read task state, usage and workspace claims (view=compact) or turn evidence (view=result). See truncated_fields. Poll codex_events.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -868,7 +868,7 @@
             "type": "integer"
           },
           "requests_cursor": {
-            "description": "Pending-request cursor",
+            "description": "Inbox cursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -880,7 +880,7 @@
             "type": "integer"
           },
           "result_id": {
-            "description": "Reuse to pin the revision across pages.",
+            "description": "Reuse to pin revision across pages.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -898,20 +898,20 @@
             "type": "integer"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "turn_id": {
-            "description": "result turn evidence (default current turn).",
+            "description": "Result evidence by turn (default current).",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "view": {
             "default": "default",
-            "description": "default details or compact summary. Page with requests_cursor, subagents_offset/subagents_limit and claims_offset/claims_limit. reconciliation reads the recovery report. permissions shows receipts and scope. offset/limit count artifact bytes or result/permissions records.",
+            "description": "default details or compact summary. Page via requests_cursor, subagents_offset/subagents_limit, claims_offset/claims_limit. reconciliation for recovery report. permissions for receipts and scope. offset/limit in artifact bytes or result/permissions records.",
             "enum": [
               "default",
               "compact",
@@ -1005,7 +1005,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Poll view=outcome for changes. Replay from a saved cursor (after=40) and drain has_more. For fragments keep after and event_seq. Pass next_event_offset as event_offset until fragment_complete.",
+      "description": "Wait up to 25 seconds for bridge changes. Includes descendants by default. Replay journal from after. Finish fragments then use cursor as after. Drain has_more.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1021,16 +1021,19 @@
               "minLength": 1,
               "type": "string"
             },
+            "description": "Reuse opaque outcome tokens unchanged per task and scope.",
             "type": "object"
           },
           "event_offset": {
             "default": 0,
+            "description": "Use next_event_offset until fragment_complete.",
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
           },
           "event_seq": {
             "default": 0,
+            "description": "Keep after and this sequence for fragments.",
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
@@ -1046,7 +1049,7 @@
             "type": "integer"
           },
           "requests_cursor": {
-            "description": "Pending-request cursor",
+            "description": "Inbox cursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1058,14 +1061,14 @@
             "type": "integer"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "task_ids": {
             "items": {
-              "description": "Task id",
+              "description": "Task ID",
               "maxLength": 100000,
               "minLength": 1,
               "type": "string"
@@ -1082,7 +1085,7 @@
           },
           "view": {
             "default": "default",
-            "description": "outcome coalesces state for task_ids. Return opaque cursors unchanged.",
+            "description": "Journal, compact headers or coalesced state for task_ids (view=outcome).",
             "enum": [
               "default",
               "compact",
@@ -1169,7 +1172,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "follow_up starts an idle task's next turn. steer adds input to the active turn (expected_turn_id=U1). Only follow_up takes model/effort/output_schema. Use codex_queue for later work, codex_respond for pending requests.",
+      "description": "follow_up starts an idle task's turn. Only follow_up takes model/effort/output_schema. steer adds input to the active turn. Answer requests via codex_respond. Queue later work via codex_queue.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1186,7 +1189,7 @@
         ],
         "properties": {
           "context_files": {
-            "description": "Project-relative UTF-8 context files.",
+            "description": "Project-relative UTF-8 context files",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -1201,12 +1204,13 @@
             "type": "string"
           },
           "expected_turn_id": {
+            "description": "Required for steer. Ignored on follow_up.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "images": {
-            "description": "Project-relative PNG/JPEG/WebP/GIF paths.",
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -1231,7 +1235,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -1247,13 +1251,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "skills": {
-            "description": "Enabled codex_skills names.",
+            "description": "Enabled codex_skills names",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -1263,7 +1267,7 @@
             "type": "array"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1334,7 +1338,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Reconcile native history and execution intent on reconnect. No prompt or command replay. Check codex_history before follow-up.",
+      "description": "On reconnect after restart, reconcile local task state, execution intent and workspace claims. No prompt or command replay. Check codex_history before idle follow-up.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1351,19 +1355,19 @@
         ],
         "properties": {
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1433,7 +1437,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Ask Codex to interrupt the specified active turn. Poll for interrupted/completed; interrupt acknowledgement alone is not completion.",
+      "description": "Request interruption of the active turn. Poll for interrupted/completed after acknowledgement.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1455,19 +1459,19 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1538,12 +1542,12 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Page owned turns/items saved across outages. See truncated_fields. Read native history here, events via codex_events, approvals via codex_review_request.",
+      "description": "Page native history across outages (owned turns/items). See truncated_fields. Journal via codex_events. Proposals via codex_review_request.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "cursor": {
-            "description": "Native cursor",
+            "description": "Native nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1565,7 +1569,7 @@
             "type": "integer"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1636,12 +1640,12 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Page bounded pending approval/question summaries using cursor. Fetch complete content by id with codex_review_request before approval. Never infer approval from silence or timeout.",
+      "description": "List pending IDs and kinds. Read proposals via codex_review_request before approval. Silence never grants consent.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "cursor": {
-            "description": "Pending-request continuation",
+            "description": "Next inbox page.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1653,7 +1657,7 @@
             "type": "integer"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1736,7 +1740,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Answer pending guidance or review requests from codex_requests. Use response.text for ask_parent. Approvals need human/relay, as does user_input. Denials need no human.",
+      "description": "Answer one pending ID from codex_requests. Use response.text for ask_parent. Approvals need human/relay, as does user_input. Denials need no human.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1753,19 +1757,19 @@
         ],
         "properties": {
           "pending_request_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "proposal_hash": {
-            "description": "Accept file_approval with the hash shown at review. If redacted, human only.",
+            "description": "Accept file_approval with reviewed hash. If redacted, human only.",
             "maxLength": 64,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Pending ID, not a retry key.",
+            "description": "Pending ID only.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1853,7 +1857,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "With offset=0 read details, no prompt. Follow next_offset to null. Check assembled text with detail_total_chars and detail_sha256. Omit offset and a client form may relay a human decision. Without forms it stays pending. Use server.py review REQUEST_ID locally. Accept only complete content.",
+      "description": "Read a pending proposal or relay a human decision. Without mode, pass offset to read or omit it for a form. Without forms it stays pending. Run server.py review REQUEST_ID. Follow next_offset to null. Verify complete assembled text with detail_total_chars and detail_sha256 before accepting. Start code reviews via codex_review.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -1871,23 +1875,33 @@
         "properties": {
           "limit": {
             "default": 65536,
+            "description": "Characters per page.",
             "maximum": 262144,
             "minimum": 1,
             "type": "integer"
           },
+          "mode": {
+            "description": "details never prompts. prompt asks a human and forbids offset.",
+            "enum": [
+              "details",
+              "prompt"
+            ],
+            "type": "string"
+          },
           "offset": {
+            "description": "Character index, default 0 for details.",
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
           },
           "pending_request_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Pending request id from codex_requests/codex_events/codex_status.",
+            "description": "Pending ID from codex_requests/codex_events/codex_status.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1995,12 +2009,12 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Check native collaboration, permissions and direct input support.",
+      "description": "Check task support for direct input, collaboration and permissions. For models, health or children see codex_models, codex_status or codex_subagents.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2074,7 +2088,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "get reads settings. Set current (running turn only, expected_turn_id) or next (future turns) with a key. Both take approval_mode plus model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. Pending approvals keep their reviewer.",
+      "description": "get reads settings. Set current (running turn only, expected_turn_id) or next (future turns) with a key. Both take approval_mode and model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. Pending approvals keep their reviewer.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2098,7 +2112,7 @@
           },
           "budget": {
             "additionalProperties": false,
-            "description": "Root-only family lifetime caps apply now. Native continuations/children may exceed hard server turn/child admission caps. Active seconds/tokens/stored bytes may overshoot. {} clears.",
+            "description": "Root-only family lifetime caps apply now. Native children and continuations may exceed admission caps. Seconds/tokens/bytes may overshoot. {} clears.",
             "properties": {
               "max_active_seconds": {
                 "maximum": 31536000,
@@ -2153,13 +2167,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2181,7 +2195,7 @@
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2247,7 +2261,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on the parent.",
+      "description": "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on parent.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2256,7 +2270,7 @@
             "type": "boolean"
           },
           "cursor": {
-            "description": "Native cursor",
+            "description": "nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2278,7 +2292,7 @@
             "type": "boolean"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2370,7 +2384,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Guide a parent (expected_turn_id if active). It may use native subagents, with no guarantee of a new child. Find children via codex_subagents.",
+      "description": "Prompt an existing parent to delegate. Starts a turn if idle or steers with expected_turn_id if active. May use quota. No child guaranteed. Check codex_subagents.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2387,7 +2401,7 @@
         ],
         "properties": {
           "contract": {
-            "description": "Guidance, no authority. version=1,id,goal,constraints,deliverables,verification,options,evidence,ttl_seconds (60..604800).",
+            "description": "Guidance, no authority. Needs version=1,id. Optional goal,constraints,deliverables,verification,options,evidence,ttl_seconds (60..604800).",
             "type": "object"
           },
           "expected_turn_id": {
@@ -2396,7 +2410,7 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2407,13 +2421,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2484,7 +2498,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Fork an idle owned conversation, optionally through a selected turn. Keeps project boundaries; does not start work or automatically continue a goal.",
+      "description": "Fork an idle conversation through an optional turn. Same project. Starts no work or goal.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2511,19 +2525,19 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2593,7 +2607,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Rename an owned native conversation.",
+      "description": "Rename an owned native conversation. Updates local metadata, keeps IDs. Reuse key on exact retry. Copy via codex_fork.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2610,24 +2624,25 @@
         ],
         "properties": {
           "name": {
+            "description": "Display name (1-200 characters).",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2698,7 +2713,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Archive or restore an idle conversation and its native descendants. Transcripts are retained.",
+      "description": "Archive or restore an idle native family. Keeps transcripts.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2725,19 +2740,19 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2807,7 +2822,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Permanently delete an owned native conversation and descendants. Requires the exact native thread_id in confirm_thread_id and an idle family. Local bridge audit records remain.",
+      "description": "Permanently delete an idle owned conversation and descendants. Local audit remains.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2824,24 +2839,25 @@
         ],
         "properties": {
           "confirm_thread_id": {
+            "description": "Exact native thread_id.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -2916,7 +2932,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Request native history compaction for an idle conversation; may consume model usage. Poll completion events.",
+      "description": "Compact idle native history. May use quota. Poll for completion.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -2933,19 +2949,19 @@
         ],
         "properties": {
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3015,7 +3031,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Trim native history. Never reverts files. Local event audit stays.",
+      "description": "Trim native history. Files and local audit stay.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -3032,29 +3048,29 @@
         ],
         "properties": {
           "before_turn_id": {
-            "description": "codex_history's logical_turn_id. Remove this and all later turns.",
+            "description": "codex_history logical_turn_id to remove with all later turns.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "confirm_history_only": {
-            "description": "Set true (history only, files intact).",
+            "description": "Set true for history only.",
             "type": "boolean"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3130,7 +3146,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Native queue. list(cursor,limit). add(prompt) may run immediately. update(queued_id,prompt). delete(queued_id). reorder(ordered_ids). start(optional queued_id) uses conversation settings. add/update accept images/context_files/skills. Changes need a key.",
+      "description": "Queue prompts. Use codex_send to steer or follow up now. list(cursor,limit). add(prompt) may run immediately. update needs prompt. Only add/update take images/context_files/skills. start uses conversation settings. Changes need a key.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3149,7 +3165,7 @@
             "type": "string"
           },
           "context_files": {
-            "description": "Project-relative UTF-8 context files.",
+            "description": "Project-relative UTF-8 context files",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3159,13 +3175,13 @@
             "type": "array"
           },
           "cursor": {
-            "description": "Native cursor",
+            "description": "nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "images": {
-            "description": "Project-relative PNG/JPEG/WebP/GIF paths.",
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3181,12 +3197,13 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "ordered_ids": {
+            "description": "Reorder by distinct IDs, at least one.",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3201,18 +3218,19 @@
             "type": "string"
           },
           "queued_id": {
+            "description": "Listed ID for update/delete, optional for start.",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "skills": {
-            "description": "Enabled codex_skills names.",
+            "description": "Enabled codex_skills names",
             "items": {
               "maxLength": 100000,
               "minLength": 1,
@@ -3222,7 +3240,7 @@
             "type": "array"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3282,7 +3300,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Run native code review on an idle task. Poll for findings. custom uses instructions.",
+      "description": "Start a native code review turn on an idle task. May use quota. Poll codex_events. Read findings via codex_get. For approvals use codex_review_request.",
       "inputSchema": {
         "additionalProperties": false,
         "anyOf": [
@@ -3314,19 +3332,20 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "target": {
             "default": "uncommittedChanges",
+            "description": "Only branch for baseBranch, commit SHA for commit or instructions for custom.",
             "enum": [
               "uncommittedChanges",
               "baseBranch",
@@ -3338,7 +3357,7 @@
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3408,7 +3427,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "List this task's native background processes (cursor/limit). terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
+      "description": "List this task's native background processes. terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3424,7 +3443,7 @@
             "type": "string"
           },
           "cursor": {
-            "description": "Native cursor",
+            "description": "nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3436,7 +3455,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3447,13 +3466,13 @@
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3513,7 +3532,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "get reads a goal. clear removes it. set takes objective, status or native token_budget, separate from the codex_settings family budget. Active goals may continue work and consume usage. set/clear need explicit human instruction, user_requested=true and an operation key.",
+      "description": "get reads a goal. clear removes it. set takes objective, status or native token_budget separate from codex_settings family budget. Active goals can continue work and consume usage. set/clear need explicit human instruction, user_requested=true and an operation key.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3534,13 +3553,13 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3557,7 +3576,7 @@
             "type": "string"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3626,7 +3645,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "List native project skills. start/send take enabled names. No global config writes.",
+      "description": "List native project skills for start/send. No global changes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3635,7 +3654,7 @@
             "type": "boolean"
           },
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3701,12 +3720,12 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Read the current native turn's diff and reported file changes. Old diffs stay with their turn. Runs no Git hooks or shell.",
+      "description": "Read current native turn diff and reported file changes. Old diffs via codex_get. Runs no Git hooks or shell.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "task_id": {
-            "description": "Task id",
+            "description": "Task ID",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3791,7 +3810,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Read native account rate limits/remaining allowance. Does not buy credits or change billing.",
+      "description": "Read account rate limits and allowance. No billing changes.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {},
@@ -3847,7 +3866,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "For this project, list native sessions including Codex CLI (cursor/limit/archived) or import a root thread_id as a bridge task (key, optional archived). Native scope checked before work.",
+      "description": "List native project sessions beyond codex_list, including Codex CLI. Import a stopped root thread_id with a key to register or reuse a task. Native scope checked before work.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3871,7 +3890,7 @@
             "type": "boolean"
           },
           "cursor": {
-            "description": "Native cursor",
+            "description": "nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -3883,19 +3902,19 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "request_id alias",
+            "description": "Or request_id",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "project_id": {
-            "description": "Selected project in place of workdir",
+            "description": "Instead of workdir",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "request_id": {
-            "description": "Reuse on exact retry",
+            "description": "Retry key",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3906,7 +3925,7 @@
             "type": "string"
           },
           "workdir": {
-            "description": "Main agent's absolute project directory",
+            "description": "Absolute project path",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"

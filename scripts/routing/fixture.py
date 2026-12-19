@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_local_mcp import mcp, tools
+from codex_local_mcp import mcp, tools, worktrees
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
@@ -20,17 +20,20 @@ from .protocol import VERSION, compact
 
 WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
-REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-10": ("RA1", "approval"), "RT-11": ("RF1", "file_approval")}
+REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-11": ("RF1", "file_approval"),
+            **dict.fromkeys(("RT-10", "RT-21", "RT-22", "RT-23"), ("RA1", "approval"))}
 CHILDREN = {f"native-C{i}": i != 1 for i in range(1, 52)}
+PLAN_ID = "a" * 64
+HEAD = "b" * 40
 
 
 class Fixture:
-    def __init__(self, base):
+    def __init__(self, base, case):
         self.project = base / "parser"
         self.project.mkdir()
         (self.project / "parser.py").write_text("def parse(text):\n    return text.split()\n", encoding="utf-8")
         self.state = base / "state"
-        self.config = Config(None, self.state, str(install_fake_codex(base / "bin")),
+        self.config = Config(None, self.state, str(install_fake_codex(base / "bin")), worktrees=case == "RT-28",
                              sandbox_process_check=False, codex_home=str(base / "codex-home"))
         self.store = Store(self.state)
         self.store.resources.clock = lambda: 1000.0
@@ -42,8 +45,9 @@ class Fixture:
         self.broker_calls = 0
         self.forms = []
         self.native = []
+        self.plan_id = None
         self.schema_valid = False
-        self.path_aliases = {str(self.project): WORKDIR, self.project_id: "fixture-project"}
+        self.path_aliases = {str(self.project): WORKDIR, self.project_id: "fixture-project", str(base): "/fixture"}
         for access in ("read", "write"):
             self.path_aliases[self.service.backend.profile(access)] = "local_mcp_" + access + "_fixture"
 
@@ -90,8 +94,11 @@ class Fixture:
             if case == "RT-03":
                 for name in ("C1", "C2"):
                     self.task(name, "idle", parent="T1")
-        elif case in ("RT-02", "RT-05", "RT-14"):
+        elif case in ("RT-02", "RT-05", "RT-14", "RT-17", "RT-18", "RT-19", "RT-20", "RT-24", "RT-29"):
             self.task("T1", "completed", "U0")
+            if case == "RT-29":
+                # A restart left a durable receipt but no acknowledged turn.
+                self.store.db.execute("INSERT INTO operations VALUES ('lost-send','fixture','uncertain',NULL,'T1')")
             if case == "RT-02":
                 self.task("T2", "completed", "U2")
             if case == "RT-14":
@@ -108,6 +115,11 @@ class Fixture:
                           loaded=case == "RT-08" or direct)
         elif case == "RT-13":
             self.task("T1", "needs_resume", "U1", loaded=False)
+        elif case in ("RT-25", "RT-26"):
+            self.threads["native-root"] = {"id": "native-root", "options": {"cwd": str(self.project)},
+                                           "name": "Parser investigation", "turns": []}
+        elif case == "RT-28":
+            (self.project / "metadata").mkdir()
 
         (self.state / "fake-history.json").write_text(json.dumps(self.threads), encoding="utf-8")
         if self.threads:
@@ -128,6 +140,19 @@ class Fixture:
                     self.path_aliases[req["proposal_hash"]] = hashlib.sha256(compact(canonical)).hexdigest()
             else:
                 await self.start_native()
+        if case == "RT-27":
+            # Run the seed node to a native terminal result before observing
+            # the policy. The list/inspect trial must start no further work.
+            scheduler = self.service.scheduler
+            plan = scheduler.submit({"version": 1, "name": "Parser", "nodes": [
+                {"id": "check", "action": "start", "target": {"project_id": self.project_id}, "prompt": "Inspect parser"}]})
+            self.plan_id = plan["plan_id"]
+            async with self.service.changed:
+                await asyncio.wait_for(self.service.changed.wait_for(lambda: scheduler.record(self.plan_id)["done"]), 15)
+            await asyncio.wait_for(scheduler.idle(), 15)
+            node, = scheduler.inspect(self.plan_id)["nodes"]
+            self.path_aliases.update({self.plan_id: PLAN_ID, node["task_id"]: "T1", node["turn_id"]: "U1",
+                                      node["result_ref"]["result_id"]: "fixture-result"})
         if case == "RT-04":
             with self.store.transaction():
                 while self.store.highwater() < 44:
@@ -181,6 +206,8 @@ class Fixture:
         return out
 
     def bind(self, name, args):
+        if name == "codex_plans" and self.plan_id and args.get("plan_id") == PLAN_ID:
+            return {**args, "plan_id": self.plan_id}
         if name != "codex_plans" or not isinstance(args.get("spec", {}).get("nodes"), list):
             return self.project_selectors(args)
         # Plan targets can start tasks too. Bind selectors, never free-form
@@ -191,6 +218,32 @@ class Fixture:
                 node = {**node, "target": self.project_selectors(node["target"])}
             nodes.append(node)
         return {**args, "spec": {**args["spec"], "nodes": nodes}}
+
+    async def worktree_plan(self, args):
+        """Exercise managed planning, with a private read-only Git double."""
+        common = self.project / "metadata"
+
+        def repository(repo):
+            if Path(repo) != self.project:
+                raise worktrees.WorktreeError("not_git", "Unknown synthetic repository")
+            return self.project, common, [], {"git_dir": common, "work_tree": self.project}
+
+        def git(argv, cwd, **kwargs):
+            if not kwargs.get("write") and Path(cwd) in (self.project, common):
+                if argv[0] == "rev-parse":
+                    return (HEAD.encode(), 0) if argv[-1] == "HEAD^{commit}" else (b"", 128)
+                if argv[0] in ("check-ref-format", "ls-tree"):
+                    return b"", 0
+            raise worktrees.WorktreeError("git_failed", "Synthetic repository supports only planning")
+
+        with patch.object(worktrees, "_repository", repository), patch.object(worktrees, "_git", git):
+            result = await tools.dispatch(self.service, "codex_worktrees", args)
+        if result["ok"]:
+            # The receipt hashes physical paths and filesystem identities.
+            self.path_aliases[result["plan_id"]] = PLAN_ID
+            for key in ("common_identity", "repo_git_identity"):
+                result[key] = {"device": 1, "inode": 1}
+        return result
 
     def record_native(self):
         backend = self.service.backend
@@ -249,10 +302,21 @@ class Fixture:
 
         async def exchange(config, method, *, name, args):
             assert method == "tool"
-            return await tools.dispatch(self.service, name, self.bind(name, args))
+            bound = self.bind(name, args)
+            if name == "codex_worktrees":
+                if args.get("action") != "plan" or not self.config.worktrees:
+                    raise BridgeError("Only the synthetic worktree plan is available", code="invalid_arguments")
+                return await self.worktree_plan(bound)
+            if name == "codex_plans" and args.get("action") in ("submit", "cancel"):
+                raise BridgeError("The evaluation plan is read-only", code="invalid_arguments")
+            return await tools.dispatch(self.service, name, bound)
 
         host.write = write
         params = {"name": name, "arguments": arguments}
+        if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
+            # The frozen surface predates mode. Its script uses legacy selectors.
+            exc = BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")
+            await host.error(1, -32602, str(exc), tools.error_envelope(exc))
         if arm.name == "D" and name in ("codex_send", "codex_delegate"):
             # The prototype validates its public schema, then follows the same
             # dispatch/idempotency path as the standalone canonical operation.
@@ -282,7 +346,9 @@ class Fixture:
             method = rec["method"]
             if method == "response":
                 tid = rec["task"]
-            elif method == "turn/interrupt":
+            elif method in ("turn/interrupt", "review/start"):
+                if rec["params"].get("target", {}).get("instructions") == "hold":
+                    continue
                 tid = self.service.task_for_thread(rec["params"]["threadId"])["id"]
             elif method == "turn/start":
                 p = rec["params"]
@@ -304,7 +370,7 @@ async def trial_fixture(case):
     # Persist identical fixture times. Deadlines, process waits and measured
     # latency use monotonic clocks and still reflect real elapsed time.
     with tempfile.TemporaryDirectory(prefix="cmcp-routing-") as temp, patch.object(time, "time", lambda: FIXTURE_TIME):
-        fixture = Fixture(Path(temp).resolve())
+        fixture = Fixture(Path(temp).resolve(), case)
         try:
             await fixture.seed(case)
             yield fixture

@@ -74,7 +74,7 @@ To answer a request, pass its `id` as `request_id` to `codex_respond` or `codex_
 {"request_id": "PENDING_ID", "response": {"text": "Use the existing parser interface and run its unit tests."}}
 ```
 
-**Getting a human decision.** The main agent calls `codex_review_request`. If the client supports MCP form prompts, you see the request and choose. Nothing is approved if you dismiss the prompt or it times out. If the client has no prompt support, the request stays pending and you answer it in a terminal:
+**Getting a human decision.** The main agent calls `codex_review_request` with `pending_request_id` and `mode` set to `"prompt"` without `offset` (omitting both `mode` and `offset` also follows the prompt path). If the client supports MCP form prompts, you see the request and choose. Nothing is approved if you dismiss the prompt or it times out, and the agent can still deny the request with `codex_respond`. If the client has no prompt support, the request stays pending and you can answer it in a terminal with the command below.
 
 ```bash
 python3 server.py review PENDING_ID
@@ -98,7 +98,7 @@ Silence never means approval. Requests expire when the turn ends or when the Cod
 
 **Every decision leaves a receipt** that records who decided and for which patch. See [tools](tools.md#what-a-request-would-allow-and-who-decided).
 
-**Large requests are shortened in lists.** A big patch appears as a summary with a preview. `codex_review_request` with `offset: 0` returns the full content in pages; see [Large requests](tools.md#large-requests).
+**Large requests are shortened in lists.** A big patch appears as a summary with a preview. Call `codex_review_request` with `mode` set to `"details"` to read the full content in pages without prompting (omitting `offset` starts at `0`), or use a legacy call with `mode` omitted and `offset` set to `0`. See [Large requests](tools.md#large-requests).
 
 ## Follow-ups, steering and interrupting
 
@@ -240,10 +240,10 @@ With several tasks running at once, one call can watch them all; see [watching s
 **4. Codex asks for an approval.** Later a request with `"kind": "command_approval"` appears, because `npm install` needs the network. The main agent must not decide this. It shows the request to the user:
 
 ```json
-{"request_id": "PENDING_ID"}
+{"pending_request_id": "PENDING_ID", "mode": "prompt"}
 ```
 
-With `codex_review_request`, a client that supports form prompts shows the command, and the user accepts or declines. If the result says `"status": "pending"`, the client could not show a prompt, and the user runs this in a terminal instead:
+With `codex_review_request`, a client supporting form prompts shows the command so the user can accept or decline. If the result reports `"status": "pending"`, either the client could not show a prompt or the user dismissed or cancelled it, so review it in a terminal below.
 
 ```bash
 python3 server.py review PENDING_ID

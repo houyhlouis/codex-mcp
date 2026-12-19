@@ -5,6 +5,7 @@ Uses the deterministic fake Codex process, not a real account. Install the MCP
 SDK in a separate test environment; it is not a server runtime dependency.
 """
 import asyncio
+import hashlib
 import json
 import os
 import sys
@@ -51,6 +52,40 @@ async def check_tool_errors(session, unavailable, code):
     assert not corrected.isError and corrected.structuredContent["ok"], corrected
 
 
+async def check_review(session, task_id, reviewed, *, explicit):
+    for _ in range(50):
+        current = (await session.call_tool("codex_get", {"task_id": task_id})).structuredContent
+        if current["pending_requests"]:
+            break
+        await asyncio.sleep(0.02)
+    request_id = current["pending_requests"][0]["id"]
+    name = "codex_review_request"
+    args = {"pending_request_id": request_id} if explicit else {"request_id": request_id}
+    prior = len(reviewed)
+    read = await session.call_tool(name, {**args, **({"mode": "details"} if explicit else {"offset": 0})})
+    assert not read.isError and read.structuredContent == json.loads(read.content[0].text), read
+    page = read.structuredContent
+    assert page["detail_offset"] == 0 and page["next_offset"] is None and page["detail_complete"]
+    assert len(page["detail"]) == page["detail_total_chars"]
+    assert hashlib.sha256(page["detail"].encode()).hexdigest() == page["detail_sha256"]
+    assert json.loads(page["detail"])["id"] == request_id
+    if explicit:
+        args["mode"] = "prompt"
+        await check_invalid_arguments(session, name, {**args, "offset": 0}, "offset", {})
+    assert len(reviewed) == prior
+    response = await session.call_tool(name, args)
+    assert not response.isError and response.structuredContent["status"] == "sent", response
+    assert len(reviewed) == prior + 1 and request_id in reviewed[-1]
+    assert response.structuredContent["receipt"]["decision_source"] == "host_elicitation"
+    assert response.structuredContent["pending_request_id"] == request_id and "operation_id" not in response.structuredContent
+    for _ in range(50):
+        current = (await session.call_tool("codex_get", {"task_id": task_id})).structuredContent
+        if current["status"] == "completed":
+            break
+        await asyncio.sleep(0.02)
+    assert current["status"] == "completed"
+
+
 async def main():
     with tempfile.TemporaryDirectory(prefix="mcp-sdk-", dir=temp_root()) as directory:
         base = Path(directory).resolve()
@@ -80,21 +115,11 @@ async def main():
                         "prompt": "approval", "request_id": "sdk-start"})
                     assert not started.isError, started
                     task = started.structuredContent
-                    for _ in range(50):
-                        current = (await session.call_tool("codex_get", {"task_id": task["id"]})).structuredContent
-                        if current["pending_requests"]:
-                            break
-                        await asyncio.sleep(0.02)
-                    req = current["pending_requests"][0]
-                    response = await session.call_tool("codex_review_request", {"request_id": req["id"]})
-                    assert not response.isError and response.structuredContent["status"] == "sent", response
-                    assert reviewed
-                    for _ in range(50):
-                        current = (await session.call_tool("codex_get", {"task_id": task["id"]})).structuredContent
-                        if current["status"] == "completed":
-                            break
-                        await asyncio.sleep(0.02)
-                    assert current["status"] == "completed"
+                    await check_review(session, task["id"], reviewed, explicit=False)
+                    followup = await session.call_tool("codex_send", {"task_id": task["id"], "prompt": "approval",
+                        "operation_id": "sdk-prompt"})
+                    assert not followup.isError, followup
+                    await check_review(session, task["id"], reviewed, explicit=True)
                     ids = {"task_id": task["id"], "operation_id": "sdk-invalid-review"}
                     await check_invalid_arguments(session, "codex_review", {**ids, "commit": "a" * 40}, "commit", ids)
             core = params.model_copy(update={"args": [*params.args, "--tool-profile", "core"]})
@@ -105,7 +130,7 @@ async def main():
                     await check_tool_errors(session, "codex_review", "tool_not_in_profile")
             print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
                   f"initialize, {len(TOOLS)} tool schemas, full and core tool errors, structured results, "
-                  "coding lifecycle and form elicitation passed")
+                  "coding lifecycle, legacy and explicit review reads and forms passed")
         finally:
             await stop_test_broker(config)
 

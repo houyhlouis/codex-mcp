@@ -61,7 +61,7 @@ class CatalogClarityTest(unittest.TestCase):
                 with self.subTest(version=version, tool=name):
                     self.assertLessEqual(set(DESCRIBED[name].split()), described)
                 count += len(described)
-            self.assertGreaterEqual(count, 112)
+            self.assertGreaterEqual(count, 124)
 
     def test_routes_and_argument_examples_in_full_descriptions(self):
         routes = {
@@ -69,17 +69,31 @@ class CatalogClarityTest(unittest.TestCase):
             "models": ("model ids", "reasoning efforts", "guarantee access"),
             "start": ("new persistent conversation", "default write", "codex_send", "identical arguments and key"),
             "list": ("bridge task ids", "newest first", "offset/limit", "codex_get"),
-            "get": ("view=compact", "workspace claims", "view=result", "turn evidence", "codex_events"),
-            "events": ("view=outcome", "saved cursor", "after=40", "has_more", "fragment_complete"),
-            "send": ("idle task", "active turn", "expected_turn_id=U1", "codex_queue", "codex_respond"),
-            "resume": ("execution intent", "reconnect", "No prompt or command replay", "codex_history"),
+            "get": ("task state", "usage", "view=compact", "workspace claims", "view=result", "turn evidence",
+                    "truncated_fields", "codex_events"),
+            "events": ("Wait up to 25 seconds", "bridge changes", "descendants by default", "Replay journal from after",
+                       "Finish fragments then use cursor as after", "Drain has_more"),
+            "send": ("idle task", "active turn", "follow_up", "steer", "Queue later work via codex_queue",
+                     "Answer requests via codex_respond"),
+            "resume": ("reconnect after restart", "reconcile local task state", "execution intent", "workspace claims",
+                       "No prompt or command replay",
+                       "Check codex_history before idle follow-up"),
             "history": ("native history", "codex_events", "codex_review_request", "truncated_fields"),
+            "requests": ("List pending IDs and kinds", "codex_review_request before approval", "Silence never grants consent"),
             "respond": ("codex_requests", "response.text for ask_parent", "human/relay", "user_input"),
-            "review_request": ("offset=0", "no prompt", "Omit offset", "client form may relay", "complete content"),
+            "review_request": ("pending proposal", "relay a human decision", "Without mode", "pass offset to read",
+                               "omit it for a form", "complete assembled text", "Start code reviews via codex_review"),
+            "review": ("Start a native code review turn on an idle task", "May use quota", "Poll codex_events",
+                       "Read findings via codex_get", "For approvals use codex_review_request"),
             "subagents": ("Discover native descendants", "refresh=true", "refresh=false", "can_accept_direct_input=false", "codex_delegate"),
-            "delegate": ("Guide a parent", "expected_turn_id if active", "no guarantee of a new child", "codex_subagents"),
-            "queue": ("list(cursor,limit)", "add(prompt) may run immediately", "update(queued_id,prompt)",
-                      "delete(queued_id)", "reorder(ordered_ids)", "start(optional queued_id)", "conversation settings"),
+            "delegate": ("existing parent", "Starts a turn if idle", "steers with expected_turn_id if active",
+                         "May use quota", "No child guaranteed", "Check codex_subagents"),
+            "rename": ("owned native conversation", "Updates local metadata", "keeps IDs", "Reuse key on exact retry",
+                       "Copy via codex_fork"),
+            "interrupt": ("Request interruption", "active turn", "Poll for interrupted/completed after acknowledgement"),
+            "queue": ("Queue prompts", "codex_send to steer or follow up now", "list(cursor,limit)",
+                      "add(prompt) may run immediately", "update needs prompt", "start uses conversation settings",
+                      "Only add/update take images/context_files/skills", "Changes need a key"),
             "diff": ("current native turn", "reported file changes", "Old diffs", "no Git hooks or shell"),
         }
         for version in MCP_VERSIONS:
@@ -107,6 +121,7 @@ class CatalogClarityTest(unittest.TestCase):
         answer, = examples["codex_respond"]
         self.assertEqual((answer["request_id"], answer["response"]), ("R", {"text": "Use SQLite."}))
         details, form = examples["codex_review_request"]
+        self.assertEqual((details["mode"], form["mode"]), ("details", "prompt"))
         self.assertEqual(details["offset"], 0)
         self.assertNotIn("offset", form)
         self.assertEqual(details["request_id"], form["request_id"])

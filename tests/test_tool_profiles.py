@@ -1,5 +1,6 @@
 """Static frontend profiles across legacy and per-request MCP revisions."""
 
+import copy
 import io
 import json
 import re
@@ -22,6 +23,22 @@ CORE_NAMES = {
 }
 RESTART = "Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."
 FIXTURES = Path(__file__).with_name("fixtures")
+
+
+def expected_core(full):
+    """Pin every field, allowing exactly four specific changes in client guidance."""
+    core = copy.deepcopy([t for t in full if t["name"] in CORE_NAMES])
+    by_name = {t["name"]: t for t in core}
+    for name in ("codex_start", "codex_send"):
+        skills = by_name[name]["inputSchema"]["properties"]["skills"]
+        skills["description"] = "Enabled project skill names. Discovery requires the full profile."
+    send = by_name["codex_send"]
+    send["description"] = (send["description"].removesuffix("Queue later work via codex_queue.")
+                           + "Queueing later work requires the full profile.")
+    review = by_name["codex_review_request"]
+    review["description"] = (review["description"].removesuffix("Start code reviews via codex_review.")
+                             + "Starting code reviews requires the full profile.")
+    return core
 
 
 class ProfileCLITest(unittest.TestCase):
@@ -72,7 +89,7 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reference["$fixture"], CATALOG_FIXTURE)
             catalog["tools"] = [{k: v for k, v in t.items() if k not in reference.get("omit", [])} for t in pinned_tools]
             full = tools.tool_catalog(version)
-            core = [t for t in full if t["name"] in CORE_NAMES]
+            core = expected_core(full)
             self.assertEqual(len(full), 34)
             self.assertEqual({t["name"] for t in core}, CORE_NAMES)
             for options in ((), ("full",), ("core",)):
@@ -89,7 +106,12 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
                     if options == ("core",):
                         self.assertEqual(greeting["result"], {**handshake, "instructions": mcp_presentation.CORE_INSTRUCTIONS})
                         self.assertEqual(listing, {**catalog, "tools": core})
-                        self.assertEqual(json.dumps(listing["tools"]), json.dumps(core))
+                        text = json.dumps(listing["tools"])
+                        self.assertEqual(text, json.dumps(core))
+                        # codex_version is a field in the status output schema.
+                        fields = {"codex_version"} if version >= "2025-06-18" else set()
+                        self.assertEqual(set(re.findall(r"\bcodex_\w+\b", text)), CORE_NAMES | fields)
+                        self.assertNotIn("profile_request", text)
                     else:
                         self.assertEqual(greeting["result"], handshake)
                         self.assertEqual(greeting["result"]["instructions"], mcp_presentation.INSTRUCTIONS)
@@ -131,7 +153,7 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
         args = {"task_id": "task", "mode": "follow_up", "prompt": "follow up", "operation_id": "continue"}
         normalized = tools.arguments("codex_send", args)
         task_capabilities = {"extensions": {MCP_TASKS_EXTENSION: {}}}
-        for version, caps in ((MCP_VERSIONS[0], {}), (MCP_MODERN_VERSION, {}), (MCP_MODERN_VERSION, task_capabilities)):
+        for version, caps in [*((v, {}) for v in MCP_VERSIONS), (MCP_MODERN_VERSION, task_capabilities)]:
             module = "codex_local_mcp.mcp_modern" if version == MCP_MODERN_VERSION else "codex_local_mcp.mcp"
             broker_result = {"resultType": "task", "taskId": "execution"} if caps else {"task_id": "task"}
             replies = []
@@ -149,6 +171,42 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
                     else:
                         rpc.assert_awaited_once_with(None, "tool", name="codex_send", args=normalized)
             self.assertEqual(replies[0], replies[1])
+
+    async def test_shared_tools_send_the_same_arguments_and_results_in_both_profiles(self):
+        from tests.test_mcp_errors import call
+        task = {"task_id": "T"}
+        keyed = {**task, "operation_id": "K"}
+        examples = {
+            "codex_status": {}, "codex_projects": {"action": "select", "path": "/work/project"},
+            "codex_models": {}, "codex_list": {}, "codex_get": {**task, "view": "result", "turn_id": "U"},
+            "codex_start": {"project_id": "P", "prompt": "Go", "skills": ["test"], "operation_id": "K"},
+            "codex_send": {**keyed, "prompt": "Adjust", "mode": "steer", "expected_turn_id": "U", "skills": ["test"]},
+            "codex_interrupt": {**keyed, "expected_turn_id": "U"}, "codex_resume": keyed,
+            "codex_events": {**task, "include_descendants": False, "view": "outcome", "cursors": {"T": "opaque"}},
+            "codex_history": {**task, "kind": "items", "turn_id": "U", "cursor": "native"},
+            "codex_requests": task, "codex_review_request": {"pending_request_id": "R", "mode": "details"},
+            "codex_respond": {"pending_request_id": "R", "response": {"text": "Use SQLite"}},
+            "codex_subagents": task, "codex_delegate": {**keyed, "prompt": "Delegate testing"}, "codex_diff": task,
+        }
+        self.assertEqual(examples.keys(), CORE_NAMES)
+        for version in MCP_VERSIONS:
+            for name, values in examples.items():
+                with self.subTest(version=version, name=name):
+                    seen = []
+
+                    async def exchange(config, method, *, name, args):
+                        seen.append((method, name, args))
+                        return {"id": "T", "status": "test"}
+
+                    replies = []
+                    for profile in ("full", "core"):
+                        reply, starts, calls = await call(version, {"name": name, "arguments": values},
+                                                          profile=profile, exchange=exchange)
+                        self.assertEqual((starts, calls), (1, 1))
+                        self.assertIs(reply["result"]["isError"], False)
+                        replies.append(reply)
+                    self.assertEqual(seen, [("tool", name, tools.arguments(name, values))] * 2)
+                    self.assertEqual(*replies)
 
     async def test_hidden_calls_and_unknown_names_never_reach_the_broker(self):
         for version, caps in ((MCP_VERSIONS[0], {}), (MCP_MODERN_VERSION, {}),

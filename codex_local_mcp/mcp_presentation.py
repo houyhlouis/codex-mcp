@@ -6,13 +6,13 @@ from .security import BridgeError
 from .tools import RESULT_BUDGET, encoded_size
 
 INSTRUCTIONS = """Use codex_status for broker health and sign-in. Find registered task ids with codex_list.
-For a new conversation, choose or create a directory with codex_projects. Pass its project_id
-or an existing absolute workdir to codex_start. No workspace config is required. Access
-defaults to write. For inspection, use access="read". Choose supported options with codex_models.
+Use codex_projects to select or create an absolute directory without a key. Give codex_start
+its project_id or an existing absolute workdir. Access defaults to write. For inspection
+use access="read". Choose supported options with codex_models.
 Save the task id. For controls that take a retry key, give each new operation a fresh
 operation_id (alias request_id). Reuse the same key and arguments for an identical retry.
-If the outcome is uncertain, inspect the task
-and its events before deciding whether any further work is needed. Never replay blindly.
+For pending requests, request_id means pending_request_id. If you give both names, they must match.
+If uncertain, inspect the task and events before deciding what remains. Never replay blindly.
 
 For current state and workspace claims use codex_get {"task_id":"T","view":"compact"}.
 For turn evidence use codex_get {"task_id":"T","view":"result","turn_id":"U1"}. On later
@@ -29,21 +29,21 @@ To queue later work use codex_queue {"task_id":"T","action":"add","prompt":"Writ
 A queued instruction may run immediately. Inspect the queue, task and history before editing
 or retrying. Queue updates and deletions take queued_id from the listed item's id. For reorder,
 pass a nonempty ordered_ids list of distinct ids.
-Guide a parent with codex_delegate, passing expected_turn_id if active. Codex decides whether
-to spawn children. Discover them with codex_subagents. Respect can_accept_direct_input.
+codex_delegate starts a parent turn or steers it with expected_turn_id. Codex decides whether
+to spawn children. Find them with codex_subagents. Respect can_accept_direct_input.
 Parent event polling includes child progress and requests by default. Check family_status
 and child statuses before treating delegated work as done.
 
 Find the exact pending_request_id and kind in codex_requests. For ask_parent guidance use
 codex_respond {"pending_request_id":"R","response":{"text":"Use SQLite."}}. Ordinary user_input
-and approvals require a human or configured approval_relay. Read the complete proposal with
-codex_review_request {"pending_request_id":"R","offset":0}, following next_offset to null.
-For human review use codex_review_request {"pending_request_id":"R"} or the local review command.
+and approvals require a human or configured approval_relay. Read without prompting using
+codex_review_request {"pending_request_id":"R","mode":"details"}. Follow next_offset to null.
+For a human decision use codex_review_request {"pending_request_id":"R","mode":"prompt"}
+without offset or use the local review command.
 Never interpret silence as approval. File acceptance must match the reviewed proposal_hash.
 A person must review redacted file proposals. Native approval_mode="approve_for_me" uses
 Codex's reviewer within the sandbox. approval_relay separately governs bridge responses.
-Use codex_settings, codex_fork, codex_review, codex_compact and codex_archive for the
-corresponding native workflows. codex_review starts a code review on an idle task.
+codex_review starts a code review turn on an idle task. Poll codex_events for completion.
 """
 
 
@@ -98,16 +98,19 @@ def review_schema(req):
     return schema, convert
 
 
-CORE_INSTRUCTIONS = """Use codex_status for bridge health. Choose a project with codex_projects and
-check options with codex_models before calling codex_start. Save the task id
+CORE_INSTRUCTIONS = """Use codex_status for bridge health. Choose a project via codex_projects without a key.
+Check options via codex_models before codex_start. Save the task id
 and event cursor. Find tasks with codex_list and inspect one with codex_get.
 Poll codex_events (wait_seconds up to 25) until the turn finishes. Use codex_diff
 for the current turn's file changes. On reconnect, replay from the saved cursor.
 After a backend restart, use codex_resume and inspect codex_history before sending more work.
 Use codex_send for follow-up or steering and codex_interrupt to interrupt an
-active turn. Reuse request_id only for identical retries. Read pending requests
-with codex_requests. Answer ask_parent with codex_respond. Use codex_review_request
-or local review for human approvals. Never infer approval from silence or timeout.
+active turn. Use a fresh operation_id (alias request_id) per keyed operation.
+Reuse request_id only for identical retries with the same arguments.
+For pending requests, request_id means pending_request_id. If you give both names, they must match.
+List pending requests with codex_requests. Answer ask_parent with codex_respond. For codex_review_request use
+mode=details to read or mode=prompt without offset to ask a human. Local review is also available.
+Never infer approval from silence or timeout.
 Relay a human approval with codex_respond only when approval_relay is configured.
 With approval_mode=approve_for_me, Codex uses its native reviewer.
 Use codex_delegate on a parent and codex_subagents to discover its children.

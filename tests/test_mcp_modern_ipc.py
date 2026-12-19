@@ -83,9 +83,21 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 created = (await call(first, "tools/call", {"name": "codex_start", "arguments": {
                     "project_id": project["project_id"], "prompt": "approval", "operation_id": "ipc-task"}}))["result"]
                 domain = (await first.tool("codex_list"))["tasks"][0]
-                await asyncio.wait_for(wait_native(first, domain["id"], "waiting"), 30)
+                waiting = await asyncio.wait_for(wait_native(first, domain["id"], "waiting"), 30)
+                request_id = waiting["pending_requests"][0]["id"]
+                review = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id, "mode": "prompt"}}
+                form = (await call(first, "tools/call", review))["result"]
+                self.assertEqual(form["resultType"], "input_required")
+                key, = form["inputRequests"]
+                answer = {"requestState": form["requestState"], "inputResponses": {key: {"action": "cancel"}}}
                 await asyncio.wait_for(first.close(), 8)
                 second = await client()
+                wrong = await call(second, "tools/call", {**review, **answer, "arguments": {"request_id": request_id}})
+                self.assertEqual(wrong["error"]["code"], -32602)
+                self.assertEqual(wrong["error"]["data"]["error"]["code"], "stale_request")
+                self.assertEqual(wrong["error"]["data"]["error"]["ids"], {"pending_request_id": request_id})
+                dismissed = await call(second, "tools/call", {**review, **answer})
+                self.assertEqual(dismissed["result"]["structuredContent"]["status"], "pending")
                 pending = (await call(second, "tasks/get", {"taskId": created["taskId"]}))["result"]
                 self.assertEqual(pending["status"], "input_required")
                 key = next(iter(pending["inputRequests"]))

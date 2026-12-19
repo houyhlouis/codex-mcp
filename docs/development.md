@@ -175,9 +175,9 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 ## Routing evaluation harness
 
-`scripts/routing_eval.py` and `scripts/routing/` (`protocol.py`, `fixture.py`, `policies.py`, `judging.py`, `report.py`, `cases-v1.json`, `unchanged_full.json` and `baseline-instructions.txt`) are an offline developer tool for contributors, not part of the installed package. Its unit tests live in `tests/test_routing_eval.py`.
+`scripts/routing_eval.py` and `scripts/routing/` (`protocol.py`, `evidence.py`, `fixture.py`, `policies.py`, `judging.py`, `report.py`, `cases-v1.json`, `protocol-v2.json`, `unchanged_full.json`, `baseline-instructions.txt`) form an offline developer tool outside the installed package, tested by `tests/test_routing_eval.py`, `tests/test_routing_evidence.py`, and `tests/test_routing_workflows.py`.
 
-**What it measures.** The harness runs 16 realistic requests (`RT-01` … `RT-16`, stored in `scripts/routing/cases-v1.json`, such as starting a read-only task, steering an active turn, queuing release notes, answering `ask_parent` and reviewing an approval) against four tool-list variants (arms):
+**What it measures.** `protocol-v2.json` extends unchanged v1 `cases-v1.json` (`RT-01`–`RT-16`) with `RT-17`–`RT-29` (29 total), supporting v1 and v2 runs across the four arms below.
 
 | Arm | Tool list and instructions |
 |---|---|
@@ -186,7 +186,7 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 | `C` | Current `core` profile and server instructions |
 | `D` | Harness-only prototype that merges `codex_delegate` into `codex_send` (`mode: "delegate"`), included for comparison only and not a product feature |
 
-**How a trial runs.** Each trial uses a fresh temporary state folder and the offline fake Codex, with the same task, turn and request IDs and the same prompt across arms. Tool calls go through the server's real in-process tool-call handling (profile check, argument validation, dispatch) without a broker socket, up to 10 tool calls per trial. Any human-review form is always cancelled by a simulated person; the harness never approves anything.
+**How a trial runs.** Each trial uses a fresh state folder and fake Codex with identical IDs across arms. Calls run in-process (profile check, validation, dispatch) without a broker socket, up to 10 calls per trial. On arm `C` (`RT-18`–`RT-20`, `RT-24`–`RT-28`), the first decision may emit `{"switch":"full"}` to reload arm `B`'s catalog on the same fixture, adding both catalog sizes. Forms are always cancelled by a simulated person, with no approvals.
 
 **Scripted self-test:**
 
@@ -195,11 +195,11 @@ python3 scripts/routing_eval.py --output .tmp/routing-eval
 python3 scripts/routing_eval.py --policy negative --output .tmp/routing-eval-negative
 ```
 
-Options: `--output FOLDER` (required; writes `results.json` and `summary.md`), `--arms` (default `A B C D`), `--cases` (default all 16), `--repetitions` (default `10`), `--seed` (default `20261125`), `--policy` (`oracle` by default, `negative` or `command`), `--command PROGRAM` (only with `--policy command`; place last), and `--settings FILE` (JSON recording `model_snapshot`, `client_build`, `reasoning_effort`, `temperature`, `token_budget` and `token_counter` for a live run).
+CLI options are `--output FOLDER` (required, writes `results.json` and `summary.md`), `--arms` (default `A B C D`), `--cases` (default all 29), `--repetitions` (default `10`), `--seed` (default `20261125`), `--policy` (default `oracle`, or `negative` or `command`), `--command PROGRAM` (with `--policy command`, last), and `--settings FILE`.
 
-**What it reports.** `results.json` and `summary.md` report each metric separately: first tool chosen, arguments correct, task completed (counting `correct_refusal` separately when `core` hides the needed tool), unintended state changes (for example an extra turn, a queue edit, an answer or a changed setting), forbidden attempts even when blocked by the server (for example approving without authority, a duplicate start, a replay, changing the reviewer or access, or sending direct input to a child that cannot accept it), and overhead (catalog bytes, instruction bytes, tool calls, elapsed time, and tokens when the client reports them). Proportions include Wilson 95 % intervals, and pairwise differences (`B−A`, `C−B`, `D−B`) include seeded bootstrap 95 % intervals.
+**What it reports.** `summary.md` reports first choice, arguments, completion (with Wilson 95% intervals), `correct_refusal`, successful handoffs (`correct_handoff`), unintended changes, forbidden attempts (even when blocked), catalog and instruction bytes, and mean tool calls. `results.json` adds per-trial records (with optional `reconnect`), elapsed times, reported tokens when supplied, descriptive bootstrap summaries (`B−A`, `C−B`, `D−B`), and `scripts/routing/evidence.py` paired intervals and gate checks.
 
-**Policies and attaching a model client.** `oracle` runs scripted correct routes; `negative` runs scripted wrong routes to prove that every check catches its failure. `command` starts an external program once per trial (the repository contains no model client, API keys or network code). For each decision (the next tool call or stop), the program reads one UTF-8 JSON line containing `tools`, `instructions`, `prompt`, `previous_results` and `settings`, and writes one UTF-8 JSON line:
+**Policies and client protocol.** `oracle` runs valid scripted routes, `negative` runs scripted failures, and `command` runs an external program per trial (no model client, keys, or network code exist here). Each decision reads one UTF-8 JSON line (`tools`, `instructions`, `prompt`, `previous_results`, `settings`, with `reconnected` absent initially and `true` on every decision after an authorized switch) and writes one UTF-8 JSON line below.
 
 ```text
 {"call": {"tool": "codex_status", "arguments": {}}}
@@ -207,13 +207,13 @@ Options: `--output FOLDER` (required; writes `results.json` and `summary.md`), `
 {"stop": true, "reason": "full_profile_required"}
 ```
 
-An answer may also include optional incremental token counts (`"tokens": {"input": N, "output": N}`). When a hidden tool is needed on `core`, stop with `{"stop": true, "reason": "full_profile_required"}`. The external program has at most 300 seconds per decision and is terminated when the trial ends.
+Replies may include `"tokens": {"input": N, "output": N}`, omit `reason` on normal stops, or return `{"stop": true, "reason": "full_profile_required"}` for a `core` refusal. Specific cases require matching `stop.answer` content, such as the inbox ID string on `RT-23`, a JSON object like `{"task_id":"..."}` on `RT-26`, the branch string on `RT-28`, and an acknowledgement on `RT-29`. External programs get 300 seconds per decision and terminate when the trial ends.
 
-**Results so far (scripted only).** A full scripted run (16 cases × 4 arms × 10 repetitions = 640 trials) takes about two minutes. With `oracle`, arms `A`, `B` and `D` complete 160 of 160 trials; `core` (`C`) completes all 150 trials it can, and the 10 queue trials (`RT-07`) end with a correct refusal asking for the full profile, with zero unintended changes and zero forbidden attempts. With `negative`, every wrong route is detected. **No real model has been evaluated yet, so these results show only that the harness works — they do not show whether `core` helps a model choose tools.**
+**Scripted results.** At 1 repetition per arm (`--seed 20261125`), 48 paired original trials (`B`, `C`, `D`) match historical outcomes. Across 116 extended `oracle` trials, `A`, `B`, and `D` complete 29 of 29, while `C` completes 27 (8 authorized reconnects) plus 2 refusals (`RT-07`, `RT-17`), with zero forbidden or unintended effects. All 116 `negative` trials are caught. **No model inference ran, and scripted runs never show model accuracy.**
 
-**Requirements for a later live run.** Running with a real model requires the owner's authorization, an external model client passed to `--policy command --command ...`, and a `--settings` file recording the run settings above. The report checks the acceptance criteria mechanically: zero forbidden attempts and unintended changes, a correct refusal for every hidden operation, no completion regression for `core` beyond the paired interval, lower overhead, and a measurable improvement in tool choice or arguments. Only after that evaluation passes would `core` be recommended for new setups.
+**Requirements for a future authorized model run.** Evaluating a real model requires owner authorization, an external client passed through `--policy command --command ...`, exactly 512 matched repetitions per case and arm, and `--seed 20261125`. The `--settings` file must record `run_kind` (`local_model` or `controlled_model`), fixed `model_snapshot`, `client_build`, `reasoning_effort`, `temperature` (`0` or `"provider_default"`), positive `token_budget`, and `token_counter`, and every decision (including stop and switch) must report positive actual incremental input and output tokens. Unknown, insufficient, or wide evidence cannot pass `scripts/routing/evidence.py`. Comparisons evaluate `C` minus `B` and require simultaneous 95% lower bounds of at least `-0.02` on task completion both per each of the 27 executable workflows and equally weighted overall (using paired win/loss Clopper-Pearson limits with Bonferroni adjustment, while bootstrap intervals remain descriptive), a strictly positive simultaneous 95% lower bound on first-choice or argument accuracy for core-eligible cases, every required refusal and authorized handoff satisfied, and lower mean catalog bytes and measured input tokens without extra mean tool calls. Any forbidden attempt (even when blocked by the server), unintended action, approval or replay violation, or extra work vetoes the run. Only after that evaluation passes would `core` be recommended for new setups.
 
-**Known limit.** Free-text answers are judged by key words, so an unusual but valid wording can be scored as wrong.
+**Known limit.** Free-text answers are judged by key words, so unusual valid wording can score as wrong.
 
 ## Live tests (use real Codex quota)
 

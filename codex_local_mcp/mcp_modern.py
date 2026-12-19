@@ -2,7 +2,7 @@
 from . import __version__
 from .broker import ensure_broker, rpc
 from .contract import MCP_MODERN_VERSION, MCP_VERSIONS, MCP_TASKS_EXTENSION, MCP_MODERN_CATALOG_BUDGET
-from .mcp_call import INVALID_PARAMS, invoke_tool
+from .mcp_call import INVALID_PARAMS, has_form, invoke_tool
 from .mcp_presentation import INSTRUCTIONS, instructions_for
 from .profiles import ToolProfile, catalog_for
 from .security import BridgeError, redact
@@ -12,11 +12,6 @@ from .protocol_tasks import ProtocolTasks
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER = "io.modelcontextprotocol/serverInfo"
-
-
-def has_form(capabilities):
-    value = capabilities.get("elicitation")
-    return isinstance(value, dict) and (value == {} or isinstance(value.get("form"), dict))
 
 
 def has_tasks(capabilities):
@@ -104,9 +99,11 @@ class ModernMCP:
     async def call_tool(self, params, capabilities):
         async def execute(name, args):
             responding = "requestState" in params
-            if name == "codex_review_request" and (responding or "offset" not in args):
+            if name == "codex_review_request" and "offset" not in args:
                 action = "review_answer" if responding else "review_begin"
                 values = {"request_id": args["request_id"], "form": has_form(capabilities)}
+                if "mode" in args:
+                    values["mode"] = args["mode"]
                 if responding:
                     values.update(requestState=params["requestState"], inputResponses=params["inputResponses"])
                 return await rpc(self.config, "mcp_tasks", name=action, args=values)

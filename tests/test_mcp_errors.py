@@ -70,6 +70,22 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(error["message"], "arguments.limit: number outside bounds")
                     self.assertEqual((error["retryable"], error["uncertain"], error["ids"]), (False, False, {}))
 
+    async def test_review_mode_corrections_precede_broker_startup(self):
+        name = "codex_review_request"
+        for version in MCP_VERSIONS:
+            for profile in ("full", "core"):
+                for invalid in ({"mode": "prompt", "offset": 0}, {"mode": "prompt", "offset": 1},
+                                {"mode": "details", "offset": False}, {"mode": "approve"}, {"mode": None},
+                                {"mode": "prompt", "request_id": "other"}, {"mode": "details", "operation_id": "K"}):
+                    with self.subTest(version=version, profile=profile, invalid=invalid):
+                        params = {"name": name, "arguments": {"pending_request_id": "R", **invalid}}
+                        frame, starts, calls = await call(version, params, profile=profile)
+                        self.assertEqual((starts, calls), (0, 0))
+                        error = self.check_error(frame, version, name, "invalid_arguments", protocol=version < "2025-11-25")
+                        self.assertEqual(error["ids"], {})
+                        if "offset" in invalid:
+                            self.assertIn("offset", error["message"])
+
     async def test_invalid_fields_never_supply_identities_or_echo_untrusted_keys(self):
         secret = "PRIVATE_CALLER_VALUE"
         for version in ("2025-06-18", "2025-11-25", MCP_MODERN_VERSION):
@@ -142,6 +158,9 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
             ({"inputResponses": []}, "invalid_arguments", 0),
             ({"requestState": {}}, "stale_request", 0),
             ({"arguments": {"pending_request_id": []}}, "invalid_arguments", 0),
+            ({"arguments": {"request_id": "R", "mode": "details"}}, "invalid_arguments", 0),
+            ({"arguments": {"request_id": "R", "offset": 0}}, "invalid_arguments", 0),
+            ({"arguments": {"request_id": "R", "mode": "prompt", "offset": 0}}, "invalid_arguments", 0),
             ({}, "stale_request", 1),
         ):
             with self.subTest(invalid=invalid):
