@@ -169,6 +169,8 @@ Continue the same Codex conversation: add a --json flag and run the tests again.
 
 Behind the scenes, the main agent selects a project with `codex_projects`, starts work with `codex_start`, and polls `codex_events` until the turn finishes. It answers Codex's questions with `codex_respond` and reads the result with `codex_get`. See the [usage guide](docs/usage.md) for the full workflow and more examples.
 
+For global `codex_events` polling with `view: "outcome"`, follow `tasks_next_offset`, accumulate returned per-task `cursors` across pages and page pending requests via `requests_cursor`. For one task, pass `task_id` with `include_descendants: false`. Handle both `isError: true` tool results and JSON-RPC errors, and inspect state before retrying uncertain calls. See the [tools reference](docs/tools.md).
+
 ## Approvals
 
 Codex asks for approval before actions outside its sandbox, such as running a command that needs network access. You choose who decides for each task with `approval_mode`:

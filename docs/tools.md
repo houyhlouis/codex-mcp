@@ -74,7 +74,7 @@ A failed call returns `isError: true` with this content:
 | `next_steps` | Short suggestions for what to do next |
 | `ids` | The IDs from your call that the error is about |
 
-Some errors add fields, for example `native_code` when Codex itself refused the request. Malformed arguments are returned as JSON-RPC error `-32602`; its `data` holds the same content.
+Some errors add fields, for example `native_code` when Codex itself refused the request. On MCP `2025-11-25` and `2026-07-28`, known `tools/call` value errors return a structured `isError: true` tool result, while older revisions keep JSON-RPC `-32602` with that payload in `data` for frontend value validation. Unknown or hidden tools, malformed requests, invalid issued review state and capability exchanges (such as missing Tasks capability `-32021`) remain JSON-RPC protocol errors. `tasks/*` request failures also return JSON-RPC errors, whereas a completed task result may itself contain `isError: true`. In a mixed rollout, handle both `isError: true` tool results and JSON-RPC error `data`.
 
 ### Error codes
 
@@ -181,9 +181,11 @@ Work the broker has already accepted keeps running when the client gives up wait
 
 For human review through an MCP form (`codex_review_request` without `offset`), if the broker's reply is lost after the human's decision was submitted, the call fails with the uncertain broker timeout above. `Review timed out; no approval was sent` is returned only when the human did not answer the form within 300 seconds (nothing was sent). On MCP 2026-07-28 task handles, a broker reply timeout carries the error code `native_timeout` (the JSON-RPC error code stays `-32603`).
 
+Pre-dispatch startup or connect timeouts set `uncertain: false` and `retryable: true` (or `retryable: false` on broker access errors) and can be retried after reconnecting. Dispatched uncertain writes and answers are not safely replayable without checking state first. A lost `codex_review_request` or `codex_respond` `tools/call` reply includes `pending_request_id` so callers can check whether that prompt remains pending. A lost `tasks/update` reply instead carries `mcp_task_id`.
+
 #### Conflicting arguments refused early
 
-These conflicting or incomplete argument combinations are refused at the start, before anything is sent to Codex, read from disk or recorded under the operation key:
+The bridge refuses these conflicting or incomplete argument combinations before admission, new native work or recording new receipts, while still checking existing operation keys first for `codex_review`.
 
 | Combination | Code | Message |
 |---|---|---|
@@ -197,6 +199,7 @@ These conflicting or incomplete argument combinations are refused at the start, 
 | `codex_get` `view: "result"` with `limit` above 200 | `invalid_arguments` | `codex_get view=result limit must be between 1 and 200` |
 | `codex_get` `view: "permissions"` with `limit` above 200 | `invalid_arguments` | `Permission receipt limit must be between 1 and 200` |
 | `codex_review` target `baseBranch`, `commit` or `custom` without `branch`, `commit` or `instructions` | `invalid_arguments` | `Base branch is required` / `Commit is required` / `Review instructions are required` |
+| `codex_review` new `operation_id` with fields from another `target` | `invalid_arguments` | `codex_review target=<target>: argument <field> does not apply` |
 | `codex_queue` `action: "reorder"` with an empty `ordered_ids` or repeated ids | `invalid_arguments` | `Provide a nonempty list of unique ordered_ids` |
 
 Because the refusal happens during argument validation, the call is not recorded under its `request_id`/`operation_id`, and the corrected call may reuse that key (a key already recorded by an earlier call still returns its stored result, conflict or refusal). When a call has more than one problem, one of these argument errors may be reported before a later error such as a missing task.
@@ -390,7 +393,7 @@ How to use event cursors:
 - A cursor from a task-filtered call is not valid for unfiltered calls, and vice versa.
 - If old events were [cleaned up](installation.md#backing-up-and-cleaning-up) and your cursor points into the removed range, you first get the events that still exist before it and then the error `cursor_expired`. Its `resume_after` is the cursor to continue from.
 - Events include Codex's messages, completed items, command output, file changes, plans, usage, automatic-review results and `bridge/*` lifecycle events. Raw private reasoning is never included.
-- Pending requests are part of every page, so missed notifications cannot hide them. At most `requests_limit` are included. If `pending_requests_has_more` is true, call again with `requests_cursor` set to `pending_requests_next_cursor`.
+- Pending requests are part of every page, so missed notifications cannot hide them. At most `requests_limit` are included. If `pending_requests_has_more` is true, call again with `requests_cursor` set to `pending_requests_next_cursor`. Only `codex_events` takes `include_descendants` (`false` with `task_id` for exact scope), and standalone `codex_requests` retains family behavior. Changing `include_descendants` invalidates both embedded `requests_cursor` and returned outcome `cursors` (raising `cursor_expired`), so restart without incompatible cursors.
 - If Codex produces output faster than it can be stored, some streamed text and output deltas are skipped, and a `bridge/event_gap` event says how many (`dropped_events`). Approvals, completed items and final results are never skipped. `codex_history` has the complete output.
 - A `bridge/protocol_error` event means that Codex sent a message this version does not understand. The affected task becomes `needs_resume`; call `codex_resume` and check `codex_history` before continuing. An event from a failed recovery check (with `"scope": "task"` and a `recovery` hint such as `Inspect codex_history and retry codex_resume with a new operation_id`) does not change the task's status and keeps every workspace claim unchanged; inspect `codex_history` and retry `codex_resume` with a new `request_id`.
 - An event that is too large for one page arrives in pieces. The page then contains `fragment`, `fragment_complete: false`, `event_seq` and `next_event_offset`. Keep `after` and `event_seq` the same and pass the returned `next_event_offset` as the argument `event_offset`, until `fragment_complete` is `true`. Only then use the new `cursor`.
@@ -423,12 +426,12 @@ The result returns a coalesced state for `task_ids` in `outcomes` (status, turn,
 ```
 
 - Start without `cursors`. The first result describes the current state.
-- Without `task_id` and `task_ids`, all tasks are reported, newest first, 50 per page. Continue with `tasks_offset` set to `tasks_next_offset`.
+- Without `task_id` and `task_ids`, accessible tasks are reported newest first, up to 50 per page (pages can be shorter than the limit). Loop with `tasks_offset` set to `tasks_next_offset` until `null`, keeping returned per-task `cursors` for subsequent pages and accumulating those tokens by task ID across all pages for the next sweep (the final page alone omits earlier tasks). Continue pending requests independently with `requests_cursor` set to `pending_requests_next_cursor`. Only global discovery filters inaccessible projects, while explicit `task_id` or `task_ids` calls still fail. Exact outcomes (`include_descendants: false`) may still report changes to family claims or usage.
 - `result_ref` in an entry is the ready-made `codex_get` call that returns the [turn result](#turn-results-and-artifacts).
 - `suggested_wait_seconds` tells you how long to wait before the next call: 0 while a request is pending, 1 while a task is running, otherwise 5.
 - Streamed text and command output do not count as a change. They are still available through the normal event replay, which keeps its own numeric `after` cursor. In this view, `after`, `event_seq` and `event_offset` are not used.
 - A cursor also covers the project reservations of the task's family. When a claim of the task or of a related task is added, changed or released, the next call returns at once.
-- An outcome cursor belongs to one task and one database. After a [cleanup](installation.md#backing-up-and-cleaning-up), or if it is used for another task, the call fails with `cursor_expired`. Start again without that cursor.
+- An outcome cursor belongs to one task, one `include_descendants` scope and one database. After a [cleanup](installation.md#backing-up-and-cleaning-up), on another task or after changing `include_descendants`, the call fails with `cursor_expired`. Restart without incompatible outcome cursors or `requests_cursor`.
 
 ## Questions and approvals
 
@@ -626,6 +629,12 @@ All of these need `task_id` and `request_id`. Most require the task family to be
 | `codex_terminals` | `action` (`list`, `terminate`, `clean`), `process_id`, `cursor`, `limit` | Lists or stops the task's background processes: `terminate` stops one `process_id`, and `clean` stops all of that task's background processes. No shell execution or stdin input. `list` needs no `request_id` |
 | `codex_goal` | `action` (`get`, `set`, `clear`), `objective`, `status`, `token_budget`, `user_requested` | Native persistent goal: `get` reads it (no `request_id` needed), `set` takes `objective`, `status` or `token_budget`, and `clear` removes it. An active goal can keep Codex working and consume usage. `token_budget` is the native goal's own budget, separate from the [family budget](#family-usage-and-budgets) set with `codex_settings`. Neither is a cap on total cost. `set` and `clear` need an explicit human instruction, `user_requested: true` and `request_id` (otherwise `user_request_required`: `Goal mutations require an explicit user request; do not infer one from a coding task`) |
 | `codex_sessions` | `workdir` or `project_id`; `action` (`list`, `import`), `thread_id`, `confirm_stopped`, `cursor`, `limit`, `archived` | Lists or imports native Codex conversations (from the Codex CLI, the VS Code extension, `codex exec` or an app-server client) started in exactly this project. Import takes a root `thread_id` (as a bridge task), checks native scope before work, and requires `confirm_stopped: true` (stopped in all other Codex clients); with `confirm_stopped: false`, fails with `invalid_arguments`: `Confirm that this conversation is stopped in other Codex clients before importing it` |
+
+`codex_review` defaults `target` to `uncommittedChanges` with no extra fields, requires `branch` for `baseBranch`, `commit` for `commit` and `instructions` for `custom`, and maps to native inline `review/start`. Receipt lookup runs first, and new `operation_id` keys with mismatched target fields reject before admission or new native work. Existing receipts, exact alias-linked operation keys, uncertainty records and expired-key tombstones stay intact. Normal legacy receipts replay on identical arguments, conflict on changed arguments and stay blocked once expired. This call submits native `review/start` with `delivery` `"inline"` and `target` `{"type": "commit", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`.
+
+```json
+{"task_id": "TASK", "operation_id": "OPERATION_ID", "target": "commit", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+```
 
 ## Worktrees
 

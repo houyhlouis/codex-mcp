@@ -130,6 +130,7 @@ For a parent that is currently running, also pass `expected_turn_id`.
 
 - `codex_subagents` lists the verified children. Each child gets its own `task_id`. Follow `next_steps` in its result until it is `[]` so that discovery finishes and every verified child is listed.
 - Polling the parent's events includes the children's events and requests (`include_descendants` defaults to true).
+- Only `codex_events` accepts `include_descendants` (`false` with `task_id` scopes default, compact or outcome events and pending requests to that task). Standalone `codex_requests` has no `include_descendants` parameter and keeps family scope. Exact outcomes may still report changes to family claims or usage, and an incompatible `requests_cursor` requires restarting without it.
 - `family_status` stays `active` while any child is still working. A finished parent turn does not mean every child is done.
 - If a child has `can_accept_direct_input: false`, send instructions through the parent with `codex_delegate`.
 - For work with a clear hand-over, add a `contract` to `codex_delegate`: the goal, what to deliver and how it will be checked. Codex can in turn attach options to a question, and the main agent answers by choosing one. See [structured questions and delegation contracts](tools.md#structured-questions-and-delegation-contracts).
