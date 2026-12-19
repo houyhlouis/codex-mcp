@@ -121,7 +121,7 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `The worktree has commits outside its base; use keep_branch=True ...` | 使用 `keep_branch: true` 清理，会删除文件夹并保留带有这些提交的分支。 |
 | `The process list could not be read; workspace ownership is kept` | 仅 Linux。服务器无法读取 `/proc`，因此无法判断是否仍有残留进程，于是保持项目占用。运行 `python3 server.py doctor` 查看原因。如果无法让 `/proc` 可读，请设置 `sandbox_process_check = false` 并重启 broker。 |
 | `Workspace changed during the process check` | 服务器查找残留进程期间，项目的占用情况连续三次发生变化。先查看 `codex_get`，再换一个新的 `request_id` 重试。 |
-| `This conversation no longer exists in Codex or cannot be read` | 这个对话已从 Codex 中移除，例如它的会话文件被删除了。使用 `codex_delete` 并填入提示中的 `confirm_thread_id` 来释放项目。任务的审计记录会保留。见[工具参考中的 A task whose conversation is gone](tools.md#a-task-whose-conversation-is-gone)（英文）。 |
+| `Stored conversation could not be read` / `Codex could not resume this conversation. Inspect its history before retrying` / `Codex could not read the requested conversation history` | See the English recovery guidance in [Common problems](troubleshooting.md#common-problems) and [A task whose conversation is gone](tools.md#a-task-whose-conversation-is-gone). |
 | `File approval proposal is stale or unknown` | 补丁在显示之后被 Codex 修改了。请重新审核该请求。 |
 | `Another task is active in this project` | 同一文件夹中同一时间只能有一个独立任务。等待、中断它，或使用其他文件夹 / worktree。 |
 | `Concurrent task limit reached` | 结束或中断一个任务，或者调大 `max_tasks`。 |

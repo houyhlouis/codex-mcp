@@ -831,8 +831,8 @@ A claim that stays after the re-check carries one of these reasons:
 |---|---|---|
 | `processes_unverified` | Commands from before the restart may still be running | Check the process list, then `codex_resume` |
 | `conversation_not_loaded` | The latest stored turn did not end | Call `codex_resume` and inspect `codex_history` before sending more work |
-| `stored_state_unavailable` | Codex cannot read the stored conversation, for example because it no longer exists | See [A task whose conversation is gone](#a-task-whose-conversation-is-gone) |
-| `native_state_unavailable` | The conversation was read, but its goal, queue or terminals were not | Call `codex_resume` to check again |
+| `stored_state_unavailable` | Codex refused or failed to read the stored conversation, and workspace ownership was retained | Inspect `codex_get` and `codex_history`, then retry `codex_resume` with a new `operation_id`. See [A task whose conversation is gone](#a-task-whose-conversation-is-gone) |
+| `native_state_unavailable` | The conversation was read, but its goal, queue or terminals were not | Inspect `codex_history`, then retry `codex_resume` with a new `operation_id` |
 | `native_state_changed` | The conversation became active while it was being checked | Nothing; the next check decides |
 
 The same applies to subagents stored with the conversation: as long as one of them is not proven inactive, the whole family stays reserved. A check that keeps failing for the same reason is repeated less and less often, from every 5 seconds up to every 5 minutes, and writes nothing while the result does not change. `codex_resume` checks again at once.
@@ -855,13 +855,15 @@ If Codex received the request just before the server stopped, an empty conversat
 
 ### A task whose conversation is gone
 
-A conversation can disappear from Codex, for example when its session files were removed. The task can then neither continue nor be resumed. `codex_resume` says so:
+A failed read or resume does not prove that a conversation is gone. When Codex refuses to read or resume a saved conversation, the server preserves existing workspace claims and returns a redacted `native_rejected` error with a numeric `native_code` when available. Transport failures and lost acknowledgements can return other error codes or uncertain delivery. Inspect `codex_get` and `codex_history` first, then deliberately retry `codex_resume` with a new `operation_id` if recovery is still needed. Nothing is deleted automatically.
 
 ```text
-This conversation no longer exists in Codex or cannot be read. Use codex_delete with confirm_thread_id=THREAD_ID to free this project
+Codex could not resume this conversation. Inspect its history before retrying
 ```
 
-`codex_delete` with the task's `thread_id` removes the task and frees its project. Before it does, the server asks Codex twice: the conversation must not be among the loaded ones, and reading it must fail. If Codex still has a loaded conversation that the server cannot assign to a task, the delete is refused and nothing changes; try again later. The result tells you what happened:
+Reconciliation and history reads follow the same recovery flow (`Stored conversation could not be read` when an existing claim stays held, or `Codex could not read the requested conversation history`). Older stored claims without a saved native error code report `state_conflict` with the same inspection and resume steps. Failed inspection alone never justifies deletion.
+
+`codex_delete` with `confirm_thread_id` set to the task's `thread_id` serves two distinct cases. Deleting an existing conversation is permanent and requires explicit owner intent with `confirm_thread_id`. Locally retiring a task whose native history appears missing or unreadable requires both independent user confirmation and the server's two-pass absence checks, which verify twice that the conversation is absent from Codex's loaded list and that reading it fails without a protocol, capability or non-numeric error. If Codex still has a loaded conversation that the server cannot assign to a task, deletion is refused and nothing changes. Try again later. The result shows what happened.
 
 | Field | Meaning |
 |---|---|
@@ -919,6 +921,8 @@ Every path in the patch must be inside the project: the changed file, the destin
 
 `decline` and `cancel` send no content. For URL-mode requests, send `accept` with `content: null` only after the user has completed the provider's page. Forms with advanced schemas or secret fields are refused and must be handled in Codex directly.
 
+A thread-scoped `elicitation` request with no native `turnId` stays pending across same-turn and delayed progress until the active turn changes or ends. A response, a native resolution, expiry or a disconnect closes it. Single-use human authority, original native parameters, hashes and decision receipts are unchanged.
+
 ## MCP 2026-07-28 and Tasks
 
 A client that speaks MCP 2026-07-28 gets the same 34 tools (or the same 17 core tools with `--tool-profile core`). Nothing changes for clients on older versions. Three things work differently on the new version.
@@ -938,6 +942,8 @@ A client that speaks MCP 2026-07-28 gets the same 34 tools (or the same 17 core 
 - A finished MCP task stays finished. A follow-up turn gets a new `taskId`.
 - A turn that failed is reported as `completed` with an error result (`isError: true`, `ok: false`).
 - The result of a finished MCP task is the acknowledgement of the call plus the IDs of the turn. Read the output with `codex_get`, as usual.
+- Calling `tasks/cancel` again for the same `taskId` after a proven unsent refusal can reach the same turn once the task recovers and the Codex connection is alive while that exact conversation and turn remain active. This applies only when the prior refusal had `uncertain` set to `false` with `state_conflict`, `stale_turn`, or retryable `transport_unavailable` or `native_timeout`. Repeating an accepted or uncertain interrupt replays the stored outcome without issuing a second interrupt, and polling until `cancelled` or `completed` is still required.
+- `tasks/cancel` never retries automatically and never interrupts a later turn. Ordinary `codex_interrupt` calls keep a refused `operation_id` bound to its stored error until you send a new `operation_id`, and cooperative [budget stops](#family-usage-and-budgets) run their own bounded retries for unsent interrupts.
 - Questions that Codex asks the main agent (`parent_question`) are not shown as forms. Answer them with `codex_respond`.
 - The server remembers up to 1,024 MCP tasks and forgets a finished one 24 hours later. The Codex conversation is not affected by that.
 

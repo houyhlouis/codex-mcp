@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Thread-scoped elicitation prompts expired on same-turn or delayed progress.** When Codex sent an `elicitation` form with no native `turnId`, same-turn updates or delayed progress could close it early. Now a thread-scoped elicitation stays pending across same-turn and delayed progress until the active turn changes or ends. A response, a native resolution, expiry or a disconnect closes it, and single-use human authority, original native parameters, hashes and decision receipts are unchanged.
+- **Native read and resume failures told callers that the conversation was gone and to delete it.** Previously, native read and resume refusals reported `state_conflict` claiming the conversation no longer existed and advised `codex_delete`. Now native refusals preserve existing workspace claims and report a redacted `native_rejected` error with a numeric `native_code` when available, while transport failures or lost acknowledgements can return other error codes or uncertain delivery. Inspect `codex_get` and `codex_history`, then deliberately retry `codex_resume` with a new `operation_id` if recovery is still needed. Nothing is deleted automatically, and failed inspection alone never justifies deletion. `codex_delete` permanently deletes an existing conversation with explicit owner intent and `confirm_thread_id`, while locally retiring missing or unreadable history requires independent user confirmation and the server's two-pass absence checks.
+- **Retrying `tasks/cancel` after a proven unsent refusal replayed the old error.** Previously, MCP 2026-07-28 `tasks/cancel` reused one fixed interrupt key per task handle, blocking later retries after transient pre-write refusals. Now an explicit `tasks/cancel` retry for the same `taskId` after a proven unsent refusal can reach that exact turn once the task recovers and the Codex connection is alive. Accepted or uncertain interrupts still replay without sending a second interrupt, polling until a terminal state is still required, and nothing retries automatically or interrupts a later turn. Ordinary `codex_interrupt` operation keys and cooperative budget-stop retries are unchanged.
+
 ## 0.3.0 — 2026-11-28
 
 Fixes and changes from an independent audit of 0.2.4 (dated 2026-11-25), plus two small fixes found during this work. No tool, argument, setting or default changed for existing configurations (the `core` tool profile is optional; `full` stays the default), and the state database layout is unchanged, so 0.2.4 can still open a state folder used by 0.3.0.

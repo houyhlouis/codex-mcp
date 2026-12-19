@@ -215,6 +215,7 @@ If you installed from a ZIP, run `python3 server.py stop` first, then replace th
 | `codex` does not appear in `/mcp` | Check the path in your client's configuration and run the same command by hand, for example `python3 /path/to/server.py status`. |
 | A broker from a different version, configuration or Codex home (`CODEX_HOME`) is running | Run `python3 server.py stop` (with the same `--config` if you use one), then retry. Use one state folder (`state_dir`) per Codex home. |
 | A task is stuck in `waiting` | It is waiting for an answer or approval. Ask the main agent to list pending requests, or run `server.py review REQUEST_ID`. |
+| A conversation cannot be read or resumed | Native refusals preserve existing workspace claims and report a redacted `native_rejected` error with a numeric `native_code` when available, while transport failures or lost acknowledgements can return other error codes or uncertain delivery. Inspect `codex_get` and `codex_history`, then deliberately retry `codex_resume` with a new `operation_id` if recovery is still needed. Failed inspection alone never justifies deletion, and `codex_delete` is permanent with explicit intent and `confirm_thread_id`. See [docs/troubleshooting.md](docs/troubleshooting.md#common-problems). |
 | Something else | See [docs/troubleshooting.md](docs/troubleshooting.md). The private log is `broker.log` in the state folder. |
 
 ## How it works
