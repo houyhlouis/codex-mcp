@@ -145,7 +145,9 @@ python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--stdio-smoke]
 
 **默认检查**会运行 `codex --version`（限时 10 秒），对受支持的版本还会运行 `codex app-server generate-json-schema --experimental`（限时 60 秒）。运行这两条命令时，标准输入均已关闭。检查脚本会依据生成的 Schema 校验 42 个代表性样本、模拟的 Codex 发来的入站帧，以及本次和以往记录的协议消息。它会检查桥接服务实际读取的字段，并为捕获流程中未出现的必需通知补充样本。
 
-使用 `--stdio-smoke` 启用**可选的 stdio 冒烟测试**后，脚本还会使用测试专用的配置启动真正的 `codex app-server`，仅发送 `initialize`、`initialized` 通知和 `config/read`。脚本会确认 Codex 使用临时主目录、处于只读模式且已禁用分析功能，然后关闭标准输入，持续校验消息直至文件结束（EOF），并要求进程正常退出。通信和关闭进程合计限时 15 秒，失败时最多再用 3 秒进行清理。最多接收 32 条通知，每行不超过 1 MiB。
+使用 `--stdio-smoke` 启用**可选的 stdio 冒烟测试**后，脚本还会使用测试专用的配置启动真正的 `codex app-server`，仅发送 `initialize`、`initialized` 通知和 `config/read`。脚本会确认 Codex 使用临时主目录、处于只读模式且已禁用分析功能，然后关闭标准输入，持续校验消息直至文件结束（EOF），并要求进程正常退出。通信和关闭进程合计限时 15 秒。最多接收 32 条通知，每行不超过 1 MiB。
+
+检查失败时，脚本会一边等待子进程返回退出状态，一边读完标准输出。这两项清理操作合计最多再用 3 秒。即使子进程提前关闭了管道，只要清理成功，脚本仍会保留原始错误（如 `invalid_result`）。如果清理失败或超时，脚本会报告 `cleanup_failed`。
 
 **隔离措施**为每次原生协议探测提供全新的工作目录、空的 `HOME`/`USERPROFILE` 和 `CODEX_HOME`，并为 `TMPDIR`、`TEMP` 和 `TMP` 分配私有的临时路径。环境变量允许列表中保留了 `PATH`，供启动器使用。在 Windows 上还会保留已有的 `PATHEXT`、`SYSTEMROOT` 和 `COMSPEC`，并将 `APPDATA` 和 `LOCALAPPDATA` 重定向到临时主目录内。这些检查无需账户，也不会启动回合。`doctor` 在检查版本和 Schema 以及调用子进程校验协议消息时，也采用相同的隔离措施。broker 在正常运行时启动的 Codex 进程仍使用已配置的主目录和原有登录状态。
 

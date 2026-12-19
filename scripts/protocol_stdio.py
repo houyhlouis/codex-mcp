@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from codex_local_mcp import __version__
@@ -106,21 +107,50 @@ async def exchange(process, env, validate, report):
     report["config/read"] = "passed"
 
 
-async def stop_process(process):
+def signal_process(process):
     # npm launchers may have started a child which still holds a pipe open.
-    try:
-        if os.name == "posix":
+    if os.name == "posix":
+        try:
             os.killpg(process.pid, signal.SIGKILL)
-        elif process.returncode is None:
-            process.kill()
-    except ProcessLookupError:
-        pass
-    process.stdin.close()
-    async with asyncio.timeout(CLEANUP_TIMEOUT):
-        # Allow the subprocess transport to finish even after oversized output.
-        while await process.stdout.read(65536):
+            return
+        except PermissionError:
+            # A group can stop accepting signals before asyncio posts the exit.
             pass
-        await process.wait()
+    if process.returncode is None:
+        process.kill()
+
+
+async def close_pipes(process):
+    # The peer may have already closed either pipe during shutdown.
+    try:
+        with suppress(BrokenPipeError, ConnectionResetError):
+            process.stdin.close()
+    finally:
+        with suppress(BrokenPipeError, ConnectionResetError):
+            while await process.stdout.read(65536):
+                pass
+
+
+async def stop_process(process):
+    async with asyncio.timeout(CLEANUP_TIMEOUT):
+        try:
+            signal_process(process)
+        except ProcessLookupError:
+            pass
+        finally:
+            # A failed signal or broken pipe must never skip wait(). Drain in
+            # parallel because asyncio may pause the transport on large output.
+            results = await asyncio.gather(process.wait(), close_pipes(process), return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
+
+
+async def cleanup_probe(process, report):
+    try:
+        await stop_process(process)
+    except (TimeoutError, OSError):
+        report["failure"] = "cleanup_failed"
 
 
 async def run_stdio_smoke(command, validate, report):
@@ -152,7 +182,11 @@ async def run_stdio_smoke(command, validate, report):
             report["failure"] = "transport_error"
         finally:
             if process is not None and report["status"] != "passed":
+                # Cancellation must leave the bounded cleanup running until
+                # the child is reaped or its cleanup deadline expires.
+                cleanup = asyncio.create_task(cleanup_probe(process, report))
                 try:
-                    await stop_process(process)
-                except (TimeoutError, OSError):
-                    report["failure"] = "cleanup_failed"
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    await cleanup
+                    raise

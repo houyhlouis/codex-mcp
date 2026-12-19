@@ -8,7 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from scripts import protocol_stdio as stdio
 
@@ -121,6 +122,79 @@ class StdioProbeTest(unittest.IsolatedAsyncioTestCase):
         report = await self.probe(ACK + CONFIG + "sys.exit(2)")
         self.assertEqual(report["status"], "failed")
         self.assertEqual(report["failure"], "process_exit")
+
+    async def invalid_result_during_exit(self, *, group_error=ProcessLookupError, kill_error=ProcessLookupError,
+                                         close_error=None, read_error=None, exit_gate=None):
+        # The OS can report a missing child before asyncio posts its exit.
+        # Make that ordering deterministic by delivering the status in wait().
+        async def reap():
+            if exit_gate is not None:
+                await exit_gate.wait()
+            child.returncode = 0
+            return child.returncode
+
+        self.process = child = SimpleNamespace(
+            pid=object(), returncode=None, kill=Mock(side_effect=kill_error), wait=AsyncMock(side_effect=reap),
+            stdin=SimpleNamespace(write=Mock(), drain=AsyncMock(), close=Mock(side_effect=close_error)),
+            stdout=SimpleNamespace(readline=AsyncMock(return_value=b'{"id":1,"result":[]}\n'),
+                                   read=AsyncMock(return_value=b"", side_effect=read_error)))
+        report = stdio.smoke_report(True)
+        with patch.object(asyncio, "create_subprocess_exec", return_value=child), \
+                patch.object(stdio.os, "killpg", create=True, side_effect=group_error):
+            await stdio.run_stdio_smoke(["fixture"], Mock(), report)
+        self.assertIsNotNone(child.returncode)
+        child.wait.assert_awaited_once_with()
+        child.stdin.close.assert_called_once_with()
+        child.stdout.read.assert_awaited()
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["initialized"], "not_sent")
+        self.assertEqual(report["config/read"], "not_run")
+        return report, child
+
+    async def test_missing_process_and_closed_pipes_preserve_invalid_result_after_reaping(self):
+        for options in ({}, {"close_error": BrokenPipeError}, {"read_error": ConnectionResetError}):
+            with self.subTest(options=options):
+                report, _ = await self.invalid_result_during_exit(**options)
+                self.assertEqual(report["failure"], "invalid_result")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX process groups")
+    async def test_group_signal_denied_falls_back_to_child_and_waits_for_exit(self):
+        for error in (None, ProcessLookupError):
+            with self.subTest(error=error):
+                report, child = await self.invalid_result_during_exit(group_error=PermissionError, kill_error=error)
+                child.kill.assert_called_once_with()
+                self.assertEqual(report["failure"], "invalid_result")
+
+    async def test_cleanup_errors_still_reap_the_child_and_report_failure(self):
+        for options in ({"close_error": OSError}, {"read_error": OSError},
+                        {"group_error": PermissionError, "kill_error": PermissionError}):
+            with self.subTest(options=options):
+                report, _ = await self.invalid_result_during_exit(**options)
+                self.assertEqual(report["failure"], "cleanup_failed")
+
+    async def test_stuck_output_cannot_prevent_reaping_or_extend_the_cleanup_deadline(self):
+        async def blocked_read(_size):
+            await asyncio.Event().wait()
+
+        with patch.object(stdio, "CLEANUP_TIMEOUT", 0.1):
+            report, _ = await asyncio.wait_for(self.invalid_result_during_exit(read_error=blocked_read), 1)
+        self.assertEqual(report["failure"], "cleanup_failed")
+
+    async def test_cancellation_during_cleanup_propagates_after_reaping(self):
+        draining, exited = asyncio.Event(), asyncio.Event()
+
+        async def read(_size):
+            draining.set()
+            await exited.wait()
+            return b""
+
+        task = asyncio.create_task(self.invalid_result_during_exit(read_error=read, exit_gate=exited))
+        await asyncio.wait_for(draining.wait(), 1)
+        task.cancel()
+        exited.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 1)
+        self.assertIsNotNone(self.process.returncode)
 
     async def test_drain_through_eof_validates_late_frames_and_never_answers_a_server_request(self):
         report = await self.probe(ACK + CONFIG + 'emit({"method": "warning", "params": {}})')
