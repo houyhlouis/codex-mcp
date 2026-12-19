@@ -13,7 +13,7 @@ Create a settings file only to change one of the defaults below.
 | `codex_binary` | `"codex"` (looked up on `PATH`) | The Codex program: a plain command name or an absolute path. See [How Codex is found](#how-codex-is-found) |
 | `state_dir` | `~/.local/state/codex-mcp` (macOS/Linux, or `$XDG_STATE_HOME/codex-mcp`); `%LOCALAPPDATA%\CodexMCP` (Windows) | Private folder for the broker's database, log and socket. Must be an absolute path of its own, not your home folder. On macOS/Linux the full socket path must fit in 100 bytes. Use one per Codex home; see [Codex home and state folders](#codex-home-and-state-folders) |
 | `max_tasks` | `4` | How many independent task families may run at the same time (1–32) |
-| `toolchain_paths` | `[]` | Extra **read-only** absolute paths that Codex's sandbox may use, such as a toolchain installed in an unusual place. System runtimes and the Codex executable are already readable |
+| `toolchain_paths` | `[]` | Extra **read-only** access to specific tool files or directories by absolute path. Minimal system runtimes and the exact Codex executable are already readable. See [Toolchain paths](#toolchain-paths) |
 | `approval_relay` | `false` | If `true`, the main agent may *approve* requests on your behalf. Leave it off unless you fully trust the main agent. Not needed for *Approve for me* |
 | `sandbox_process_check` | `true` | Linux only. Before a project is freed or newly taken, the server looks for leftover Codex sandbox processes in it and keeps the project reserved while any exist. See [Leftover processes on Linux](tools.md#leftover-processes-on-linux). Has no effect on macOS and Windows |
 | `worktrees` | `false` | Turns on [`codex_worktrees`](tools.md#worktrees), which prepares Git worktrees next to a repository |
@@ -61,6 +61,14 @@ The broker is a separate background process with its own working directory, so a
 If Codex is not found and some `PATH` entries were skipped, the error ends with `Empty or relative PATH entries were ignored`. Either add Codex's folder to `PATH` as an absolute path, or set `codex_binary` to the full path.
 
 **Upgrading from 0.1.1:** that version used relative `PATH` entries on macOS and Linux and accepted a relative `codex_binary`. If you relied on either, set `codex_binary` to the absolute path of your Codex program.
+
+## Toolchain paths
+
+Grant only the file or directory a tool needs, such as `/opt/toolchains/node-22`. Each entry must name an existing directory or a regular file with a single hard link. Use an absolute path without `..`, symlinks, junctions or other reparse points. The bridge checks each entry when it loads the settings and again when it builds the sandbox profiles.
+
+The [project boundaries](security.md#project-boundary-and-sandbox) also apply to these grants. A dedicated folder under your home or `CODEX_HOME` can qualify. Granting your whole home or the directory containing `CODEX_HOME/auth.json` would expose credentials and is refused.
+
+When upgrading, stop the old broker with the same `--config` before replacing files. Remove or narrow rejected entries before starting the new server. For shutdown and local maintenance only, `stop`, `backup`, `prune` and `incident-export` can discard grants accepted under the old rules. Those grants never reach the new sandbox.
 
 ## Using the file
 

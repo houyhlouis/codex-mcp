@@ -23,7 +23,7 @@ These are deliberate design boundaries or current gaps, with the recommended wor
 | A task stopped before Codex opened its conversation can leave an empty conversation in Codex | Codex may have opened it just before the server stopped, and the server never learned its ID | Harmless; `codex_resume` ends the task as `failed`. See [A task that never reached Codex](tools.md#a-task-that-never-reached-codex) |
 | A restored backup knows only what happened up to the moment it was taken | Work that started later is not in it | After restoring, check running tasks in Codex before starting new work |
 | In-place damage to stored artifact content is noticed only after the checked copy leaves memory | After the first read verifies a captured artifact's full size and SHA-256, the broker serves later pages from that checked copy in memory (at most 128 artifacts and 64 MiB, least recently used dropped first); live files are still checked on every page | Restart the broker (`python3 server.py stop`) to force a fresh check from the database. Nothing damaged is ever returned: the broker always serves the checked original bytes |
-| Toolchains in unusual locations may be unreadable in the sandbox | The sandbox allows only minimal system paths | Add specific read-only paths to `toolchain_paths` |
+| A toolchain outside the project may be unreadable | Default reads cover minimal system paths and the Codex executable. Extra grants share the project's protected-path checks | Add the absolute path of a dedicated tool file or directory to [`toolchain_paths`](configuration.md#toolchain-paths) |
 | Only Codex sessions from the exact project can be imported | Other threads would bypass ownership checks | Import with `codex_sessions` from the matching project after stopping them elsewhere |
 | A cancelled subagent approval can leave the parent waiting | Native Codex behaviour | Interrupt the parent's turn and send a follow-up |
 | An idle task may run a queued message immediately | Native queue behaviour | Check status before updating or re-adding queue entries |
@@ -36,3 +36,5 @@ Unknown request types from Codex, including external token-refresh and attestati
 ## Testing coverage
 
 The offline test suite runs on Windows, macOS and Linux in CI. Live tests against a real Codex account have been run on Linux; see [development](development.md#validation-status). Claude Code's user interface and live use on native Windows and macOS have not been verified by the maintainers' live tests.
+
+The [account-free stdio check](development.md#optional-compatibility-checks) verifies native startup and a local configuration read. Sandbox enforcement, sign-in and model behaviour require separate tests. An untested CLI may pass the check and still lack optional methods.

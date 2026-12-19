@@ -25,7 +25,8 @@ your project / OpenAI model service
 | Module | Responsibility |
 |---|---|
 | [`cli.py`](../codex_local_mcp/cli.py) | Command-line entry point (`serve`, `start`, `stop`, `status`, `doctor`, `backup`, `prune`, `incident-export`, `review`, `call`) |
-| [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | The checks behind `doctor`. Read-only by default |
+| [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | Installation checks, including the CLI version and any running broker's health. Only `doctor --start-broker` requests broker startup |
+| [`probe_environment.py`](../codex_local_mcp/probe_environment.py) | Temporary homes and an allowlisted environment for account-free CLI checks |
 | [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio server, protocol negotiation, progress notifications, form elicitation (the form itself is built in `mcp_presentation.py`, shared call handling in `mcp_call.py`) |
 | [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py), [`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | The separate adapter for MCP 2026-07-28: per-request capabilities, review forms and the Tasks extension |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | Server instructions and human-review notice, form and schema shared by both MCP adapters and `review` |
@@ -55,13 +56,13 @@ your project / OpenAI model service
 | [`worktrees.py`](../codex_local_mcp/worktrees.py), [`managed_worktrees.py`](../codex_local_mcp/managed_worktrees.py) | The restricted Git helper that prepares, hands off and removes worktrees, and its connection to projects, reservations and artifacts |
 | [`procscan.py`](../codex_local_mcp/procscan.py), [`workspace_processes.py`](../codex_local_mcp/workspace_processes.py) | Linux only: finds leftover Codex sandbox processes of a project by reading `/proc`, and holds the project while any exist. Never signals a process |
 | [`security.py`](../codex_local_mcp/security.py) | Path checks, private files and folders, redaction |
-| [`config.py`](../codex_local_mcp/config.py) | Optional settings file |
+| [`config.py`](../codex_local_mcp/config.py) | Settings validation, deferred executable lookup for `serve` and broker identity |
 | [`platforms.py`](../codex_local_mcp/platforms.py), [`windows.py`](../codex_local_mcp/windows.py) | OS-specific locking, process, stdio and Win32 named-pipe/ACL code |
 
 ## Lifecycle
 
-- The MCP client starts `server.py serve`. The handshake and `tools/list` work without starting anything else.
-- The first real tool call starts the broker, or connects to the one already running. A startup lock prevents two clients from starting two brokers. The broker runs detached, so it survives the client.
+- The MCP client starts `server.py serve`. After validating settings, the frontend handles legacy `initialize`, modern `server/discover` and each profile's `tools/list` locally. Discovery requires neither a Codex installation nor a running broker.
+- Before the first broker request, the frontend resolves the configured executable and checks access. It reuses that path for the broker identity and subsequent requests. It connects to an existing broker or starts one under a startup lock so two clients cannot start competing brokers. The broker runs detached, so it survives the client.
 - The broker starts `codex app-server` on demand. One app-server hosts all conversations.
 - `server.py stop` asks the broker to shut down and waits until the process has exited. On shutdown, the broker stops Codex.
 - The broker records a fingerprint of the server version, settings and canonical effective Codex home (`CODEX_HOME`, or `~/.codex` when unset or empty), and runs `codex app-server` with that captured home. A client with a different fingerprint is refused before any tool runs, while `server.py stop` and the health report remain reachable.

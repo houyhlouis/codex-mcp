@@ -44,7 +44,9 @@ Codex MCP is a small local MCP server. It turns the Codex CLI on your computer i
 | A Codex sign-in | ChatGPT account or API key | `codex login status` |
 | An MCP client | Claude Code, Claude Desktop, or [another stdio client](docs/installation.md#other-mcp-clients) | |
 
-Codex's own sandbox must work on your computer. The bridge never turns it off. On Windows, Codex's legacy `unelevated` sandbox is not supported; use the sandbox mode Codex sets up by default (see [installation details](docs/installation.md#windows-notes)).
+With valid settings, clients can discover and list tools in either profile (`full` or `core`) before you install Codex. Calls that use the broker need a working Codex CLI. Sign in to run a model.
+
+Codex's own sandbox must work on your computer. The bridge never turns it off. On Windows, use a supported [native MXC/elevated sandbox](docs/installation.md#windows-notes). The bridge refuses the legacy `unelevated` mode.
 
 ## Installation
 
@@ -191,7 +193,7 @@ python3 server.py review REQUEST_ID
 
 ## Updating and uninstalling
 
-**Update:**
+**Update** when no task is working. If you use a settings file, stop the old broker with `python3 server.py --config FILE stop` using that same file.
 
 ```bash
 cd codex-mcp
@@ -199,9 +201,9 @@ python3 server.py stop
 git pull
 ```
 
-Then restart your MCP client. (Windows: `py -3 server.py stop`.) Always stop the broker before you update, so that the old broker never loads a file from the new version. Otherwise the client also reports that a broker from a different version is still running. Stop it when no task is working: a task that is interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
+For a ZIP installation, stop the broker first, then replace the folder with the new **Source code (zip)** from [Releases](https://github.com/houyhlouis/codex-mcp/releases). On Windows, use `py -3 server.py stop`. After either update, restart your MCP client.
 
-If you installed from a ZIP, run `python3 server.py stop` first, then replace the folder with the new **Source code (zip)** from [Releases](https://github.com/houyhlouis/codex-mcp/releases).
+Stopping the broker first prevents it from loading files from the new version and avoids a version mismatch when you reconnect. A task interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
 
 **Uninstall:**
 
@@ -214,8 +216,8 @@ If you installed from a ZIP, run `python3 server.py stop` first, then replace th
 
 | Problem | What to do |
 |---|---|
-| Anything unclear | Run `python3 server.py doctor`. It checks the installation without starting anything or using a model, and suggests a next step for each problem. See [troubleshooting](docs/troubleshooting.md#run-the-doctor-first). |
-| `Codex executable not found` | Make sure `codex --version` works in a new terminal, or set `codex_binary` to its full path in a [config file](docs/configuration.md). |
+| Anything unclear | Run `python3 server.py doctor`. It can check the CLI version in a temporary home and query a running broker. By default it starts no broker and uses no model. See [troubleshooting](docs/troubleshooting.md#run-the-doctor-first). |
+| `Codex executable not found` | If `doctor` reports `config_ok` and `binary_missing`, check your client's `PATH` or update `codex_binary` to the full path in your [config file](docs/configuration.md). Malformed TOML gives `config_invalid`. |
 | `codex` does not appear in `/mcp` | Check the path in your client's configuration and run the same command by hand, for example `python3 /path/to/server.py status`. |
 | A broker from a different version, configuration or Codex home (`CODEX_HOME`) is running | Run `python3 server.py stop` (with the same `--config` if you use one), then retry. Use one state folder (`state_dir`) per Codex home. |
 | A task is stuck in `waiting` | It is waiting for an answer or approval. Ask the main agent to list pending requests, or run `server.py review REQUEST_ID`. |

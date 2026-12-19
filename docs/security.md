@@ -15,19 +15,21 @@ Codex MCP is a **local, single-user** integration. It assumes the main agent, th
 
 ## Project boundary and sandbox
 
-Each task is bound to one project directory chosen by the main agent. Choosing a directory grants Codex access to it, so the main agent should choose deliberately. The server refuses:
+Each task is bound to one project directory chosen by the main agent. Choosing a directory grants Codex access to it. Project directories and extra [toolchain paths](configuration.md#toolchain-paths) share these restrictions.
 
-- relative paths, `..`, symbolic links, Windows junctions/reparse points, UNC and device paths;
-- your home folder itself and filesystem roots;
-- the server's state folder, `~/.ssh` and `~/.aws`, anything inside them, and any folder that contains them;
-- any folder that contains Codex's `auth.json` or the server's settings file.
+- Use absolute local paths without `..`, symbolic links, Windows junctions or other reparse points. UNC and device paths are refused.
+- Your home directory and its ancestors, including the filesystem root, are off limits.
+- The broker's state directory, `~/.ssh` and `~/.aws` are protected, including everything inside them and every directory containing them.
+- The operator's settings file and `auth.json` in the effective `CODEX_HOME` are protected, including their enclosing directories.
 
-Every Codex conversation uses a **named Codex permission profile** created for this server:
+Checks cover both the protected paths and their resolved targets. A dedicated subfolder under your home or `CODEX_HOME` can qualify if it avoids these boundaries. On macOS, the server recognises the root-owned `/tmp`, `/var` and `/etc` aliases only when they point to their standard locations under `/private`. It checks the canonical path and grants no additional reads for the alias.
 
-- the project is the only workspace root, with `read` or `write` access;
-- minimal system runtime paths, the Codex executable and any configured `toolchain_paths` are readable;
-- the server's state folder and settings file are explicitly denied;
-- network access for commands is off unless an approval allows it.
+Every Codex conversation uses a **named Codex permission profile** created for this server.
+
+- The project is the only workspace root, with `read` or `write` access.
+- Commands can read minimal system runtime paths, the exact Codex executable and any `toolchain_paths` that pass validation again at launch.
+- The server's state folder and settings file are explicitly denied.
+- Network access for commands is off unless an approval allows it.
 
 Before sending any work, the server checks that Codex confirmed this profile, the working directory, the workspace root and the `on-request` approval policy. If anything differs, it refuses to start. It never falls back to full access or disables the sandbox.
 
@@ -78,6 +80,8 @@ Further restrictions:
 ## Credentials
 
 The server never opens Codex's authentication files, exports tokens, or logs in or out. `codex_status` reports only whether you are signed in and the sign-in type. Do not put passwords, tokens or keys in prompts or answers.
+
+The version, schema and [stdio compatibility checks](development.md#optional-compatibility-checks) run with fresh temporary homes and an allowlisted environment. They need no account and start no model turn. The broker's normal Codex process still uses your configured home and sign-in. By default `doctor` may ask a running broker about sign-in status.
 
 ## Stored data
 
