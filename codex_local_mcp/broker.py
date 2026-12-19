@@ -19,7 +19,7 @@ from .tools import dispatch, FRAME_LIMIT, IDENTITY_FIELDS
 from .platforms import (IS_WINDOWS, lock_file, unlock_file, detached_process_options,
                         process_running, unix_peer_uid)
 from . import __version__
-from .config import environment_identity
+from .config import ParsedConfig, environment_identity
 
 MAX_FRAME = FRAME_LIMIT
 RPC_TIMEOUT = 90
@@ -225,6 +225,8 @@ async def run_broker(config):
 
 
 async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
+    if isinstance(config, ParsedConfig):
+        config = config.runtime
     if not IS_WINDOWS:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + (RPC_TIMEOUT if timeout is None else timeout)
@@ -438,6 +440,8 @@ async def ping_existing(config):
 
 
 async def ensure_broker(config):
+    if isinstance(config, ParsedConfig):
+        config = config.runtime
     private_dir(config.state_dir)
     try:
         return await ping_existing(config)

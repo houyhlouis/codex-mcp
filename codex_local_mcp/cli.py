@@ -124,7 +124,7 @@ async def execute(args):
         report = await diagnose(args.config, start_broker=args.start_broker, schema=args.schema)
         print(json.dumps(report, indent=2, ensure_ascii=False) if args.json else render(report))
         return report["exit_code"]
-    config = load_config(args.config, legacy_stop=args.command == "stop")
+    config = load_config(args.config, legacy_stop=args.command == "stop", defer_binary=args.command == "serve")
     if args.command == "serve":
         await MCP(config, args.tool_profile).run()
         return

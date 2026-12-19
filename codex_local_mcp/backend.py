@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .security import BridgeError, redact
+from .security import BridgeError, redact, toolchain_path
 from .platforms import IS_WINDOWS, executable_argv, codex_environment
 from .contract import NATIVE_METHODS, OPTIONAL, REPLACEABLE_PROGRESS, codex_compatibility, method_unavailable
 
@@ -163,6 +163,8 @@ def toml_inline(value):
 def profile_config(config):
     # Distinct names avoid inheriting similarly named user profiles.
     suffix = config.fingerprint[:12]
+    # Recheck at launch in case an operator path changed since configuration.
+    toolchains = {str(toolchain_path(config, p)): "read" for p in config.toolchain_paths}
     profiles = {}
     for mode in ("read", "write"):
         fs = {":minimal": "read", ":workspace_roots": mode,
@@ -172,7 +174,7 @@ def profile_config(config):
               config.codex: "read", str(config.state_dir): "deny"}
         if config.path:
             fs[str(config.path)] = "deny"
-        fs.update({str(p): "read" for p in config.toolchain_paths})
+        fs.update(toolchains)
         profiles[f"local_mcp_{mode}_{suffix}"] = {"filesystem": fs, "network": {"enabled": False}}
     return profiles
 
@@ -261,9 +263,13 @@ class AppServer:
                 effective = await self.call("config/read", {"includeLayers": False})
                 mode = (effective.get("config", {}).get("windows") or {}).get("sandbox")
                 if mode == "unelevated":
-                    raise BridgeError("The legacy unelevated Windows sandbox cannot enforce denied reads. Select a working native MXC/elevated sandbox in Codex before using the bridge", code='native_protocol_incompatible')
+                    step = "Select a working native MXC/elevated sandbox in Codex before using the bridge"
+                    raise BridgeError(f"The legacy unelevated Windows sandbox cannot enforce denied reads. {step}",
+                                      code="native_protocol_incompatible", uncertain=False, next_steps=[step])
         except Exception as exc:
             await self.close()
+            if isinstance(exc, BridgeError) and exc.code == "native_protocol_incompatible":
+                raise
             raise BridgeError(f"Codex app-server startup failed: {exc}. " + "\n".join(self.stderr), code='transport_unavailable') from exc
 
     def _abort_connection(self, process, generation):

@@ -120,9 +120,15 @@ class DoctorLayoutTest(unittest.TestCase):
                 report = self.report(findings)
                 diagnostics.validate_report(report)
                 lines = diagnostics.render(report).splitlines()
-                self.assertEqual(lines[:2], ["Codex MCP doctor 0.2.0: " + summary, "This check uses no model and starts nothing."])
+                self.assertEqual(lines[:2], ["Codex MCP doctor 0.2.0: " + summary,
+                    "This check uses no model. It did not start a background server."])
         self.assertEqual(diagnostics.render(self.report(probes={"start_broker": True})).splitlines()[1],
-            "This check uses no model. It started the background server and Codex because of --start-broker.")
+            "This check uses no model. It skipped the requested background server startup.")
+        attempted = {"start_broker": True, "attempted": ["version", "start_broker", "schema"]}
+        self.assertEqual(diagnostics.render(self.report(probes=attempted)).splitlines()[1],
+            "This check uses no model. Doctor tried to check the Codex version (--version) and "
+            "the message format (--schema) in private temporary folders. "
+            "It tried to connect to or start the background server for the sign-in check.")
 
     def test_sections_order_remediation_and_passed_messages(self):
         report = self.report([
@@ -133,7 +139,7 @@ class DoctorLayoutTest(unittest.TestCase):
             self.finding("state_missing", "info", "The state folder /fixture/state does not exist."),
         ])
         actual = diagnostics.render(report)
-        expected = ["Codex MCP doctor 0.2.0: 1 problem, 1 warning", "This check uses no model and starts nothing.", "", "Problems",
+        expected = ["Codex MCP doctor 0.2.0: 1 problem, 1 warning", "This check uses no model. It did not start a background server.", "", "Problems",
             report["findings"][2]["message"], "  What to do: " + EXPECTED_STEPS["binary_missing"], "", "Warnings",
             report["findings"][3]["message"], "  What to do: " + EXPECTED_STEPS["path_ignored"], "", "Notes",
             report["findings"][1]["message"], report["findings"][4]["message"],

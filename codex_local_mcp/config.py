@@ -4,12 +4,13 @@ import json
 import os
 import stat
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 from . import __version__
-from .platforms import IS_WINDOWS, default_state_dir, resolve_codex
-from .security import BridgeError, within, read_config_file, checked_directory
+from .platforms import IS_WINDOWS, binary_candidate, default_state_dir, resolve_codex
+from .security import BridgeError, within, read_config_file, checked_directory, toolchain_path
 from .resources import validate_budget
 
 
@@ -73,6 +74,29 @@ class Config:
         return env
 
 
+def executable_accessible(path):
+    return Path(path).is_file() and os.access(path, os.R_OK if Path(path).suffix.lower() == ".py" else os.X_OK)
+
+
+@dataclass(frozen=True)
+class ParsedConfig:
+    """Validated settings. Only a resolved Config supplies a broker identity."""
+    settings: Config
+
+    @cached_property
+    def runtime(self):
+        # Pin the first successful lookup for both the ping and all later RPCs.
+        try:
+            executable = resolve_codex(self.settings.codex)
+            if not executable_accessible(executable):
+                raise ValueError(f"The Codex program at {executable} cannot be run or read")
+        except (OSError, ValueError) as exc:
+            raise BridgeError(str(exc), next_steps=[
+                "Install Codex or set codex_binary to the absolute path of a working Codex executable"
+            ]) from exc
+        return replace(self.settings, codex=executable)
+
+
 def environment_identity(codex_home=None):
     """Only home paths and opaque profile selection, never auth/environment dumps."""
     profile = os.environ.get("CODEX_PROFILE")
@@ -113,7 +137,23 @@ def checked_worktree_root(value):
     return path.resolve()
 
 
-def load_config(filename=None, legacy_stop=False):
+def _valid_legacy_toolchains(settings, entries):
+    """Recognize pre-upgrade settings for shutdown and offline maintenance only."""
+    try:
+        for entry in entries:
+            path = Path(entry).expanduser()
+            if not path.is_absolute():
+                return False
+            target = path.resolve(strict=True)
+            if (within(Path.home().resolve(), target) or within(settings.state_dir, target)
+                    or (settings.path and within(settings.path, target))):
+                return False
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return True
+
+
+def load_config(filename=None, legacy_stop=False, *, defer_binary=False):
     path = Path(filename).expanduser().absolute() if filename else None
     data = tomllib.loads(read_config_file(path)) if path else {}
     if legacy_stop:
@@ -140,12 +180,11 @@ def load_config(filename=None, legacy_stop=False):
     binary = data.get("codex_binary", "codex")
     if not isinstance(binary, str):
         raise BridgeError("codex_binary must be a bare command name or an absolute path")
-    try:
-        executable = resolve_codex(binary)
-    except ValueError as exc:
-        if not legacy_stop:
+    if not legacy_stop:
+        try:
+            binary_candidate(binary)
+        except ValueError as exc:
             raise BridgeError(str(exc)) from exc
-        executable = binary
     maximum = data.get("max_tasks", 4)
     if type(maximum) is not int or not 1 <= maximum <= 32:
         raise BridgeError("max_tasks must be between 1 and 32")
@@ -153,18 +192,25 @@ def load_config(filename=None, legacy_stop=False):
         if type(data.get(key, default)) is not bool:
             raise BridgeError(f"{key} must be boolean")
     toolchains = data.get("toolchain_paths", [])
-    if not isinstance(toolchains, list) or any(not isinstance(p, str) or not Path(p).expanduser().is_absolute() for p in toolchains):
+    if not isinstance(toolchains, list) or any(not isinstance(p, str) for p in toolchains):
         raise BridgeError("toolchain_paths must be an array of absolute paths")
-    resolved = []
-    for entry in toolchains:
+    settings = Config(path.resolve() if path else None, state, binary, maximum,
+                      data.get("approval_relay", False), data.get("allow_external_tools", False), (),
+                      data.get("sandbox_process_check", True), validate_budget(data.get("budget", {})),
+                      data.get("worktrees", False), checked_worktree_root(data.get("worktree_root")))
+    if toolchains:
         try:
-            resolved.append(Path(entry).expanduser().resolve(strict=True))
-        except OSError as exc:
-            raise BridgeError(f"toolchain_paths entry does not exist or is inaccessible: {entry}") from exc
-    toolchains = tuple(resolved)
-    if any(within(Path.home().resolve(), p) or within(state, p) or (path and within(path, p)) for p in toolchains):
-        raise BridgeError("Toolchain paths must not contain the home directory, configuration or broker state")
-    return Config(path.resolve() if path else None, state, executable, maximum,
-                  data.get("approval_relay", False), data.get("allow_external_tools", False), toolchains,
-                  data.get("sandbox_process_check", True), validate_budget(data.get("budget", {})),
-                  data.get("worktrees", False), checked_worktree_root(data.get("worktree_root")))
+            settings = replace(settings, toolchain_paths=tuple(toolchain_path(settings, p) for p in toolchains))
+        except BridgeError:
+            if not legacy_stop or defer_binary or not _valid_legacy_toolchains(settings, toolchains):
+                raise
+            # Stop ignores the fingerprint. Never carry old grants into a profile.
+    parsed = ParsedConfig(settings)
+    if defer_binary:
+        return parsed
+    try:
+        return parsed.runtime
+    except BridgeError:
+        if not legacy_stop:
+            raise
+        return settings

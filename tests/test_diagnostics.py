@@ -79,6 +79,10 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         self.health_mock.return_value = self.healthy()
         report = await self.report()
         self.assertIn("codex_tested", self.codes(report))
+        self.assertEqual(report["facts"]["probes"]["attempted"], ["version"])
+        self.assertEqual(render(report).splitlines()[1],
+                         "This check uses no model. Doctor tried to check the Codex version (--version) "
+                         "in private temporary folders. It did not start a background server.")
         self.assertIn("database_ok", self.codes(report))
         database = report["facts"]["database"]
         self.assertEqual(database["quick_check"], "ok")
@@ -114,6 +118,8 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         write_config(self.path, self.state, self.base / "missing")
         report = await self.report()
         self.assertIn("binary_missing", self.codes(report))
+        self.assertIn("config_ok", self.codes(report))
+        self.assertNotIn("config_invalid", self.codes(report))
         self.assertEqual(report["exit_code"], 2)
         self.assertIn("full path", next(f["next_step"] for f in report["findings"] if f["code"] == "binary_missing"))
 
@@ -309,6 +315,15 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         report = await self.report(start_broker=True)
         self.start_mock.assert_awaited_once()
         self.assertIn("signin_missing", self.codes(report))
+        self.assertEqual(report["facts"]["probes"]["attempted"], ["version", "start_broker"])
+        self.assertIn("tried to connect to or start the background server", render(report).splitlines()[1])
+
+    async def test_summary_describes_attempted_start_when_connection_fails(self):
+        self.start_mock.side_effect = ConnectionRefusedError()
+        report = await self.report(start_broker=True)
+        self.assertIn("broker_start_failed", self.codes(report))
+        self.assertIn("tried to connect to or start the background server", render(report).splitlines()[1])
+        self.assertNotIn("It started", render(report))
 
     async def test_older_fingerprint_without_home_explains_why_a_restart_is_needed(self):
         health = self.healthy(backend=True)
@@ -378,6 +393,53 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("schema_wire_unchecked", findings)
         self.assertFalse(facts["schema"]["wire_checked"])
         self.assertTrue(probes and not probes[0].exists())
+
+    async def test_account_free_probes_each_receive_fresh_homes_and_only_allowlisted_environment(self):
+        seen, roots = [], []
+        sentinel = "SYNTHETIC_DOCTOR_PROBE_SECRET"
+        inherited = {key: sentinel for key in ("CODEX_PROFILE", "OPENAI_API_KEY", "UNRELATED_SENTINEL",
+                                              "XDG_CONFIG_HOME", "PYTHONPATH", "RUST_LOG")}
+        inherited.update({key: str(self.base / key) for key in ("HOME", "USERPROFILE", "CODEX_HOME")})
+
+        async def create(*args, **kwargs):
+            root, env = Path(kwargs["cwd"]), kwargs["env"]
+            self.assertNotIn(root, roots)
+            roots.append(root)
+            self.assertEqual(kwargs["stdin"], asyncio.subprocess.DEVNULL)
+            self.assertNotIn(sentinel, json.dumps(env))
+            self.assertFalse((inherited.keys() - {"HOME", "USERPROFILE", "CODEX_HOME"}) & env.keys())
+            for key in ("HOME", "USERPROFILE", "CODEX_HOME", "TMPDIR", "TEMP", "TMP"):
+                path = Path(env[key])
+                self.assertTrue(path.is_relative_to(root) and path != root)
+                self.assertFalse(list(path.iterdir()))
+            for key in ("HOME", "CODEX_HOME", "TMPDIR"):
+                (Path(env[key]) / "left-by-earlier-probe").touch()
+            if "--version" in args:
+                seen.append("version")
+            elif "generate-json-schema" in args:
+                seen.append("schema")
+                output = Path(args[args.index("--out") + 1])
+                for name, methods in (("ClientRequest", NATIVE_METHODS), ("ServerRequest", NATIVE_SERVER_REQUESTS),
+                                      ("ServerNotification", NATIVE_NOTIFICATIONS)):
+                    document = {"oneOf": [{"properties": {"method": {"enum": list(methods)}}}]}
+                    (output / (name + ".json")).write_text(json.dumps(document))
+            else:
+                self.assertEqual(args[-2:], ("--codex", str(self.binary)))
+                seen.append("checker")
+            return SimpleNamespace(wait=AsyncMock(return_value=0), returncode=0,
+                                   communicate=AsyncMock(return_value=(b"codex-cli 0.167.0", b"")))
+
+        with (patch.dict(os.environ, inherited), patch.object(asyncio, "create_subprocess_exec", side_effect=create),
+              patch("codex_local_mcp.diagnostics.importlib.util.find_spec", return_value=object())):
+            report = await self.report(schema=True)
+        self.assertEqual(seen, ["version", "schema", "checker"])
+        self.assertEqual(report["facts"]["probes"]["attempted"], ["version", "schema"])
+        self.assertIn("the message format (--schema)", render(report).splitlines()[1])
+        self.assertTrue(all(not path.exists() for path in roots))
+        self.assertIn("schema_wire_ok", self.codes(report))
+        self.assertNotIn(sentinel, json.dumps(report))
+        self.start_mock.assert_not_awaited()
+        self.status_mock.assert_not_awaited()
 
     async def test_version_probe_real_home_is_untouched_and_temporary_directory_is_removed(self):
         actual_home = self.base / "actual-home"

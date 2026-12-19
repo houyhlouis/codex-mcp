@@ -1,13 +1,17 @@
+import json
 import os
+import stat
 import tempfile
 import unittest
 from contextlib import chdir
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from codex_local_mcp.backend import profile_config
 from codex_local_mcp.config import load_config
 from codex_local_mcp.platforms import IS_WINDOWS
-from codex_local_mcp.security import BridgeError
+from codex_local_mcp.security import BridgeError, project_path, toolchain_path
 from tests.helpers import link_or_skip, temp_root, write_config
 
 
@@ -145,3 +149,128 @@ class ConfigBinaryTest(unittest.TestCase):
                     self.assertEqual(config.codex, binary)
                     configs.append(config)
             self.assertEqual(len({config.fingerprint for config in configs}), 1)
+
+
+class ToolchainBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(dir=temp_root()))).resolve()
+        self.home = self.base / "user"
+        self.codex = self.base / "account" / "custom"
+        self.state = self.base / "private" / "state"
+        self.settings = self.base / "settings" / "bridge.toml"
+        self.tools = self.home / "tools"
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home),
+                                     CODEX_HOME=str(self.codex)))
+        for path in (self.home / ".ssh", self.home / ".aws", self.state, self.codex, self.tools):
+            (path / "child").mkdir(mode=0o700, parents=True)
+        self.settings.parent.mkdir()
+        self.binary = self.codex / "bin" / "codex.py"
+        self.binary.parent.mkdir()
+        self.binary.write_text("# Never launched")
+        self.ordinary = self.configure()
+
+    def configure(self, *paths, defer=False):
+        write_config(self.settings, self.state, self.binary)
+        with self.settings.open("a", encoding="utf-8") as stream:
+            stream.write("toolchain_paths = " + json.dumps([str(path) for path in paths]) + "\n")
+        return load_config(self.settings, defer_binary=defer)
+
+    def reject_both(self, path):
+        with self.subTest(path=path):
+            with self.assertRaises(BridgeError):
+                project_path(self.ordinary, path)
+            for defer in (False, True):
+                with self.assertRaisesRegex(BridgeError, "toolchain_paths.*dedicated"):
+                    self.configure(path, defer=defer)
+
+    def test_private_directories_both_directions_and_file_ancestors(self):
+        for private in (self.home / ".ssh", self.home / ".aws", self.state):
+            for path in (private, private / "child", private.parent):
+                self.reject_both(path)
+        for path in (self.settings, self.settings.parent, self.codex, self.codex.parent):
+            self.reject_both(path)
+        auth = self.codex / "auth.json"
+        self.assertFalse(auth.exists())
+        auth.write_text("synthetic sentinel")
+        self.reject_both(auth)
+        self.reject_both(self.codex)
+        self.assertEqual(auth.read_text(), "synthetic sentinel")
+
+    def test_real_tools_and_exact_runtime_binary_keep_their_grants_and_identity(self):
+        compiler = self.tools / "compiler"
+        compiler.write_text("# Standalone tool")
+        self.assertEqual(project_path(self.ordinary, self.tools), self.tools)
+        for entry in (self.tools, compiler):
+            config = self.configure(entry)
+            self.assertNotEqual(config.fingerprint, self.ordinary.fingerprint)
+            self.assertEqual(config.fingerprint, self.configure(entry, defer=True).runtime.fingerprint)
+            profiles = profile_config(config)
+            self.assertEqual(len(profiles), 2)
+            for profile in profiles.values():
+                grants = profile["filesystem"]
+                self.assertEqual(grants[str(entry)], "read")
+                self.assertEqual(grants[str(self.binary)], "read")
+                self.assertEqual(grants[str(self.state)], "deny")
+                self.assertEqual(grants[str(self.settings)], "deny")
+                self.assertNotIn(str(self.codex), grants)
+
+    def test_linked_grants_and_path_replacement_before_profile_generation(self):
+        for index, target in enumerate((self.home / ".ssh", self.home / ".aws", self.state,
+                                        self.codex, self.tools, self.settings)):
+            link = self.base / f"alias-{index}"
+            link_or_skip(self, link, target)
+            self.reject_both(link)
+            if target.is_dir():
+                self.reject_both(link / "child")
+        config = self.configure(self.tools)
+        self.tools.rename(self.base / "old-tools")
+        link_or_skip(self, self.tools, self.home / ".ssh")
+        with self.assertRaisesRegex(BridgeError, "toolchain_paths"):
+            profile_config(config)
+
+    def test_credentials_symlink_protects_both_path_and_target(self):
+        auth = self.tools / "credentials"
+        auth.write_text("synthetic sentinel")
+        link_or_skip(self, self.codex / "auth.json", auth)
+        for path in (self.codex, self.tools, auth):
+            self.reject_both(path)
+
+    def test_reparse_point_attribute_is_rejected_even_for_a_directory(self):
+        info = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        with patch.object(Path, "lstat", return_value=info), self.assertRaisesRegex(BridgeError, "toolchain_paths"):
+            toolchain_path(self.ordinary, self.tools)
+
+    def test_legacy_shutdown_discards_old_grants_and_still_refuses_invalid_configuration(self):
+        missing = self.base / "removed"
+        for old in (self.home / ".ssh", self.home / ".aws", self.codex, self.state / "child"):
+            with self.subTest(old=old):
+                write_config(self.settings, self.state, missing)
+                with self.settings.open("a", encoding="utf-8") as stream:
+                    stream.write("toolchain_paths = " + json.dumps([str(self.tools), str(old)]) + "\n")
+                shutdown = load_config(self.settings, legacy_stop=True)
+                self.assertEqual((shutdown.state_dir, shutdown.codex), (self.state, str(missing)))
+                self.assertEqual(shutdown.toolchain_paths, ())
+                for defer in (True, False):
+                    with self.assertRaisesRegex(BridgeError, "toolchain_paths"):
+                        load_config(self.settings, defer_binary=defer)
+                with self.settings.open("a", encoding="utf-8") as stream:
+                    stream.write("max_tasks = 0\n")
+                with self.assertRaisesRegex(BridgeError, "max_tasks"):
+                    load_config(self.settings, legacy_stop=True)
+        for invalid in (self.state, self.settings, self.settings.parent, self.home, self.base / "missing", "relative"):
+            with self.subTest(invalid=invalid):
+                write_config(self.settings, self.state, missing)
+                with self.settings.open("a", encoding="utf-8") as stream:
+                    stream.write("toolchain_paths = " + json.dumps([str(self.home / ".ssh"), str(invalid)]) + "\n")
+                with self.assertRaisesRegex(BridgeError, "toolchain_paths"):
+                    load_config(self.settings, legacy_stop=True)
+
+    def test_legacy_shutdown_discards_old_symlink_setting(self):
+        link = self.base / "tools-alias"
+        link_or_skip(self, link, self.tools)
+        with self.assertRaisesRegex(BridgeError, "toolchain_paths"):
+            self.configure(link)
+        shutdown = load_config(self.settings, legacy_stop=True)
+        self.assertEqual(shutdown.toolchain_paths, ())
+        for profile in profile_config(shutdown).values():
+            self.assertNotIn(str(self.tools), profile["filesystem"])
