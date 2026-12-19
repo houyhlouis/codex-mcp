@@ -32,6 +32,13 @@ class BrokerReplyTimeout(BridgeError, TimeoutError):
     code = "native_timeout"
 
 
+def _request_id_field(method, name):
+    if (method == "review" or name in ("codex_respond", "codex_review_request")
+            or (method == "mcp_tasks" and name in ("review_begin", "review_answer"))):
+        return "pending_request_id"
+    return "operation_id"
+
+
 def identity_mismatch(home_differs=False, *, ids=None, details=None):
     restart = "Stop it with `python server.py stop` (add the same --config option if you use one), then retry"
     if home_differs:
@@ -143,8 +150,8 @@ async def run_broker(config):
                     if args.get(key):
                         error.ids.setdefault(key, args[key])
                 if args.get("request_id"):
-                    pending = request.get("method") == "review" or request.get("name") in ("codex_respond", "codex_review_request")
-                    error.ids.setdefault("pending_request_id" if pending else "operation_id", args["request_id"])
+                    field = _request_id_field(request.get("method"), request.get("name"))
+                    error.ids.setdefault(field, args["request_id"])
             response["error_data"] = error.as_dict()
             error = None  # BridgeError may carry this request's traceback.
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
@@ -224,7 +231,7 @@ async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
     private_dir(config.state_dir)
     identities = {k: v for k, v in (args or {}).items() if k in (*IDENTITY_FIELDS, "operation_id", "pending_request_id")}
     if (args or {}).get("request_id"):
-        identities["pending_request_id" if method == "review" or name in ("codex_respond", "codex_review_request") else "operation_id"] = args["request_id"]
+        identities[_request_id_field(method, name)] = args["request_id"]
     payload = json.dumps({"config": config.fingerprint, "method": method, "name": name,
                           "args": args or {}}, ensure_ascii=False).encode("utf-8")
     if IS_WINDOWS:
@@ -448,7 +455,8 @@ async def ensure_broker(config):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise BridgeError("Timed out waiting for broker startup")
+                    raise BridgeError("Timed out waiting for broker startup", code="transport_unavailable",
+                                      retryable=True, uncertain=False, next_steps=["Reconnect and retry the same request"])
                 await asyncio.sleep(0.1)
         try:
             return await ping_existing(config)
@@ -478,7 +486,8 @@ async def ensure_broker(config):
                 if child.poll() is not None:
                     raise BridgeError("Broker failed to start; inspect the private broker.log")
                 await asyncio.sleep(0.1)
-        raise BridgeError("Broker did not become ready; inspect the private broker.log")
+        raise BridgeError("Broker did not become ready; inspect the private broker.log", code="transport_unavailable",
+                          retryable=True, uncertain=False, next_steps=["Reconnect and retry the same request"])
     finally:
         if locked:
             release_lock(fd)

@@ -8,9 +8,10 @@ import json
 
 from .lifecycle import TERMINAL
 from .security import BridgeError
-from .results import result_size, REQUEST_PAGE_BUDGET
+from .results import result_envelope, result_size, REQUEST_PAGE_BUDGET
 
 TASK_LIMIT = 50
+CURSOR_LIMIT = 2048
 OUTCOME_BUDGET = 2 * 1024 * 1024
 
 
@@ -24,7 +25,7 @@ def previous(token, identity, task_id, descendants, current):
     if token is None:
         return None
     try:
-        if not token.startswith("outcome:") or len(token) > 2048:
+        if not token.startswith("outcome:") or len(token) > CURSOR_LIMIT:
             raise ValueError
         encoded, signature = token[8:].split(".")
         body = base64.b64decode(encoded, altchars=b"-_", validate=True)
@@ -43,7 +44,33 @@ def previous(token, identity, task_id, descendants, current):
                           next_steps=["Restart codex_events view=outcome without cursors"], ids={"task_id": task_id}) from None
 
 
-def request_page(service, heads, *, global_scope, descendants, cursor_value, limit):
+def page_too_large():
+    return BridgeError("Outcome page exceeds its budget; reduce limit or requests_limit", code="result_too_large",
+                       next_steps=["Reduce page sizes or poll batches of up to 50 task_ids with their own cursors"])
+
+
+def forward_cursors(service, cursors, rowid, identity, descendants, projects):
+    """Carry saved positions for later windows without acknowledging any changes."""
+    rows = service.store.db.execute("""SELECT t.id,t.revision,t.projection,c.own_seq,c.family_seq
+        FROM json_each(?) saved JOIN tasks t ON t.id=saved.value LEFT JOIN task_changes c ON c.task_id=t.id
+        WHERE t.rowid<=? AND t.deleted=0 ORDER BY t.rowid DESC""", (json.dumps(list(cursors)), rowid))
+    result, size = {}, 0
+    for row in rows:
+        head = service.store._projection("tasks", row)
+        if service.checked_task(head, allow_deleted=True, projects=projects, discovery=True) is None:
+            continue
+        token = cursors[row["id"]]
+        previous(token, identity, row["id"], descendants, row["family_seq" if descendants else "own_seq"] or 0)
+        # The signed ASCII token appears in both copies of a structured result.
+        # Bound the carry before building the full, exactly measured envelope.
+        size += 2 * len(token)
+        if size > OUTCOME_BUDGET:
+            raise page_too_large()
+        result[row["id"]] = token
+    return result
+
+
+def request_page(service, heads, *, global_scope, descendants, cursor_value, limit, projects):
     identity = list(service.store.db.execute("SELECT identity,retention_epoch FROM supervision_state WHERE id=1").fetchone())
     signature = hashlib.sha256(json.dumps([identity, "*" if global_scope else sorted(h["id"] for h in heads), descendants]).encode()).hexdigest()[:24]
     epoch = service.store.db.execute("SELECT request_epoch FROM retention_state WHERE id=1").fetchone()[0]
@@ -60,7 +87,17 @@ def request_page(service, heads, *, global_scope, descendants, cursor_value, lim
             raise BridgeError("Outcome request cursor expired or its scope changed; restart without requests_cursor", code="cursor_expired",
                               details={"cursor_kind": "requests", "resume_cursor": None}) from None
     where, args = ["r.status='pending'"], []
-    if not global_scope:
+    if global_scope:
+        # Pending requests page independently of the task window. Check each
+        # candidate project/path pair, including owners outside that window.
+        candidates = service.store.db.execute("""SELECT DISTINCT t.project_id,t.project
+            FROM requests r JOIN tasks t ON t.id=r.task_id WHERE r.status='pending' AND t.deleted=0""")
+        visible = [list(row) for row in candidates
+                   if service.checked_task(dict(row), allow_deleted=True, projects=projects, discovery=True)]
+        where.append("""t.deleted=0 AND (t.project_id,t.project) IN
+            (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))""")
+        args.append(json.dumps(visible))
+    else:
         roots, exact, subtrees = [], [], []
         for h in heads:
             if not descendants:
@@ -86,33 +123,50 @@ def request_page(service, heads, *, global_scope, descendants, cursor_value, lim
     query = " FROM requests r JOIN tasks t ON t.id=r.task_id WHERE " + " AND ".join(where)
     total = service.store.db.execute("SELECT COUNT(*)" + query, args).fetchone()[0]
     rows = service.store.db.execute("SELECT r.id,r.revision,r.projection,r.rowid seq" + query + " AND r.rowid>? ORDER BY r.rowid LIMIT ?", (*args, after, limit + 1)).fetchall()
-    result, last = [], after
+    result, positions = [], []
     for row in rows[:limit]:
         summary = service.store._projection("requests", row)
-        if result and result_size({"pending_requests": [*result, summary]}) > REQUEST_PAGE_BUDGET:
+        if result_size({"pending_requests": [*result, summary]}) > REQUEST_PAGE_BUDGET:
+            if not result:
+                raise BridgeError("Pending request metadata exceeds its budget", code="result_too_large")
             break
         result.append(summary)
-        last = row["seq"]
-    more = any(r["seq"] > last for r in rows)
+        positions.append(prefix + str(row["seq"]))
+    more = len(rows) > len(result)
     return {"pending_requests": result, "pending_requests_total": total,
-            "pending_requests_has_more": more, "pending_requests_next_cursor": prefix + str(last) if more else None}
+            "pending_requests_has_more": more, "pending_requests_next_cursor": positions[-1] if more else None}, positions
+
+
+def task_window(service, ids, tasks_offset, projects):
+    """Read at most 50 visible tasks plus one lookahead, retaining raw offsets."""
+    selector = "t.deleted=0" if ids is None else "t.id IN (" + ",".join("?" for _ in ids) + ")"
+    rows = service.store.db.execute("""SELECT t.rowid position,t.id,t.revision,t.projection,c.own_seq,c.family_seq
+        FROM tasks t LEFT JOIN task_changes c ON c.task_id=t.id WHERE """ + selector + " ORDER BY t.rowid DESC LIMIT -1 OFFSET ?",
+        (*(ids or []), tasks_offset))
+    if ids is not None:
+        by_id = {row["id"]: row for row in rows}
+        rows = (by_id.get(task) for task in ids)
+    heads, details, positions = [], {}, {}
+    for index, row in enumerate(rows):
+        if row is None:
+            raise BridgeError("Unknown task id", code="not_found", ids={"task_id": ids[index]})
+        head = service.checked_task(service.store._projection("tasks", row),
+                                    allow_deleted=True, projects=projects, discovery=ids is None)
+        if head is None:
+            continue
+        if len(heads) == TASK_LIMIT:
+            return heads, details, positions, tasks_offset + index, row["position"]
+        heads.append(head)
+        details[head["id"]] = row
+        positions[head["id"]] = tasks_offset + index
+    return heads, details, positions, None, None
 
 
 def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, limit, requests_cursor, requests_limit):
     explicit = task_ids if task_ids is not None else [task_id] if task_id else None
     ids = list(dict.fromkeys(explicit)) if explicit is not None else None
-    selector = "t.deleted=0" if ids is None else "t.id IN (" + ",".join("?" for _ in ids) + ")"
-    rows = service.store.db.execute("""SELECT t.id,t.revision,t.projection,c.own_seq,c.family_seq
-        FROM tasks t LEFT JOIN task_changes c ON c.task_id=t.id WHERE """ + selector + " ORDER BY t.rowid DESC LIMIT ? OFFSET ?",
-        (*(ids or []), TASK_LIMIT + 1, tasks_offset if ids is None else 0)).fetchall()
-    details, projects = {row["id"]: row for row in rows}, {}
-    order = ids if ids is not None else [r["id"] for r in rows[:TASK_LIMIT]]
-    heads = []
-    for identity in order:
-        if identity not in details:
-            raise BridgeError("Unknown task id", code="not_found", ids={"task_id": identity})
-        heads.append(service.checked_task(service.store._projection("tasks", details[identity]), allow_deleted=True, projects=projects))
-    next_offset = tasks_offset + len(heads) if ids is None and len(rows) > TASK_LIMIT else None
+    projects = {}
+    heads, details, positions, next_offset, forward_start = task_window(service, ids, tasks_offset, projects)
     if ids is not None:
         if set(cursors) - {h["id"] for h in heads}:
             raise BridgeError("Outcome cursors must name only the selected task_ids", code="invalid_arguments")
@@ -135,7 +189,8 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
             family = claim["family_id"]
             claim_hashes[family].update(json.dumps(list(claim), separators=(",", ":")).encode())
             claim_counts[family] += 1
-    selected, next_cursors, skipped, usages = [], dict(cursors), False, {}
+    selected, skipped, usages = [], False, {}
+    next_cursors = {h["id"]: cursors[h["id"]] for h in heads if h["id"] in cursors}
     for head in heads:
         row = details[head["id"]]
         seq = row["family_seq" if descendants else "own_seq"] or 0
@@ -148,6 +203,10 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
         token = cursor(identity, head["id"], descendants, seq, claims)
         if old is None or old != (seq, claims):
             if len(selected) >= min(limit, TASK_LIMIT):
+                if ids is None and not skipped:
+                    # Unchanged and inaccessible rows have been accounted for.
+                    # Resume *at* the first change we could not return.
+                    next_offset = positions[head["id"]]
                 skipped = True
                 continue  # Do not advance a cursor for a summary not returned.
             ref = None
@@ -167,22 +226,39 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
                 "family_usage": usages[family],
                 "budget_stop": service.resources.policy(family)[1],
                 "result_ref": ref, "cursor": token}
-            if result_size(item) > 16384:
+            if len(token) > CURSOR_LIMIT or result_size(item) > 16384:
                 raise BridgeError("Outcome task metadata exceeds its budget; inspect codex_get for this task", code="result_too_large", ids={"task_id": head["id"]})
             selected.append(item)
         next_cursors[head["id"]] = token
-    page = request_page(service, heads, global_scope=explicit is None, descendants=descendants,
-                        cursor_value=requests_cursor, limit=requests_limit)
+    if forward_start is not None and cursors:
+        next_cursors.update(forward_cursors(service, cursors, forward_start, identity, descendants, projects))
+    page, request_positions = request_page(service, heads, global_scope=explicit is None, descendants=descendants,
+                                           cursor_value=requests_cursor, limit=requests_limit, projects=projects)
     expired_through = service.store.db.execute("SELECT COALESCE(MAX(last_seq),0) FROM expired_event_ranges").fetchone()[0]
-    value = {"view": "outcome", "events": [], "outcomes": selected, "cursors": {h["id"]: next_cursors[h["id"]] for h in heads if h["id"] in next_cursors},
+    value = {"view": "outcome", "events": [], "outcomes": selected, "cursors": next_cursors,
         "cursor": 0, "journal_highwater": service.store.highwater(),
         "has_more": skipped or page["pending_requests_has_more"] or next_offset is not None,
         "tasks_next_offset": next_offset, "coalesced": True, "cursor_kind": "outcome",
         "journal_retention": {"expired_through": expired_through, "scope": "global"},
         "suggested_wait_seconds": 0 if page["pending_requests_total"] else 1 if any(h["status"] not in TERMINAL | {"deleted", "archived"} for h in heads) else 5,
         **page}
-    if result_size(value) > OUTCOME_BUDGET:
-        raise BridgeError("Outcome page exceeds its budget; reduce limit or requests_limit", code="result_too_large")
+    while result_size(result_envelope(value)) > OUTCOME_BUDGET:
+        value["has_more"] = True
+        if len(selected) <= 1:
+            if len(request_positions) <= 1:
+                raise page_too_large()
+            value["pending_requests"].pop()
+            request_positions.pop()
+            value.update(pending_requests_has_more=True, pending_requests_next_cursor=request_positions[-1])
+            continue
+        # The task offset and its change cursor commit together on delivery.
+        omitted = selected.pop()["id"]
+        if omitted in cursors:
+            value["cursors"][omitted] = cursors[omitted]
+        else:
+            del value["cursors"][omitted]
+        if ids is None:
+            value["tasks_next_offset"] = positions[omitted]
     return value
 
 

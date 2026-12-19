@@ -3,15 +3,57 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from codex_local_mcp import broker
 from codex_local_mcp.config import load_config
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
+from codex_local_mcp.security import BridgeError
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 from tests.test_mcp import Client
 
 
 class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
+    async def test_review_refusal_and_lost_reply_use_only_the_pending_identity(self):
+        with tempfile.TemporaryDirectory(prefix="mipc-", dir=temp_root()) as directory:
+            base = Path(directory).resolve()
+            config_path = base / "config.toml"
+            write_config(config_path, base / "state", install_fake_codex(base))
+            config = load_config(str(config_path))
+            client = Client(config_path)
+            try:
+                await client.start()
+                for name, fields, code in (
+                    ("review_begin", {}, "not_found"),
+                    ("review_answer", {"requestState": "0" * 32, "inputResponses": {}}, "stale_request"),
+                ):
+                    reply = await client.request("tools/call", {"name": "codex_review_request",
+                        "arguments": {"pending_request_id": "R"}, **fields, "_meta": {
+                        META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: {"elicitation": {"form": {}}}}})
+                    if name == "review_answer":
+                        self.assertEqual(reply["error"]["code"], -32602)
+                        refused = reply["error"]["data"]["error"]
+                    else:
+                        self.assertTrue(reply["result"]["isError"])
+                        refused = reply["result"]["structuredContent"]["error"]
+                    self.assertEqual(refused["code"], code)
+                    self.assertEqual(refused["ids"], {"pending_request_id": "R"})
+                    # Lose the reply before the client receives any error_data.
+                    args = {"request_id": "R", "form": True, **fields}
+                    with (patch.object(broker, "IS_WINDOWS", True),
+                          patch("codex_local_mcp.windows.exchange", side_effect=BridgeError("Disconnected")) as exchange,
+                          self.assertRaises(BridgeError) as lost):
+                        await broker.rpc(config, "mcp_tasks", name=name, args=args)
+                    exchange.assert_awaited_once()
+                    error = lost.exception
+                    self.assertEqual((error.code, error.retryable, error.uncertain), ("transport_unavailable", False, True))
+                    self.assertEqual(error.ids, {"pending_request_id": "R"})
+            finally:
+                if hasattr(client, "process"):
+                    await asyncio.wait_for(client.close(), 8)
+                await asyncio.wait_for(stop_test_broker(config), 25)
+
     async def test_execution_handle_and_input_survive_frontend_reconnect(self):
         with tempfile.TemporaryDirectory(prefix="mipc-", dir=temp_root()) as directory:
             base = Path(directory).resolve()

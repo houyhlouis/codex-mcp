@@ -2,11 +2,11 @@
 from . import __version__
 from .broker import ensure_broker, rpc
 from .contract import MCP_MODERN_VERSION, MCP_VERSIONS, MCP_TASKS_EXTENSION, MCP_MODERN_CATALOG_BUDGET
+from .mcp_call import INVALID_PARAMS, invoke_tool
 from .mcp_presentation import INSTRUCTIONS, instructions_for
 from .profiles import ToolProfile, catalog_for
 from .security import BridgeError, redact
-from .tools import (BY_NAME, arguments, error_envelope, result_envelope, tool_result, tool_catalog,
-                    encoded_size, RESULT_BUDGET, tool_failure)
+from .tools import error_envelope, result_envelope, tool_result, encoded_size, RESULT_BUDGET
 from .protocol_tasks import ProtocolTasks
 
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
@@ -96,26 +96,14 @@ class ModernMCP:
             await self.result(request_id, value, catalog=method == "tools/list")
         except Exception as exc:
             error = exc if isinstance(exc, BridgeError) else BridgeError("Modern MCP request failed", code="internal_error")
-            if isinstance(params, dict) and isinstance(params.get("taskId"), str):
+            if method in ("tasks/get", "tasks/update", "tasks/cancel") and isinstance(params, dict) and isinstance(params.get("taskId"), str):
                 error.ids.setdefault("mcp_task_id", params["taskId"])
-            code = -32602 if error.code in (
-                "invalid_arguments", "invalid_response", "tool_not_in_profile", "not_found", "stale_request",
-                "stale_proposal", "stale_turn", "human_review_required", "person_review_required", "state_conflict") else -32603
+            code = -32602 if error.code in INVALID_PARAMS else -32603
             await self.error(request_id, code, error)
 
     async def call_tool(self, params, capabilities):
-        name = params.get("name")
-        if not isinstance(name, str) or name not in BY_NAME:
-            raise BridgeError("Unknown tool", code="invalid_arguments")
-        self.profile.check_tool(name)
-        args = arguments(name, params.get("arguments", {}))
-        responding = "inputResponses" in params or "requestState" in params
-        if responding and name == "codex_review_request" and not isinstance(params.get("requestState"), str):
-            raise BridgeError("Review responses require server-issued requestState", code="stale_request")
-        if responding and (name != "codex_review_request" or not isinstance(params.get("inputResponses"), dict)):
-            raise BridgeError("Review responses require the original tool and server-issued requestState", code="invalid_arguments")
-        await ensure_broker(self.config)
-        try:
+        async def execute(name, args):
+            responding = "requestState" in params
             if name == "codex_review_request" and (responding or "offset" not in args):
                 action = "review_answer" if responding else "review_begin"
                 values = {"request_id": args["request_id"], "form": has_form(capabilities)}
@@ -126,9 +114,5 @@ class ModernMCP:
                 return await rpc(self.config, "mcp_tasks", name="create", args={"name": name, "arguments": args})
             result = await rpc(self.config, "tool", name=name, args=args)
             return {"resultType": "complete", **tool_result(redact(result_envelope(result)), structured=True)}
-        except (BridgeError, OSError, TimeoutError) as exc:
-            # Invalid/stale MRTR responses remain protocol errors so they cannot
-            # be mistaken for a successful human decision.
-            if responding or (isinstance(exc, BridgeError) and exc.code in ("invalid_arguments", "stale_request", "stale_proposal")):
-                raise
-            return {"resultType": "complete", **tool_result(tool_failure(exc, name, args), structured=True), "isError": True}
+
+        return await invoke_tool(self.config, self.profile, MCP_MODERN_VERSION, params, ensure_broker, execute)

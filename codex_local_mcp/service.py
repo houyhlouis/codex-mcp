@@ -486,7 +486,7 @@ class Service(ExtendedControls):
         task = self.store.task_head(task_id) if light else self.store.get("tasks", task_id)
         return self.checked_task(task, allow_deleted=allow_deleted)
 
-    def checked_task(self, task, *, allow_deleted=False, projects=None):
+    def checked_task(self, task, *, allow_deleted=False, projects=None, discovery=False):
         if task.get("deleted") and not allow_deleted:
             raise BridgeError("This native conversation was deleted; its audit journal remains available", code='state_conflict')
         if projects is not None:
@@ -497,8 +497,21 @@ class Service(ExtendedControls):
             descriptor = self.store.get("projects", task["project_id"])
         if descriptor.get("removed") and not allow_deleted:
             raise BridgeError("Managed worktree project was removed; its task history remains available", code="state_conflict")
-        current = project_path(self.config, descriptor["path"], allow_missing=allow_deleted and bool(descriptor.get("worktree")))
+        # Only a project access failure can hide an implicit outcome. Invalid
+        # stored descriptors and projections must still fail the observation.
+        try:
+            current = project_path(self.config, descriptor["path"], allow_missing=allow_deleted and bool(descriptor.get("worktree")))
+        except BridgeError as exc:
+            if discovery and exc.code in ("bridge_error", "scope_unverified"):
+                return None
+            raise
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            if discovery:
+                return None
+            raise
         if not same_path(current, task["project"]):
+            if discovery:
+                return None
             raise BridgeError("Project location changed; task access denied", code='scope_unverified')
         return {**task, "project_removed": True} if descriptor.get("removed") else task
 
@@ -521,13 +534,21 @@ class Service(ExtendedControls):
     def blocking_requests(self, task_id):
         return any(r.get("blocking", True) for _, r in self.store.records("requests", statuses=("pending",), family_id=task_id, light=True))
 
-    def request_page(self, task_id=None, cursor=None, limit=50):
+    def request_page(self, task_id=None, cursor=None, limit=50, *, include_descendants=True):
         if task_id:
             self.task(task_id, allow_deleted=True, light=True)
+        exact = task_id is not None and not include_descendants
+        scope = {"task_id": task_id} if exact else {"family_id": task_id}
+        # Keep the family prefix (including pre-retention cursors) for all
+        # standalone readers. A family position cannot resume an exact page.
+        prefix = f"exact_requests:{task_id}:" if exact else f"requests:{task_id or '*'}:"
         epoch = self.store.db.execute("SELECT request_epoch FROM retention_state WHERE id=1").fetchone()[0]
         try:
-            prefix = f"requests:{task_id or '*'}:"
             if cursor is not None and not cursor.startswith(prefix):
+                if cursor.startswith(("requests:", "exact_requests:", "outcome_requests:")):
+                    raise BridgeError("Pending-request scope changed; restart without a cursor", code="cursor_expired",
+                                      next_steps=["Restart codex_events without requests_cursor or codex_requests without cursor"],
+                                      details={"resume_cursor": None, "cursor_kind": "requests"})
                 raise ValueError
             parts = cursor[len(prefix):].split(":") if cursor is not None else ["0"]
             if len(parts) not in (1, 2):
@@ -545,7 +566,7 @@ class Service(ExtendedControls):
             prefix += f"{epoch}:"
         if after > self.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
             raise BridgeError("Pending-request cursor is ahead of this request list; restart without a cursor", code='invalid_arguments')
-        pending = list(self.store.records("requests", statuses=("pending",), family_id=task_id, light=True, after=after, limit=limit + 1))
+        pending = list(self.store.records("requests", statuses=("pending",), **scope, light=True, after=after, limit=limit + 1))
         summaries, last = [], after
         for seq, request in pending[:limit]:
             summary = request
@@ -555,7 +576,7 @@ class Service(ExtendedControls):
             last = seq
         more = any(seq > last for seq, _ in pending)
         return {"requests": summaries, "next_cursor": prefix + str(last) if more else None,
-                "has_more": more, "total": self.store.request_count(task_id)}
+                "has_more": more, "total": self.store.request_count(**scope)}
 
     @staticmethod
     def pending_fields(page):
@@ -2337,15 +2358,20 @@ class Service(ExtendedControls):
         if task_id:
             self.task(task_id, allow_deleted=True, light=True)
         family_root = task_id if task_id and include_descendants else None
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + min(wait_seconds, 25)
         async with self.changed:
-            result = self.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-            if not result["events"] and wait_seconds and not self.store.request_count(task_id):
-                try:
-                    await asyncio.wait_for(self.changed.wait(), wait_seconds)
-                except TimeoutError:
-                    pass
+            while True:
                 result = self.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-        result.update(self.pending_fields(self.request_page(task_id, requests_cursor, requests_limit)))
+                page = self.request_page(task_id, requests_cursor, requests_limit, include_descendants=include_descendants)
+                remaining = deadline - clock()
+                if result["events"] or page["total"] or remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(self.changed.wait(), remaining)
+                except TimeoutError:
+                    break
+        result.update(self.pending_fields(page))
         result["view"] = view
         if task_id:
             task = self.task(task_id, allow_deleted=True, light=True)

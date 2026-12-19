@@ -2,7 +2,7 @@
 
 import hashlib
 
-from .security import BridgeError
+from .security import BridgeError, redact
 from .authority import review_markers, validate_settings_reviewer
 from .resources import LIMITS as BUDGET_LIMITS
 from .results import (RESULT_BUDGET, FRAME_LIMIT, REQUEST_PAGE_BUDGET, DETAIL_CHARS, RESULT_VERSION,
@@ -255,6 +255,7 @@ for descriptor in TOOLS:
         schema["properties"]["view"]["description"] = "outcome coalesces state for task_ids. Return opaque cursors unchanged."
 
 BY_NAME = {t["name"]: t for t in TOOLS}
+_TOOL_FIELDS = frozenset(key for tool in TOOLS for key in tool["inputSchema"]["properties"])
 
 
 def object_schema(properties, required=()):
@@ -353,9 +354,12 @@ def validate(value, schema, path="arguments"):
         for key, child in value.items():
             child_schema = properties.get(key, schema.get("additionalProperties", True))
             if child_schema is False:
-                raise BridgeError(f"{path}: unknown field {key}", code='invalid_arguments')
+                # A misplaced tool field is useful context. Arbitrary caller
+                # keys (including cursor map keys) may contain private data.
+                field = f" {key}" if key in _TOOL_FIELDS else ""
+                raise BridgeError(f"{path}: unknown field{field}", code='invalid_arguments')
             if child_schema is not True:
-                validate(child, child_schema, f"{path}.{key}")
+                validate(child, child_schema, f"{path}.{key}" if key in properties else f"{path}.*")
     if isinstance(value, list):
         for child in value:
             validate(child, schema.get("items", True), path + "[]")
@@ -465,6 +469,7 @@ def tool_failure(exc, name, args):
     failure = error_envelope(exc)
     error = failure["error"]
     error["retryable"] = _annotate_tool_error(name, args, error["ids"], error["code"], error["retryable"])
+    error["ids"] = redact(error["ids"])  # Fallback ids came from args after exception serialization.
     return failure
 
 
@@ -494,10 +499,15 @@ def _check_selectors(name, args):
         if args["view"] == "permissions":
             raise BridgeError("Permission receipt limit must be between 1 and 200", code="invalid_arguments")
     if name == "codex_review":
-        required = {"baseBranch": ("branch", "Base branch is required"), "commit": ("commit", "Commit is required"),
-                    "custom": ("instructions", "Review instructions are required")}.get(args["target"])
-        if required and required[0] not in args:
-            raise BridgeError(required[1], code="invalid_arguments")
+        target = args["target"]
+        fields = {"baseBranch": ("branch", "Base branch is required"), "commit": ("commit", "Commit is required"),
+                  "custom": ("instructions", "Review instructions are required")}
+        required, message = fields.get(target, (None, None))
+        if required and required not in args:
+            raise BridgeError(message, code="invalid_arguments")
+        for field, _ in fields.values():
+            if field != required and field in args:
+                raise BridgeError(f"codex_review target={target}: argument {field} does not apply", code="invalid_arguments")
     if name == "codex_queue" and args["action"] == "reorder":
         ordered = args["ordered_ids"]
         if not ordered or len(set(ordered)) != len(ordered):

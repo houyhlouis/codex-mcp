@@ -281,11 +281,23 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await review)["status"], "pending")
         self.assertEqual((await client.tool("codex_get", task_id=task["id"]))["status"], "waiting")
 
-    async def test_invalid_arguments_return_protocol_error(self):
-        client = await self.client()
-        result = await client.request("tools/call", {"name": "codex_start", "arguments": {
-            "root": "work", "prompt": "hello", "request_id": "x", "sandbox": "danger-full-access"}})
-        self.assertEqual(result["error"]["code"], -32602)
+    async def test_invalid_arguments_follow_negotiated_revision_without_broker_startup(self):
+        for version in ("2025-06-18", "2025-11-25"):
+            with self.subTest(version=version):
+                client = await self.client(version=version)
+                reply = await client.request("tools/call", {"name": "codex_start", "arguments": {
+                    "root": "work", "prompt": "hello", "request_id": "x", "sandbox": "danger-full-access"}})
+                if version == "2025-06-18":
+                    self.assertEqual(reply["error"]["code"], -32602)
+                    detail = reply["error"]["data"]
+                else:
+                    result = reply["result"]
+                    self.assertTrue(result["isError"])
+                    detail = result["structuredContent"]
+                    self.assertEqual(json.loads(result["content"][0]["text"]), detail)
+                self.assertFalse(detail["ok"])
+                self.assertEqual(detail["error"]["code"], "invalid_arguments")
+                self.assertFalse(self.config.state_dir.exists())
 
     async def test_extended_native_controls_through_mcp(self):
         client = await self.client()

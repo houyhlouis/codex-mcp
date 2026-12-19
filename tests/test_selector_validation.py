@@ -91,6 +91,42 @@ class SelectorValidationTest(ServiceHarness):
                     "Provide a nonempty list of unique ordered_ids")
         self.assertNotIn(task["id"], self.service.loaded)
 
+    async def test_review_rejects_extra_fields_and_accepts_corrected_key_once(self):
+        task = await self.until((await self.start_task())["id"], ("completed",))
+        sha = "a" * 40
+        cases = (
+            ({}, {"type": "uncommittedChanges"}),
+            ({"target": "uncommittedChanges"}, {"type": "uncommittedChanges"}),
+            ({"target": "baseBranch", "branch": "main"}, {"type": "baseBranch", "branch": "main"}),
+            ({"target": "commit", "commit": sha}, {"type": "commit", "sha": sha}),
+            ({"target": "custom", "instructions": "Inspect errors"}, {"type": "custom", "instructions": "Inspect errors"}),
+        )
+        for index, (selection, expected) in enumerate(cases):
+            key = f"review-{index}"
+            fields = {"task_id": task["id"], **selection}
+            aliases = ({"operation_id": key}, {"request_id": key}, {"operation_id": key, "request_id": key})
+            for field, value in (("branch", "main"), ("commit", sha), ("instructions", "Inspect errors")):
+                if field in selection:
+                    continue
+                for alias in aliases:
+                    with self.subTest(selection=selection, extra=field, alias=alias):
+                        await self.check_refusal("codex_review", {**fields, **alias, field: value},
+                            f"codex_review target={expected['type']}: argument {field} does not apply")
+            with (self.subTest(selection=selection),
+                  patch.object(self.service.backend, "call", wraps=self.service.backend.call) as native):
+                args = {**fields, "operation_id": key}
+                saved = await dispatch(self.service, "codex_review", args)
+                self.assertTrue(saved["ok"])
+                self.assertEqual((saved["operation_id"], saved["request_id_kind"]), (key, "operation"))
+                for alias in aliases:
+                    self.assertEqual(await dispatch(self.service, "codex_review", {**fields, **alias}), saved)
+                with self.assertRaises(BridgeError) as changed:
+                    await dispatch(self.service, "codex_review", {**args, "commit": "b" * 40})
+                self.assertEqual(changed.exception.code, "operation_conflict")
+                params, = [call.args[1] for call in native.await_args_list if call.args[0] == "review/start"]
+                self.assertEqual(params, {"threadId": task["thread_id"], "target": expected, "delivery": "inline"})
+                await self.until(task["id"], ("completed",))
+
     async def test_old_operation_id_retains_conflict_uncertainty_and_expiry(self):
         fields = {"prompt": "Start", "operation_id": "old"}
         args = arguments("codex_start", fields)
