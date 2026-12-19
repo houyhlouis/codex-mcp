@@ -52,6 +52,35 @@ The suite covers, among other things:
 
 Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC tests.
 
+### Frozen v0.3.0 audit baseline
+
+[`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) and four fixtures under `tests/fixtures/audit-v0.3.0/` freeze the `v0.3.0` baseline evidence without changing production behaviour.
+
+- [`tools-list-full.json`](../tests/fixtures/audit-v0.3.0/tools-list-full.json) freezes the normalized `v0.3.0` tool schema from commit `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` at MCP `2025-11-25`.
+- [`measurements.json`](../tests/fixtures/audit-v0.3.0/measurements.json) records per-tool sizes, normalized catalog sizes (`49,224` bytes for `full` and `25,234` bytes for `core`), complete modern `2026-07-28` response sizes (`53,596` bytes for `full` and `27,551` bytes for `core`) and scripted oracle counts. Server instruction lengths are distinct from those catalog and response sizes.
+- [`panels.json`](../tests/fixtures/audit-v0.3.0/panels.json) preserves the audit's `2026-11-29 05:25` displayed Glama grade `C` (`2.9`) across 34 tools and all 204 dimensions without recalculation. The scored Git SHA, timezone and private flags are unknown and recorded as `null`.
+- [`findings.json`](../tests/fixtures/audit-v0.3.0/findings.json) captures the recorded probe observations and synthetic failures.
+
+Verify the frozen evidence independently of the evolving wire fixtures with the baseline test module.
+
+```bash
+python -m unittest -v tests.test_audit_baseline
+```
+
+To run the matched contributor comparison through the [routing evaluation harness](#routing-evaluation-harness), invoke the scripted `oracle` policy on arms `B`, `C` and `D` for the original cases `RT-01` through `RT-16` with one repetition, seed `20261125` and a fresh output directory.
+
+```bash
+python3 scripts/routing_eval.py \
+  --policy oracle \
+  --arms B C D \
+  --cases RT-01 RT-02 RT-03 RT-04 RT-05 RT-06 RT-07 RT-08 RT-09 RT-10 RT-11 RT-12 RT-13 RT-14 RT-15 RT-16 \
+  --repetitions 1 \
+  --seed 20261125 \
+  --output .tmp/audit-v0.3.0-oracle
+```
+
+Keep arm `A` (`v0.2.4`) distinct from this `v0.3.0` comparison. This run is a scripted self-test only and is not model evidence. An unidentified or pending full scan remains unverified, and on a fresh, comparable, identified full scan a score strictly above `2.9` passes while `2.9` or lower fails.
+
 ## Continuous integration
 
 [`.github/workflows/tests.yml`](../.github/workflows/tests.yml) runs on every push, pull request and manual run.
