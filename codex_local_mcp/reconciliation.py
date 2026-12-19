@@ -4,7 +4,10 @@ import asyncio
 import hashlib
 import json
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from itertools import chain
+from types import MappingProxyType
 from typing import Literal
 
 from .evidence import canonical
@@ -23,20 +26,98 @@ OPERATION_BYTES = 256 * 1024
 RECOVERY_SECONDS = 5
 
 
+def _freeze(value):
+    """Detach JSON values from the backend before another await."""
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(map(_freeze, value))
+    return value
+
+
+def _json_value(value):
+    if isinstance(value, MappingProxyType):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return list(map(_json_value, value))
+    return value
+
+
+@dataclass(frozen=True)
+class ClaimDecision:
+    native_status: str
+    goal_status: str | None
+    states: Mapping[str, bool]
+
+
+@dataclass(frozen=True)
+class ClaimObservation:
+    """One native read pass, including the revisions it can safely replace."""
+    task: Mapping
+    generation: int
+    protocol_epoch: int
+    revisions: Mapping[str, int]
+    native: Mapping
+    goal: object
+    turn: Mapping | None
+    queue: tuple
+    terminals: tuple
+    observed_at: float
+    thread_changed: bool
+
+    @classmethod
+    def capture(cls, task, generation, protocol_epoch, revisions, native, final, goal, turn, queue, terminals):
+        changed = (final["id"] != native["id"] or final["cwd"] != native["cwd"]
+                   or final["status"]["type"] != native["status"]["type"])
+        # Keep only the fields used by classification, reporting and reservation reconciliation.
+        thread = {"id": native["id"], "cwd": native["cwd"], "status": {"type": native["status"]["type"]}}
+        submissions = [{k: entry.get(k) for k in ("id", "queuedSubmissionId", "clientUserMessageId")}
+                       for entry in queue]
+        commands = [{"command": entry.get("command")} if isinstance(entry, dict) else None for entry in terminals]
+        return cls(_freeze(task), generation, protocol_epoch, _freeze(revisions), _freeze(thread),
+                   _freeze(goal), _freeze(turn), _freeze(submissions), _freeze(commands), time.time(), changed)
+
+    def current(self, service):
+        task_id = self.task["id"]
+        return (service.backend.alive and self.generation == service.backend.generation
+                and task_id not in service.protocol_quarantine
+                and self.protocol_epoch == service.protocol_epochs.get(task_id, 0)
+                and service.task(task_id, allow_deleted=True, light=True)["revision"] == self.task["revision"])
+
+    def classify(self, same_path) -> ClaimDecision | Literal["invalid_shape", "invalid_state"]:
+        result = classify_native_claims(self.task, self.native, self.goal, self.turn, self.queue,
+            self.terminals, self.native["status"]["type"] == "notLoaded", same_path)
+        if isinstance(result, str):
+            return result
+        native_status, goal_status, states = result
+        return ClaimDecision(native_status, goal_status, MappingProxyType(states))
+
+    def report(self, decision):
+        turn = self.turn
+        loaded = decision.native_status != "notLoaded"
+        checked = loaded and not processes.relevant(self.task)
+        return {"generation": self.generation, "observed_at": self.observed_at,
+            "thread_status": decision.native_status, "latest_turn": {"id": turn["id"], "status": turn["status"],
+                **({"source": "journal", "event_seq": turn["_source_event_seq"]} if "_source_event_seq" in turn else {})} if turn else None,
+            "goal_status": decision.goal_status, "queue": _json_value(self.queue[:200]),
+            "queue_total": len(self.queue), "background_terminals": len(self.terminals) if checked else None,
+            "background_terminals_checked": checked, "current_backend_background_terminals": len(self.terminals) if loaded else None}
+
+
 def classify_native_claims(
     task, native, goal, turn, queue, terminals, not_loaded, same_path
 ) -> tuple[str, str | None, dict[str, bool]] | Literal["invalid_shape", "invalid_state"]:
     """Return (native_status, goal_status, states) or the validation branch that failed."""
-    if (not isinstance(native, dict) or not isinstance(native.get("status"), dict)
-            or not isinstance(goal, dict) or any(not isinstance(t, dict) for t in terminals)):
+    if (not isinstance(native, Mapping) or not isinstance(native.get("status"), Mapping)
+            or not isinstance(goal, Mapping) or any(not isinstance(t, Mapping) for t in terminals)):
         return "invalid_shape"
     native_status = native.get("status", {}).get("type")
     goal_value = goal.get("goal")
-    goal_status = goal_value.get("status") if isinstance(goal_value, dict) else None
+    goal_status = goal_value.get("status") if isinstance(goal_value, Mapping) else None
     if (native_status not in ("active", "idle", "notLoaded") or "goal" not in goal
             or native.get("id") != task["thread_id"]
             or (task.get("turn_id") is not None and not turn)
-            or (turn is not None and (not isinstance(turn, dict) or not turn.get("id")
+            or (turn is not None and (not isinstance(turn, Mapping) or not turn.get("id")
                 or not isinstance(turn.get("status"), str) or turn["status"] not in TERMINAL | {"inProgress"}))
             or not native.get("cwd") or not same_path(native["cwd"], task.get("native_cwd", task["project"]))
             or (goal_value is not None and goal_status not in ("active", "paused", "blocked", "complete"))):
@@ -51,6 +132,91 @@ def classify_native_claims(
               "turn": running, "background": background or active_thread,
               "uncertain": not_loaded and (not turn or turn["status"] not in TERMINAL)}
     return native_status, goal_status, states
+
+
+class _RecoveryConflict(Exception):
+    """Abort the transaction if recovery cannot commit as a whole."""
+
+
+def _recover_projection(service, observation, decision, turn):
+    task_id = observation.task["id"]
+    current = service.task(task_id, light=True)
+    service.assert_writable_session(current, allow_recovery=True)
+    newer_terminal = (turn and current.get("turn_id") == turn["id"]
+        and current.get("turn_status") in TERMINAL and turn["status"] == "inProgress")
+    if newer_terminal:
+        service.lifecycle.gap(task_id, "history_mismatch")
+    if current["status"] in ("needs_resume", "uncertain", "starting") or (turn and
+            (current.get("turn_id") != turn["id"] or current.get("turn_status") != turn["status"]) and not newer_terminal):
+        current = service.task(task_id, light=True)
+        recovered_turn = {**turn, "status": current["turn_status"]} if newer_terminal else turn
+        current = service.lifecycle.recover(task_id, recovered_turn, decision.native_status == "active",
+                                            expected_revision=current["revision"])
+    if current["status"] == "needs_resume" or (turn and (current.get("turn_id") != turn["id"] or
+            current.get("turn_status") != turn["status"] and not newer_terminal)):
+        raise _RecoveryConflict()
+    if observation.queue and not decision.states["turn"] and current["status"] != "queued":
+        service.lifecycle.queued(task_id, {"status": "queued"})
+    if current.get("verified_generation") != observation.generation:
+        service.lifecycle.metadata(task_id, {"verified_generation": observation.generation})
+    processes.acknowledge(service, task_id)
+
+
+def apply_claims(service, observation: ClaimObservation, decision: ClaimDecision, scanned, release_snapshot,
+                 *, explicit, recovery) -> Literal["stale", "conflict", "rolled_back", "applied"]:
+    """Validate after the process read and commit synchronously, with no intervening await."""
+    task = observation.task
+    task_id = task["id"]
+    # A new command can invalidate a scan without changing an existing background claim.
+    if (scanned is False or not observation.current(service)
+            or scanned and scanned.get("_activity") != service.process_activity.get(task["project"], 0)
+            or service.workspace_snapshot(task.get("root_task_id", task_id)) != release_snapshot):
+        return "stale"
+    states = decision.states
+    running = states["turn"]
+    turn = _json_value(observation.turn)
+    conflicted = False
+    try:
+        with service.store.transaction():
+            for kind, active in states.items():
+                current = service.claim_snapshot(task_id, kind)
+                if kind == "background" and not active and current and workspace_processes.held(current):
+                    continue
+                if kind == "uncertain" and active:
+                    continue
+                operation_id = (current or {}).get("data", {}).get("operation_id")
+                if ((task_id, kind) in service.intent_inflight or
+                        operation_id in service.operation_tasks and operation_id != service.current_operation.get()):
+                    conflicted |= recovery
+                    continue
+                if (kind == "turn" and current and current["data"].get("start_token")
+                        and not explicit and not running
+                        and current["data"]["start_token"] == task.get("turn_start")
+                        and (not turn or turn["id"] == task.get("turn_id"))):
+                    continue
+                data = {"source": "native_reconciliation"}
+                if kind == "goal":
+                    data["status"] = decision.goal_status
+                if kind == "background" and observation.terminals:
+                    commands, truncated = processes.preview([entry.get("command") for entry in observation.terminals])
+                    data = {"source": "native_terminal_observation", "commands_preview": commands, "commands_truncated": truncated}
+                if kind == "turn" and turn:
+                    data["turn_id"] = turn["id"]
+                if not service.store.claim(task_id, kind, "active" if active else "inactive", data,
+                                           expected_revision=observation.revisions.get(kind, 0), if_changed=True):
+                    conflicted = True
+                    service.schedule_reconciliation(task_id)
+            if recovery:
+                if conflicted or states["uncertain"]:
+                    raise _RecoveryConflict()
+                _recover_projection(service, observation, decision, turn)
+            service.apply_release_scan(task_id, scanned)
+            if not conflicted:
+                service.resources.reconcile(task_id, turn, idle=not running and decision.native_status != "active"
+                    and not states["goal"], queue=observation.queue, goal_active=states["goal"])
+    except _RecoveryConflict:
+        return "rolled_back"
+    return "conflict" if conflicted else "applied"
 
 
 def operation_outcome(store, key, acknowledgement, error_code=None):

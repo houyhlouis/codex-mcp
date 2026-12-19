@@ -1,6 +1,8 @@
 """Small, closed MCP surface. There is deliberately no raw RPC or shell tool."""
 
 import hashlib
+from dataclasses import dataclass
+from typing import Literal
 
 from .security import BridgeError, redact
 from .authority import review_markers, validate_settings_reviewer
@@ -61,6 +63,60 @@ def tool(name, description, properties, required=(), read_only=False):
 
 TASK = string("Task id")
 KEY = string("Reuse on exact retry", maxLength=200)
+
+
+@dataclass(frozen=True)
+class Choice:
+    effect: Literal["read", "register", "create_and_register", "start_turn"]
+    required: tuple[str, ...] = ()
+    optional: tuple[str, ...] = ()
+    missing_message: str | None = None
+
+    @property
+    def fields(self):
+        return set(self.required + self.optional)
+
+
+@dataclass(frozen=True)
+class Selector:
+    """Common fields are required for every choice. Only keyed tools use operation receipts."""
+
+    field: str
+    default: str
+    operation_key: bool
+    common: dict[str, dict]
+    properties: dict[str, dict]
+    choices: dict[str, Choice]
+
+    def inputs(self):
+        key = {"request_id": KEY} if self.operation_key else {}
+        selector = string(enum=list(self.choices), default=self.default)
+        return {"properties": {**self.common, self.field: selector, **self.properties, **key},
+                "required": (*self.common, *key),
+                "read_only": all(choice.effect == "read" for choice in self.choices.values())}
+
+
+PROJECT_ACTIONS = Selector(
+    "action", "list", operation_key=False, common={},
+    properties={"path": string("Main agent's absolute select/create directory."),
+                "offset": integer(0, maximum=1000000), "limit": integer(100, 1, 200)},
+    choices={
+        "list": Choice("read", optional=("offset", "limit")),
+        "select": Choice("register", required=("path",)),
+        "create": Choice("create_and_register", required=("path",)),
+    })
+REVIEW_TARGETS = Selector(
+    "target", "uncommittedChanges", operation_key=True, common={"task_id": TASK},
+    properties={"branch": string(), "commit": string(), "instructions": string()},
+    choices={
+        "uncommittedChanges": Choice("start_turn"),
+        "baseBranch": Choice("start_turn", ("branch",), missing_message="Base branch is required"),
+        "commit": Choice("start_turn", ("commit",), missing_message="Commit is required"),
+        "custom": Choice("start_turn", ("instructions",), missing_message="Review instructions are required"),
+    })
+SELECTORS = {"codex_projects": PROJECT_ACTIONS, "codex_review": REVIEW_TARGETS}
+
+
 CURSOR = string("Native cursor")
 BUDGET = {"type": "object", "properties": {name: {"type": "integer", "minimum": 1, "maximum": maximum}
     for name, maximum in BUDGET_LIMITS.items()}, "additionalProperties": False,
@@ -88,8 +144,7 @@ TOOLS = [
           "offset": integer(0, maximum=1000000), "limit": integer(20, 1, 100)}, ["action"]),
     tool("codex_status", "Check broker health, Codex version, sign-in type and pending request summaries. For one task use codex_get.", REQUEST_PAGING, read_only=True),
     tool("codex_projects", "list(offset/limit) shows registered projects. select registers an existing directory. create makes a plain one.",
-         {"action": string(enum=["list", "select", "create"], default="list"),
-          "path": string("Main agent's absolute select/create directory."), "offset": integer(0, maximum=1000000), "limit": integer(100, 1, 200)}),
+         **PROJECT_ACTIONS.inputs()),
     tool("codex_worktrees", "plan/create(repo, name, optional base). inspect(path, offset/limit). handoff(finished task_id) returns a patch artifact. "
          "cleanup(key) removes the managed folder. "
          "All but inspect need worktrees=true. Never merges/pushes.",
@@ -179,8 +234,7 @@ TOOLS = [
           "cursor": CURSOR, "limit": integer(50, 1, 200), "request_id": KEY,
           **{k: v for k, v in INPUTS.items() if k != "output_schema"}}, ["task_id"]),
     tool("codex_review", "Run native code review on an idle task. Poll for findings. custom uses instructions.",
-         {"task_id": TASK, "target": string(enum=["uncommittedChanges", "baseBranch", "commit", "custom"], default="uncommittedChanges"),
-          "branch": string(), "commit": string(), "instructions": string(), "request_id": KEY}, ["task_id", "request_id"]),
+         **REVIEW_TARGETS.inputs()),
     tool("codex_terminals", "List this task's native background processes (cursor/limit). terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
          {"task_id": TASK, "action": string(enum=["list", "terminate", "clean"], default="list"),
           "process_id": string(), "cursor": CURSOR, "limit": integer(50, 1, 200), "request_id": KEY}, ["task_id"]),
@@ -206,7 +260,8 @@ ACTION_FIELDS = {
         "create": {"repo", "project_id", "name", "base", "plan_id", "request_id"},
         "inspect": {"project_id", "path", "offset", "limit"}, "handoff": {"task_id"},
         "cleanup": {"project_id", "keep_branch", "request_id"}}),
-    "codex_projects": ("action", "list", set(), {"list": {"offset", "limit"}, "select": {"path"}, "create": {"path"}}),
+    "codex_projects": (PROJECT_ACTIONS.field, PROJECT_ACTIONS.default, set(PROJECT_ACTIONS.common),
+                       {action: choice.fields for action, choice in PROJECT_ACTIONS.choices.items()}),
     "codex_settings": ("scope", "get", {"task_id"}, {"get": set(),
         "next": {"model", "effort", "approval_mode", "collaboration_mode", "service_tier", "access", "budget", "request_id"},
         "current": {"model", "effort", "approval_mode", "service_tier", "expected_turn_id", "request_id"}}),
@@ -223,7 +278,7 @@ ACTION_REQUIRED = {
     ("codex_plans", "cancel"): ("plan_id", "request_id"),
     ("codex_worktrees", "plan"): ("name",), ("codex_worktrees", "create"): ("name", "plan_id", "request_id"),
     ("codex_worktrees", "cleanup"): ("project_id", "request_id"), ("codex_worktrees", "handoff"): ("task_id",),
-    ("codex_projects", "select"): ("path",), ("codex_projects", "create"): ("path",),
+    **{("codex_projects", action): choice.required for action, choice in PROJECT_ACTIONS.choices.items() if choice.required},
     ("codex_settings", "current"): ("expected_turn_id",),
     ("codex_queue", "add"): ("prompt",), ("codex_queue", "update"): ("prompt", "queued_id"),
     ("codex_queue", "delete"): ("queued_id",), ("codex_queue", "reorder"): ("ordered_ids",),
@@ -499,15 +554,15 @@ def _check_selectors(name, args):
         if args["view"] == "permissions":
             raise BridgeError("Permission receipt limit must be between 1 and 200", code="invalid_arguments")
     if name == "codex_review":
-        target = args["target"]
-        fields = {"baseBranch": ("branch", "Base branch is required"), "commit": ("commit", "Commit is required"),
-                  "custom": ("instructions", "Review instructions are required")}
-        required, message = fields.get(target, (None, None))
-        if required and required not in args:
-            raise BridgeError(message, code="invalid_arguments")
-        for field, _ in fields.values():
-            if field != required and field in args:
-                raise BridgeError(f"codex_review target={target}: argument {field} does not apply", code="invalid_arguments")
+        # Keep target checks here so dispatch can still replay earlier receipts
+        # for combinations a new operation would reject.
+        target = args[REVIEW_TARGETS.field]
+        choice = REVIEW_TARGETS.choices[target]
+        if set(choice.required) - args.keys():
+            raise BridgeError(choice.missing_message, code="invalid_arguments")
+        for field in REVIEW_TARGETS.properties:
+            if field in args and field not in choice.fields:
+                raise BridgeError(f"{name} {REVIEW_TARGETS.field}={target}: argument {field} does not apply", code="invalid_arguments")
     if name == "codex_queue" and args["action"] == "reorder":
         ordered = args["ordered_ids"]
         if not ordered or len(set(ordered)) != len(ordered):
@@ -540,21 +595,22 @@ async def dispatch(service, name, values, *, human=False):
 async def _dispatch(service, name, values, *, human=False, review_source=None):
     args = dict(values)
     mutations = {"codex_start", "codex_send", "codex_resume", "codex_interrupt", "codex_delegate", "codex_fork",
-                 "codex_rename", "codex_archive", "codex_delete", "codex_compact", "codex_revert", "codex_review"}
-    changing = name in mutations or (name == "codex_settings" and args["scope"] != "get") or (
+                 "codex_rename", "codex_archive", "codex_delete", "codex_compact", "codex_revert"}
+    needs_operation = (name in SELECTORS and SELECTORS[name].operation_key) or name in mutations or (
+        name == "codex_settings" and args["scope"] != "get") or (
         name in ("codex_queue", "codex_terminals", "codex_sessions") and args["action"] != "list") or (
         name == "codex_goal" and args["action"] != "get") or (
         name == "codex_worktrees" and args["action"] in ("create", "cleanup")) or (
         name == "codex_plans" and args["action"] in ("submit", "cancel"))
     key = args.get("request_id")
-    if changing and not key:
+    if needs_operation and not key:
         raise BridgeError("This mutation requires a unique request_id", code="invalid_arguments")
     try:
         _check_selectors(name, args)
     except BridgeError:
         # Older brokers could store an uncertain outcome for these arguments.
         # Let operation() serve existing receipts, conflicts and tombstones.
-        if not changing or not service.store.db.execute(
+        if not needs_operation or not service.store.db.execute(
                 "SELECT 1 FROM operations WHERE id=? UNION ALL SELECT 1 FROM operation_tombstones WHERE id=? LIMIT 1",
                 (key, key)).fetchone():
             raise
@@ -572,7 +628,7 @@ async def _dispatch(service, name, values, *, human=False, review_source=None):
         return request_detail(service.public_request(service.review_request(args["request_id"])),
                               args.get("offset"), args["limit"])
     method = getattr(service, name.removeprefix("codex_"))
-    if changing:
+    if needs_operation:
         call_args = dict(args)
         if name != "codex_start":
             call_args.pop("request_id")

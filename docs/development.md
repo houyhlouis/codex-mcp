@@ -52,6 +52,15 @@ The suite covers, among other things:
 
 Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC tests.
 
+### Stage 3 synthetic probe comparison
+
+These operation counts come from isolated Linux synthetic fixtures comparing `v0.3.0` and Stage 3, and are not production latency promises. Stage 3 itself did not change tool descriptors or require a schema migration.
+
+- Ten same-turn deltas with a 256 KiB diff dropped from 20 full task decodes (`5,259,140` bytes) to 0 with the same journal.
+- One update among 1,000 working handles cut point queries from 999 to 0 and locally traced SQL (including savepoints and releases) from 1,007 to 10 (the earlier audit reported 1,005 under an unspecified convention). One creation with 200 working handles dropped from 211 to 10 statements and 801 to 401 handle decodes. Maintenance still validates the bounded 1,024-row namespace, batches terminal reads and writes, and keeps 24-hour terminal retention. Near 64 KiB, terminal transitions compact spent form data only when needed while preserving request identity, proposal hashes and one-shot markers. An impossible oversized identity fails individually with `result_too_large` on update while other handles proceed.
+- A deep page of 2 at offset 250 among 256 visible tasks in one project cut full project checks from 253 to 1 with at most two projections retained, still streaming 253 projections and checking project and protected path identities for each without a global cache.
+- First-page explicit model match dropped from 3 pages to 1.
+
 ### Frozen v0.3.0 audit baseline
 
 [`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) and four fixtures under `tests/fixtures/audit-v0.3.0/` freeze the `v0.3.0` baseline evidence without changing production behaviour.

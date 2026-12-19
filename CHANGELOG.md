@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Reduced redundant task decodes, execution-handle SQL, deep-page project checks and model paging, while unifying operation delivery phases, claim reconciliation and review/project selector rules. These Stage 3 changes require no schema migration or catalog change.
 - **Thread-scoped elicitation prompts expired on same-turn or delayed progress.** When Codex sent an `elicitation` form with no native `turnId`, same-turn updates or delayed progress could close it early. Now a thread-scoped elicitation stays pending across same-turn and delayed progress until the active turn changes or ends. A response, a native resolution, expiry or a disconnect closes it, and single-use human authority, original native parameters, hashes and decision receipts are unchanged.
 - **Global outcome handoffs and exact request scope.** Global `codex_events` `view: "outcome"` pages (up to 50) follow `tasks_next_offset` with accumulated per-task cursors, continue pending requests via `pending_requests_next_cursor` and filter inaccessible projects only during global discovery. `codex_events` `include_descendants: false` with `task_id` scopes events and pending requests to that task, while standalone `codex_requests` keeps family scope.
 - **Native inline review target validation.** New `codex_review` `operation_id` keys reject mismatched target fields before admission or new native work, while keeping inline `review/start` mapping and existing receipts, aliases and expired-key tombstones.

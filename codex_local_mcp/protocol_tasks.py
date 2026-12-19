@@ -17,23 +17,67 @@ from .tools import arguments, dispatch, result_envelope, error_envelope, tool_re
 PREFIX = "mcp_execution:"
 EXECUTION_LIMIT, TERMINAL_AGE_SECONDS, POLL_INTERVAL_MS, INPUT_LIMIT = 1024, 86400, 1000, 32
 REVIEW_AGE_SECONDS, INPUT_HISTORY_LIMIT, RECORD_BYTES = 300, 128, 65536
+# Two parameters per turn. Stay below the older SQLite limit of 999.
+EXECUTION_BATCH = 400
 FINAL = frozenset({"completed", "cancelled", "failed"})
 TURN_TO_TASK = {"completed": "completed", "failed": "completed", "interrupted": "cancelled"}
 TASK_TOOLS = frozenset({"codex_start", "codex_send", "codex_review", "codex_compact", "codex_delegate"})
-FIELDS = frozenset({"id", "state", "revision", "created_at", "updated_at", "terminal_at", "operation_id", "tool_name",
-    "bridge_task_id", "thread_id", "turn_id", "generation", "cancel_requested", "native_status", "inputs", "expires_at"})
+BINDING_FIELDS = frozenset({"operation_id", "tool_name", "bridge_task_id", "thread_id", "turn_id", "generation",
+    "cancel_requested", "native_status", "expires_at"})
+FIELDS = BINDING_FIELDS | {"id", "state", "revision", "created_at", "updated_at", "terminal_at", "inputs"}
+# Only consulted when answering an active form. Terminal inputs are always
+# stale. Keep the request, proposal, generation, revision and one-shot flags.
+LIVE_INPUT_FIELDS = ("item_id", "form_hash", "expires_at", "deny_only")
+
+
+def _valid_binding(value):
+    review = value.get("tool_name") == "codex_review_request"
+    if not review and value.get("tool_name") not in TASK_TOOLS:
+        return False
+    # Older records can omit this field. When present it must describe the
+    # exact terminal transition used by refresh and background maintenance.
+    if "native_status" in value:
+        status = value["native_status"]
+        if review or not isinstance(status, str) or TURN_TO_TASK.get(status) != value["state"]:
+            return False
+    if (type(value.get("generation")) not in (str, int) or value["generation"] == ""
+            or type(value.get("cancel_requested")) is not bool
+            or not all(isinstance(binding, dict) for binding in value["inputs"].values())):
+        return False
+    for field in ("operation_id", "bridge_task_id", "thread_id", "turn_id"):
+        if review and field in ("thread_id", "turn_id") and field in value and value[field] is None:
+            continue
+        if not isinstance(value.get(field), str) or not value[field].encode():
+            return False
+    if review:
+        return type(value.get("expires_at")) in (int, float) and math.isfinite(value["expires_at"])
+    return "expires_at" not in value
+
+
+def _unique_fields(pairs):
+    # Python and SQLite can choose different occurrences of a duplicate key.
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate execution field")
+    return value
+
+
+def _invalid_number(number):
+    raise ValueError("Non-finite execution number")
 
 
 def _decode(raw):
     try:
-        value = json.loads(raw)
+        if not isinstance(raw, str) or len(raw) > RECORD_BYTES or len(raw.encode()) > RECORD_BYTES:
+            raise ValueError("Invalid execution metadata")
+        value = json.loads(raw, object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
         if (not isinstance(value, dict) or set(value) - FIELDS or not re.fullmatch(r"[a-f0-9]{32}", value.get("id", ""))
                 or value.get("state") not in {"working", "input_required", *FINAL}
                 or type(value.get("revision")) is not int or value["revision"] < 1
                 or not all(type(value.get(key)) in (int, float) and math.isfinite(value[key]) for key in ("created_at", "updated_at"))
                 or (value["state"] in FINAL and (type(value.get("terminal_at")) not in (int, float) or not math.isfinite(value["terminal_at"])))
                 or not isinstance(value.get("inputs"), dict) or len(value["inputs"]) > INPUT_HISTORY_LIMIT
-                or len(raw.encode()) > RECORD_BYTES):
+                or (not BINDING_FIELDS.isdisjoint(value) and not _valid_binding(value))):
             raise ValueError("Invalid execution")
         return value
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
@@ -72,26 +116,8 @@ def _expired_metadata(key, raw, now):
     if not isinstance(key, str) or not re.fullmatch(PREFIX + r"[a-f0-9]{32}", key) or not isinstance(raw, str):
         return False
     try:
-        if len(raw.encode()) > RECORD_BYTES:
-            return False
         value = _decode(raw)
-        if key != PREFIX + value["id"] or value.get("tool_name") not in TASK_TOOLS | {"codex_review_request"}:
-            return False
-        if (not all(isinstance(value.get(field), str) and value[field] for field in ("operation_id", "bridge_task_id", "thread_id"))
-                or type(value.get("generation")) not in (str, int) or value["generation"] == ""
-                or type(value.get("cancel_requested")) is not bool
-                or not all(isinstance(binding, dict) for binding in value["inputs"].values())):
-            return False
-        if not (isinstance(value.get("turn_id"), str) and value["turn_id"]):
-            if value["tool_name"] != "codex_review_request" or "turn_id" not in value or value["turn_id"] is not None:
-                return False
-        if "expires_at" in value:
-            if (value["tool_name"] != "codex_review_request" or type(value["expires_at"]) not in (int, float)
-                    or not math.isfinite(value["expires_at"])):
-                return False
-        elif value["tool_name"] == "codex_review_request":
-            return False
-        return _expired(value, now)
+        return key == PREFIX + value["id"] and bool(value.get("thread_id")) and _expired(value, now)
     except (BridgeError, ValueError, TypeError, OverflowError, RecursionError, UnicodeError):
         return False
 
@@ -127,42 +153,96 @@ def delete_expired_execution_keys(store, keys: Sequence[str], now: float, *, exp
     return deleted
 
 
-def _maintain_executions(store, clock, skip):
-    # Observe already-persisted completion facts at write time. A client that
-    # lost its handle must not leave a finished execution occupying quota forever.
+def _executions(store):
+    rows = store.db.execute("""SELECT key,CASE WHEN length(CAST(value AS BLOB))<=? THEN value END AS value
+        FROM metadata WHERE key GLOB 'mcp_execution:*' LIMIT ?""", (RECORD_BYTES, EXECUTION_LIMIT + 1))
+    for index, row in enumerate(rows):
+        value = _decode(row["value"])
+        if index == EXECUTION_LIMIT or row["key"] != PREFIX + value["id"]:
+            raise BridgeError("Stored MCP execution namespace is invalid", code="state_invalid")
+        yield value
+
+
+def _terminal_updates(store, pending, clock):
+    # Drive the existing (task_id, turn_id) unique index from this batch.
+    # Multiple handles can name the same turn. Check the thread as well.
+    pairs = {identity[:2] for _, _, identity in pending}
+    rows = store.db.execute("WITH wanted(task_id,turn_id) AS (VALUES " + ",".join("(?,?)" for _ in pairs) + """)
+        SELECT t.task_id,t.turn_id,t.thread_id,t.status FROM wanted w
+        JOIN turns t ON t.task_id=w.task_id AND t.turn_id=w.turn_id""",
+        [item for pair in pairs for item in pair])
+    terminals = {(task, turn, thread): status for task, turn, thread, status in rows if status in TERMINAL}
+    for execution_id, revision, identity in pending:
+        status = terminals.get(identity)
+        if status:
+            yield PREFIX + execution_id, {"state": TURN_TO_TASK[status], "native_status": status,
+                "terminal_at": clock, "updated_at": clock, "revision": revision + 1}
+
+
+def _write_terminals(store, updates):
+    # Patch in place so the broker need not retain every input history. Only
+    # compact obsolete form data when even minified JSON would exceed 64 KiB.
+    # Never truncate identity or evidence to fit. An unrepresentable row stays
+    # unchanged without blocking other handles or their retention clocks.
+    paths = ",".join("?" for _ in LIVE_INPUT_FIELDS)
+    store.db.execute(f"""WITH finished AS (
+            SELECT m.key,json_patch(m.value,patch.value) AS record
+            FROM json_each(?) patch JOIN metadata m ON m.key=patch.key
+        ), fitted AS (
+            SELECT key,CASE WHEN length(CAST(record AS BLOB))<=? THEN record
+                ELSE json_set(record,'$.inputs',json((SELECT json_group_object(i.key,json_remove(i.value,{paths}))
+                    FROM json_each(record,'$.inputs') i))) END AS value
+            FROM finished
+        )
+        INSERT INTO metadata(key,value) SELECT key,value FROM fitted WHERE length(CAST(value AS BLOB))<=?
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+        (json.dumps(updates), RECORD_BYTES, *("$." + field for field in LIVE_INPUT_FIELDS), RECORD_BYTES))
+
+
+def _maintain_executions(store, clock, skip=None, *, receipt=None):
+    # Commit observed completions even when a subsequent insertion hits quota.
+    # Otherwise an unpolled finished handle could occupy its slot forever.
     with store.transaction():
-        rows = store.db.execute("SELECT key,value FROM metadata WHERE key GLOB 'mcp_execution:*' LIMIT ?", (EXECUTION_LIMIT + 1,)).fetchall()
-        for row in rows:
-            value = _decode(row["value"])
-            if row["key"] != PREFIX + value["id"]:
-                raise BridgeError("Stored MCP execution identity changed", code="state_invalid")
+        pending, expired, updates = [], [], {}
+        for value in _executions(store):
             if value["id"] == skip:
                 continue
             if _expired(value, clock):
-                store.db.execute("DELETE FROM metadata WHERE key=?", (row["key"],))
+                expired.append(PREFIX + value["id"])
+            elif receipt and all(value.get(field) == expected for field, expected in receipt.items()):
+                return value
             elif value["state"] not in FINAL and value.get("tool_name") in TASK_TOOLS:
-                turn = store.db.execute("SELECT thread_id,status FROM turns WHERE task_id=? AND turn_id=?",
-                    (value.get("bridge_task_id"), value.get("turn_id"))).fetchone()
-                if turn and turn["thread_id"] == value.get("thread_id") and turn["status"] in TERMINAL:
-                    value.update(state=TURN_TO_TASK[turn["status"]], native_status=turn["status"],
-                        terminal_at=clock, updated_at=clock, revision=value["revision"] + 1)
-                    store.db.execute("UPDATE metadata SET value=? WHERE key=?", (json.dumps(value), row["key"]))
+                # Keep only the keys and revision, never the full input history.
+                pending.append((value["id"], value["revision"], (value["bridge_task_id"], value["turn_id"], value["thread_id"])))
+                if len(pending) == EXECUTION_BATCH:
+                    updates.update(_terminal_updates(store, pending, clock))
+                    pending.clear()
+        if pending:
+            updates.update(_terminal_updates(store, pending, clock))
+        # Finish reading the namespace before modifying it. Replays leave the
+        # whole snapshot untouched, and a corrupt row cannot cause partial work.
+        if expired:
+            store.db.execute("DELETE FROM metadata WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(expired),))
+        if updates:
+            _write_terminals(store, updates)
 
 
 def update_execution(store, execution_id, changes, *, expected=None, now=None):
-    """One broker transaction; bounded namespace, CAS and immutable terminals."""
+    """Maintain the bounded namespace, then apply CAS and terminal immutability."""
     clock = time.time() if now is None else now
     _maintain_executions(store, clock, execution_id)
+    return _write_execution(store, execution_id, changes, clock, expected=expected)
+
+
+def _write_execution(store, execution_id, changes, clock, *, expected=None):
     with store.transaction():
-        rows = store.db.execute("SELECT key,value FROM metadata WHERE key GLOB 'mcp_execution:*' LIMIT ?", (EXECUTION_LIMIT + 1,)).fetchall()
-        for row in rows:
-            value = _decode(row["value"])
-            if row["key"] != PREFIX + value["id"]:
-                raise BridgeError("Stored MCP execution identity changed", code="state_invalid")
-            if _expired(value, clock):
-                store.db.execute("DELETE FROM metadata WHERE key=?", (row["key"],))
         row = store.db.execute("SELECT value FROM metadata WHERE key=?", (PREFIX + execution_id,)).fetchone()
         previous = _decode(row[0]) if row else None
+        if previous and previous["id"] != execution_id:
+            raise BridgeError("Stored MCP execution identity changed", code="state_invalid")
+        if previous and _expired(previous, clock):
+            store.db.execute("DELETE FROM metadata WHERE key=?", (PREFIX + execution_id,))
+            previous = None
         if previous is None and expected is not None:
             raise BridgeError("MCP task not found or expired", code="not_found", ids={"mcp_task_id": execution_id})
         if (previous["revision"] if previous else None) != expected:
@@ -183,11 +263,19 @@ def update_execution(store, execution_id, changes, *, expected=None, now=None):
         value = {**previous, **changes, "updated_at": clock, "revision": previous["revision"] + 1}
         if value["state"] in FINAL:
             value["terminal_at"] = clock
-        if encoded_size(value) > RECORD_BYTES:
+        raw = json.dumps(value)
+        if len(raw) > RECORD_BYTES:
+            raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        if (len(raw.encode()) > RECORD_BYTES and value["state"] in FINAL and value.get("tool_name") in TASK_TOOLS
+                and value.get("native_status") in TERMINAL):
+            value["inputs"] = {key: {k: v for k, v in binding.items() if k not in LIVE_INPUT_FIELDS}
+                               for key, binding in value["inputs"].items()}
+            raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        if len(raw.encode()) > RECORD_BYTES:
             raise BridgeError("MCP execution metadata exceeds 64 KiB", code="result_too_large")
-        _decode(json.dumps(value))
+        _decode(raw)
         store.db.execute("INSERT INTO metadata(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (PREFIX + execution_id, json.dumps(value)))
+                         (PREFIX + execution_id, raw))
     return value
 
 
@@ -237,35 +325,29 @@ class ProtocolTasks:
             raise BridgeError("Tool does not create an MCP execution", code="unsupported_task_operation")
         # Invalid augmentation state must be rejected before accepting native
         # work, rather than reporting a definite rejection after starting it.
-        for row in self.store.db.execute("SELECT key,value FROM metadata WHERE key GLOB 'mcp_execution:*' LIMIT ?", (EXECUTION_LIMIT + 1,)):
-            record = _decode(row["value"])
-            if row["key"] != PREFIX + record["id"]:
-                raise BridgeError("Stored MCP execution identity changed", code="state_invalid")
+        if any("tool_name" not in record for record in _executions(self.store)):
+            raise BridgeError("Stored MCP execution has no binding", code="state_invalid")
         # This is a comparison snapshot, not authorization. Dispatch retains
         # every execution check, while cached receipts stay readable after deletion.
         before = self.store.task_head(args["task_id"]).get("turn_id") if args.get("task_id") else None
         # The native acknowledgement snapshot binds the exact turn even if a
         # different frontend starts a follow-up before this coroutine resumes.
         result = await dispatch(self.service, name, values)
-        operation_id = args["request_id"]
-        for row in self.store.db.execute("SELECT value FROM metadata WHERE key GLOB 'mcp_execution:*' LIMIT ?", (EXECUTION_LIMIT + 1,)):
-            record = _decode(row[0])
-            if (record.get("operation_id") == operation_id and record.get("turn_id") == result.get("turn_id")
-                    and record.get("bridge_task_id") == result.get("id") and record.get("thread_id") == result.get("thread_id")):
-                try:
-                    record = read_execution(self.store, record["id"])
-                except BridgeError as exc:
-                    if exc.code != "not_found":
-                        raise
-                else:
-                    return {"resultType": "task", **self.seed(record)}
-        if (not isinstance(result.get("turn_id"), str) or result["turn_id"] == before
-                or not result.get("thread_id") or not result.get("id")):
+        if not all(isinstance(result.get(field), str) and result[field] for field in ("id", "thread_id", "turn_id")):
             return {"resultType": "complete", **tool_result(result, structured=True)}
+        receipt = {"operation_id": args["request_id"], "tool_name": name, "bridge_task_id": result["id"],
+                   "thread_id": result["thread_id"], "turn_id": result["turn_id"]}
+        clock = time.time()
         try:
-            record = update_execution(self.store, uuid.uuid4().hex, {"state": "working", "operation_id": operation_id,
-                "tool_name": name, "bridge_task_id": result["id"], "thread_id": result["thread_id"], "turn_id": result["turn_id"],
-                "generation": result.get("verified_generation", self.service.backend.generation), "cancel_requested": False, "inputs": {} })
+            # Dispatch may yield to another creator. Recheck the exact receipt
+            # in the maintenance pass, before deciding if a new turn started.
+            record = _maintain_executions(self.store, clock, receipt=receipt)
+            if record is None:
+                if result["turn_id"] == before:
+                    return {"resultType": "complete", **tool_result(result, structured=True)}
+                record = _write_execution(self.store, uuid.uuid4().hex, {**receipt, "state": "working",
+                    "generation": result.get("verified_generation", self.service.backend.generation),
+                    "cancel_requested": False, "inputs": {}}, clock)
         except BridgeError as exc:
             if exc.code != "result_too_large":
                 raise
