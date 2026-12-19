@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+English | [简体中文](CHANGELOG.zh-CN.md)
+
+## 0.4.0 — Unreleased
+
+0.4.0 is unreleased. The latest GitHub release is `v0.3.0`. There is no `v0.4.0` tag or PyPI publication. For hosted CI results, find the exact candidate commit in [GitHub Actions Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml). A fresh official Glama inspection of the full catalog remains unverified. Live account tests and real-model routing evaluations were not run. See [local validation](docs/development.md#validation-status).
+
+**Client compatibility.** This pre-1.0 minor update adds static discovery and an optional approval-review mode. It preserves all 34 tool names, existing aliases and operation receipts. The default remains `full` and the optional `core` profile still lists 17. For new code reviews, match the selector to the target. Use the default event scope to include descendants. During a mixed-version rollout, handle both JSON-RPC argument errors and `isError` tool results.
+
+**Updating from 0.3.0.** Keep a private backup and stop the old broker with `python3 server.py stop` (use the same `--config` if configured) before replacing files. The broker identity includes the version. Narrow any rejected [toolchain grants](docs/configuration.md#toolchain-paths), then restart your MCP client. The database layout stays at 11. Inspect uncertain operations before sending new work.
 
 ### Added
 
@@ -10,6 +18,7 @@
 - With valid settings, both tool profiles now support legacy `initialize` or modern `server/discover` and `tools/list` without Codex installed. Broker requests still require a trusted executable. Sign in to run a model.
 - The [protocol checker](docs/development.md#optional-compatibility-checks) adds `--stdio-smoke` for account-free native initialization and a local configuration read. Both pinned and latest CI checks request it. Local Linux checks returned `pinned` for Codex 0.167.0 and `compatible` for 0.172.0, 0.177.4 and 0.179.0. All four passed the stdio check without a model turn.
 - [Release evidence](docs/development.md#release-checklist) can now be recorded per commit with `scripts/release_evidence.py`. Its optional local tag check compares the version, SHA and declared CI results offline. It cannot verify remote jobs or publish anything.
+- The full reference is available in English and Simplified Chinese, with English as the default. Use `scripts/build_wiki_zip.py` to export and verify a bilingual [GitHub Wiki archive](docs/development.md#wiki-archive) offline. The script publishes nothing.
 
 ### Fixed
 

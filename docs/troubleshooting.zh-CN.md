@@ -22,7 +22,7 @@ python3 server.py status       # 启动 broker；应显示 "signed_in": true
 python3 server.py doctor
 ```
 
-`doctor` 会检查安装情况。报告的第一行是总体结论，接着列出问题和警告，每一项都说明该怎么做，然后是通过的检查，最后是它找到的路径和设置。它不使用模型。默认情况下它不启动任何东西，也不修改任何东西：只会创建一个私有的临时文件夹，用完即删。
+`doctor` 先用一行概括检查结果，再列出问题和警告及相应的解决建议、通过的检查，以及检测到的路径和设置。它不会调用模型。默认情况下，它可以在私有的临时主目录中运行 `codex --version`，也可以向已在运行的 broker 查询健康状况和登录状态。只有在你明确要求时，它才会启动 broker。
 
 它会报告：
 
@@ -36,14 +36,16 @@ python3 server.py doctor
 | 选项 | 额外作用 |
 |---|---|
 | `--json` | 输出机器可读的结果 |
-| `--start-broker` | 允许 `doctor` 启动 broker 和 Codex，这样它还能报告 Codex 是否已登录。这会创建状态文件夹 |
-| `--schema` | 生成 Codex 的协议描述，并用它检查服务器发送的消息。不使用模型 |
+| `--start-broker` | 允许 `doctor` 连接或启动 broker 和 Codex 以检查状态。启动时可能会创建状态文件夹 |
+| `--schema` | 需要能正常运行的 Codex CLI。检查 Codex 生成的方法列表。从源码目录运行且已安装 `jsonschema` 时，还会验证协议消息，否则请留意 `schema_wire_unchecked` 提示。[stdio 冒烟测试](development.zh-CN.md#可选的兼容性检查)需另行运行 |
+
+在 JSON 报告中，`facts.probes.start_broker` 和 `facts.probes.schema` 记录你指定的选项，`facts.probes.attempted` 则列出实际尝试过的检查（`version`、`start_broker`、`schema`）。各项检查的结果见报告中的诊断信息。例如，找不到可执行文件时，即使两个选项都已指定，列表也会是空的。
 
 一切正常时退出码为 0，有警告时为 1，有错误时为 2。如果你使用配置文件，请像 MCP 客户端配置里那样传入：`python3 server.py --config /path/config.toml doctor`。
 
 请在与 MCP 客户端相同的环境中运行 `doctor`。在终端里通过的检查，在受限的容器里可能失败，反过来也一样。
 
-加上 `--json` 时，`doctor` 会在以下三处报告实际生效的 Codex 主目录：
+能获取相应配置和 broker 信息时，`--json` 输出中的以下字段会显示实际生效的 Codex 主目录。
 
 ```text
 facts.environment_identity.codex_home    # 客户端的 Codex 主目录
@@ -53,83 +55,84 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 
 当只有主目录不同时，`doctor` 会报告错误 `broker_identity_mismatch` 并说明 `The differences are CODEX_HOME.`，同时保留警告 `broker_environment_mismatch`。如果正在运行的 broker 早于 0.2.4，它会指出缺少 `support for checking CODEX_HOME`。
 
-如果数据库完整性检查仍未在限时内完成，`doctor` 会报告警告 `database_check_timeout`（`Doctor did not finish checking the SIZE database at PATH within N s.`，其中 `SIZE` 格式如 `413.0 MiB`）。给出的下一步建议是：`A healthy large database can take longer to check. Use backup for a consistent copy. To shrink the file, stop the background server, review a prune plan, and apply it with --compact.`（健康的大型数据库检查耗时可能更长；可用 `backup` 备份一致性副本，若要缩小文件，先停止后台服务，审查 `prune` 计划，再用 `--compact` 应用）。加上 `--json` 时，`facts.database.check_seconds_allowed` 记录允许的秒数上限，`facts.database.check_seconds_used` 记录实际耗时（秒，精确到毫秒）。
+如果数据库完整性检查仍未在限时内完成，`doctor` 会报告警告 `database_check_timeout`（`Doctor did not finish checking the SIZE database at PATH within N s.`，其中 `SIZE` 格式如 `413.0 MiB`）。报告还会给出建议 `A healthy large database can take longer to check. Use backup for a consistent copy. To shrink the file, stop the background server, review a prune plan, and apply it with --compact.` 即使数据库正常，数据量大时检查也可能耗时较长。可用备份命令获取一致的副本。若要缩小数据库文件，请先停止后台服务，审核清理计划，再启用压缩选项执行计划。加上 `--json` 时，`facts.database.check_seconds_allowed` 记录允许的秒数上限，`facts.database.check_seconds_used` 记录实际耗时（秒，精确到毫秒）。
 
 如果 `doctor` 因其他原因无法检查数据库，会报告 `database_unchecked`，并按具体原因给出建议：
 
 | 消息 | 级别 | 处理方法 |
 |---|---|---|
-| `The database at PATH is busy.` / `The database at PATH is locked.` | warning | 后台服务可能正在写入数据库。等它空闲后再运行 `doctor`，或先运行 `server.py stop` 停止它。 |
-| `The database at PATH could not be opened.` | warning | 确认数据库仍然存在，并以拥有状态文件夹的账户运行 `doctor`。 |
-| `The database at PATH could not be read with this account's access.` / `The database at PATH could not be checked through a read-only connection.` | warning | 以拥有状态文件夹的账户运行 `doctor`。检查该账户能否读取数据库，且文件权限为私有。 |
-| `Access to the database at PATH could not be verified.` | error | 同上，检查账户权限和文件私有性（打开数据库时遇到操作系统权限错误也会报告此项）。 |
-| `The database at PATH has a write log but no shared-memory file. This check did not create one.` | info | 保留写日志（write log）不要删除。等后台服务下次打开数据库后再运行 `doctor`。 |
+| `The database at PATH is busy.` / `The database at PATH is locked.` | 警告 | 后台服务可能正在写入数据库。等它空闲后再运行 `doctor`，或先运行 `server.py stop` 停止它。 |
+| `The database at PATH could not be opened.` | 警告 | 确认数据库仍然存在，并以拥有状态文件夹的账户运行 `doctor`。 |
+| `The database at PATH could not be read with this account's access.` / `The database at PATH could not be checked through a read-only connection.` | 警告 | 以拥有状态文件夹的账户运行 `doctor`。检查该账户能否读取数据库，且文件权限为私有。 |
+| `Access to the database at PATH could not be verified.` | 错误 | 同上，检查账户权限和文件私有性（打开数据库时遇到操作系统权限错误也会报告此项）。 |
+| `The database at PATH has a write log but no shared-memory file. This check did not create one.` | 信息 | 请保留写入日志。等后台服务下次打开数据库后再运行 `doctor`。 |
 
 ## 常见问题
 
 | 现象 | 原因与解决方法 |
 |---|---|
-| `Codex executable not found` | MCP 客户端看到的 `PATH` 中没有 Codex。在[配置文件](configuration.zh-CN.md)中把 `codex_binary` 设为绝对路径。如果错误信息以 `Empty or relative PATH entries were ignored` 结尾，说明你的 `PATH` 中有 `.` 这样的条目，这类条目不会被查找。 |
+| `Codex executable not found` | 同时出现 `config_ok` 和 `binary_missing` 表示配置有效，但客户端的 `PATH` 中找不到 Codex，或配置指定的可执行文件已移至别处。查找时会跳过空条目和 `.` 这样的相对路径。请安装 Codex，或在[配置文件](configuration.zh-CN.md)中更正 `codex_binary` 指定的绝对路径。 |
+| `config_invalid` | 请检查配置文件及其权限。TOML 格式错误会导致服务发现中止。诊断程序不会猜测或运行其他可执行文件。 |
 | `codex_binary=... is a relative path` | 在 `codex_binary` 中写 Codex 程序的绝对路径。见[如何查找 Codex](configuration.zh-CN.md#如何查找-codex)。 |
 | `Codex 0.167.0 or newer is required` | 运行 `codex update`，然后运行 `python3 server.py stop`。 |
 | `optional_native_capability_unavailable: ...` | 已安装的 Codex 缺少这个工具需要的某个可选功能。请改用其他控制方式，或者安装经过测试的 Codex 版本，然后运行 `python3 server.py stop`。 |
-| `Tool … is not available in the core tool profile. …` | 该 MCP 服务器以 `--tool-profile core` 启动，隐藏了 17 个仅在 `full` 工具集中提供的工具（`tool_not_in_profile`，JSON-RPC `-32602`，`retryable: false`，`uncertain: false`；在任何内容到达 broker 或 Codex 之前就被拒绝）。请将客户端配置改为 `--tool-profile full`（或去掉 `--tool-profile`），重启 MCP 服务器，重新连接客户端并刷新其缓存的工具列表。见[工具集配置](installation.zh-CN.md#工具集配置)和[工具参考中的 Tool profiles](tools.md#tool-profiles)（英文）。 |
+| `Tool … is not available in the core tool profile. …` | MCP 服务器以 `--tool-profile core` 启动，隐藏了 17 个仅完整工具集提供的工具。在请求到达 broker 或 Codex 之前，服务器就会拒绝这类调用（`tool_not_in_profile`，JSON-RPC `-32602`，`retryable: false`，`uncertain: false`）。请将客户端配置改为 `--tool-profile full`（或去掉 `--tool-profile`），重启 MCP 服务器，重新连接客户端并刷新其缓存的工具列表。见[工具集配置](tools.zh-CN.md#工具集配置)。 |
 | `Codex event ingress budget exceeded` | Codex 产生事件的速度超过了保存速度，为了不超出内存限制，与 Codex 的连接被重置。请调用 `codex_resume`，然后查看 `codex_history`。 |
 | `Task has a native protocol error` | Codex 发来了当前版本无法理解的消息。请调用 `codex_resume` 并检查 `codex_history`。如果再次出现，你的 Codex 很可能比测试过的版本更新：请查看 `server.py status` 输出中的 `compatibility`。 |
-| `native_protocol_incompatible: thread/read in <Codex version>: <reason>. Inspect codex_status and codex_history before resuming` | Codex 对 `thread/read`（在 `codex_resume` 或重连后、启动时的自动检查中发送）返回了不符合预期结构的回复（同一 `request_id` 下 `retryable: false`，`uncertain: true`）。原因会指出缺失或无效的字段（`result must contain a thread object`、`thread.status must be an object`、`thread.status.type must be a string`、`thread.id must be a nonempty string` 或 `thread.cwd must be a nonempty path string without a NUL character`）。服务器不会释放任何工作区占用，不会将任何回合标记为已结束，也不会重放任何提示或命令，任务状态不变。任务所在文件夹会继续保持占用（失败的 `codex_resume` 会添加原因为 `operation_outcome` 的 `uncertain` 占用，且带 `view: "reconciliation"` 的 `codex_get` 会在 `reconciliation.unknown` 中列出 `resume_failed:native_protocol_incompatible` 并报告 `reconciliation.rebuilt: false`；自动检查会记录 `"scope": "task"` 的 `bridge/protocol_error` 事件并在稍后重试），直到后续格式正确的回复验证了该会话（通过再次调用 `codex_resume`，或对空闲任务由后续自动检查验证；运行中的回合仍保留自身占用）。请检查 `codex_status`（Codex 版本和 `compatibility`）和 `codex_history`，然后换一个新的 `request_id` 重试 `codex_resume`。如果持续出现，说明已安装的 Codex 可能发送了当前版本无法理解的回复：请安装经过测试的 Codex 版本（0.167.0），或运行 `python3 scripts/check_protocol.py`（见[开发文档中的 Optional compatibility checks](development.md#optional-compatibility-checks)（英文））。 |
+| `native_protocol_incompatible: thread/read in <Codex version>: <reason>. Inspect codex_status and codex_history before resuming` | Codex 对 `thread/read`（在 `codex_resume` 或重连后、启动时的自动检查中发送）返回了不符合预期结构的回复（同一 `request_id` 下 `retryable: false`，`uncertain: true`）。原因会指出缺失或无效的字段（`result must contain a thread object`、`thread.status must be an object`、`thread.status.type must be a string`、`thread.id must be a nonempty string` 或 `thread.cwd must be a nonempty path string without a NUL character`）。服务器不会释放任何工作区占用，不会将任何回合标记为已结束，也不会重放任何提示或命令，任务状态不变。任务所在文件夹会继续保持占用（失败的 `codex_resume` 会添加原因为 `operation_outcome` 的 `uncertain` 占用，且带 `view: "reconciliation"` 的 `codex_get` 会在 `reconciliation.unknown` 中列出 `resume_failed:native_protocol_incompatible` 并报告 `reconciliation.rebuilt: false`；自动检查会记录 `"scope": "task"` 的 `bridge/protocol_error` 事件并在稍后重试），直到后续格式正确的回复验证了该会话（通过再次调用 `codex_resume`，或对空闲任务由后续自动检查验证；运行中的回合仍保留自身占用）。请检查 `codex_status`（Codex 版本和 `compatibility`）和 `codex_history`，然后换一个新的 `request_id` 重试 `codex_resume`。如果持续出现，说明已安装的 Codex 可能发送了当前版本无法理解的回复：请安装经过测试的 Codex 版本（0.167.0），或运行 `python3 scripts/check_protocol.py`（见[可选的兼容性检查](development.zh-CN.md#可选的兼容性检查)）。 |
 | `Native thread scope is unverified; resume before ...` | 自上次重启或重新连接以来，这个会话还没有与 Codex 核对过。请先对该任务调用 `codex_resume`，再重复这个操作。在此期间，待处理的审批会保持待处理状态，你仍然可以拒绝它。 |
 | `Codex connection changed ...; resume before retrying` | 操作发送途中 Codex 重启了。请调用 `codex_resume`，查看 `codex_get`，再决定是否重复该操作。 |
 | `Codex native message timed out before it was sent` | 等待向 Codex 发送消息达到 30 秒上限，没有任何内容发出（`retryable: true`，`uncertain: false`）。请先刷新任务或请求状态再重试。遇到此超时的待处理审批回答仍为 `pending`，重新回答即可。 |
 | `Codex native write timed out. The outcome is uncertain.` | 向 Codex 写入消息时达到 30 秒上限，结果未知（`uncertain: true`）。服务器已关闭与 Codex 的连接，并按断开连接后的流程恢复：正在运行的任务需要调用 `codex_resume`，发送途中的审批回答也已过期（带 `view: "permissions"` 的 `codex_get` 会显示 `decision_receipts[].delivery: "uncertain"`）。重复任何操作之前，请先调用 `codex_resume` 并检查 `codex_get` 和 `codex_history`。 |
-| `Broker request timed out before it was sent` | 仅 macOS 和 Linux。连接 broker 或向其发送请求在内容到达 broker 之前达到了时间上限（工具调用 90 秒，内部 `ping` 2 秒；`transport_unavailable`，`retryable: true`，`uncertain: false`）。重新连接并重试同一请求即可。见[工具参考中的 Timeouts talking to the broker](tools.md#timeouts-talking-to-the-broker)（英文）。 |
-| `Timed out waiting for the broker reply. Inspect task state before retrying.` | 仅 macOS 和 Linux。等待 broker 回复达到了 90 秒上限（`native_timeout`，`uncertain: true`；会改变状态的工具 `retryable: false`，只读工具 `retryable: true`）。broker 已接受的工作会继续运行。请用 `codex_get` 和 `codex_events` 检查任务，或用相同的 `request_id` 重复调用以取回已保存的结果。在 `codex_review_request` 提交人工决定后如果丢失了 broker 回复，也会返回此错误。见[工具参考中的 Timeouts talking to the broker](tools.md#timeouts-talking-to-the-broker)（英文）。 |
-| `Context file "…" is not valid UTF-8 text` | `context_files` 中的某个文件不是有效的 UTF-8 文本（`invalid_arguments`，`retryable: false`，`uncertain: false`）。调用在任何操作开始之前就被拒绝：没有向 Codex 发送任何内容，没有创建任务，也没有占用工作区。修复或移除该文件后，请换一个新的 `request_id` 重新调用（重复旧的 `request_id` 仍会返回同样的拒绝）。 |
+| `Broker request timed out before it was sent` | 仅 macOS 和 Linux。连接 broker 或向其发送请求在内容到达 broker 之前达到了时间上限（工具调用 90 秒，内部 `ping` 2 秒；`transport_unavailable`，`retryable: true`，`uncertain: false`）。重新连接并重试同一请求即可。见[与 broker 通信超时](tools.zh-CN.md#与-broker-通信超时)。 |
+| `Timed out waiting for the broker reply. Inspect task state before retrying.` | 仅 macOS 和 Linux。等待 broker 回复达到了 90 秒上限（`native_timeout`，`uncertain: true`）。会改变状态的工具返回 `retryable: false`，只读工具的该字段为 `true`。broker 已接受的工作会继续运行。请用 `codex_get` 和 `codex_events` 检查任务，或用相同的 `request_id` 重复调用以取回已保存的结果。在 `codex_review_request` 提交人工决定后如果丢失了 broker 回复，也会返回此错误。见[与 broker 通信超时](tools.zh-CN.md#与-broker-通信超时)。 |
+| `Context file "…" is not valid UTF-8 text` | `context_files` 中的某个文件不是有效的 UTF-8 文本（`invalid_arguments`，`retryable: false`，`uncertain: false`）。调用在任何操作开始之前就被拒绝，没有向 Codex 发送任何内容，没有创建任务，也没有占用工作区。修复或移除该文件后，请换一个新的 `request_id` 重新调用（沿用旧标识仍会返回同样的拒绝）。 |
 | `Drive-relative approval paths are not supported` | 补丁或权限请求使用了 `C:folder\file` 这样的 Windows 路径。请拒绝它；Codex 应该使用项目内的路径。 |
 | `/mcp` 或客户端的服务器列表中没有 `codex`，或显示失败 | 在终端中运行客户端配置里的那条命令（把 `serve` 换成 `status`），查看错误信息。确认 `server.py` 的路径是绝对路径。 |
 | `A broker started by a different version or configuration is still running` | 你更新了代码或修改了设置（0.2.3 或更早版本的 broker 在任何身份不一致时也会返回这条消息）。运行 `python3 server.py stop`（如有 `--config` 请加上相同参数），然后重试。 |
 | ``The running broker uses a different Codex home (CODEX_HOME). Stop it with `python server.py stop` (add the same --config option if you use one), then retry. Use separate state directories (state_dir) to run different Codex homes at the same time.`` | 客户端实际生效的 `CODEX_HOME` 与正在运行的 broker 不同。运行 `python3 server.py stop`（如有 `--config` 请加上相同参数）后重试，或为每个 Codex 主目录配置独立的 `state_dir`，见[Codex 主目录与状态文件夹](configuration.zh-CN.md#codex-主目录与状态文件夹)。 |
 | `Broker failed to start` / `did not become ready` | 查看状态文件夹中的 `broker.log`。某些受限容器禁止使用 Unix 套接字。 |
 | `Work directory ... missing` / `must be an absolute path` | 传入绝对路径，或让主代理用 `codex_projects`（`action: "create"`）创建文件夹。 |
-| `Select a dedicated project directory, not the home directory` | 请选择一个项目子文件夹。整个主目录或盘符根目录不能作为项目。 |
-| `Project directory overlaps private state` | 项目包含状态文件夹或配置文件，或位于它们之中。请换一个文件夹。 |
+| `Project directory must exclude the home directory and filesystem roots` | 请选择专用的子目录。你的主目录及其上级目录都不能用作项目目录。 |
+| `Project directory overlaps private state or credential storage` 或 `Project directory overlaps the operator configuration or Codex credentials` | 项目目录必须位于[受保护路径](security.zh-CN.md#项目边界与沙箱)之外，也不能包含这些路径。检查范围还包括路径解析后指向的实际位置。 |
 | `State database schema version ... is newer than supported version ...` | 这个状态文件夹上次是由更新版本的 codex-mcp 使用的。请把代码更新到那个版本，或者把 `state_dir` 指向另一个文件夹。数据库没有被修改。 |
 | `State database migration failed; previous state was preserved` | 升级已被撤销。请保留状态文件夹以及其中的 `state.sqlite3.pre-v*.bak` 备份，并报告这个问题。 |
-| `Another task is active in this project` | 另一个任务仍占用着这个文件夹。错误信息在 `Blocking workspace claims:` 之后指出是哪个任务以及原因，例如 `[goal=active]` 或 `[background=active]`。请暂停或清除目标、清空队列或停止后台终端，然后对该任务调用 `codex_resume`。一旦 Codex 确认项目里没有东西会再运行，项目会自动释放，见[工具参考](tools.md#why-a-project-stays-busy)（英文）。 |
+| `Another task is active in this project` | 另一个任务仍占用着这个文件夹。错误信息在 `Blocking workspace claims:` 之后指出是哪个任务以及原因，例如 `[goal=active]` 或 `[background=active]`。请暂停或清除目标、清空队列或停止后台终端，然后对该任务调用 `codex_resume`。一旦 Codex 确认项目里没有东西会再运行，项目会自动释放，见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。 |
 | `Commands started before the restart may still be running in this project` | 后台服务停止或崩溃时仍有工作在运行，而 Codex 已经看不到这些命令。请按[仍在运行的命令](#仍在运行的命令)处理，然后对提示中的任务调用 `codex_resume`。 |
-| `N Codex sandbox processes are still running in this project (PID ...)` | 仅 Linux。Codex 已不再列出的命令仍在这个文件夹中运行。用 `kill PID` 停止它们，之后项目会自动释放，无需再次调用。如果提示以 "No task accounts for them" 结尾，说明这些进程是在本服务器之外启动的，例如通过 Codex CLI；等待它们结束或停止它们，然后换一个新的 `request_id` 重试。见[工具参考中的 Leftover processes on Linux](tools.md#leftover-processes-on-linux)（英文）。 |
+| `N Codex sandbox processes are still running in this project (PID ...)` | 仅 Linux。Codex 已不再列出的命令仍在这个文件夹中运行。用 `kill PID` 停止它们，之后项目会自动释放，无需再次调用。如果提示以 "No task accounts for them" 结尾，表示这些进程不属于本服务器的任何任务，可能是通过 Codex CLI 等其他方式启动的。请等待它们结束或停止它们，然后换一个新的 `request_id` 重试。见 [Linux 上的残留进程](tools.zh-CN.md#linux-上的残留进程)。 |
 | `This conversation is archived. For archived task ...` | 一个已归档的任务仍占用着项目。按提示操作：用 `codex_archive` 取消归档后调用 `codex_resume`，或用 `codex_delete` 删除它。 |
 | `Task-family reconciliation did not settle within 5 seconds` | `codex_delete` 等待服务器对该任务组的自身检查（例如刚启动后），但这些检查没有及时完成。没有删除任何内容。先查看 `codex_get`，再换一个新的 `request_id` 重试。 |
-| `send and review nodes must name an earlier start node as target` | 在[计划](tools.md#plans)（英文）中，`send` 或 `review` 步骤使用前面某个 `start` 步骤的对话：写成 `"target": {"node": "ID"}`，并把那个步骤列在 `after` 中。 |
+| `send and review nodes must name an earlier start node as target` | 在[计划](tools.zh-CN.md#计划)中，`send` 或 `review` 步骤使用前面某个 `start` 步骤的对话：写成 `"target": {"node": "ID"}`，并把那个步骤列在 `after` 中。 |
 | `A plan stores its prompts until they run; remove the value that looks like a password, token or key ...` | 从提示中指出的步骤里删掉这个机密值。计划会把提示保存在状态数据库中，直到该步骤运行。 |
 | `This plan was removed by cleanup and cannot run again under the same identity` | 修改计划的 `name` 后重新提交，它会作为新计划运行。 |
-| 计划步骤一直是 `uncertain` | 它的结果未知，例如重启之后。对 `inspect` 指出的任务调用 `codex_resume`，之后计划会继续。如果步骤仍然是 `uncertain`，说明服务器无法确定哪一轮属于这个步骤；见[结束一直受阻的计划](tools.md#plans)。 |
+| 计划步骤一直是 `uncertain` | 它的结果未知，例如重启之后。对 `inspect` 指出的任务调用 `codex_resume`，之后计划会继续。如果步骤仍然是 `uncertain`，说明服务器无法确定哪一轮属于这个步骤；见[结束一直受阻的计划](tools.zh-CN.md#计划)。 |
 | `Stored dependency plan operation identity is inconsistent; inspect state before running more work` | 计划步骤的存储记录与步骤不一致，服务器不会再为它启动任何工作。运行 `doctor`，用 `inspect` 查看计划、用 `codex_history` 查看任务，然后取消计划。 |
-| `This task never reached Codex; pass confirm_thread_id equal to the task id to delete it` | 这个任务没有 Codex 对话。把任务 ID 作为 `confirm_thread_id` 传入。见[从未到达 Codex 的任务](tools.md#a-task-that-never-reached-codex)。 |
+| `This task never reached Codex; pass confirm_thread_id equal to the task id to delete it` | 这个任务没有 Codex 对话。把任务 ID 作为 `confirm_thread_id` 传入。见[未送达 Codex 的任务](tools.zh-CN.md#未送达-codex-的任务)。 |
 | `No Codex thread was created for this task` | 任务的启动仍在进行，或者记录无法证明没有运行任何东西。等启动结束后用 `codex_get` 检查任务，再调用 `codex_resume`。如果消息仍然出现，运行 `doctor` 并按[报告问题](#报告问题)一节导出事件结构。 |
 | `Native turn identity is incomplete; workspace ownership was retained` 以及其他以 `workspace ownership was retained` 结尾的消息 | 重启之后，服务器无法从 Codex 的历史或自己的记录证明任务的最后一个回合已经结束，所以项目仍被占用。先查看 `codex_history`，再调用 `codex_resume`。 |
-| `Inline review turn identity is unresolved; use codex_resume, then codex_history` 或 `Inline review turn identity is ambiguous across threads; ...` | 服务器无法证明哪一个回合是内联代码审查，通常是子代理内部的审查。为了不做猜测，任务保持忙碌状态。调用 `codex_resume`，然后查看 `codex_history`。 |
+| `Inline review turn identity is unresolved; use codex_resume, then codex_history` 或 `Inline review turn identity is ambiguous across threads; ...` | 服务器无法确定哪个回合在执行内联代码审查，通常发生在子代理内部。为避免误判，任务会保持忙碌状态。请调用 `codex_resume`，然后查看 `codex_history`。见[工具参考](tools.zh-CN.md)中 `codex_history` 下方的“嵌套回合”。 |
 | `Revert requires a root turn id; use logical_turn_id from codex_history` | 这个 ID 属于另一个回合内部的回合，例如内联代码审查。请使用该条目的 `logical_turn_id`。 |
 | `Turn was not found in bounded native history; inspect codex_history before reverting` | 服务器查看了最近 500 个回合，没有找到这一回合。在 `codex_history` 中核对 ID。 |
 | `Git changed during version verification; retry after the installation finishes.` | 服务器检查 Git 版本时，Git 程序被替换了，通常是因为 Git 正在更新。等更新完成后再重试。 |
-| `Family budget ... reached: observed ..., limit ...` | 任务组的[预算](tools.md#family-usage-and-budgets)（英文）已用完，或软限制让它停了下来。在根任务上用 `codex_settings`（`scope: "next"`，`budget`）提高或去掉限制，然后换一个新的 `request_id` 重试。 |
+| `Family budget ... reached: observed ..., limit ...` | 任务组的[预算](tools.zh-CN.md#任务组用量与预算)已用完，或软限制让它停了下来。在根任务上用 `codex_settings`（`scope: "next"`，`budget`）提高或去掉限制，然后换一个新的 `request_id` 重试。 |
 | `Cooperative budget stop; may overshoot` | 超过了某个软预算限制，服务器向 Codex 发送了中断请求（如果确定未能发出，会在 1、2、4 秒后重试，最多 4 次）。查看 `codex_get` 中的 `budget_stop` 和 `family_usage`。如果未能中断该回合（`budget_stop.interrupt.state` 为 `failed`、`unknown` 或 `skipped`），请按 `budget_stop.interrupt.next_steps` 中的步骤处理（例如调用 `codex_get`，并用新的 `request_id` 调用 `codex_interrupt`）。已经执行的操作不会被撤销。 |
 | `expected_turn_id requires an active matching turn` | 传给 `codex_delegate` 的回合已经结束。父任务空闲时不要传 `expected_turn_id`。 |
 | `Managed worktree actions require worktrees = true` | 在设置文件中设置 `worktrees = true`，然后重启 broker。 |
-| `Worktree changes need the main checkout to be idle` | 有任务正在仓库的主检出目录中工作。等它结束后，换一个新的 `request_id` 重试。见[工具参考中的 Worktrees](tools.md#worktrees)（英文）。 |
-| `... prepare this worktree manually instead` | 该仓库使用了可能让服务器的 Git 运行程序或从别处读取数据的功能（例如 Git LFS 等过滤器、包含的配置、稀疏检出等）。请自己用 `git worktree add` 创建 worktree，再把它选为项目。 |
-| `The worktree has unsaved or ignored files ...; nothing was removed` | 先保存或移走 worktree 中的改动。可以用 `handoff` 把它们保存为补丁。 |
+| `Worktree changes need the main checkout to be idle` | 有任务正在仓库的主检出目录中工作。等它结束后，换一个新的 `request_id` 重试。见 [Git 工作树](tools.zh-CN.md#git-工作树)。 |
+| `... prepare this worktree manually instead` | 该仓库使用了可能让服务器的 Git 运行程序或从别处读取数据的功能（例如 Git LFS 等过滤器、包含的配置、稀疏检出等）。请自己用 `git worktree add` 创建工作树，再把它选为项目。 |
+| `The worktree has unsaved or ignored files ...; nothing was removed` | 先保存或移走工作树中的改动。可以用 `handoff` 把它们保存为补丁。 |
 | `The worktree has commits outside its base; use keep_branch=True ...` | 使用 `keep_branch: true` 清理，会删除文件夹并保留带有这些提交的分支。 |
 | `The process list could not be read; workspace ownership is kept` | 仅 Linux。服务器无法读取 `/proc`，因此无法判断是否仍有残留进程，于是保持项目占用。运行 `python3 server.py doctor` 查看原因。如果无法让 `/proc` 可读，请设置 `sandbox_process_check = false` 并重启 broker。 |
 | `Workspace changed during the process check` | 服务器查找残留进程期间，项目的占用情况连续三次发生变化。先查看 `codex_get`，再换一个新的 `request_id` 重试。 |
-| `Stored conversation could not be read` / `Codex could not resume this conversation. Inspect its history before retrying` / `Codex could not read the requested conversation history` | See the English recovery guidance in [Common problems](troubleshooting.md#common-problems) and [A task whose conversation is gone](tools.md#a-task-whose-conversation-is-gone). |
+| `Stored conversation could not be read` / `Codex could not resume this conversation. Inspect its history before retrying` / `Codex could not read the requested conversation history` | Codex 拒绝读取或恢复对话。服务器会保留已有的工作区占用记录，返回脱敏后的 `native_rejected` 错误，并在可用时附上数字错误码 `native_code`（较早的占用记录可能返回 `state_conflict`）。传输失败或确认消息丢失时，可能返回其他错误码，也可能无法确定请求是否送达。请先检查 `codex_get` 和 `codex_history`，确认仍需恢复后，再用新的 `operation_id` 重试 `codex_resume`。服务器不会自动删除任何内容。切勿因为检查失败就删除对话。`codex_delete` 会永久删除现有对话，必须由所有者明确要求删除并提供 `confirm_thread_id`。如果历史记录缺失或无法读取，要在本地移除相应任务，必须由用户另行确认，且服务器须经两轮检查确认对话不存在。见[对话已不存在的任务](tools.zh-CN.md#对话已不存在的任务)。 |
 | `File approval proposal is stale or unknown` | 补丁在显示之后被 Codex 修改了。请重新审核该请求。 |
-| `Another task is active in this project` | 同一文件夹中同一时间只能有一个独立任务。等待、中断它，或使用其他文件夹 / worktree。 |
+| `Another task is active in this project` | 同一文件夹中同一时间只能有一个独立任务。等待、中断它，或使用其他文件夹或工作树。 |
 | `Concurrent task limit reached` | 结束或中断一个任务，或者调大 `max_tasks`。 |
 | `Configuration must be owned by this user...` | 对配置文件执行 `chmod 600`（macOS/Linux）。在 Windows 上，确认只有你的账户可以修改它。 |
 | `State directory must be owned by this user with mode 0700` | 对状态文件夹执行 `chmod 700`，或选择新的 `state_dir`。 |
 | `state_dir is too long for a Unix socket path` | 选择更短的 `state_dir`。 |
-| `The legacy unelevated Windows sandbox cannot enforce denied reads` | 把 Codex 切换回默认的 Windows 沙箱（见[安装细节](installation.zh-CN.md#windows-说明)）。 |
-| Codex 内部提示某个工具"not found"（例如装在特殊位置的编译器） | 把它所在的文件夹加入 `toolchain_paths`，然后 `stop` broker。 |
+| `The legacy unelevated Windows sandbox cannot enforce denied reads` | 启动时因沙箱不兼容而被拒绝，会返回 `native_protocol_incompatible` 和 `uncertain: false`。请在 Codex 中选择能正常运行的[原生 MXC/elevated 沙箱](installation.zh-CN.md#windows-说明)。如果启动时确实断开了连接，错误码为 `transport_unavailable`。 |
+| Codex 提示找不到某个工具，或 `doctor` 报告 `toolchain_unreadable` | 确认工具存在且可读。只在 [`toolchain_paths`](configuration.zh-CN.md#工具链路径) 中授权读取工具的实际文件或专用目录。修改配置后请停止 broker 并重启客户端。 |
 | `Model is not in the visible Codex catalog` / `Unsupported reasoning effort` | 调用 `codex_models`，使用其中列出的组合。 |
 | `Previous operation with this request_id is uncertain` | 这个键已经用过，且那次操作失败或被打断。检查任务后，换一个新的 `request_id`。 |
 | `Resume could not commit a consistent native recovery snapshot` | `codex_resume` 从 Codex 读取任务状态时，任务连续三次发生了变化。没有确认任何内容，也没有释放任何占用。先查看 `codex_get`，再换一个新的 `request_id` 重新调用 `codex_resume`。 |
@@ -160,7 +163,7 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 - 正在进行的任务会变为 `needs_resume`。调用 `codex_resume`，阅读 `codex_history`，再发送后续指令。不会自动重放任何内容。
 - 从上次保存的游标继续读取 `codex_events`，已提交的事件不会丢失。
 - `uncertain` 状态表示某个操作的确认丢失了。重复任何操作之前，先查看 `codex_get` 和 `codex_history`。
-- 如果排队的消息提示"is no longer pending"，说明 Codex 很可能已经开始执行它。请检查任务，不要重复添加。
+- 如果排队的消息提示 "is no longer pending"（已不再等待处理），说明 Codex 很可能已经开始执行它。请检查任务，不要重复添加。
 - 重启前已经结束的任务不需要任何操作，它的项目会在几秒内重新可用。重启时仍在工作的任务会一直占用项目，直到你对它调用 `codex_resume`。请先阅读下一节。
 
 ## 仍在运行的命令
@@ -171,7 +174,7 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 - 命令自己脱离了 Codex，例如使用 `nohup ... &`。
 - 在 Linux 上使用 Codex 0.167.0 时，Codex 报告已终止的后台终端可能仍在运行。这是用 `codex_terminals` 的 `terminate` 和 `clean` 实测到的，属于 Codex 的问题，不是本服务器的问题。
 
-**在 Linux 上，服务器会自己查找这类残留进程。**只要找到，它就保持项目被占用，在拒绝信息和 `codex_get` 中列出它们的 PID，并在它们消失后释放项目。`python3 server.py doctor` 也会列出它们。在 macOS 和 Windows 上，以及对于已经脱离 Codex 沙箱的进程，你需要自己查找。
+**在 Linux 上，服务器会自己查找这类残留进程。** 只要找到，服务器就会保留项目占用，在拒绝信息和 `codex_get` 中列出进程的 PID，并在它们结束后释放项目。`python3 server.py doctor` 也会列出这些进程。在 macOS 和 Windows 上，以及对于已经脱离 Codex 沙箱的进程，你需要自己查找。
 
 查找并停止残留进程的方法：
 
@@ -187,7 +190,7 @@ macOS 上同样使用 `ps`。Windows 上使用任务管理器或 `Get-Process`�
 
 ## 报告问题
 
-请附上 `python3 server.py --version`、`codex --version` 的输出、操作系统、失败的工具调用以及（已脱敏的）错误信息，并说明离线测试（`python3 -m unittest discover`）是否通过。不要上传状态文件夹、`~/.codex` 或完整的对话历史，其中可能包含私有代码和提示词。安全问题请参见 [SECURITY.md](../SECURITY.md)。
+请附上 `python3 server.py --version`、`codex --version` 的输出、操作系统、失败的工具调用以及已脱敏的错误信息，并说明离线测试（`python3 -m unittest discover`）是否通过。不要上传状态文件夹、`~/.codex` 或完整的对话历史，其中可能包含私有代码和提示词。安全问题请参见 [SECURITY.zh-CN.md](../SECURITY.zh-CN.md)。
 
 ### 只分享经过，不分享内容
 
@@ -216,4 +219,4 @@ python3 server.py incident-export --task-id TASK_ID --output incident.json --con
 
 为了符合导出预算（30,000 个结构节点、嵌套深度 24 或 2 MiB），导出也可能从最低优先级开始省略请求。这些被省略的请求同样计入 `omitted_requests`（同时带有 `"partial": true`），即使原本不到 1,000 条请求也是如此。只有在去掉所有请求后导出仍然超出预算时，命令才会以 `result_too_large` 失败。错误消息以 `Incident structure exceeds the export budget`（结构节点过多或嵌套过深）或 `Incident exceeds the 2 MiB export budget`（字节数过多）开头，后面接着 `. Preview one task with --limit 1 or select a different event window with --after. If that still exceeds the budget, report the bridge version and this error`。如果存储的数据无法构成有效的事件结构（正常情况下不会发生），则会以 `state_invalid` 失败：`Stored data could not form a structural incident. <details>. Run server.py doctor with the same configuration and report the bridge version and this error`。较长的请求历史不再因 `Unsupported or malformed structural incident fixture` 失败。
 
-维护者可以用模拟的 Codex 重放这样的文件，并把它变成测试，见[开发文档](development.md#incident-fixtures)。
+维护者可以用模拟的 Codex 重放这样的文件，并把它变成测试，见[故障样本](development.zh-CN.md#故障样本)。

@@ -1,6 +1,6 @@
 # Tool reference
 
-[Back to README](../README.md) · [Usage guide](usage.md)
+English | [简体中文](tools.zh-CN.md) · [Back to README](../README.md) · [Usage guide](usage.md)
 
 The server exposes 34 tools by default (`--tool-profile full`). A server started with `--tool-profile core` lists 17 of them; see [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`; see [Results and errors](#results-and-errors).
 

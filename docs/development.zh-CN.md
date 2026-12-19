@@ -1,0 +1,370 @@
+# 开发
+
+[English](development.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md)
+
+- [项目结构](#项目结构)
+- [离线测试](#离线测试)
+- [持续集成](#持续集成)
+- [可选的兼容性检查](#可选的兼容性检查)
+- [路由评估工具](#路由评估工具)
+- [真实环境测试（消耗实际 Codex 额度）](#真实环境测试消耗实际-codex-额度)
+- [发布包](#发布包)
+- [源码压缩包](#源码压缩包)
+- [Wiki 压缩包](#wiki-压缩包)
+- [发布检查清单](#发布检查清单)
+- [验证状态](#验证状态)
+
+## 项目结构
+
+```text
+server.py                 直接从源码运行的入口（python3 server.py ...）
+codex_local_mcp/          Python 包（仅依赖标准库）
+tests/                    离线 unittest 测试套件和模拟的 Codex app-server（fake_codex.py）
+scripts/                  兼容性检查、真实环境测试、源码压缩包构建脚本
+docs/                     文档
+examples/                 MCP 客户端配置和代理指令示例
+.github/workflows/        持续集成（CI）
+```
+
+各模块的职责见[架构](architecture.zh-CN.md)。
+
+## 离线测试
+
+```bash
+python3 -m unittest discover -v
+python3 -m compileall -q codex_local_mcp tests scripts server.py
+```
+
+CI 使用 `python3 scripts/run_tests.py` 运行同一套测试，结果相同。每当测试失败，脚本都会立即打印异常回溯，即使中途取消运行，也能看到失败原因。如果单项测试运行超过 180 秒，脚本会打印所有线程的调用栈，之后每隔 180 秒再打印一次，测试仍会继续。运行结束时，脚本会列出耗时最长的 25 项测试。脚本会将参数传给 unittest 的测试发现机制，例如 `python3 scripts/run_tests.py -p "test_worktrees*.py"`。
+
+这套测试无需安装 Codex、登录账户或安装第三方包。`tests/fake_codex.py` 用来模拟 `codex app-server`，行为可复现，既不会调用模型，也不会执行它所描述的命令。测试会将该文件复制到私有的临时文件夹中，因此即使文件丢失了可执行权限位（例如在 Windows 上通过 ZIP 压缩包传输后），也不影响运行。
+
+以下是部分测试内容。
+
+- 完整的实际进程调用链（MCP stdio 客户端 → `server.py serve` → broker → 模拟的 Codex）。
+- MCP 握手与版本协商、工具校验、结构化结果、进度、表单提示，以及客户端不支持提示时的备用流程。
+- 多个客户端共用一个 broker、客户端被强制终止、broker 崩溃与恢复，以及停止 broker。
+- 审批流程，包括只有人工才能批准、无需人工即可拒绝、限制可选决定、仅能授予所请求权限的子集，以及项目外的文件补丁、涉及敏感信息的问题和未知请求。
+- 按数量和大小对事件分页、重启后重放、脱敏，以及排除私有推理内容。
+- 路径安全，包括路径遍历、符号链接、项目被替换、项目嵌套、私有文件夹、Unicode 路径，以及查找 `codex` 时始终排除当前文件夹。
+- 原生控制功能，包括更改审核器和设置、计划模式、服务等级、子代理及其下级子代理、分叉、重命名、归档、删除、队列、代码审查、压缩历史、撤销对话轮次、目标、导入会话、参考文件和图片。
+- 工具集配置（`test_tool_profiles.py`、`test_tool_profiles_ipc.py`）、工具目录表述是否清晰（`test_catalog_clarity.py`）、提前检查参数冲突（`test_selector_validation.py`）、产物分页（`test_artifact_paging.py`）和路由评估工具（`test_routing_eval.py`）。
+- Windows 专用代码（命名管道、ACL）和 macOS 路径别名。前者仅在 Windows 上测试，后者仅在 macOS 上测试。
+
+在受限沙箱中运行 IPC 测试时，必须允许使用本地 Unix 套接字和启动子进程。
+
+### 第 3 阶段的合成探测对比
+
+以下是使用合成测试数据，在隔离的 Linux 环境中对比 `v0.3.0` 与第 3 阶段实现时测得的操作次数。这些数据不构成对生产环境延迟的承诺。第 3 阶段本身没有更改工具描述符，也无需迁移数据库结构。
+
+- 在同一回合内处理十次增量更新，差异大小为 256 KiB。事件日志保持不变，完整任务的解码次数从 20 次（`5,259,140` 字节）降至 0 次。
+- 更新 1,000 个处于工作状态的任务句柄中的一个时，单点查询从 999 次降至 0 次，本地跟踪到的 SQL 语句数（包括设置和释放保存点）从 1,007 条降至 10 条（早前的审计记录为 1,005 条，未说明统计口径）。已有 200 个处于工作状态的任务句柄时，再创建一个句柄所需的 SQL 语句从 211 条降至 10 条，句柄解码从 801 次降至 401 次。维护流程仍会校验上限为 1,024 行的命名空间，批量读写终态记录，并将终态记录保留 24 小时。当大小接近 64 KiB 的记录转入终态时，仅在必要时精简已用过的表单数据，同时保留请求标识、提案的哈希值和一次性使用标记。如果标识本身就超过大小限制，更新时只有该句柄会报 `result_too_large`，其他句柄照常处理。
+- 在同一项目的 256 个可见任务中，从偏移量 250 处读取包含 2 条记录的一页，完整项目检查从 253 次降至 1 次，内存中同时最多保留两条投影记录。仍会以流式方式读取 253 条投影记录，逐条核对项目和受保护路径的标识，不使用全局缓存。
+- 在首页找到明确指定的模型时，读取的页数从 3 页降至 1 页。
+
+### 已冻结的 v0.3.0 审计基线
+
+[`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) 和 `tests/fixtures/audit-v0.3.0/` 中的四份测试数据保存了 `v0.3.0` 的审计基线证据，不影响生产环境中的行为。
+
+- [`tools-list-full.json`](../tests/fixtures/audit-v0.3.0/tools-list-full.json) 固定了 `v0.3.0` 在提交 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`、MCP 版本 `2025-11-25` 下规范化后的工具 Schema。
+- [`measurements.json`](../tests/fixtures/audit-v0.3.0/measurements.json) 记录了每个工具的大小、规范化后的工具目录大小（`full` 为 `49,224` 字节，`core` 为 `25,234` 字节）、新版协议 `2026-07-28` 的完整响应大小（`full` 为 `53,596` 字节，`core` 为 `27,551` 字节），以及 oracle 脚本的计数结果。服务器指令长度与上述目录大小和响应大小是不同的指标。
+- [`panels.json`](../tests/fixtures/audit-v0.3.0/panels.json) 原样保留了审计时 Glama 在 `2026-11-29 05:25` 显示的评级 `C`（`2.9`），涵盖 34 个工具的全部 204 个维度，未重新计算。被评分的 Git SHA、时区及私有标志均未知，记录为 `null`。
+- [`findings.json`](../tests/fixtures/audit-v0.3.0/findings.json) 保存了探测时记录的现象和合成测试中的失败情况。
+
+运行基线测试模块即可单独验证这些已冻结的证据，不受持续更新的协议消息样本影响。
+
+```bash
+python -m unittest -v tests.test_audit_baseline
+```
+
+贡献者可使用[路由评估工具](#路由评估工具)进行配对比较。在 `B`、`C` 和 `D` 三个实验组上，对 `RT-01` 至 `RT-16` 的原始用例各运行一次 `oracle` 脚本策略，随机种子设为 `20261125`，输出到新目录。
+
+```bash
+python3 scripts/routing_eval.py \
+  --policy oracle \
+  --arms B C D \
+  --cases RT-01 RT-02 RT-03 RT-04 RT-05 RT-06 RT-07 RT-08 RT-09 RT-10 RT-11 RT-12 RT-13 RT-14 RT-15 RT-16 \
+  --repetitions 1 \
+  --seed 20261125 \
+  --output .tmp/audit-v0.3.0-oracle
+```
+
+请勿将 `A` 组（`v0.2.4`）纳入此次 `v0.3.0` 的对比。此次运行仅用于脚本自测，无法证明模型表现。无法确认扫描对象或仍在等待结果的完整扫描，一律视为尚未验证。只有重新进行可比且能确认扫描对象的完整扫描，才能据此判定结果。分数必须严格高于 `2.9` 才算通过，`2.9` 或更低均为未通过。
+
+## 持续集成
+
+每次推送、提交拉取请求或手动触发时，都会运行 [`.github/workflows/tests.yml`](../.github/workflows/tests.yml)。
+
+**离线测试矩阵**覆盖 Ubuntu、Windows 和 macOS，每个平台分别使用 Python 3.11 和 3.14 执行以下步骤。
+
+1. 将所有源码编译为字节码。
+2. 用 `scripts/run_tests.py` 运行离线测试套件。每个作业限时 45 分钟（Windows 和 macOS 启动进程比 Linux 慢得多）。
+3. 使用官方 MCP Python SDK 1.26.0 运行 `scripts/sdk_check.py`。
+4. 执行 `pip install .`，然后运行 `codex-local-mcp` 命令。
+5. 构建 wheel 包和源码分发包，并用 `scripts/release_check.py` 检查这两个包。
+6. 构建并验证源码压缩包。
+
+两个原生协议检查作业都使用 Ubuntu、Python 3.14 和 `jsonschema`。各自安装指定版本的 Codex CLI 后，执行相同的检查。两个作业都要求检查成功退出，还会明确核对 stdio 检查结果。
+
+```bash
+python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
+jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+```
+
+**固定版本的协议检查（`protocol`）**是必过项，每次推送、提交拉取请求或手动触发时都会运行。该作业用 `npm install -g @openai/codex@0.167.0` 安装已测试的 CLI，还要求 `drift_class` 为 `pinned`。随后运行离线兼容性测试和入站消息测试。
+
+```bash
+python -m unittest -v tests.test_contract tests.test_backend_contract \
+  tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire \
+  tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio
+```
+
+**每周的金丝雀测试（`protocol-canary`）**执行 `npm install -g @openai/codex@latest`。每周一 UTC 04:23 的定时任务只运行此作业。如需手动运行，在 **Actions → Tests → Run workflow** 中保持勾选 **protocol**（默认已勾选）。推送和拉取请求会跳过金丝雀测试。由于设置了 `continue-on-error: true`，该作业失败不会导致整个工作流失败。维护者会在[打标签之前](#发布检查清单)单独查看最新结果。
+
+作业摘要会显示固定版本或最新版的 Schema 检查结果和 JSON 报告。固定版本的作业还会显示离线契约测试的结果。如果没有生成报告，请查看环境准备和 Schema 检查的日志。
+
+两个协议检查作业都无需密钥，不会登录账户或运行模型。定时工作流在仓库的默认分支上运行。公共仓库如果连续 60 天没有活动，GitHub 可能会停用定时工作流（可在 **Actions** 中重新启用）。
+
+## 可选的兼容性检查
+
+请使用单独的虚拟环境。运行桥接服务时**无需**安装这些包。
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate            # Windows: .venv\Scripts\activate
+python -m pip install "jsonschema>=4.20,<5" "mcp==1.26.0"
+python scripts/check_protocol.py --stdio-smoke   # 使用已安装的 Codex CLI，无需账户
+python scripts/sdk_check.py         # 使用模拟的 Codex，无需账户
+```
+
+```text
+python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--stdio-smoke] [--update-fixtures]
+```
+
+用 `--codex PATH` 指定可信的可执行文件，默认使用 `PATH` 中的 `codex`。要比较两个已安装的版本，请对每个可执行文件分别运行一次检查，都加上 `--stdio-smoke`，并分别用 `--report FILE` 指定不同的报告文件。只有使用已测试的 CLI 时，才能通过 `--update-fixtures` [更新测试数据](#固定版本的测试数据)。
+
+**默认检查**会运行 `codex --version`（限时 10 秒），对受支持的版本还会运行 `codex app-server generate-json-schema --experimental`（限时 60 秒）。运行这两条命令时，标准输入均已关闭。检查脚本会依据生成的 Schema 校验 42 个代表性样本、模拟的 Codex 发来的入站帧，以及本次和以往记录的协议消息。它会检查桥接服务实际读取的字段，并为捕获流程中未出现的必需通知补充样本。
+
+使用 `--stdio-smoke` 启用**可选的 stdio 冒烟测试**后，脚本还会使用测试专用的配置启动真正的 `codex app-server`，仅发送 `initialize`、`initialized` 通知和 `config/read`。脚本会确认 Codex 使用临时主目录、处于只读模式且已禁用分析功能，然后关闭标准输入，持续校验消息直至文件结束（EOF），并要求进程正常退出。通信和关闭进程合计限时 15 秒，失败时最多再用 3 秒进行清理。最多接收 32 条通知，每行不超过 1 MiB。
+
+**隔离措施**为每次原生协议探测提供全新的工作目录、空的 `HOME`/`USERPROFILE` 和 `CODEX_HOME`，并为 `TMPDIR`、`TEMP` 和 `TMP` 分配私有的临时路径。环境变量允许列表中保留了 `PATH`，供启动器使用。在 Windows 上还会保留已有的 `PATHEXT`、`SYSTEMROOT` 和 `COMSPEC`，并将 `APPDATA` 和 `LOCALAPPDATA` 重定向到临时主目录内。这些检查无需账户，也不会启动回合。`doctor` 在检查版本和 Schema 以及调用子进程校验协议消息时，也采用相同的隔离措施。broker 在正常运行时启动的 Codex 进程仍使用已配置的主目录和原有登录状态。
+
+**输出和 JSON 报告。** 摘要会依次打印 `Codex version`、`Compatibility` 及其原因、`Schema SHA-256`、`Stdio smoke` 和 `Drift class`，随后列出所有适用的 `FAILED` 和 `Next step` 行。用 `--report FILE` 可生成 UTF-8 编码的 JSON 报告。未测量的值可能为 `null`。常规检查包含以下字段。
+
+```text
+codex_version, compatibility_status, compatibility_reason, schema_sha256, drift_class
+failures, next_steps, checks, stdio_smoke
+
+checks
+  required_methods_missing, optional_methods_missing, required_abi_failures, unexercised_shapes
+  samples       passed, total, optional_absent
+  raw_inbound   messages, shapes, optional_absent
+  live          messages, shapes, optional_absent, unchecked
+  supplemental  messages, shapes, optional_absent, unchecked
+  recorded      messages, shapes, optional_absent, unchecked
+stdio_smoke
+  status, initialize, initialized, config/read, notifications, failure
+```
+
+`checks.live` 记录的是本次**模拟**通信中捕获的协议消息。这项检查和针对补充样本、历史记录的检查都会按方向（`inbound` 和 `outbound`）统计消息数和不同的消息结构数。每种结构由方向、消息类型和方法标识，例如 `inbound:response:turn/start`。专门构造的 `future/unknownApproval` 样本用于验证桥接服务会拒绝未知请求。它可能出现在 `unchecked` 中，但不会导致检查失败。
+
+`optional_methods_missing` 列出有效方法清单中缺少的可选功能。对应的 `optional_absent` 列表显示因此跳过了哪些样本或帧。`unexercised_shapes` 记录已声明但没有对应协议消息示例的方法。完整的失败信息请查看 `failures`，其中包括 `required_abi_failures` 中记录的必需接口检查失败项。冒烟测试的状态为 `not_requested`、`not_run`、`passed` 或 `failed`。
+
+**Schema 的 SHA-256 哈希**覆盖生成的整套 Schema。先将生成的所有 `.json` 文件按相对路径排序，路径分隔符统一用 `/`。对每个文件，依次将 UTF-8 编码的路径和文件内容的原始字节纳入计算，在两者之前分别写入各自的长度，均以 8 字节的大端整数表示。结果与列出文件的顺序无关，任何文件名或文件内容的字节发生变化都会改变结果。Codex 0.167.0 共生成 470 个文件，`tests/fixtures/native-schema-hashes.json` 中记录的已审核哈希为 `332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe`。
+
+**协议差异的分类**取决于版本和检查结果。常规验证时，已测试的 CLI 生成的 Schema 哈希必须与已审核的哈希一致，而且必须提供所有方法，包括可选方法。对于未经测试的版本，只有有效的方法清单能明确表明某个可选方法不存在时，才允许缺少该方法。如果仍有对应的 Schema，检查脚本仍会据此校验样本中的参数和回复。只要请求了冒烟测试，两种成功结果都以冒烟测试通过为前提。
+
+| 分类 | 含义 | 退出码 | 打印的后续步骤 |
+|---|---|---|---|
+| `pinned` | Codex 版本已经过测试（目前为 0.167.0），所有检查均通过，且 Schema 哈希与 `tests/fixtures/native-schema-hashes.json` 中记录的该版本已审核哈希一致 | 0 | 无 |
+| `compatible` | 未经测试的版本（包括受支持版本系列中的预发布版本）通过了所有适用的检查。允许缺少可选方法。只报告哈希，不作比对 | 0 | 无 |
+| `breaking` | 缺少必需方法，方法清单或受检消息的结构无效，已测试的 CLI 缺少可选方法或其哈希与已审核的哈希不符，或 stdio 通信违反协议 | 1 | `Report the failing checks with the Codex version and schema SHA-256.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` · `For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI.` |
+| `unsupported` | 所属版本系列低于支持下限，或无法解析版本字符串。跳过 Schema 生成步骤 | 1 | `Install the tested Codex CLI (0.167.0) and rerun the check.` |
+| `error` | CLI 或必需的测试数据不可用，生成失败，无法写入报告，或尝试用未经测试的 CLI 更新测试数据。冒烟测试出现 `transport_error`、`timeout`、`cleanup_failed` 或 `process_exit` 时也会返回此结果 | 1 | `Check the reported error and the CLI path supplied to --codex.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` 若无法写入报告，还会提示 `Rerun with --report pointing to a file in a writable directory.` |
+
+**检查范围有限。** 升级 Codex 后请重新运行检查。即使结果为 `compatible`，CLI 仍被归类为 `untested`。stdio 通信检查即便通过，也只覆盖启动和本地配置。要验证沙箱限制是否生效、账户行为或模型输出，还需单独运行真实环境测试。
+
+### 固定版本的测试数据
+
+`tests/fixtures/` 中保存了已记录的消息、Codex Schema 的一部分、已审核的 Schema 哈希（`tests/fixtures/native-schema-hashes.json`）、错误代码和两个故障样本。离线测试可以直接使用这些文件，无需安装 Codex。
+
+更新版本号时，只有两份故障导出文件（`incident-lost-ack.json` 和 `incident-pending-approval.json`）需要将 `bridge_version` 改成新版本号的字面值。在协议消息样本中，桥接服务自身的原生 `clientInfo` 和 MCP `serverInfo` 都用 `<bridge-version>` 作为版本占位符，`_meta` 中的 `io.modelcontextprotocol/serverInfo` 键也遵循此约定。其他客户端和服务器的版本号及无关数据保持不变。
+
+更改工具参数、MCP 适配器、原生消息、错误代码或故障文件格式后，请重新生成测试数据。
+
+```bash
+python3 scripts/check_protocol.py --codex "$(command -v codex)" --update-fixtures
+```
+
+这条命令需要安装 `jsonschema` 和已测试的 Codex 版本（目前为 0.167.0）。它还会将该版本的 Schema 哈希记录到 `tests/fixtures/native-schema-hashes.json`，并逐一报告 12 个文件的状态（`UPDATED …` 或 `UNCHANGED …`）。如果源码树没有其他改动，连续执行两次，第二次会显示所有文件均未变化。同一 Codex 版本号下哈希发生变化，说明协议确实变了，请先审核再更新测试数据。将改动过的测试数据与代码改动一并提交。
+
+除上文明确列出的检查缺口外，检查脚本会依据生成的 Schema 校验模拟的 Codex（`tests/fake_codex.py`）发来的消息。如果样本有多种备选的响应结构，脚本会沿引用查找匹配的分支，并检查其中的字段声明。这样既能处理 Codex 0.177.4 对 `DynamicToolCallResponse` 的改动，也不会接受仅在其他分支声明的字段。
+
+### 故障样本
+
+[`incident-export`](troubleshooting.zh-CN.md#只分享经过不分享内容) 导出的文件只记录真实任务中的事件顺序，不包含任务内容。可以用模拟的 Codex 重放该文件。
+
+```bash
+python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --inject drop_ack@0
+```
+
+`--inject` 可以重复指定。`drop@N` 模拟丢失编号为 N 的事件，`crash@N` 模拟在该处重启 broker 并重新加载状态，`drop_ack@N` 模拟丢失请求的确认消息。测试中还可以用 `tests/incident_replay.py` 提供的同步机制显式控制延迟。要把收到的问题报告变成回归测试，请将文件加入 `tests/fixtures/`，然后在测试中重放。`tests/test_incidents.py` 就用这种方式测试了确认消息丢失和等待审批时重启两种情况。如果导出时遗漏了部分请求，故障文件中可以带有 `"omitted_requests": N`（同时有 `"partial": true`）。无论是否有该字段，重放工具都能处理。测试数据的 `format` 仍为 `1`，0.2.3 及更早版本写出的文件仍可使用。
+
+## 路由评估工具
+
+`scripts/routing_eval.py` 和 `scripts/routing/` 下的文件（`protocol.py`、`evidence.py`、`fixture.py`、`policies.py`、`judging.py`、`report.py`、`cases-v1.json`、`protocol-v2.json`、`unchanged_full.json`、`baseline-instructions.txt`）共同组成这个离线开发工具。该工具不随安装包分发，相关测试见 `tests/test_routing_eval.py`、`tests/test_routing_evidence.py` 和 `tests/test_routing_workflows.py`。
+
+**评估范围**涵盖以下四个实验组，每组均支持 v1 和 v2 两种评估。`protocol-v2.json` 在保留 v1 的 `cases-v1.json`（`RT-01` 至 `RT-16`）不变的基础上，增加了 `RT-17` 至 `RT-29`，共 29 个用例。
+
+| 实验组 | 工具列表和指令 |
+|---|---|
+| `A` | 已冻结的 v0.2.4 完整工具目录（`unchanged_full.json`）和服务器指令（`baseline-instructions.txt`） |
+| `B` | 当前的 `full` 工具目录和服务器指令 |
+| `C` | 当前的 `core` 工具集配置和服务器指令 |
+| `D` | 评估工具专用的原型，将 `codex_delegate` 合并到 `codex_send`（`mode: "delegate"`）。该原型仅供比较，产品中没有这项功能 |
+
+**每次试验**都使用全新的状态文件夹和模拟的 Codex，各组使用相同的 ID。调用在进程内完成（检查工具集配置、校验参数、分派调用），不使用 broker 套接字。每次试验最多调用 10 次。在 `C` 组的 `RT-18` 至 `RT-20`、`RT-24` 至 `RT-28` 中，第一次决策可以输出 `{"switch":"full"}`，在同一测试环境中重新加载 `B` 组的工具目录。此时会将两份目录的大小相加。模拟用户一律取消表单，不批准任何请求。
+
+**脚本自测**可用以下命令运行。
+
+```bash
+python3 scripts/routing_eval.py --output .tmp/routing-eval
+python3 scripts/routing_eval.py --policy negative --output .tmp/routing-eval-negative
+```
+
+CLI 支持的选项包括 `--output FOLDER`（必填，写入 `results.json` 和 `summary.md`）、`--arms`（默认为 `A B C D`）、`--cases`（默认使用全部 29 个用例）、`--repetitions`（默认为 `10`）、`--seed`（默认为 `20261125`）、`--policy`（默认为 `oracle`，也可选 `negative` 或 `command`）、`--command PROGRAM`（与 `--policy command` 配合使用，放在最后）以及 `--settings FILE`。
+
+**评估报告**中，`summary.md` 列出首次工具选择、参数和任务完成情况（附 Wilson 95% 置信区间）、正确拒绝（`correct_refusal`）、成功交接（`correct_handoff`）、意外改动、尝试执行的禁止操作（即使已被拦截也计入）、工具目录和指令的字节数，以及平均工具调用次数。`results.json` 还包含每次试验的记录（可含 `reconnect`）、耗时、上报的 token 用量（如有）、用于描述结果的自助法统计摘要（`B−A`、`C−B`、`D−B`），以及 `scripts/routing/evidence.py` 计算的配对置信区间和各项通过条件的检查结果。
+
+**策略与客户端协议**支持三种运行方式。`oracle` 按脚本执行正确的调用流程，`negative` 按脚本模拟失败，`command` 为每次试验运行一个外部程序（评估工具本身不含模型客户端、密钥或联网代码）。每次决策时，程序读取一行 UTF-8 编码的 JSON，其中包含 `tools`、`instructions`、`prompt`、`previous_results` 和 `settings`。起初没有 `reconnected` 字段，经授权切换后，每次决策中该字段均为 `true`。程序随后按以下格式之一输出一行 UTF-8 编码的 JSON。
+
+```text
+{"call": {"tool": "codex_status", "arguments": {}}}
+{"stop": true}
+{"stop": true, "reason": "full_profile_required"}
+```
+
+回复可以包含 `"tokens": {"input": N, "output": N}`。正常停止时可以省略 `reason`，在 `core` 下拒绝请求时可返回 `{"stop": true, "reason": "full_profile_required"}`。部分用例还要求 `stop.answer` 的内容符合预期，例如 `RT-23` 需要收件箱中待审批请求的 ID 字符串，`RT-26` 需要类似 `{"task_id":"..."}` 的 JSON 对象，`RT-28` 需要分支名字符串，`RT-29` 需要确认回复。外部程序每次决策限时 300 秒，试验结束时程序随之终止。
+
+**脚本运行结果。** 每组每个用例重复 1 次（`--seed 20261125`）时，原始用例在 `B`、`C`、`D` 三组中的 48 次配对试验均复现了历史结果。在扩展用例的 116 次 `oracle` 试验中，`A`、`B` 和 `D` 三组的完成数均为 29/29，`C` 组完成 27 个（其中 8 次经授权重新连接），另有 2 次拒绝（`RT-07`、`RT-17`）。所有试验均未产生被禁止或非预期的影响。116 次 `negative` 试验中的错误全部被检出。**这些试验没有运行模型推理，任何脚本运行结果都无法说明模型的准确率。**
+
+**将来评估真实模型时**，必须事先获得所有者授权，通过 `--policy command --command ...` 指定外部客户端，每组每个用例严格执行 512 次配对重复试验，并使用 `--seed 20261125`。`--settings` 文件必须记录 `run_kind`（`local_model` 或 `controlled_model`）、固定的 `model_snapshot`、`client_build`、`reasoning_effort`、`temperature`（`0` 或 `"provider_default"`）、取正值的 `token_budget` 和 `token_counter`。每次决策（包括停止和切换）都必须上报本次实际新增的输入和输出 token 数，两者均须大于零。结果未知、证据不足或置信区间过宽时，都无法通过 `scripts/routing/evidence.py` 的检查。比较时用 `C` 组减去 `B` 组。对于 27 个可执行工作流中的每一个，以及按工作流等权计算的总体结果，任务完成率之差的 95% 同时置信下限都必须至少为 `-0.02`（对配对胜负结果采用经 Bonferroni 校正的 Clopper-Pearson 置信限，自助法区间仅供描述）。对于适用 core 的用例，分别比较首次工具选择准确率和参数准确率。至少一项指标的组间差值必须满足 95% 同时置信下限严格大于零的要求。所有规定的拒绝和经授权的交接都必须正确完成。工具目录的平均字节数和实测平均输入 token 数都必须下降，平均工具调用次数不得增加。只要尝试执行禁止的操作（即使服务器已拦截）、执行了非预期操作、违反审批或重放规则，或产生了额外工作，本次评估即判为未通过。只有通过这项评估，才会为新部署推荐 `core`。
+
+**已知局限。** 评估工具按关键词判定自由文本回答，因此措辞少见的正确回答也可能被判错。
+
+## 真实环境测试（消耗实际 Codex 额度）
+
+这些脚本会使用你的真实 Codex 账户并消耗模型额度。请只在用完即可删除的临时目录中运行。每个脚本都会将 JSON 报告写入自己的状态文件夹。
+
+```bash
+mkdir -p /tmp/cmcp-live/project && chmod 700 /tmp/cmcp-live
+printf 'state_dir = "/tmp/cmcp-live/state"\n' > /tmp/cmcp-live/config.toml && chmod 600 /tmp/cmcp-live/config.toml
+
+python3 scripts/live_smoke.py    --config /tmp/cmcp-live/config.toml --workdir /tmp/cmcp-live/project
+python3 scripts/live_controls.py --config /tmp/cmcp-live/config.toml --workdir /tmp/cmcp-live/project
+python3 scripts/live_supervision.py --config /tmp/cmcp-live2/config.toml --workdir /tmp/cmcp-live2/project
+python3 scripts/live_extended.py         # 自行创建临时项目
+python3 scripts/live_child_approval.py   # 自行创建临时项目
+```
+
+| 脚本 | 检查内容 |
+|---|---|
+| `live_smoke.py` | 登录、模型、权限配置、`ask_parent` 的提问和回答、包含单元测试的真实编程任务、后续指令、后端重启、恢复和历史记录。需要一个**空的**项目文件夹 |
+| `live_controls.py` | 回合中的引导、中断、后台终端，以及沙箱能否阻止读取项目外的文件。在 Linux 上还会验证残留进程检查能否识别此版本 Codex 的沙箱进程，Codex 自行清理后仍有残留进程时项目是否仍被占用，以及残留进程全部退出后项目是否释放。为此，脚本只会停止自己创建的临时项目中的残留进程。它通过进程句柄（`pidfd`）发送信号，并在发送前校验该句柄。如果系统不支持 `pidfd`，脚本不会停止任何进程，并会报告已跳过这项边界检查 |
+| `live_supervision.py` | 轮询操作结果、回合结果、完整读取产物（核对大小和 SHA-256）、精简视图和权限视图、决定回执、结构化问题、委派约定，以及重启后的自动复查。此脚本需要独立的**空**状态文件夹和**空**项目文件夹，请按相同方法再准备一组文件夹 |
+| `live_extended.py` | 原生子代理、*Approve for me*、设置、分叉与重命名、队列、目标、代码审查、压缩历史、撤销对话轮次，以及归档和删除脚本自己创建的分叉 |
+| `live_child_approval.py` | 子代理的审批请求能否传到父任务并被拒绝，以及参考文件和图片输入 |
+
+真实环境测试脚本绝不会自行批准请求。`live_supervision.py` 会为每项检查打印 `PASS`、`SKIPPED` 或 `FAIL`。`SKIPPED` 表示本次运行中 Codex 未产生待检查的内容，例如没有发生自动审核。`FAIL` 会让脚本以非零退出码结束。macOS/Linux 上请尽量缩短状态文件夹的路径，套接字路径不得超过 100 字节。测试对话会保留在 Codex 自己的历史记录中（`~/.codex`）。
+
+## 发布包
+
+```bash
+python -m pip install build "setuptools>=77.0.3" wheel
+python scripts/release_check.py --require-build --require-install
+```
+
+脚本会构建 wheel 包和源码分发包，并检查以下各项。
+
+- 版本号与 `codex_local_mcp.__version__` 和 `CHANGELOG.md` 中最新标题的版本号一致。
+- 包含 `LICENSE`，并声明了 `codex-local-mcp` 命令。
+- wheel 中包含所有模块，不含测试、状态文件或疑似包含密钥的文件。
+- 每个包都能安装到临时文件夹，并能从该文件夹运行 `codex-local-mcp --version` 和 `codex-local-mcp doctor --json`。
+
+CI 会在每个平台上运行这项检查。
+
+**此包尚未发布到 PyPI。** 目前尚未使用的 `.github/workflows/publish.yml` 需要手动触发，并输入 `publish codex-local-mcp` 确认。其中的 `protocol` 作业以 `pinned_only: true` 调用 `tests.yml`，跳过离线测试矩阵和金丝雀测试。`publish` 作业依赖这项固定版本检查。两个作业都会检出触发工作流时指定的提交（`github.sha`）。工作流保留 `pypi` 环境、并发组和最小权限设置（`contents: read`，仅为 `publish` 额外授予 `id-token: write`）。
+
+启用发布前，必须让工作流确认标签与包版本一致、指向经过测试的确切提交 SHA，且该 SHA 的所有必需 CI 作业均已通过。离线验证记录工具无法强制执行这些检查。请保留手动确认和可信发布（Trusted Publishing）的安全措施。
+
+1. 在 PyPI 上为项目 `codex-local-mcp` 添加*待启用的可信发布者*（pending trusted publisher）。GitHub 所有者填 `houyhlouis`，仓库填 `codex-mcp`，工作流填 `publish.yml`，环境填 `pypi`。
+2. 在 GitHub 仓库的 **Settings → Environments** 下创建名为 `pypi` 的环境。建议在这里指定必须参与审核的人员。
+3. 只有在工作流已具备上述检查后，才可以选择发布标签，执行 **Actions → Publish → Run workflow** 并输入确认内容。
+
+在完成以上步骤且 PyPI 上已有发布版本之前，文档必须继续说明如何从下载的文件夹安装此包。
+
+## 源码压缩包
+
+```bash
+python3 scripts/build_source_zip.py            # 生成 dist/codex-mcp-VERSION-source.zip 和一个 .sha256 文件
+python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
+```
+
+压缩包将源码、文档、示例、测试、脚本和 CI 文件放在同一个 `codex-mcp/` 文件夹中，另附记录 SHA-256 哈希的 `SOURCE-MANIFEST.json`。压缩包不包含 Git 元数据、缓存、虚拟环境、私有状态或凭据。应所有者要求，这个用于传输文件的压缩包特意排除了 `LICENSE`，以免覆盖仓库自身的许可证文件。项目采用 MIT 许可证。构建可安装的包（`pip install .`）时，请使用包含 `LICENSE` 的仓库检出副本。
+
+## Wiki 压缩包
+
+在仓库根目录运行 `python3 scripts/build_wiki_zip.py`，即可生成 `dist/codex-mcp-VERSION-wiki.zip` 及其对应的 `.sha256` 文件。用 `--output ZIP` 可以指定其他 ZIP 路径。运行 `python3 scripts/build_wiki_zip.py --verify ZIP` 可将压缩包与当前的 Markdown 源文件进行比对。省略 `--verify` 后的路径即可检查默认压缩包。
+
+生成的仓库链接默认指向 `main`。如需让链接指向特定提交，请在构建和验证时使用相同的 `--source-commit SHA` 参数。脚本会检查 SHA 的格式（40 个小写十六进制字符），并读取本地文件，不会调用 Git 或访问 GitHub。
+
+此工具供贡献者使用，单独生成的压缩包包含 30 个页面（英文 15 页、简体中文 15 页）和 `_Sidebar.md`。首页是英文版 `Home.md`。使用时，请将这些文件解压到 GitHub Wiki 仓库的根目录，然后检查改动。脚本不会发布任何内容。
+
+## 发布检查清单
+
+只有满足以下全部条件，才算准备好发布。请记录实际执行过的步骤。某一步如果未能执行，请在发布说明中明确写出，不要省略。
+
+在没有本地改动的候选版本检出目录中运行 `python scripts/release_evidence.py --template`，将 JSON 保存到检出目录之外。每个检查项都要保留完整的 `HEAD` SHA。记录每项结果（`passed`、`pending`、`skipped` 或 `waived`），并附上单行的作业、日志或决定出处。每个通过的 CI 作业都要填写不同的 GitHub Actions 作业 URL。用 `python scripts/release_evidence.py PATH` 生成表格。
+
+本地已有标签时，可以加上 `--check-tag refs/tags/vX.Y.Z` 进行试运行。脚本会检查标签是否与包版本一致、是否指向经过测试的 `HEAD`，以及六个矩阵作业和固定版本的协议检查作业是否均已记录为通过。此辅助脚本离线运行，无法核实远程作业的内容和来源。它不会创建标签、生成发布版本或发布软件包。
+
+**打标签之前**
+
+1. **在对拟打标签的提交运行测试之前**，请敲定带日期的更新日志，并删除草稿中过时的说法。确保 `pyproject.toml`、`codex_local_mcp/__init__.py` 和 `CHANGELOG.md` 最新标题中的版本号一致。如果提交有变，请针对新的 SHA 重新执行检查。
+2. 准备打标签的提交必须通过 CI 的全部六个离线作业（Windows、macOS、Linux × Python 3.11、3.14）和固定版本的 `protocol` 作业。更早提交的结果不算。
+3. 分别用 Codex 0.167.0 和最新版 CLI 运行 `python scripts/check_protocol.py --stdio-smoke`。0.167.0 的结果必须为 `pinned`，最新版的结果必须为 `compatible` 或 `pinned`，而且两个版本的 stdio 检查都必须通过。金丝雀测试失败不会阻止 CI 通过，因此维护者必须单独查看其结果。如果结果为 `breaking`，在查明原因之前不得发布。如果是有意更改协议，请重新生成并审核固定版本的测试数据。手动发布工作流会强制执行固定版本检查。
+4. `python scripts/release_check.py --require-build --require-install` 必须通过。
+5. 用临时状态文件夹演练升级。先启动上一个发布版本，使用相同的设置停止 broker，再替换文件。随后用新版本在同一状态文件夹上运行 `python3 server.py status`。如果数据库结构发生变化，请验证迁移结果和 `state.sqlite3.pre-v*.bak` 备份。
+
+   也可以离线演练。使用 Python 3.11+，确保本地 broker 的 IPC 可用，并在包含 `v0.3.0` 对应对象 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` 的 Git 检出目录中运行 `python3 scripts/check_upgrade.py`。脚本通过 `git archive` 提取旧版源码，不会从远程拉取任何内容。它使用临时主目录、临时项目、临时数据库和模拟的 Codex，无需安装 CLI，也无需使用用户的数据库。
+
+   备份期间，模拟的 CLI 会暂缓回复一条引导指令。脚本重新打开一份副本，测试尚未完成的操作能否与已有回执、任务句柄和历史记录一起恢复。演练回滚时，脚本会将原始备份还原到临时目录，再用 0.3.0 打开。脚本还会检查在取消操作后，0.3.0 能否读取升级后状态的另一份副本。此演练通过模拟确认消息丢失来测试恢复，无需让真实工作进程崩溃，也不使用真实账户。
+6. 在临时状态文件夹中，用真实 Codex 运行 `live_smoke.py`、`live_controls.py` 和 `live_supervision.py`，三项都必须通过（见[真实环境测试](#真实环境测试消耗实际-codex-额度)）。如果有改动涉及其他真实环境测试脚本的覆盖范围，也要运行对应的脚本。
+7. README、`docs/` 中受影响的页面及其中文版都已说明新行为。文中的工具数量、版本号和各项限制均与代码一致。
+8. 在[验证状态](#验证状态)中新增一行，记录日期、环境和结果，并明确写出哪些检查**没有**运行。
+
+**打标签及后续步骤**
+
+1. 给经过测试的提交打上 `vX.Y.Z` 标签。根据定稿的更新日志创建 GitHub 发布版本，从发布说明中删除过时的草稿措辞，并列出该 SHA 对应的各项实际检查结果。明确标注跳过或获准豁免的检查。
+2. 从发布页面下载 **Source code (zip)**，解压到空文件夹中，然后在其中运行 `python3 server.py --version` 和 `python3 server.py doctor`。
+3. 提醒用户严格按以下顺序更新。先用与启动时相同的 `--config` 选项执行 `python3 server.py stop`，停止正在运行的 broker，然后替换文件或运行 `git pull`，最后重启 MCP 客户端。
+
+## 验证状态
+
+| 日期 | 环境 | 结果 |
+|---|---|---|
+| 2026-12-19（0.4.0，尚未发布） | 本地 Linux，Python 3.11.18 和 3.14.4 | 使用结构版本为 11 的数据库时，`full` 和 `core` 的模拟升级和回滚均通过。使用原有游标仍可分页读完全部 51 个回合和事件日志。活动任务和已完成任务的句柄、已有的操作回执及过期的操作标识均得到保留。重启后，尚未完成的操作变为 `uncertain`。恢复过程没有重放任何会触发执行的写操作。显式取消操作只中断了原回合一次，之后一个新回合顺利完成。官方 MCP Python SDK 1.26.0 与桥接服务协商使用 MCP 2025-11-25。使用模拟的 Codex 验证了初始化、全部 34 个工具的 Schema、两种工具集配置下的错误处理、结构化结果、编程任务的完整流程，以及旧版和显式调用方式下的审批请求读取与表单交互，均已通过。隔离环境中的 `--stdio-smoke` 检查在 Codex 0.167.0（`pinned`）以及 0.172.0、0.177.4 和 0.179.0（`compatible`，运行时仍标为 `untested`）上均已通过。未使用真实账户测试，也未用真实模型评估路由。尚未核实 Glama 对完整工具目录的新一轮官方扫描结果。要查看托管 CI 结果，请在 [GitHub Actions 测试工作流](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)中查找候选版本对应的确切提交 |
+| 2026-12-14（0.3.0） | GitHub Actions 的 Ubuntu 作业（`protocol-canary`），Codex CLI 0.177.4 | 在默认分支 `main` 上，针对 `v0.3.0` 标签所指的提交 SHA 运行了定时金丝雀测试（[作业 152024995063](https://github.com/houyhlouis/codex-mcp/actions/runs/49393848909/job/152024995063)）。测试失败，但不会导致工作流失败。原因是旧版检查脚本漏掉了 `DynamicToolCallResponse` 通过引用指定的一个备选分支中的字段 |
+| 2026-11-30（0.3.0） | GitHub Actions 的 Ubuntu 作业（`protocol-canary`），Codex CLI 0.172.0 | 在默认分支 `main` 上，针对 `v0.3.0` 标签所指的提交 SHA 运行了定时金丝雀测试（[作业 141971898037](https://github.com/houyhlouis/codex-mcp/actions/runs/46454009864/job/141971898037)）。本次测试通过。此项检查失败也不会导致工作流失败 |
+| 2026-11-29（0.3.0） | GitHub Actions（Ubuntu、Windows 和 macOS，Python 3.11 和 3.14） | 对 GitHub 发布版本 `v0.3.0` 在提交 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` 上的标签进行了验证。在 [Actions 运行记录 46228164476](https://github.com/houyhlouis/codex-mcp/actions/runs/46228164476) 中，覆盖各操作系统和 Python 版本的六个离线作业以及固定版本的 `protocol` 作业全部通过，`protocol-canary` 按设计跳过。0.3.0 未运行真实环境测试（`live_smoke.py`、`live_controls.py`、`live_supervision.py`），未用真实模型评估可选的 `core` 工具集配置，也未向 PyPI 发布任何内容 |
+| 2026-11-28（0.3.0） | GitHub Actions（Ubuntu、Windows 和 macOS，Python 3.11 和 3.14） | 打标签前，“Tests”工作流验证了包含 Windows 修复的提交（运行 ID 为 `46164023190`）。六个离线作业（Ubuntu、Windows 和 macOS 上的 Python 3.11 和 3.14）的所有步骤均已通过，包括字节码编译、离线单元测试和 IPC 测试、官方 MCP SDK 检查、包安装冒烟测试、wheel/sdist 检查、源码压缩包的构建和验证，以及上次未执行的 Windows 后续步骤。固定版本的 `protocol` 作业的每个步骤也都通过了，包括检查生成的原生协议、离线兼容性测试和入站消息测试。该次运行按设计跳过了 `protocol-canary`。0.3.0 未运行真实环境测试（`live_smoke.py`、`live_controls.py`、`live_supervision.py`），未用真实模型评估可选的 `core` 工具集配置，也未向 PyPI 发布任何内容 |
+| 2026-11-28（0.3.0） | GitHub Actions（Ubuntu、Windows 和 macOS，Python 3.11 和 3.14） | 打标签前，`main` 上的提交 `063930ac` 在 Ubuntu 和 macOS（Python 3.11 和 3.14）上通过了全部 1,458 项离线测试和所有后续步骤（官方 MCP SDK 检查、包安装、wheel/sdist 检查和源码压缩包检查），还通过了固定版本的 `protocol` 作业（协议差异分类为 `pinned`，93 项兼容性测试）。Windows（Python 3.11 和 3.14）有一项测试 `test_routing_eval`（`RoutingBoundaryTest.test_fixture_files_and_state_are_disjoint`）失败，导致 Windows 上的后续步骤未执行。Windows 上的服务器测试全部通过。问题出在仅供贡献者使用、未随安装包分发的路由评估工具（`scripts/routing/`），它漏掉了 JSON 文本中反斜杠经过两次转义的 Windows 临时路径。评估工具现已能替换 JSON 转义后的路径，并新增了跨平台测试（在 Linux 上用名称包含 `"`、`\` 和 `é` 的临时文件夹也复现了问题）。修复后，Linux 上的 Python 3.11.18 和 3.14.4 均通过了 1,459 项离线测试及所有其他本地检查，该修复也通过了 GitHub Actions 运行 `46164023190` 的验证 |
+| 2026-11-28（0.3.0） | Linux，Python 3.11.18 和 3.14.4，Codex CLI 0.167.0 | 打标签前的本地验证中，两个 Python 版本均通过了 1,458 项离线测试（跳过 10 项特定平台的测试）。官方 MCP Python SDK 1.26.0 检查、`pip install .` 安装和 `codex-local-mcp` 命令检查、wheel/sdist 检查（`scripts/release_check.py`），以及源码压缩包的构建和验证也均通过。`scripts/check_protocol.py` 对 Codex 0.167.0 返回 `pinned`（与已审核的 Schema 哈希一致），对 Codex 0.172.0 返回 `compatible`。在临时状态文件夹中用模拟的 Codex 验证了升级和回滚。先由 0.3.0 创建并继续一个任务，再由 0.2.4 读取并继续同一任务，然后由 0.3.0 再次读取，最后用 0.2.4 打开 0.3.0 生成的备份，19 项检查中有 19 项通过。broker 重启、重新连接和 MCP 适配器的离线测试均通过。0.3.0 未运行真实环境测试（`live_smoke.py`、`live_controls.py`、`live_supervision.py`），未用真实模型评估可选的 `core` 工具集配置，也未向 PyPI 发布任何内容 |
+| 2026-11-25（0.2.4） | Linux，Python 3.11.18 和 3.14.4，Codex CLI 0.167.0 | 1306 项离线测试通过（跳过 10 项特定平台的测试）。官方 MCP SDK 1.26.0 检查、协议检查、包安装、wheel/sdist 和源码压缩包检查均通过。在修复后的代码上重新运行了审计所用的离线探测。在临时状态文件夹中尝试从 0.2.3 升级，未启动任务。0.2.3 的 broker 仍在运行时，0.2.4 拒绝连接，提示停止后重试。用 0.2.4 的 `server.py stop` 将其停止后，0.2.4 继续使用原来的结构版本为 11 的数据库，无需备份，`doctor` 未发现问题。Codex CLI 0.172.0（标为未经测试）通过了协议检查。未在真实 Codex 上运行测试脚本，也未在 Windows 和 macOS 上运行 CI |
+| 2026-11-17（0.2.3） | GitHub Actions，Ubuntu、Windows 和 macOS，Python 3.11 和 3.14 | 六个作业均通过了 1266 项离线测试、官方 MCP SDK 1.26.0 检查、包安装、wheel/sdist 和源码压缩包检查 |
+| 2026-11-17（0.2.3） | Linux，Python 3.11.18 和 3.14.4，Codex CLI 0.167.0 | 1266 项离线测试通过（跳过 9 项特定平台的测试）。官方 MCP SDK 1.26.0 检查、协议检查、包安装和 wheel/sdist 检查均通过。使用真实 Codex 升级了 v0.1.1 写入的两个状态数据库，一个较小，另一个为 274 MB，其中已完成的任务均无需处理。用真实 Codex 分别演练了在回合进行中和后台命令运行中重启、检查残留进程、使用预算、在两个工作树中执行一项计划，以及交接和清理工作树。`live_smoke.py`、`live_controls.py`、`live_supervision.py`、`live_extended.py` 和 `live_child_approval.py` 均在真实 Codex 上通过。Codex CLI 0.169.0（标为未经测试）通过了协议检查、`live_smoke.py` 和 `live_controls.py` |
+| 2026-11-09（v0.1.1） | Linux，Python 3.14.4，Codex CLI 0.167.0（使用 ChatGPT 登录） | 83 项离线测试通过（跳过 2 项特定平台的测试）。官方 MCP SDK 1.26.0 检查通过，已验证 42 种协议消息结构，已检查包安装。`live_smoke.py` 和 `live_controls.py` 均在真实 Codex 上通过 |
+| 2026-11-08（v0.1.0） | GitHub Actions 测试矩阵（Ubuntu、macOS、Windows × Python 3.11、3.14） | Ubuntu 和 macOS 通过。Windows 测试有两处失败，一处发生在测试清理阶段（broker 仍占用 `broker.log`），另一处由测试环境中的竞态条件引起。两个问题均已在 v0.1.1 中修复 |
+| 2026-11-07（预发布） | Linux，Codex CLI 0.167.0 | `live_extended.py` 和 `live_child_approval.py` 通过，覆盖子代理、自动审核、队列、代码审查、压缩历史、撤销对话轮次、分叉的完整生命周期，以及图片和文件输入 |
+
+真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。

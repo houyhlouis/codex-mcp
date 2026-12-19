@@ -4,6 +4,7 @@ import json
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
+from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_LEGACY_VERSIONS, MCP_MODERN_CATALOG_BUDGET
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES, META_SERVER
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution, update_execution
@@ -73,8 +74,10 @@ class ModernMCPTest(ServiceHarness):
         self.assertEqual(discover["resultType"], "complete")
         self.assertIn(MCP_MODERN_VERSION, discover["supportedVersions"])
         self.assertEqual(discover["capabilities"]["extensions"], {MCP_TASKS_EXTENSION: {}})
-        self.assertIn(META_SERVER, discover["_meta"])
+        identity = {"name": "codex-local-mcp", "version": __version__}
+        self.assertEqual(discover["_meta"][META_SERVER], identity)
         catalog = (await self.request("tools/list", caps={}))["result"]
+        self.assertEqual(catalog["_meta"][META_SERVER], identity)
         self.assertGreaterEqual(MCP_MODERN_CATALOG_BUDGET - encoded_size(catalog), 400)
         self.assertTrue(all("outputSchema" in tool for tool in catalog["tools"]))
         self.bootstrap_mock.assert_not_awaited()
@@ -88,6 +91,7 @@ class ModernMCPTest(ServiceHarness):
         await self.adapter.handle({"jsonrpc": "2.0", "id": "fallback", "method": "initialize", "params": {
             "protocolVersion": MCP_MODERN_VERSION, "clientInfo": {"name": "dual", "version": "1"}, "capabilities": {}}})
         self.assertEqual(self.adapter.frames[-1]["message"]["result"]["protocolVersion"], MCP_LEGACY_VERSIONS[-1])
+        self.assertEqual(self.adapter.frames[-1]["message"]["result"]["serverInfo"], identity)
 
     async def test_capabilities_are_per_request_and_missing_extension_never_gets_a_handle(self):
         plain = await self.task("echo", caps={})

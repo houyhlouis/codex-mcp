@@ -1,5 +1,7 @@
 # Security policy
 
+English | [简体中文](SECURITY.zh-CN.md)
+
 Codex MCP is designed for **one trusted local user** and explicitly selected project folders. It is not a multi-user or remote service. The full trust model is in [docs/security.md](docs/security.md).
 
 ## Supported versions

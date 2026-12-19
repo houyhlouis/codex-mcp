@@ -76,6 +76,8 @@ The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older
 
 ### Step 3: Download Codex MCP
 
+This guide covers the [unreleased 0.4.0 candidate](CHANGELOG.md). The latest GitHub release is `v0.3.0`. Check your copy with `python3 server.py --version`.
+
 Get the code from the [codex-mcp repository](https://github.com/houyhlouis/codex-mcp) and keep the folder in a permanent location (for example `~/tools/codex-mcp` or `C:\Tools\codex-mcp`), because your MCP client runs the server from there. The repository is public, so you don't need a GitHub account.
 
 - **Git:**
@@ -193,7 +195,7 @@ python3 server.py review REQUEST_ID
 
 ## Updating and uninstalling
 
-**Update** when no task is working. If you use a settings file, stop the old broker with `python3 server.py --config FILE stop` using that same file.
+**Update** when no task is working. First check the old version with `python3 server.py --version` and keep a [private backup](docs/installation.md#backing-up-and-cleaning-up). If you use a settings file, stop the old broker with `python3 server.py --config FILE stop` using that same file.
 
 ```bash
 cd codex-mcp
@@ -201,9 +203,11 @@ python3 server.py stop
 git pull
 ```
 
-For a ZIP installation, stop the broker first, then replace the folder with the new **Source code (zip)** from [Releases](https://github.com/houyhlouis/codex-mcp/releases). On Windows, use `py -3 server.py stop`. After either update, restart your MCP client.
+For a ZIP installation, stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases). On Windows, use `py -3 server.py stop`.
 
-Stopping the broker first prevents it from loading files from the new version and avoids a version mismatch when you reconnect. A task interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
+When moving from 0.3.0 to the 0.4.0 candidate, narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths). Both versions use database layout 11. **Restart your MCP client** after the update and inspect any uncertain operations with `codex_get` and `codex_history` before sending another prompt.
+
+The broker identity includes the version. Stopping it first prevents it from loading new files and avoids a version mismatch when you reconnect. A task interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
 
 **Uninstall:**
 
@@ -239,6 +243,8 @@ The MCP server that your client starts is a thin adapter. A background *broker* 
 The sandbox applies to the commands Codex runs, not to Codex itself: the Codex process still uses your sign-in and the network to reach the model. [Security](docs/security.md#project-boundary-and-sandbox) lists exactly what commands can read and change.
 
 ## Documentation
+
+Browse these guides in English or Simplified Chinese on the [GitHub Wiki](https://github.com/houyhlouis/codex-mcp/wiki).
 
 | Guide | What it covers |
 |---|---|

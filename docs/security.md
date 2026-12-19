@@ -1,6 +1,6 @@
 # Security model
 
-[Back to README](../README.md)
+English | [简体中文](security.zh-CN.md) · [Back to README](../README.md)
 
 Codex MCP is a **local, single-user** integration. It assumes the main agent, the broker and Codex all run under your own operating-system account. It protects against accidental misuse, prompt or argument injection, the wrong directory being used, and remote callers. It does **not** protect against a malicious program already running under your account. Such a program can read your files anyway.
 

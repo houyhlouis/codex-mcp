@@ -1,6 +1,6 @@
 # Architecture
 
-[Back to README](../README.md)
+English | [简体中文](architecture.zh-CN.md) · [Back to README](../README.md)
 
 ## Components
 

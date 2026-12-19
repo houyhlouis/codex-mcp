@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Exercise v0.3.0 upgrade and rollback offline. Requires a Git checkout with
+the pinned local object, Python 3.11+ and private broker IPC. All state,
+projects, homes and fake native processes are disposable. No installed CLI.
+"""
+
+import argparse
+import asyncio
+import hashlib
+import io
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+from contextlib import AsyncExitStack, asynccontextmanager, closing, suppress
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(REPO))
+
+from codex_local_mcp import __version__, broker
+from codex_local_mcp.config import load_config
+from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
+from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
+from codex_local_mcp.probe_environment import probe_environment
+from codex_local_mcp.security import BridgeError
+from tests import test_mcp
+from tests.helpers import temp_root, write_config
+
+BASE = "620a44e70ed50b1d7b6054f76a51e8fab21f5bc2"
+FIXTURE = REPO / "tests" / "fixtures" / "audit-v0.3.0"
+META = {META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: {"extensions": {MCP_TASKS_EXTENSION: {}}}}
+TURNS = 51
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise CheckFailed(message)
+
+
+def snapshot(old, fake):
+    # No user-selected revision, network fallback, replacement object or checkout.
+    archive = subprocess.run(["git", "--no-replace-objects", "archive", "--format=tar", BASE, "--",
+        "server.py", "codex_local_mcp", "tests/fake_codex.py"], cwd=REPO, timeout=30, capture_output=True,
+        env=dict(os.environ, GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1"))
+    check(archive.returncode == 0, "The pinned v0.3.0 Git object must be present locally")
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as source:
+        for member in source:
+            if member.isdir():
+                continue
+            path = Path(member.name)
+            check(member.isfile() and path.suffix == ".py" and (member.name in ("server.py", "tests/fake_codex.py")
+                  or path.parent == Path("codex_local_mcp")), "Unexpected source archive entry")
+            (old / path).parent.mkdir(parents=True, exist_ok=True)
+            (old / path).write_bytes(source.extractfile(member).read())
+
+    # Instrument only a disposable copy of the test double. Record method and
+    # target, never input. Withhold a steering reply after the native read.
+    fixture = (old / "tests" / "fake_codex.py").read_text(encoding="utf-8")
+    anchor = '            if method == "initialized":'
+    check(fixture.count(anchor) == 1, "Missing fake native message boundary")
+    fake.write_text(fixture.replace(anchor, '''
+            if method in ("thread/start", "turn/start", "review/start", "turn/steer", "turn/interrupt"):
+                with Path("writes").open("a", encoding="utf-8") as log:
+                    print(json.dumps([method, p.get("threadId"), p.get("turnId")]), file=log)
+            if method == "turn/steer":
+                continue
+''' + anchor), encoding="utf-8")
+
+
+def writes(state):
+    log = state / "writes"
+    return [json.loads(line) for line in log.read_bytes().splitlines()] if log.exists() else []
+
+
+def command(source, config, action, *options):
+    run = subprocess.run([sys.executable, str(source / "server.py"), "--config", str(config), action, *options],
+        cwd=config.parent, stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
+    check(run.returncode == 0, f"Operator command failed ({action})")
+    return json.loads(run.stdout)
+
+
+@asynccontextmanager
+async def owner(source, config, version):
+    # Own the actual broker process even if the first frontend fails to start.
+    process = await asyncio.create_subprocess_exec(sys.executable, str(source / "server.py"),
+        "--config", str(config), "broker", cwd=config.parent, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ready = False
+    try:
+        settings = load_config(config)
+        async with asyncio.timeout(15):
+            while True:
+                check(process.returncode is None, "Broker exited during startup")
+                try:
+                    health = await broker.read_health(settings)
+                    break
+                except (FileNotFoundError, ConnectionRefusedError):
+                    await asyncio.sleep(0.05)
+        check(health["pid"] == process.pid and health["bridge_version"] == version
+              and health["schema_version"] == 11, "Unexpected broker identity")
+        ready = True
+        yield
+    finally:
+        try:
+            stopped = command(source, config, "stop")
+            if ready or stopped.get("stopped"):
+                check(stopped.get("stopped") and stopped["pid"] == process.pid, "Original broker did not stop")
+                check(await asyncio.wait_for(process.wait(), 10) == 0, "Broker shutdown failed")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await asyncio.wait_for(process.wait(), 10)
+
+
+async def close_frontend(client):
+    try:
+        await client.close()
+    finally:
+        if client.process.returncode is None:
+            await client.close(kill=True)
+
+
+@asynccontextmanager
+async def connections(source, state):
+    config = state.with_suffix(".toml")
+    write_config(config, state, state.parent / "fake.py")
+    version = __version__ if source == REPO else "0.3.0"
+    baseline = json.loads((FIXTURE / "measurements.json").read_bytes())
+    clients = []
+    async with owner(source, config, version), AsyncExitStack() as stack:
+        with patch.object(test_mcp, "REPO", source):
+            for profile in ("full", "core"):
+                client = test_mcp.Client(config)
+                clients.append(client)
+                try:
+                    hello = await client.start(tool_profile=profile)
+                finally:
+                    if hasattr(client, "process"):
+                        stack.push_async_callback(close_frontend, client)
+                check(hello["result"]["serverInfo"]["version"] == version, "Unexpected frontend version")
+                tools = (await client.request("tools/list"))["result"]["tools"]
+                expected = list(baseline["tool_bytes"]) if profile == "full" else baseline["core_names"]
+                check([tool["name"] for tool in tools] == expected, f"Changed {profile} profile")
+        yield (*clients, config)
+
+
+async def task(client, action, **params):
+    return await client.request(action, {**params, "_meta": META})
+
+
+async def failure(client, name, args, expected):
+    reply = await client.request("tools/call", {"name": name, "arguments": args})
+    result = reply["result"]
+    error = result["structuredContent"]["error"]
+    check(result["isError"] and error["code"] == expected, f"Unexpected {name} failure")
+    return error
+
+
+async def wait_status(client, task_id, status, *, released=False):
+    async with asyncio.timeout(10):
+        while True:
+            current = await client.tool("codex_get", task_id=task_id)
+            if current["status"] == status and (not released or not current["workspace_reserved"]):
+                return current
+            await client.tool("codex_events", task_id=task_id, after=current["event_cursor"], wait_seconds=1)
+
+
+def active_fixture(history, running):
+    # Model a native owner still serving exactly the original turn on reconnect.
+    threads = json.loads(history.read_bytes())
+    thread = threads[running["thread_id"]]
+    turn = thread["turns"][-1]
+    check(turn["id"] == running["turn_id"] and turn["status"] == "inProgress", "Lost the original native turn")
+    thread.update(fixture_stale_in_progress=True, fixture_loaded=True, fixture_drive="hold")
+    history.write_text(json.dumps(threads), encoding="utf-8")
+
+
+async def create_handle(full, core, path, prompt):
+    work = await core.tool("codex_projects", action="create", path=str(path))
+    args = {"project_id": work["id"], "prompt": prompt, "request_id": path.name}
+    created = (await task(full, "tools/call", name="codex_start", arguments=args))["result"]
+    check(created["resultType"] == "task", "Expected a v0.3.0 execution handle")
+    return created["taskId"], args, await core.tool("codex_start", **args)
+
+
+async def prepare(old, base, backup):
+    state = base / "original"
+    async with connections(old, state) as (full, core, config):
+        project = await full.tool("codex_projects", action="create", path=str(base / "expired"))
+        expired = {"project_id": project["id"], "operation_id": "expired", "prompt": "echo"}
+        completed = await core.tool("codex_start", **expired)
+        await wait_status(core, completed["id"], "completed", released=True)
+    # Age just this fixture receipt, then use the v0.3.0 offline prune path.
+    with closing(sqlite3.connect(state / "state.sqlite3")) as db, db:
+        db.execute("UPDATE operation_times SET updated_at=1 WHERE id='expired'")
+    plan = command(old, config, "prune", "--older-than", "1d", "--json")
+    check(plan["counts"]["operations"] == 1, "Missing prune candidate")
+    command(old, config, "prune", "--apply", "--plan-id", plan["plan_id"], "--json")
+
+    async with connections(old, state) as (full, core, config):
+        try:
+            await broker.rpc(load_config(config), "ping")
+        except BridgeError as exc:
+            check(exc.code == "broker_identity_mismatch", "Unexpected mismatch error")
+        else:
+            raise CheckFailed("Candidate attached to old broker")
+        terminal, _, first = await create_handle(full, core, base / "history", "echo")
+        history_id = first["id"]
+        await wait_status(core, history_id, "completed")
+        result = (await task(core, "tasks/get", taskId=terminal))["result"]
+        check(result["status"] == "completed", "Old execution did not complete")
+        review_args = {"task_id": history_id, "commit": "a" * 40}
+        review = await full.tool("codex_review", request_id="review", **review_args)
+        turns = [first["turn_id"], review["turn_id"]]
+        await wait_status(core, history_id, "completed")
+        for index in range(2, TURNS):
+            sent = await core.tool("codex_send", task_id=history_id, prompt="echo", operation_id=f"send-{index}")
+            turns.append(sent["turn_id"])
+            await wait_status(core, history_id, "completed")
+        page = await core.tool("codex_history", task_id=history_id, limit=7)
+        check([turn["id"] for turn in page["data"]] == turns[:7], "Old history page differs")
+        journal = await full.tool("codex_events", task_id=history_id, limit=7, view="compact")
+
+        working, args, running = await create_handle(full, core, base / "active", "hold")
+        project = await full.tool("codex_projects", action="create", path=str(base / "unknown"))
+        unknown = {"project_id": project["id"], "operation_id": "lost", "prompt": "disconnect"}
+        lost = await failure(core, "codex_start", unknown, "transport_unavailable")
+        check(lost["uncertain"], "Lost native write was treated as rejected")
+        await wait_status(full, running["id"], "needs_resume")
+        refused = (await task(core, "tasks/cancel", taskId=working))["error"]["data"]["error"]
+        check(not refused["uncertain"] and refused["code"] in ("state_conflict", "stale_turn")
+              and not any(row[0] == "turn/interrupt" for row in writes(state)), "Expected pre-write refusal")
+        history = state / "fake-history.json"
+        active_fixture(history, running)
+        recovered = await full.tool("codex_resume", task_id=running["id"], operation_id="old-resume")
+        check(recovered["turn_id"] == running["turn_id"] and recovered["status"] == "running", "Old turn changed")
+        steering = {"task_id": running["id"], "operation_id": "inflight", "prompt": "steer", "mode": "steer",
+                    "expected_turn_id": running["turn_id"]}
+        pending = asyncio.create_task(core.request("tools/call", {"name": "codex_send", "arguments": steering}))
+        try:
+            async with asyncio.timeout(10):
+                while writes(state)[-1][0] != "turn/steer":
+                    check(not pending.done(), "Steering operation finished before backup")
+                    await asyncio.sleep(0.02)
+            saved = command(old, config, "backup", "--destination", str(backup / "state.sqlite3"), "--json")
+            check(saved["integrity_check"] == "ok" and not pending.done(), "Missing in-flight backup")
+            shutil.copy(history, backup)
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+    active_fixture(backup / "fake-history.json", running)
+    with offline_database(backup) as db:
+        events = [row[0] for row in db.execute("SELECT seq FROM events WHERE task_id=? ORDER BY seq", (history_id,))]
+    check(journal["has_more"] and len(events) > 200, "Missing long v0.3.0 event history")
+    return dict(terminal=terminal, result=result["result"], working=working, args=args, running=running, events=events,
+                expired=expired, review_args=review_args, review=review, unknown=unknown,
+                steering=steering, history_id=history_id, turns=turns, cursor=page["nextCursor"], journal=journal)
+
+
+def offline_database(state):
+    wal = state / "state.sqlite3-wal"
+    check(not wal.exists() or not wal.stat().st_size, "Uncheckpointed WAL in stopped state")
+    return closing(sqlite3.connect((state / "state.sqlite3").as_uri() + "?mode=ro&immutable=1", uri=True))
+
+
+def layout(state):
+    with offline_database(state) as db:
+        check(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite integrity failure")
+        check(db.execute("PRAGMA user_version").fetchone() == (11,), "Unexpected SQL schema version")
+        return (db.execute("SELECT * FROM schema_migrations ORDER BY version").fetchall(),
+                db.execute("SELECT * FROM sqlite_master ORDER BY name").fetchall())
+
+
+def verify_receipts(state, before, upgraded):
+    with offline_database(state) as db:
+        receipts = {row[0]: row[1:] for row in db.execute("SELECT id,state,fingerprint,result,task_id FROM operations")}
+        check(db.execute("SELECT id FROM operation_tombstones").fetchall() == [("expired",)], "Missing tombstone")
+        if before is None:
+            check(receipts["inflight"][0] == "running" and receipts["lost"][0] == "uncertain", "Missing crash receipts")
+            return receipts
+        for key, row in before.items():
+            expected = ("uncertain", *row[1:]) if key == "inflight" else row
+            check(receipts.get(key) == expected, "Prior receipt was changed or lost")
+        check(not db.execute("SELECT 1 FROM admissions").fetchall(), "Stale admission after reopen")
+        if upgraded:
+            key, = (key for key in before if key.startswith("mcp-cancel-"))
+            outcome = json.loads(db.execute("SELECT data FROM operation_details WHERE id=?", (key,)).fetchone()[0])
+            check(outcome["operation_outcome"]["cancel_attempt"] == 1 and receipts[key + "-1"][0] == "done",
+                  "Missing explicit cancellation retry")
+
+
+async def check_history(client, data):
+    cursor, turns = data["cursor"], data["turns"][:7]
+    while cursor and len(turns) <= len(data["turns"]):
+        page = await client.tool("codex_history", task_id=data["history_id"], cursor=cursor, limit=7)
+        check(page["data"], "History cursor stopped advancing")
+        turns.extend(turn["id"] for turn in page["data"])
+        cursor = page["nextCursor"]
+    check(not cursor and turns == data["turns"], "History continuation changed")
+    page = data["journal"]
+    seen = [event["seq"] for event in page["events"]]
+    while page["has_more"] and len(seen) < len(data["events"]):
+        page = await client.tool("codex_events", task_id=data["history_id"], after=page["cursor"], view="compact", limit=100)
+        check(page["events"], "Journal cursor stopped advancing")
+        seen.extend(event["seq"] for event in page["events"])
+    check(seen[:len(data["events"])] == data["events"], "Journal continuation changed")
+
+
+async def check_reopen(source, state, data, *, cancelled=False):
+    async with connections(source, state) as (full, core, _):
+        terminal = (await task(core, "tasks/get", taskId=data["terminal"]))["result"]
+        check(terminal["status"] == "completed" and terminal["result"] == data["result"], "Terminal result changed")
+        working = (await task(full, "tasks/get", taskId=data["working"]))["result"]
+        check(working["status"] == ("cancelled" if cancelled else "working"), "Old working handle changed")
+        restored = (await task(core, "tools/call", name="codex_start", arguments=data["args"]))["result"]
+        check(restored["taskId"] == data["working"], "Replay created another handle")
+        replay = await core.tool("codex_start", **data["args"], operation_id="active")
+        check(replay == data["running"], "Start acknowledgement changed")
+        hidden = await core.request("tools/call", {"name": "codex_review", "arguments": data["review_args"]})
+        check(hidden["error"]["data"]["error"]["code"] == "tool_not_in_profile", "Core accepted a full-only tool")
+        for alias in ({"request_id": "review"}, {"operation_id": "review"}, {"request_id": "review", "operation_id": "review"}):
+            check(await full.tool("codex_review", **data["review_args"], **alias) == data["review"], "Review replay changed")
+        await failure(full, "codex_review", {**data["review_args"], "operation_id": "review", "commit": "b" * 40},
+                      "operation_conflict")
+        await failure(core, "codex_start", data["expired"], "operation_expired")
+        for client, name, args, code in ((full, "codex_start", data["unknown"], "transport_unavailable"),
+                                         (core, "codex_send", data["steering"], "operation_uncertain")):
+            error = await failure(client, name, args, code)
+            check(error["uncertain"] and error["ids"]["operation_id"] == args["operation_id"], "Lost uncertain identity")
+        await check_history(core, data)
+        check(not writes(state), "Receipt replay performed native work")
+        if source != REPO:
+            return
+        current = data["running"]
+        blocked = await failure(core, "codex_start", {**data["args"], "request_id": "competing"}, "workspace_busy")
+        check(current["id"] in blocked["ids"]["task_ids"], "Lost workspace ownership")
+        resumed = await full.tool("codex_resume", task_id=current["id"], operation_id="new-resume")
+        check(resumed["status"] == "running" and all(resumed[k] == current[k] for k in ("id", "thread_id", "turn_id")),
+              "Wrong task after resume")
+        check({claim["family_id"] for claim in resumed["workspace_claims"]} == {current["id"]},
+              "Wrong family after resume")
+        check(not writes(state), "Recovery replayed a write")
+        for client in (full, core):
+            reply = await task(client, "tasks/cancel", taskId=data["working"])
+            check(reply["result"]["resultType"] == "complete", "Explicit cancellation failed")
+        await wait_status(core, current["id"], "interrupted")
+        check((await task(core, "tasks/get", taskId=data["working"]))["result"]["status"] == "cancelled",
+              "Old handle never observed completion")
+        check(writes(state) == [["turn/interrupt", current["thread_id"], current["turn_id"]]], "Wrong interrupt target or count")
+        fresh = await core.tool("codex_start", project_id=current["project_id"], request_id="fresh", prompt="echo")
+        await wait_status(full, fresh["id"], "completed")
+        check(fresh["thread_id"] != current["thread_id"] and writes(state)[1:] == [
+            ["thread/start", None, None], ["turn/start", fresh["thread_id"], None]], "Fresh work did not start exactly once")
+
+
+def digest(state):
+    return {name: hashlib.sha256((state / name).read_bytes()).digest() for name in ("state.sqlite3", "fake-history.json")}
+
+
+async def exercise(base):
+    old, backup = base / "v030", base / "backup"
+    snapshot(old, base / "fake.py")
+    backup.mkdir(mode=0o700)
+    data = await prepare(old, base, backup)
+    original = digest(backup)
+    schema = layout(backup)
+    before = verify_receipts(backup, None, False)
+    for label in ("upgrade", "rollback", "readback"):
+        state = base / label
+        source = base / "upgrade" if label == "readback" else backup
+        state.mkdir(mode=0o700)
+        for name in original:
+            shutil.copy(source / name, state)
+        check(digest(state) == digest(source), "State copy differs")
+        await check_reopen(REPO if label == "upgrade" else old, state, data, cancelled=label == "readback")
+        check(schema == layout(state), "Changed SQLite layout or migration ledger")
+        verify_receipts(state, before, label != "rollback")
+        check(digest(backup) == original, "Backup changed")
+    return {"status": "passed", "baseline": BASE, "candidate": __version__, "schema": 11, "profiles": ["full", "core"],
+            "native": "fixture", "broker_mismatch": "refused", "history_turns": len(data["turns"]),
+            "journal_continuation": "passed", "inflight_after_restart": "uncertain",
+            "replayed_writes": 0, "explicit_interrupts": 1, "fresh_turns": 1,
+            "rollback_from_backup": "passed", "old_reader_after_cancel": "passed"}
+
+
+def main(argv=None):
+    argparse.ArgumentParser(description=__doc__).parse_args(argv)
+    try:
+        with tempfile.TemporaryDirectory(prefix="upgrade-", dir=temp_root()) as directory:
+            base = Path(directory).resolve()
+            env = dict(probe_environment(base), LANG="C.UTF-8", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+            with patch.dict(os.environ, env, clear=True), patch.object(tempfile, "tempdir", env["TMPDIR"]):
+                report = asyncio.run(asyncio.wait_for(exercise(base), 180))
+        print(json.dumps(report, sort_keys=True))
+        return 0
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
+        print(json.dumps({"status": "failed", "reason": reason}), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

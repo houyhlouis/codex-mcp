@@ -41,7 +41,7 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
 
    Process the page, save the returned `cursor`, and call again. If `has_more` is true, fetch the next page right away. Every page also lists `pending_requests`.
 
-   To save context while you only wait, add `"view": "compact"`. The events then come without their bodies, and you still see the status and every pending request. See [compact view](tools.md#compact-view).
+   To save context while waiting, add `"view": "compact"`. The [compact view](tools.md#compact-view) omits event bodies but keeps the status and a page of pending requests. [Page through requests](tools.md#progress-and-history) independently of events. While `pending_requests_has_more` is true, pass `pending_requests_next_cursor` as `requests_cursor` on the next call.
 
 4. **Answer requests.** See [Questions and approvals](#questions-and-approvals).
 
@@ -51,7 +51,7 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
 
 Each task is one persistent Codex conversation. Use the same `task_id` for related follow-up work.
 
-**When a call fails,** the result has `"ok": false` and an `error` with a stable `code`. Two fields tell the main agent what is safe: `retryable` means the same call can simply be repeated, and `uncertain` means the action may already have happened, so the task must be inspected first. The [tool reference](tools.md#results-and-errors) lists all codes.
+**When a call fails,** handle both `isError: true` tool results and JSON-RPC errors. Look for `"ok": false` and an `error` with a stable `code` in the tool result or in JSON-RPC error `data` when present. If `uncertain` is true, the action may already have happened. Inspect the task first. Only retry the same call if `retryable` is true. See [results and errors](tools.md#results-and-errors).
 
 ## Questions and approvals
 
@@ -66,7 +66,7 @@ Pending requests appear in `codex_events`, `codex_get` and `codex_requests`. Eac
 | `user_input` | Answers to questions meant for the user | A human |
 | `elicitation` | A form from an external MCP tool | A human; the main agent may decline |
 
-To answer a request, pass its `id` as `request_id` to `codex_respond` or `codex_review_request`. In these two tools `request_id` names the pending request. It is not the per-action key from the previous section.
+To answer a request, pass its `id` as `pending_request_id` to `codex_respond` or `codex_review_request`. Both tools still accept `request_id` for that same ID. Neither accepts `operation_id`, which is reserved for other tools that take a per-action key. See [the two meanings of `request_id`](tools.md#two-kinds-of-request_id).
 
 **Answering a parent question** (`codex_respond`):
 
@@ -281,7 +281,7 @@ It reports to the user what Codex *said* it did, which commands and file changes
 
 What to remember from this example:
 
-- A new, unique `request_id` for every action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4 the `request_id` is the ID of the pending request instead.
+- Choose a fresh operation key for each new action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4, use the ID of the pending request. The examples show both accepted names, `request_id` and `pending_request_id`.
 - The main agent answers questions addressed to it, and only the user approves.
 - After a restart: `codex_resume`, then `codex_history`, then decide. Never send the original prompt again blindly.
 

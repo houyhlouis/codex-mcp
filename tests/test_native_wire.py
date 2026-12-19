@@ -69,7 +69,8 @@ class CaptureStdioTest(unittest.IsolatedAsyncioTestCase):
         originals, updates = {}, {}
         for version in MCP_VERSIONS:
             original = await capture_mcp_wire(version)
-            with patch("codex_local_mcp.mcp.__version__", "999.0.0"):
+            with (patch("codex_local_mcp.mcp.__version__", "999.0.0"),
+                  patch("codex_local_mcp.mcp_modern.__version__", "999.0.0")):
                 updated = await capture_mcp_wire(version)
             self.assertEqual(original, updated)
             originals[version], updates[version] = original, updated
@@ -90,6 +91,23 @@ class CaptureStdioTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["clientInfo"], value["clientInfo"])
         self.assertEqual(result["data"], value["data"])
         self.assertEqual(result["serverInfo"]["version"], "<bridge-version>")
+
+    def test_modern_version_normalisation_only_changes_bridge_metadata(self):
+        field = "io.modelcontextprotocol/serverInfo"
+        bridge = {"name": "codex-local-mcp", "version": "0.2.0", "data": {"version": "4.5.6"}}
+        other = {"name": "other-server", "version": "1.2.3"}
+        value = {"_meta": {field: bridge, "version": "7.8.9"},
+                 "data": [{field: bridge}, {"_meta": {field: other}}, {"serverInfo": other}]}
+        expected = copy.deepcopy(value)
+        expected["_meta"][field] = {**bridge, "version": "<bridge-version>"}
+        self.assertEqual(normalise_bridge_version(value), expected)
+        self.assertEqual(bridge["version"], "0.2.0")
+        for fields in ({}, {"version": None}, {"version": 4}, {"version": False}, {"version": []}, {"version": {}}):
+            with self.subTest(fields=fields):
+                malformed = {"clientInfo": {"name": "codex_local_mcp", **fields},
+                             "serverInfo": {"name": "codex-local-mcp", **fields},
+                             "_meta": {field: {"name": "codex-local-mcp", **fields}}}
+                self.assertEqual(normalise_bridge_version(copy.deepcopy(malformed)), malformed)
 
     async def test_capture_with_devnull_and_closed_parent_stdin(self):
         for closed in (False, True):

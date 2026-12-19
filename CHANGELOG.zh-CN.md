@@ -1,0 +1,230 @@
+# 更新日志
+
+[English](CHANGELOG.md) | 简体中文
+
+## 0.4.0 — 尚未发布
+
+0.4.0 尚未发布。GitHub 上最新发布的版本是 `v0.3.0`。尚未创建 `v0.4.0` 标签，也未发布到 PyPI。要查看托管 CI 结果，请在 [GitHub Actions 测试工作流](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)中查找候选版本对应的确切提交。Glama 官方对完整工具目录的新一轮检查结果尚未核实。未使用真实账号运行测试，也未用真实模型评估路由。详见[本地验证情况](docs/development.zh-CN.md#验证状态)。
+
+**客户端兼容性。** 本次更新属于 1.0 之前的次版本升级，新增静态工具发现功能，并为审批请求提供可选的审核模式。全部 34 个工具的名称、现有别名和操作回执均予以保留。默认工具集仍为 `full`，可选的 `core` 工具集仍列出 17 项。发起新的代码审查时，请使用与审查目标匹配的选择参数。如需同时接收各级子任务的事件，请沿用默认范围。分批升级期间若有多个版本并存，客户端需同时处理 JSON-RPC 参数错误和带 `isError` 的工具结果。
+
+**从 0.3.0 升级。** 请保留一份私有备份，在替换文件前用 `python3 server.py stop` 停止旧版 broker（如果指定过 `--config`，请沿用相同的配置）。broker 的身份标识包含版本号。如有[工具链访问授权](docs/configuration.zh-CN.md#工具链路径)被拒绝，请缩小授权范围，然后重启 MCP 客户端。数据库结构版本仍为 11。提交新工作前，请先检查结果尚不确定的操作。
+
+### 新增功能
+
+- 新增可选参数 `mode`（`"details"` 或 `"prompt"`）。调用 `codex_review_request` 时，可以选择以只读方式查看详情或弹出人工审核提示框。原有的 `offset` 行为以及审批和继续处理请求时的各项安全措施保持不变。
+- 进一步说明了 `core` 和 `full` 工具集的区别。对于精简工具集中隐藏的工作流程（将后续工作加入队列、查找项目技能、发起代码审查），指南明确建议使用 `full` 连接。同时更新了工具目录的大小数据。
+- 扩充了 `scripts/routing/protocol-v2.json` 中的离线路由评估用例（`RT-17` 至 `RT-29`），支持经授权后重新连接到 `full` 工具集以接续工作，并在 `scripts/routing/evidence.py` 中加入验收条件检查。
+- 只要配置有效，即使没有安装 Codex，两种工具集的客户端都能通过旧版 `initialize` 或新版 `server/discover` 发现服务，并通过 `tools/list` 列出工具。broker 处理请求仍需要可信的 Codex 可执行文件。运行模型前请先登录。
+- [协议检查工具](docs/development.zh-CN.md#可选的兼容性检查)新增 `--stdio-smoke`，无需账号即可进行原生协议初始化并读取一次本地配置。固定版本和最新版本的 CI 检查均启用此选项。在本地 Linux 环境的检查中，Codex 0.167.0 的结果为 `pinned`，0.172.0、0.177.4 和 0.179.0 的结果为 `compatible`。这四个版本均通过了 stdio 检查，未启动模型回合。
+- 现在可用 `scripts/release_evidence.py` 为每次提交记录[发布验证依据](docs/development.zh-CN.md#发布检查清单)。其可选的本地标签检查功能可离线比对版本、SHA 和填报的 CI 结果，无法验证远程作业，也没有发布功能。
+- 全套参考文档均提供英文和简体中文版本，默认显示英文。使用 `scripts/build_wiki_zip.py` 可离线导出和验证双语 [GitHub Wiki 压缩包](docs/development.zh-CN.md#wiki-压缩包)。脚本不会发布任何内容。
+
+### 问题修复
+
+- **安装诊断。** `doctor` 现在可以区分配置有效但可执行文件缺失或已移到其他位置（`config_ok` 和 `binary_missing`）与配置无效（`config_invalid`）两种情况。TOML 格式有误时绝不会改用备用方式启动。报告分别列出用户指定的选项和实际尝试的检查。在 Windows 上，拒绝旧版 `unelevated` 沙箱时仍返回 `native_protocol_incompatible`。启动期间断开连接仍报告 `transport_unavailable`。
+- **原生协议兼容性。** 版本、Schema 和 stdio 检查均使用隔离的主目录，只传入允许列表中的环境变量。检查工具现在会沿着 Schema 中匹配的备选分支继续检查，消除了 Codex 0.177.4 中关于 `DynamicToolCallResponse` 的误报。对于未经测试的版本，会区分已确认缺失的可选方法、缺失的必需方法、格式错误的消息以及未覆盖的消息结构。已测试的 CLI 版本仍须具备所有方法，且 Schema 哈希值必须与已审核的值一致。
+- **沙箱读取权限。** 桥接服务在加载配置时会对照项目边界检查 [`toolchain_paths`](docs/configuration.zh-CN.md#工具链路径)，启动时还会再次检查。替换文件前请停止旧版 broker。若有授权被拒绝，请将范围缩小到具体的工具文件或目录后再重启。
+- 减少了任务解码、执行句柄相关 SQL 操作、查询靠后页面时的项目检查以及模型列表分页查询中的重复工作。统一了操作投递阶段、工作区占用记录的核对方式，以及选择审查目标和项目的规则。这些第 3 阶段的改动无需迁移数据库结构，也无需更改工具目录。
+- **同一回合的更新或延迟到达的进度消息会使对话线程级表单提前过期。** 过去，Codex 发出的 `elicitation` 表单若不带原生 `turnId`，同一回合内的更新或延迟到达的进度消息都可能导致表单提前关闭。现在，收到这类消息时，对话线程级表单仍会保持待处理状态，直到当前回合切换或结束。收到回答、原生端处理完请求、请求过期或连接断开都会关闭表单。一次性人工授权、原生请求的原始参数、哈希值和决定回执均保持不变。
+- **全局结果的分页续查与待处理请求的范围。** 在 `codex_events` 的全局 `view: "outcome"` 视图中，每页最多列出 50 个任务。按 `tasks_next_offset` 翻页时需保留并累积各任务的游标，待处理请求用 `pending_requests_next_cursor` 续查。只有在全局查找任务时才会过滤掉无权访问的项目。在 `codex_events` 中同时指定 `include_descendants: false` 和 `task_id` 时，事件和待处理请求都只涵盖指定任务。单独调用 `codex_requests` 时仍涵盖整个任务组。
+- **验证原生内联代码审查的目标。** 调用 `codex_review` 时，如果使用新的 `operation_id` 且目标字段不匹配，系统会在受理操作或让原生端执行新工作之前拒绝请求。映射到内联 `review/start` 的方式、已有回执、别名以及防止过期标识复用的墓碑记录均保持不变。
+- **MCP 错误的返回方式和响应丢失时的处理。** 在 MCP `2025-11-25` 和 `2026-07-28` 中，`tools/call` 可识别的参数值错误会返回 `isError: true`（更早的协议版本仍返回 `-32602`，因此多版本并存时需处理这两种情况）。分派前超时会设置 `uncertain: false`。若 `codex_review_request` 或 `codex_respond` 的 `tools/call` 响应丢失，错误信息会包含 `pending_request_id`。若 `tasks/update` 的响应丢失，则包含 `mcp_task_id`。
+- **原生端读取或恢复失败时，系统曾误报对话不存在并建议删除。** 过去，原生端拒绝读取或恢复请求时，系统会返回 `state_conflict`，声称对话已不存在并建议调用 `codex_delete`。现在，原生端拒绝请求时会保留已有的工作区占用记录，返回经过脱敏的 `native_rejected` 错误，并在有原生错误码时附上数值型 `native_code`。传输失败或确认丢失时则可能返回其他错误码，或表明无法确定是否投递成功。请先查看 `codex_get` 和 `codex_history` 的结果，确认仍需恢复后再重试 `codex_resume`，并使用新的 `operation_id`。系统不会自动删除任何内容，仅凭检查失败也不能判定应当删除。用 `codex_delete` 永久删除现有对话时，必须由所有者明确表示要删除，并提供 `confirm_thread_id`。如果原生历史记录缺失或无法读取，要在本地移除相应任务，须由用户另行确认，服务器也必须经过两轮检查确认对话不存在。
+- **请求被拒绝且确认未发出后，重试 `tasks/cancel` 只会返回上次的错误。** 过去，MCP 2026-07-28 的 `tasks/cancel` 对每个任务句柄都复用一个固定的中断标识，写入前的临时拒绝会阻止后续重试。现在，若能确认被拒绝的请求尚未发出，等任务恢复且与 Codex 的连接正常后，可显式重试 `tasks/cancel`，沿用同一 `taskId` 即可再次尝试中断原来的回合。对于已经受理或结果不确定的中断请求，系统仍只返回已有记录，不会再次发送中断。调用方仍需轮询到任务进入终态。系统不会自动重试，也不会中断后续回合。普通 `codex_interrupt` 的操作标识和预算触发的协作式停止重试机制均保持不变。
+
+## 0.3.0 — 2026-11-28
+
+本版包含根据 0.2.4 独立审计（日期为 2026-11-25）做出的修复和改动，还修复了这次工作中发现的两个小问题。对于已有配置，工具、参数、设置和默认值均未改变（`core` 工具集为可选项，默认仍为 `full`）。状态数据库的结构也未改变，因此 0.2.4 仍可打开 0.3.0 用过的状态文件夹。
+
+**发布状态。** GitHub 上的 `v0.3.0` 于 2026-11-29（UTC）发布，对应提交 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`。此次标签触发的 CI（[Actions 运行记录 46228164476](https://github.com/houyhlouis/codex-mcp/actions/runs/46228164476)）中，覆盖不同操作系统和 Python 版本的六项离线作业及固定版本的 `protocol` 作业均通过，`protocol-canary` 按设计跳过。0.3.0 未使用真实 Codex 账号运行测试（见[发布检查清单](docs/development.zh-CN.md#发布检查清单)）。
+
+- **本地验证（Linux、Python 3.11.18 和 3.14.4、Codex CLI 0.167.0）。** 两个 Python 版本均通过了 1,459 项离线测试（跳过 10 项特定平台的测试）。MCP 官方 Python SDK 1.26.0 检查、`pip install .` 安装及 `codex-local-mcp` 命令检查、wheel 包和源码分发包检查（`scripts/release_check.py`），以及源码压缩包的构建与检查均通过。`scripts/check_protocol.py` 对 Codex 0.167.0 给出的结果是 `pinned`（与已审核的 Schema 哈希值一致），对 Codex 0.172.0 给出的结果是 `compatible`。使用模拟 Codex 和临时状态文件夹进行的升级与回滚验证也已通过。先由 0.3.0 创建并继续一个任务，再由 0.2.4 读取并继续同一任务，然后由 0.3.0 再次读取，最后将 0.3.0 生成的备份交给 0.2.4 打开（通过 19/19 项检查）。broker 重启、重新连接和 MCP 适配器的离线测试均通过。
+- **GitHub Actions 验证（2026-11-28，运行编号 `46164023190`）。** 首次运行时（提交 `063930ac`），仅供贡献者使用的路由评估工具有一项测试在 Windows 上失败。修复该问题后增加了跨平台回归测试。修复后的运行 `46164023190` 中，全部六项离线作业（Ubuntu、Windows 和 macOS，Python 3.11 和 3.14，包括两项 Windows 作业）和固定版本的 `protocol` 作业均通过了所有步骤。
+- **验证范围及后续的金丝雀测试。** 在 2026-11-29 由 `v0.3.0` 标签触发的运行中，`protocol-canary` 按设计跳过。另外两次定时运行使用了默认分支 `main`，其 SHA 与 `v0.3.0` 相同。这项不阻碍发布的金丝雀测试于 2026-11-30 在 Codex CLI 0.172.0 上通过（[作业 141971898037](https://github.com/houyhlouis/codex-mcp/actions/runs/46454009864/job/141971898037)），于 2026-12-14 在 Codex CLI 0.177.4 上失败（[作业 152024995063](https://github.com/houyhlouis/codex-mcp/actions/runs/49393848909/job/152024995063)）。失败原因是早期的检查工具漏掉了 `DynamicToolCallResponse` 所引用的一个备选分支中的字段。0.3.0 未针对真实 Codex 运行测试（`live_smoke.py`、`live_controls.py`、`live_supervision.py`）。`core` 工具集尚未用真实模型评估，仍为可选项。未向 PyPI 发布任何内容。
+- **更新。** 先停止正在运行的 0.2.4 版 broker（运行 `python3 server.py stop`，如果指定过 `--config`，请沿用相同的配置），再替换文件或运行 `git pull`，然后重启 MCP 客户端。由于 broker 的身份标识包含软件包版本，如果更新后旧版 broker 仍在运行，客户端会拒绝连接并返回 `broker_identity_mismatch`（*"A broker started by a different version or configuration is still running"*）。见[更新](docs/installation.zh-CN.md#更新)。
+
+### 问题修复
+
+- **上下文文件按解码后的字符数计算大小，非 UTF-8 文件会触发 `internal_error`。** 过去，`context_files` 的 512 KiB 总量限制按字符数计算。如果文件由占 4 字节的 UTF-8 字符（如表情符号）组成，磁盘上的实际大小可达 2 MiB。遇到无效的 UTF-8 文件时，调用会失败并返回 `internal_error`（`uncertain: true`），已结束任务的工作区也可能一直被占用，直到调用 `codex_resume`。现在，单个文件最多 262,144 字节（256 KiB），合计最多 524,288 字节（512 KiB），均允许恰好达到上限。两项限制都按磁盘上的字节数计算，包括文件开头可能存在的 UTF-8 字节顺序标记。非 UTF-8 文件会在任何操作开始之前被拒绝，返回 `invalid_arguments`（`Context file "..." is not valid UTF-8 text`、`retryable: false`、`uncertain: false`）。不会向 Codex 发送任何内容，也不会创建任务、占用工作区或更改任务状态。修正后请使用新的 `request_id` 重新调用。
+- **预算触发自动停止时，系统只尝试中断当前回合一次。** 过去，达到软限制（`max_active_seconds`、`max_tokens`、`max_output_bytes`）触发协作式停止时，如果未能向 Codex 发出中断，服务器不会重试，`codex_get` 也不显示结果。现在，若能确认中断未发出（例如出现 `Codex native message timed out before it was sent`，或 Codex 在写入前断开了连接），只要任务、回合、Codex 连接和当前生效的停止请求均未改变，服务器就会依次间隔 1、2 和 4 秒重试（总计最多尝试 4 次）。结果不确定的中断绝不会自动重发，broker 重启后也不会继续重试。`budget_stop` 现在包含 `stop_id` 和 `interrupt`，后者列出 `state`、`task_id`、`turn_id`、`attempts`，需要人工干预时还会给出 `next_steps`。每次状态变化都会以 `bridge/budget_interrupt` 事件记录在 `codex_events` 中。
+- **在 macOS 和 Linux 上，MCP 客户端与 broker 之间的请求在连接、发送和关闭时都没有超时限制。** 过去，只有等待 broker 响应时才有超时限制。如果连接、写入或关闭卡住，等待可能一直持续下去。客户端停止读取也可能拖延 broker 关停。现在，建立连接、发送请求和等待响应共用一个时限（工具调用 90 秒，内部 `ping` 为 2 秒），关闭时最多等待 1 秒，随后强制断开。broker 读取请求、发送响应和关闭连接的时限分别为 10 秒、5 秒和 1 秒。无响应的客户端不再会阻塞 `stop` 或关停流程。发送前超时返回 `transport_unavailable`（`Broker request timed out before it was sent`、`retryable: true`、`uncertain: false`）。等待响应时超时返回 `native_timeout`（`Timed out waiting for the broker reply. Inspect task state before retrying.`、`uncertain: true`）。这也适用于 MCP 2026-07-28 任务句柄，以及在 `codex_review_request` 中提交人工决定后 broker 响应丢失的情况，后者原先会返回 `Review timed out; no approval was sent`。响应被截断时现在返回 `Broker disconnected; reconnect and inspect task state before retrying`。（Windows 命名管道没有变化。）
+- **断开连接后，`codex_resume` 可能继续把较早的进度消息作为 `summary`。** 过去，如果服务器在断开连接期间漏收了 Codex 的最后几条消息，即使 Codex 保存的历史记录里已有最终回答，`codex_resume` 恢复回合后仍会保留一条较早的进度消息作为 `summary`，之后每次调用 `codex_resume` 都是如此。现在，`summary` 按 Codex 保存的历史记录顺序取本回合最后一条代理消息（如果服务器事件日志中同一条消息的文本更完整，则使用日志中的副本）。读取历史记录的时限仍为 5 秒。`projection_sources.summary` 和 `reconciliation.projection_sources.summary` 会记录文本来源（`journal` 或 `native_history`，对于日志条目还会记录 `event_seq`、`turn_id` 和 `method`）。若 `reconciliation.unknown` 中新增了 `summary_may_be_stale`，表示恢复时无法确认 `summary` 是否为最新消息。
+- **`doctor` 检查大型数据库的完整性时一律在 2 秒后超时，无法检查时只给出笼统的状态文件夹修复建议。** 过去，SQLite 的快速完整性检查总是在 2 秒后停止，因此即使大型数据库完好无损，检查也可能报告 `database_unchecked`，并提示 `Fix the state folder problem reported above, then run doctor again.`。对于数据库繁忙、被锁定、无法读取或只有写入日志的情况，给出的建议也完全相同。打开数据库时遇到的操作系统权限错误会被报为 `database_corrupt`，SQLite 扩展错误码则被归为 `database_layout_invalid`。现在，检查时限以 2 秒为基数，数据库文件每满 64 MiB 增加 1 秒，最多 60 秒（小于 64 MiB 时为 2 秒，413 MiB 时为 8 秒，达到或超过 3,712 MiB 时为 60 秒）。若仍未按时完成，`doctor` 会发出 `database_check_timeout` 警告（`Doctor did not finish checking the SIZE database at PATH within N s.`），建议用 `backup` 保存数据一致的副本，并在审核 `prune` 清理计划后，带上 `--compact` 应用该计划以减小文件大小。对于其他 `database_unchecked` 问题，系统会根据具体原因给出建议，包括数据库繁忙或被锁定、无法打开、访问权限或只读错误，以及存在写入日志但缺少共享内存文件。打开数据库时的权限错误改报为 `database_unchecked`（`Access to the database at PATH could not be verified.`），不再误报为 `database_corrupt`。SQLite 扩展错误码也按实际原因分类，不再统一归为 `database_layout_invalid`。`doctor --json` 新增 `facts.database.check_seconds_allowed` 和 `facts.database.check_seconds_used`（四舍五入到毫秒）。报告的 `format` 仍为 `1`，退出码不变。（此问题并非由审计发现。）
+- **参数冲突要等到工作开始后才会被拒绝。** 以下参数组合存在冲突或缺少必要参数。把 `workdir` 和 `project_id` 同时传给 `codex_start` 或 `codex_sessions`，或两者都不传，都会触发此问题。其他情况还包括调用 `codex_sessions` 的 `action: "import"` 时缺少 `confirm_stopped: true`，调用 `codex_send` 的 `mode: "steer"` 时缺少 `expected_turn_id` 或带有 `model`、`effort` 或非空的 `output_schema`。此外，在 `codex_events` 的 `view: "outcome"` 中使用相互冲突的选择参数、`tasks_offset` 或 `cursors`，在 `codex_get` 的 `view: "result"` 或 `view: "permissions"` 中把 `limit` 设为大于 200 的值，`codex_review` 的审查目标缺少所需的 `branch`、`commit` 或 `instructions`，以及在 `codex_queue` 的 `action: "reorder"` 中传入空的或含重复项的 `ordered_ids`，也会触发此问题。过去，系统要等到读取文件、加载任务、询问 Codex 或记录操作后才拒绝这些调用，导致部分调用被标为 `uncertain`。现在，系统会在一开始就拒绝上述调用，既不会向 Codex 发送任何内容，也不会留下操作记录，错误码和消息与之前相同。和其他参数错误一样，这类被拒绝的调用不会记在操作标识（`request_id`/`operation_id`）下，修正后可以继续使用这个未用过的标识。之前的调用已经用过的标识仍会返回已保存的结果、冲突或拒绝信息。
+- **分页读取已保存的大型产物时，每翻一页都会重新计算整个产物的哈希值。** 过去，每次调用 `codex_get` 并指定 `view: "artifact"` 时，系统都会先读取整个已保存的产物并计算完整的 SHA-256，再返回所请求的页面。读取 16 MiB 的产物，按默认每页 65,536 字节计算，共需 256 页，累计要为 4 GiB 数据计算哈希值，耗时约 7 秒。现在，首次读取时会一次性核对完整大小和 SHA-256，并把已验证的字节保存在 broker 内存中，以供后续分页读取。缓存最多容纳 128 个产物，总计不超过 64 MiB，优先淘汰最久未使用的项，在 broker 停止或重启时清空，没有可调的配置项。现在读完 16 MiB 的产物只需计算一次哈希值，耗时约 0.05 秒（4 MiB 约 0.012 秒，8 MiB 约 0.024 秒，32 MiB 约 0.14 秒），耗时与大小成正比。参数、限制、结果字段、错误码和消息、数据库结构、任务范围和清理检查（`artifact_not_found`）均未改变。实时文件（`kind: "live_file"`）仍会逐页重新读取并检查，嵌套回合（如内联审查）产生的日志产物在每次读取时仍会重新构建并检查。存储内容若已损坏，首次读取就会失败并返回 `artifact_version_mismatch`。如果存储的字节或日志事件内容在缓存副本通过验证后才受损，系统要等到该副本被移出内存或 broker 重启后才能发现。在此之前，系统只提供已验证的原始字节，绝不会返回损坏的内容。
+- **受理操作时若因意外的本地错误拒绝请求，首次调用和重试收到的响应不一致。** 过去，服务器在受理操作时（尚未向 Codex 发送任何内容）若遇到意外的本地错误而拒绝请求，例如 `OSError` 这类不属于服务器自定义错误的异常，即使可以确定操作未执行，首次调用仍会报告 `transport_unavailable`（`uncertain: true`，下一步为 `Reconnect and inspect codex_get; use codex_resume to reconcile`）。用同一 `request_id` 重试却会返回已保存的响应 `internal_error`（`uncertain: false`，下一步为 `Inspect codex_status, codex_get and codex_events before repeating a mutation`）。现在，首次调用就直接返回已保存的响应，因此首次调用与使用同一标识的每次重试结果完全一致（`code`、消息、`retryable`、`uncertain`、`next_steps` 和 `ids` 均相同）。此行为适用于直接工具调用、两个 MCP 适配器、MCP Tasks（创建任务遭拒时返回 `resultType: "complete"` 和 `isError: true`，不提供任务句柄）以及 `python3 server.py call`（仍仅将消息输出到标准错误，并以退出码 1 结束）。重复使用同一标识仍只返回已保存的响应，不会执行操作。解决问题后请换用新的 `request_id`。另有一种已知情况仍未改变。如果同类错误发生在 broker 内部后续的受理步骤（延迟受理），即使操作已被拒绝，保存的响应仍为 `transport_unavailable` 和 `uncertain: true`。现在首次调用和所有重试都会显示这一已保存的响应。（0.2.4 也有此问题。本轮审查时发现，审计报告中未提及。）
+- **Codex 的 `thread/read` 响应格式错误时，恢复过程中的报错未说明原因。** 桥接服务会向 Codex 发出 `thread/read` 请求，用于执行 `codex_resume` 以及重新连接后或启动时的自动检查。过去，如果响应结构不符合预期，`codex_resume` 就会返回没有说明原因的 `internal_error`，遇到某些结构则会在尝试三次后返回 `state_conflict`。自动检查记录的错误含糊不清，有些响应结构还会导致其他任务的启动检查中止。现在，这类响应会被报为 `native_protocol_incompatible`（`method: "thread/read"`，附带 Codex 版本和原因，`retryable: false` 表示不能用同一 `request_id` 重试，另有 `uncertain: true`）。错误消息为 `native_protocol_incompatible: thread/read in <Codex version>: <reason>. Inspect codex_status and codex_history before resuming`。具体原因可能为 `result must contain a thread object`、`thread.status must be an object`、`thread.status.type must be a string`、`thread.id must be a nonempty string` 或 `thread.cwd must be a nonempty path string without a NUL character`。自动检查会记录任务事件 `bridge/protocol_error`（包含 `"scope": "task"`、错误码、原因和恢复提示 `Inspect codex_history and retry codex_resume with a new operation_id`，可用 `codex_events` 查看），保留所有工作区占用记录及任务状态，按通常的间隔稍后重试。`codex_resume` 失败后，调用 `codex_get` 并指定 `view: "reconciliation"`，可以看到 `resume_failed:native_protocol_incompatible` 列在 `reconciliation.unknown` 中，且结果显示 `reconciliation.rebuilt: false`。系统不会释放任何资源，不会把任何回合标为已结束，也不会重放提示词或命令。任务会继续占用文件夹（`codex_resume` 失败时会照常增加一条 `uncertain` 占用记录，原因为 `operation_outcome`），直到后续格式正确的响应证实对话无误。可以再次调用 `codex_resume` 并使用新的 `request_id` 进行验证，空闲任务也可以等待后续的自动检查（运行中的回合保留自己的占用记录）。（0.2.4 也有此问题。本轮审查时发现，审计报告中未提及。）
+
+### 变更
+
+- **重构内部实现，方便维护。** 现在，工具参数只在 `tools.dispatch` 中规范化一次。早期保存的操作统一由辅助函数 `tools.legacy_operation_arguments` 补齐默认参数，`execution_plans.py` 也使用该函数。每项工具对外提供的说明现只在 `tools.py` 中维护一份，单独的覆盖表已移除。意外异常统一由一个函数（`security.exception_code`）映射到错误码（`native_timeout`、`transport_unavailable`、`internal_error`），工具错误的标注逻辑也集中在 `tools.py` 中。服务器指令（`INSTRUCTIONS`）和人工审核的展示逻辑（`review_notice`、`review_form`、`review_schema`）已移至 `mcp_presentation.py`（由 `mcp.py` 重新导出），供两个 MCP 适配器和终端的 `review` 命令共用。项目身份和可用性检查已移至 `projects.py`，供 `store.py`、`service.py`、计划和 worktree 共用。结果封装（`result_version`、`ok`）、大小计算、截断以及响应和帧的大小限制已移至 `results.py`（由 `tools.py` 重新导出）。Codex 发出的请求（审批、提问、`ask_parent`）交由独立的 `Service._handle_native_request` 处理。恢复时判断保留或释放哪些工作区占用记录的逻辑已改为纯函数（`reconciliation.classify_native_claims`）。工具、参数、默认值、结果、错误码、设置和审批行为均未改变，对外提供的工具目录也逐字节保持一致。
+- **工具说明和服务器指令更清晰。** 改写了 15 项工具说明（`codex_status`、`codex_models`、`codex_start`、`codex_list`、`codex_get`、`codex_events`、`codex_send`、`codex_resume`、`codex_history`、`codex_respond`、`codex_review_request`、`codex_subagents`、`codex_delegate`、`codex_queue`、`codex_diff`），帮助客户端根据意图选择工具，并完善示例和重试指导。精简了部分共用参数的说明。完整版服务器指令（在 `initialize` 和 `server/discover` 中发送）由 1,249 个字符扩充到 3,266 个字符，增加了简短的 JSON 示例，并保留所有现有安全规则。工具、参数、默认值、枚举值、结果字段、错误码和审批行为均未改变。在各工具的 205 个参数中，仍有 112 个附带说明。MCP 2026-07-28 的 `tools/list` 结果为 53,596 字节（此前为 53,600 字节，未超过 54,000 字节的限制）。
+- **原生协议检查成为 CI 和发布的必过项。** 过去，`.github/workflows/tests.yml` 中针对固定版本 Codex 的协议检查和针对最新版 Codex 的金丝雀测试都只能手动触发。现在，每次推送、提交拉取请求或手动运行时，都会在 Ubuntu 上执行固定版本的 `protocol` 作业，使用 `@openai/codex@0.167.0`。协议差异的分类必须为 `pinned`，还须通过离线兼容性测试和入站消息测试。检查失败会使工作流失败。`.github/workflows/publish.yml` 在构建或上传任何内容前，要求对本次提交（`github.sha`，调用 `tests.yml` 并设置 `pinned_only: true`）执行并通过同样的固定版本检查。每周的金丝雀测试（`protocol-canary`，使用 `@openai/codex@latest`，每周一 UTC 04:23 执行，也可勾选 **protocol** 手动触发）无需模型推理，用于检查协议变化，不会导致 CI 失败或阻止发布。`scripts/check_protocol.py` 现在使用全新的空 `CODEX_HOME` 和精简的环境变量运行 Codex，计算所生成 Schema 包的哈希值（对已测试版本会与 `tests/fixtures/native-schema-hashes.json` 比对，可用 `--update-fixtures` 更新基准数据），并将协议差异分为五类（`pinned`、`compatible`、`breaking`、`unsupported`、`error`）。使用 `--report FILE` 可写入 UTF-8 编码的 JSON 报告。退出码不变（`pinned` 和 `compatible` 为 0，其余为 1）。
+
+### 新增功能
+
+- **可选的 `core` 工具集。** `serve` 现在支持 `--tool-profile {full,core}`（默认为 `full`，值无效时以退出码 2 结束）。其他 CLI 命令（`call`、`review`、`doctor`、`status`、`stop` 等）不接受该选项，始终可见全部 34 个工具。`core` 按照与 `full` 相同的顺序和定义列出 17 个核心工具，并附上较短的服务器指令。工具目录的字节数减少约 49%，例如 MCP 2026-07-28 的 `tools/list` 结果从 53,596 字节降至 27,551 字节。调用仅限完整工具集的 17 项工具中的任意一项，都会在向 broker 或 Codex 发送任何内容之前被拒绝。此时返回 JSON-RPC 错误 `-32602`，`error.code` 为 `tool_not_in_profile`（`retryable: false`、`uncertain: false`）。每个连接使用固定的工具集，更改时须更新客户端配置、重启 MCP 服务器、重新连接并刷新工具缓存。工具集选择不保存在配置文件中，也不能用作安全边界。配置相同的 `core` 和 `full` 前端共用一个 broker。新旧配置均默认使用 `full`。`core` 仍为可选项，由于尚未用真实模型评估，目前暂不推荐使用。
+- **供贡献者使用的路由评估工具。** 新增离线开发工具（`scripts/routing_eval.py` 和 `scripts/routing/`，不随软件包安装），可以使用脚本策略（`oracle`、`negative`）或外部模型客户端（`command`），针对不同版本的工具目录，用模拟 Codex 运行 16 个路由用例。报告涵盖工具选择、参数、完成情况、拒绝情况、意外改动、尝试执行的禁止操作和额外开销。尚未评估任何真实模型。
+
+## 0.2.4 — 2026-11-25
+
+本版根据 0.2.3 的独立审计（日期为 2026-11-23）修复了以下问题。请在更新前停止 broker（运行 `python3 server.py stop`，如果指定过 `--config`，请沿用相同的配置），更新后重启 MCP 客户端。状态数据库的结构与 0.2.0 相同。
+
+### 问题修复
+
+- **使用不同 `CODEX_HOME` 文件夹的两个客户端可能共用一个 broker。** 过去，只要配置和状态文件夹相同，第二个客户端的工具调用就会在毫无提示的情况下使用第一个客户端的 Codex 主目录，可能用到另一个账号、另一份配置或其他历史记录。现在，加载配置时会将实际使用的 Codex 主目录（`CODEX_HOME`，未设置或为空时使用 `~/.codex`）解析为规范路径，作为 broker 身份标识的一部分。主目录不同的客户端会在运行任何工具之前被拒绝，返回 `broker_identity_mismatch`。如需同时使用不同的 Codex 主目录，请分别指定不同的 `state_dir` 文件夹。
+- **向无响应的 Codex 进程发送消息时没有超时限制。** 过去，向 Codex 发送请求时，只有等待回答这一步有 30 秒的时限。如果 Codex 停止读取输入，一次卡住的写入就可能无限期地阻塞后续所有消息，连其他任务组的中断请求和审批回答也会受影响。现在，每个发往 Codex 的请求从等待发送、发送到等待回答，总时限为 30 秒。对 Codex 请求的回答和其他消息也有 30 秒的发送时限。尚未发送任何内容就超时时，返回 `native_timeout` 和 `retryable: true`。发送期间超时时，返回 `native_timeout` 和 `uncertain: true`，关闭与 Codex 的连接，并按断开连接后的流程恢复。
+- **调用 `codex_subagents` 并指定 `refresh: true` 时，返回的 `subagents` 列表没有分页。** 沿 `nextCursor` 翻页可以发现新的原生子代理，但每一页都从 `offset`（默认为 0）指定的位置返回本地列表，导致反复列出最前面的几个子代理，也没有提示如何列出其余子代理。结果中现在包含 `next_steps`，明确给出下一次调用。先用 `refresh: true` 和 `cursor` 反复调用，直到 `nextCursor` 为 `null`，再用 `refresh: false` 配合 `offset` 和 `next_offset` 分页列出所有已验证的子代理，每个只列一次，直到 `next_offset` 为 `null`。
+- **工具指南中关于分页读取 `codex_review_request` 的停止条件有误。** 原指南要求调用方反复读取，直到 `detail_complete` 为 `true`，但请求跨多页时永远不会满足此条件。指南现已改为在 `next_offset` 为 `null` 时停止，将各页的 `detail` 文本拼接起来，再对照 `detail_total_chars` 和 `detail_sha256` 核验。
+- **所选任务的请求数超过 1,000 时，`incident-export` 会失败。** 即使指定 `--limit 1` 也会失败，同时选择多个任务则更容易达到上限。无论怎样修改参数都无法解决该错误（`Unsupported or malformed structural incident fixture`，"Correct the arguments"）。现在，导出时会从所有选定的任务中合计保留最多 1,000 条请求，并报告省略的请求数。
+- **安全指南将工具总数误写为 32，实际为 34，且对脱敏范围的描述过于宽泛。** 现已列出全部 34 个工具，并说明基于模式匹配的脱敏只适用于文本，二进制文件的内容会原样存储并返回。工具指南也对产物作了相同说明。
+
+### 变更
+
+- **MCP 目录中的工具说明更清晰。** 现在的说明解释了 `codex_review_request` 的两种用法（通过 `offset` 读取详情，或打开人工审核表单），指出处于活动状态的 `codex_goal` 可以让 Codex 持续工作并消耗额度，且其 `token_budget` 与任务组预算相互独立。还给出了最简有效的 `codex_plans` 规范和示例，列明了 `codex_get` 的视图、选择参数和分页单位，说明了 `codex_events` 如何按片段偏移量继续读取。最后，说明还解释了 `images`、`context_files`、`skills`、`output_schema` 和 `access`，以及使用 `codex_send` 引导当前回合时会拒绝哪些参数。
+- **MCP 目录为较少使用的工具选项补充了简短说明。** `codex_revert` 明确说明它绝不会还原文件，`before_turn_id` 要填 `logical_turn_id`（由 `codex_history` 返回），且会移除指定回合及之后的所有回合。`codex_settings` 说明 `current` 只更改正在运行的回合，`next` 更改后续回合，任务组 `budget` 则立即生效，且只能由根任务设置。`codex_projects` 说明 `select` 用于注册已有文件夹，`create` 用于新建文件夹。`codex_worktrees` 说明 `plan_id` 的来源、`handoff` 会返回补丁产物，以及 `cleanup` 会移除由服务器管理的文件夹及其分支（`keep_branch` 为 `true` 时保留分支）。`codex_sessions` 说明了如何导入原生 Codex CLI 对话以及 `confirm_stopped` 的含义。`codex_terminals` 说明 `clean` 会停止该任务的所有后台进程，`codex_delegate` 说明是否使用子代理由父任务决定。`codex_respond` 说明它可以回答哪些请求、`response` 必须与请求类型匹配，以及任何回答格式本身都不能赋予审批权限。各工具的 205 个参数中，已有 112 个附带说明（此前为 105 个），原有说明全部保留。目录大小仍在 54 KB 的限制以内。工具、参数、默认值和结果均未改变。
+- **历史记录较多时，`server.py prune` 生成清理计划的速度更快。** 在存有 40,000 条旧事件的测试机上，生成清理计划的耗时从约 2.6 秒缩短到约 0.2 秒。现在，耗时随历史记录量成正比增长，不再像以前那样增长得快。计划本身以及要移除或保留的内容均未改变。
+- 共 1306 项离线测试（0.2.3 中为 1266 项）。
+
+## 0.2.3 — 2026-11-17
+
+修复了第三次 CI 运行在 Windows 上发现的问题。包含 0.2.2、0.2.1 和 0.2.0 的全部改动。请在更新前停止 broker（`python3 server.py stop`），更新后重启 MCP 客户端。状态数据库的结构与 0.2.0 相同。
+
+### 问题修复
+
+- **在 Windows 上，管道服务器停止后要等到 Python 下一次垃圾回收时才会释放句柄。** 管道操作被取消或超时时，用来结束操作的异常与抛出异常的代码形成了循环引用，导致已停止的服务器、它的线程和锁一直无法释放。在 Windows 上，这些对象会占用系统句柄。每停止一次服务器，Python 3.13 及更新版本会占用一个句柄，Python 3.11 则会占用约八个。现在，管道客户端、broker 的各个连接以及与 Codex 的连接中出现的异常也都用同样的方式处理，在处理完毕后立即释放。
+
+### 变更
+
+- Windows 管道测试现在会检查每个已停止的服务器能否在无需垃圾回收的情况下立即释放，且仍会在句柄数逐轮增加时判定测试失败。所有平台均新增测试，对管道、broker 和 Codex 连接中的异常进行同样的检查。
+- 共 1266 项离线测试（0.2.2 中为 1229 项）。
+
+## 0.2.2 — 2026-11-15
+
+修复了第二次 CI 运行在 Windows 和 macOS 上发现的问题。本版未单独发布，已包含在 0.2.3 中。包含 0.2.1 和 0.2.0 的全部改动。请在更新前停止 broker（`python3 server.py stop`），更新后重启 MCP 客户端。状态数据库的结构与 0.2.0 相同。
+
+### 问题修复
+
+- 以 `.` 或 `.lock` 结尾的 worktree 名称会在对仓库执行任何操作之前被拒绝，返回 `name_invalid`（*The name cannot form a Git branch*）。Git 无法使用这样的分支名。过去，在 Windows 上要到后续步骤才会拒绝这样的名称，并给出容易误导人的 `unsafe_config` 错误。
+
+### 变更
+
+- 有几项 worktree 测试和 Windows 管道测试依赖 Linux 上的行为（行尾为 `\n`、路径中使用 `/`、隐藏文件可替换，以及在 Python 线程池启动前统计句柄数）。现在，这些测试在 Windows 和 macOS 上也能检查相同的行为。
+- 共 1229 项离线测试（0.2.1 中为 1221 项）。
+
+## 0.2.1 — 2026-11-14
+
+修复了 0.2.0 首次在 Windows 和 macOS 上运行 CI 时发现的跨平台问题。本版未单独发布，已包含在 0.2.3 中。请在更新前停止 broker（`python3 server.py stop`），更新后重启 MCP 客户端。状态数据库的结构与 0.2.0 相同。如果从 0.1.1 更新，则按 0.2.0 一节中的说明升级数据库。
+
+### 问题修复
+
+- 在 Windows 上使用 Python 3.13 或更新版本时，私有文件夹会被误判为不安全而遭拒绝，导致加载配置、运行 `doctor` 和执行维护命令均失败。Python 现在为此类文件夹添加了一个属于文件夹所有者的权限条目（*OWNER RIGHTS*），核实所有者身份后即可接受这个条目。
+- 在 Windows 上，Git 为共享 Git 目录记录的路径（`../..`）会被拒绝，导致无法使用 worktree。
+- 在 Windows 上，指定某些日期时，`prune` 可能无法显示清理计划。
+
+### 变更
+
+- worktree 命令启动的 Git 进程数减少了一半。每个 Git 程序只检查一次版本，无需在每条命令前重复检查。这项改进对 macOS 和 Windows 影响最大。
+- CI 改用 `scripts/run_tests.py` 运行测试。该脚本会在每项测试失败后立即输出异常回溯，显示测试卡住的位置，并列出耗时最长的测试。每项测试作业的时限延长到 45 分钟（此前为 15 分钟）。
+- 共 1221 项离线测试（0.2.0 中为 1208 项）。
+
+## 0.2.0 — 2026-11-14
+
+本版在对 v0.1.1 进行审计后改进了稳定性，未单独发布，已包含在 0.2.3 中。请在更新前停止 broker（`python3 server.py stop`），更新后重启 MCP 客户端。下次启动时，系统会先在状态数据库所在目录保存备份，再自动升级数据库。
+
+### 安全性
+
+- **文件修改中有被隐藏的值时，必须由人工审核。** 如果服务器在供审核的补丁副本中隐藏了疑似凭据的值，只有你本人可以在客户端提示框或终端审核时接受这个补丁。即使启用了 `approval_relay`，主代理也不能接受。
+- **文件审批会检查每一条路径。** 除了被修改的文件，现在还会检查重命名后的目标路径和请求指定的根目录。无法识别结构的补丁不能获批。
+- **文件审批与展示给你的补丁绑定。** 接受补丁时必须提供请求中的 `proposal_hash`。如果 Codex 在回答发出前更改了补丁，回答就会被拒绝，请求仍保持待处理状态。客户端提示框和终端审核会自动传回该哈希值。
+- **回答只会发送到已经验证的对话。** 重启或重新连接后，必须先重新向 Codex 核实对话（`codex_resume`），否则审批、目标或排队指令都会被拒绝。权限路径会相对于对话已验证的工作目录解析，并在发送前再次检查。
+- **在所有平台上查找 `codex` 时，都只搜索 `PATH` 中的绝对路径。** 空项和相对路径（如 `.`）都会跳过。此前，macOS 和 Linux 仍会使用这些条目。
+
+### 问题修复
+
+- 重命名或其他需要等待 Codex 响应的控制操作可能会用旧的 `running` 状态覆盖已结束回合的状态。
+- 新回合可能显示上一回合的差异和仅适用于上一回合的设置。
+- 添加到队列的请求被拒绝后，即使没有任何内容入队，任务仍显示为 `queued`。
+- 不授予任何权限的回答（如 `{"network": {"enabled": false}}`）也需要人工处理。
+- 将 `codex_binary` 设为相对路径时，客户端可正常使用，但 broker 会失败。现在会明确提示并拒绝相对路径。请使用绝对路径。
+- 中断请求或拒绝审批的回答可能被其他项目耗时较长的调用阻塞。
+- 回合结束后，处于活动状态的目标或排队中的指令未能继续占用项目。
+- 大量待处理的大型审批请求可能使响应过大，超出 broker 的传输上限。
+- Codex 短时间内发来大量事件时，这些事件会在内存中排队，队列长度没有上限。
+- 在 Windows 上，如果客户端中途停止读取大型响应，可能会无限期地阻塞 broker 的工作线程。现在管道写入有时限，也可以取消。（当时尚未在 Windows 上运行，见验证状态。）
+
+### 新增功能
+
+- **`doctor` 命令。** `python3 server.py doctor` 无需启动任何服务或使用模型即可检查安装情况，检查项包括版本、找到 Codex 的方式、配置和状态文件夹、本地套接字、正在运行的 broker 以及数据库。`--json`、`--start-broker` 和 `--schema` 提供更多选项。
+- **结构化错误。** 工具调用失败时，现会返回 `ok: false` 和一个 `error` 对象，包含稳定的 `code`、`retryable`、`uncertain`、`next_steps` 和相关 ID。成功结果新增 `ok: true` 和 `result_version: 1`，其他字段不变。见[工具参考](docs/tools.zh-CN.md#结果与错误)。
+- **精简视图。** `codex_get`、`codex_list` 和 `codex_events` 支持 `view: "compact"`，可省略较长的字段和事件正文。轮询时使用此视图可节省上下文。
+- **更明确的 ID 名称。** 现在可用 `operation_id` 和 `pending_request_id` 分别表示操作标识和待处理请求标识，原本兼有两种含义的 `request_id` 仍然可用。
+- **回合结果。** 调用 `codex_get` 并指定 `view: "result"` 时，每个回合返回一条记录，列出 Codex 说了什么、报告了哪些命令和文件修改、各项内容的来源以及是否有缺失。大型内容和已修改的文件可作为产物（`view: "artifact"`）分块读取并用哈希值核验。
+- **核对报告。** 重启或响应丢失后，`codex_resume` 会返回一份报告，列出请求内容、Codex 确认了什么、可以恢复什么以及哪些情况还不清楚。调用 `codex_get` 并指定 `view: "reconciliation"` 可查看最近一次报告。系统绝不会自动重复执行任何操作。
+- **同时观察多个任务。** 调用 `codex_events` 并指定 `view: "outcome"`，一次即可查看最多 50 个任务的变化、待处理请求以及可直接用于读取各回合结果的引用。
+- **权限说明和决定回执。** 待处理请求以统一格式列明申请访问的路径和网络权限。每次回答都会留下回执，记录由谁做出决定（客户端提示框、终端、审批转交机制或 Codex 自带的审核器）以及针对哪项提案。调用 `codex_get` 并指定 `view: "permissions"` 即可查看。
+- **结构化问题与委派约定。** Codex 的问题和委派任务都可以附带可选的结构化信息，包括目标、约束、交付物、选项、证据引用和有效期。主代理可以选择一个选项来回答，回答与该问题严格绑定。纯文本仍然可用。结构化信息仅供参考，绝不能据此批准任何操作。
+- **`backup` 和 `prune` 命令。** `python3 server.py backup` 可保存一份经过检查的状态数据库副本，即使 broker 正在运行也可以备份。`python3 server.py prune --older-than 30d` 会列出可以移除的旧数据，只有应用计划后才会执行删除。运行中的任务、待处理的审批或结果未明的操作所需的数据绝不会被移除。见[备份与清理](docs/installation.zh-CN.md#备份与清理)。
+- **MCP 2026-07-28。** 服务器现已支持通过 stdio 使用 2026-07-28 版协议，包括审批表单和可选的 Tasks 扩展（`tasks/get`、`tasks/update`、`tasks/cancel`）。使用旧版协议的客户端不受影响。当时已对照公开规范检查，尚未用真实客户端验证。见[工具参考](docs/tools.zh-CN.md#mcp-2026-07-28-与-tasks)。
+- **`incident-export` 命令。** 预览后可导出任务的结构，不含任何正文。这样就能报告问题，并将问题作为测试重放，无需分享提示词或代码。见[故障排除](docs/troubleshooting.zh-CN.md#只分享经过不分享内容)。
+- 在 MCP 2025-06-18 及更新版本中，所有工具均提供输出 Schema。
+- 如果展示的副本中隐藏了疑似凭据的值，待处理请求会显示 `content_redacted` 和 `redaction_count`。
+- CI 新增 wheel 包和源码分发包检查（`scripts/release_check.py`），丰富了软件包元数据，并添加了只能手动触发的发布工作流。软件包仍未发布到 PyPI。
+- 为状态数据库引入结构版本号，支持先备份再自动升级。遇到由更新版本创建的数据库时会拒绝使用，并保留原样。
+- `codex_status` 和 `codex_capabilities` 会报告 Codex 兼容性状态（`tested` 或 `untested`）、支持的版本和事件积压情况。
+- 当已安装的 Codex 缺少某项可选功能时，统一返回稳定的错误码 `optional_native_capability_unavailable`。
+- 待处理请求、子代理和大型事件支持分页。大型请求在列表中显示摘要，使用 `codex_review_request` 可读取完整内容。
+- `codex_get` 会显示项目仍被占用的原因（`workspace_claims`），以及结果是否可能不完整（`evidence_complete`、`evidence_gaps`）。
+- **用 worktree 并行工作。** 设置 `worktrees = true` 后，`codex_worktrees` 可在仓库的同级目录下准备一个 Git worktree，将其注册为项目，以补丁产物的形式交回任务结果，并在没有未保存的内容时移除该 worktree。服务器调用 Git 时会禁用钩子和你的个人 Git 配置，拒绝使用可能导致 Git 执行程序的仓库。如果有任务正在仓库的主检出目录中工作，服务器也不会对该仓库执行 Git 操作。终端命令 `server.py worktree` 提供相同的功能。需要 Git 2.36 或更新版本。
+- **计划。** `codex_plans` 可按依赖顺序执行最多 16 个步骤（启动、后续指令、审查），最多同时执行四个。可以设置优先级，以及失败时停止或继续的规则。如果某一步的结果未知，后续步骤会被阻塞，直到通过 `codex_resume` 查明结果。系统不会重试。
+- **任务组用量与预算。** `family_usage` 会显示一个任务组的回合数、活跃时间、token 用量和已存储的输出量，并标明哪些用量未知。通过 `codex_settings` 设置的预算或在配置文件中设置的默认预算，会严格限制回合数与子代理数量。活跃时间、token 用量和已存储的输出量达到上限时，则通过协作式停止来控制（中断正在运行的回合，实际用量可能超出预算）。
+- **在 Linux 上检查残留进程。** Codex 0.167.0 有时会报告沙箱内的命令已终止，但命令实际上还在运行。现在，服务器会在释放项目或有新任务准备占用项目前查找这类进程。只要还有残留进程，项目就继续保持占用，拒绝信息和 `doctor` 都会列出这些进程的 PID。同一对话中的后续指令不受影响。可用 `sandbox_process_check = false` 关闭检查。此功能不适用于 macOS 和 Windows。
+- `codex_delete` 可以移除对话在 Codex 中已不存在的任务，从而释放其项目。`codex_resume` 遇到这样的任务时会给出相应提示。
+- `scripts/live_supervision.py` 可针对真实 Codex 检查回合结果、产物、回执、结构化问题和委派约定。
+- 新增可选的手动 CI 作业，可分别针对固定版本和最新版本的 Codex CLI 检查协议。
+
+### 变更
+
+- **只要项目中还有可能运行的工作，项目就会保持占用。** 如果一个任务还有后台终端、处于活动状态的目标或排队中的指令，就不能在同一文件夹中启动新的独立任务，直到这些工作结束或停止（`codex_terminals`、`codex_goal`、`codex_queue`）。同一对话中的后续指令不受影响。在 0.1.1 中，只有运行中的回合才会占用项目。
+- **重启后，原来还在运行的任务会继续占用项目，直到调用 `codex_resume`。** 如果 broker 停止或崩溃时仍有回合或后台终端在运行，其中的命令可能仍在执行，而 Codex 已无法看到这些命令。项目会以 `processes_unverified` 为由保持占用，直到你检查完毕并调用 `codex_resume`。已经结束的任务会自动释放项目，从 0.1.1 更新后也是如此。见[仍在运行的命令](docs/troubleshooting.zh-CN.md#仍在运行的命令)。
+- **请求被拒绝也算有了确定的结果。** 当服务器在向 Codex 发送任何内容之前就拒绝调用时（例如因为项目正忙），会将拒绝结果与 `request_id` 一起保存，重复调用会返回相同的错误。这类操作不再被报告为结果未知。
+- **支持多种操作的工具会拒绝其他操作专用的参数。** 例如，调用 `codex_queue` 并指定 `action: "delete"` 时不再接受 `prompt`。此前这类参数会被忽略。传入值与默认值相同的参数仍会被忽略。
+- 状态数据库升级到结构版本 11（支持预算和计划），仍会自动备份和升级，且无需读取已存储的历史记录。
+- 状态数据库为每次处理事件都要执行的查询添加了索引，因此冗长的任务历史不再拖慢服务器。数据库会自动升级，即使历史记录很多，耗时也远低于一秒。
+- 包含 34 个工具的目录大小保持在 54 KB 以下（较旧的 MCP 版本为 40 KB 以下），并由测试核验，避免不必要地占用客户端上下文。
+- 任务结果（`summary`、`files`、`commands`、`plan`、`diff`、`error`）属于当前回合，新回合开始时会清空。`usage` 标明为累计用量。
+- **内联代码审查按外层回合跟踪。** Codex 会在一个回合内嵌套另一个回合来执行审查，任务、结果、计划步骤和预算均以外层回合为准。`codex_history` 的回合记录新增 `logical_turn_id`，`codex_revert` 接受该 ID。虽然 Codex 会将子代理的回合与父任务的回合关联起来，但子代理的回合仍单独计数、独立结束。
+- **在 Codex 打开对话前就停止的任务现在可以结束了。** `codex_resume` 无需联系 Codex 即可将这类任务标为 `failed`，设置 `native_conversation: "not_started"` 并释放项目。要删除这类任务，请将任务 ID 作为 `confirm_thread_id` 传入。过去，这类任务既无法恢复也无法删除。见[未送达 Codex 的任务](docs/tools.zh-CN.md#未送达-codex-的任务)。
+- 共 1208 项离线测试（0.1.1 中为 83 项）。
+
+## 0.1.1 — 2026-11-09
+
+本版修复了一些问题。更新后请运行一次 `python3 server.py stop`，以便启动新版 broker。
+
+### 问题修复
+
+- **Windows 上的 CI 失败。** 过去，broker 一释放锁，`server.py stop` 和测试清理流程就会返回，但 broker 进程此时可能仍打开着 `broker.log`，导致删除或替换状态文件夹时出现 `WinError 32`。现在，`stop` 会等到 broker 进程退出后再返回。
+- **Windows 上的 broker 可能停止接受连接。** 如果客户端建立连接后，在命名管道监听器接受该连接之前就断开了（`ERROR_NO_DATA`），监听线程会退出，导致 broker 在重启前一直无法访问。现在，监听器会重置管道并继续监听。另外，关停时同一个管道句柄还可能被关闭两次。
+- **Windows 上的状态文件夹在每次收到请求时都会重写 ACL。** 这会导致每次调用都要把权限传递到整个状态目录树。现在，每次调用都会核验 ACL，只有在必要时才重写。
+- **可能会从当前文件夹运行 `codex`。** 使用默认的 `codex_binary = "codex"` 时，如果 MCP 客户端的工作目录（通常是项目的检出目录）中有一个名为 `codex` 的文件，就会执行该文件而非已安装的 CLI。在 Windows 上，`shutil.which` 也会优先搜索当前文件夹。现在，不带路径的程序名只在 `PATH` 中查找。
+- **主代理拒绝请求时仍被要求人工审核。** 文档中列出的拒绝格式 `{"permissions": {}, "scope": "turn"}` 和 `{"action": "decline", "content": null}` 都会被拒收，并提示 "Human review required"。现在，只要主代理的回答通过验证且不授予任何权限，系统就会接受。
+- **申请权限时提供的相对路径会以 broker 的工作目录为基准解析。** 因此即使授权路径在任务的项目目录内，也可能被拒绝。
+- **`service_tier: "default"`** 曾被当作服务等级 ID 保存并在之后发送给 Codex。现在，它会清除之前选择的服务等级，`codex_start` 和 `codex_settings` 的行为一致。
+- **操作失败后复用标识时，错误信息不明确。** 首次尝试失败后，使用相同的 `request_id` 重试会输出 `inspect task None`。现在会显示原始错误及下一步操作建议。
+- **测试数据存在竞态条件。** 模拟 Codex 没有以原子方式写入历史文件，导致测试在 Windows 上可能读到空文件。
+- 在 Unix 上，如果与 broker 的连接未通过对端检查而被拒绝，日志中不再出现未处理异常的回溯。关闭连接前会显式释放锁。
+- Codex 的问题没有标题时，信息征询表单不再报错。
+- 缺少 `toolchain_paths` 条目时，现在会给出明确的配置错误提示。
+
+### 变更
+
+- broker 进程退出后，`stop` 报告 `{"stopped": true, "pid": ...}`。
+- 如果其他版本或配置启动的 broker 仍在运行，现在会给出更清楚的错误提示，说明如何将其停止。
+- CLI 新增 `--version`，并为每条命令提供帮助文本。
+- CI 新增字节码编译步骤和软件包安装冒烟测试，源码压缩包检查也不再硬编码版本号。
+- 重写了文档。README 现在包含完整的安装指南，其他文档精简为几份主题明确的指南。验证记录、与终端功能的一致性说明和研究笔记已整合到架构、限制和开发页面中。
+
+## 0.1.0 — 2026-11-08
+
+首次发布源码。

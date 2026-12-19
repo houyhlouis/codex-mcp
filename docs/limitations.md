@@ -1,6 +1,6 @@
 # Limitations
 
-[Back to README](../README.md)
+English | [简体中文](limitations.zh-CN.md) · [Back to README](../README.md)
 
 These are deliberate design boundaries or current gaps, with the recommended workaround.
 

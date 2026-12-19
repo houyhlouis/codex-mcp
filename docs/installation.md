@@ -188,7 +188,7 @@ The MCP server then connects to that broker instead of starting its own.
 ## Verifying an installation
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.3.0
+python3 server.py --version     # codex-local-mcp 0.4.0
 python3 server.py status        # "signed_in": true, codex_version 0.167.0+
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
@@ -233,6 +233,8 @@ The state folder grows with every task, and nothing in it is removed automatical
 ```bash
 python3 server.py backup
 ```
+
+If your broker uses a settings file, run `python3 server.py --config FILE backup` with that same file to back up the database in the configured `state_dir`.
 
 This writes a copy of the database into the state folder, named `state.sqlite3.backup-<number>.bak`, checks the copy and prints its path. It works while the broker is running and does not disturb active tasks.
 

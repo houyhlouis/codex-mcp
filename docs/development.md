@@ -1,6 +1,6 @@
 # Development
 
-[Back to README](../README.md) · [Contributing](../CONTRIBUTING.md)
+English | [简体中文](development.zh-CN.md) · [Back to README](../README.md) · [Contributing](../CONTRIBUTING.md)
 
 - [Project layout](#project-layout)
 - [Offline tests](#offline-tests)
@@ -10,6 +10,7 @@
 - [Live tests (use real Codex quota)](#live-tests-use-real-codex-quota)
 - [Release packages](#release-packages)
 - [Source archive](#source-archive)
+- [Wiki archive](#wiki-archive)
 - [Release checklist](#release-checklist)
 - [Validation status](#validation-status)
 
@@ -185,7 +186,11 @@ stdio_smoke
 
 ### Pinned fixtures
 
-`tests/fixtures/` holds recorded messages, a small part of Codex's schema, the reviewed schema hash per tested Codex version (`tests/fixtures/native-schema-hashes.json`), the list of error codes and two example incidents, so that the offline tests can check them without Codex installed. Regenerate them after you change a tool's arguments, an MCP adapter, the messages sent to Codex, the error codes or the incident format. A new version number alone does not change them:
+`tests/fixtures/` holds recorded messages, a subset of Codex's schema, the reviewed schema hashes (`tests/fixtures/native-schema-hashes.json`), error codes and two example incidents. The offline tests use these files without Codex installed.
+
+On a version bump, only the two incident exports (`incident-lost-ack.json` and `incident-pending-approval.json`) need the new literal `bridge_version`. Wire fixtures use `<bridge-version>` for the bridge's own native `clientInfo` and MCP `serverInfo`, including `_meta` key `io.modelcontextprotocol/serverInfo`. Other clients' and servers' versions and unrelated data stay intact.
+
+Regenerate the fixtures after changing tool arguments, an MCP adapter, native messages, error codes or the incident format.
 
 ```bash
 python3 scripts/check_protocol.py --codex "$(command -v codex)" --update-fixtures
@@ -307,6 +312,14 @@ python3 scripts/build_source_zip.py --verify   # verifies the archive for the cu
 
 The archive contains the source, docs, examples, tests, scripts and CI files under one `codex-mcp/` folder, plus a `SOURCE-MANIFEST.json` with SHA-256 hashes. It excludes Git metadata, caches, virtual environments, private state and credentials. `LICENSE` is intentionally left out of this transfer archive at the owner's request, so that it does not overwrite the repository's own license file; the project is MIT-licensed. Build installable packages (`pip install .`) from a checkout that contains `LICENSE`.
 
+## Wiki archive
+
+From the repository root, run `python3 scripts/build_wiki_zip.py` to create `dist/codex-mcp-VERSION-wiki.zip` and its `.sha256` file. Use `--output ZIP` to choose another ZIP path. Run `python3 scripts/build_wiki_zip.py --verify ZIP` to compare the archive with the current Markdown sources. Omit the path after `--verify` to check the default archive.
+
+Generated repository links point to `main` by default. To pin them to a commit, pass the same `--source-commit SHA` when building and verifying. The script checks the SHA format (40 lowercase hexadecimal characters) and reads local files without consulting Git or GitHub.
+
+This contributor tool prepares a separate archive with 30 pages (15 English and 15 Simplified Chinese) plus `_Sidebar.md`. The English `Home.md` is the starting page. To use the files, extract them into the root of your GitHub wiki repository and review the changes. The script publishes nothing.
+
 ## Release checklist
 
 A release is ready when every line below is true. Write down what was actually run, and if a step could not be run, state that plainly in the release notes instead of leaving it out.
@@ -321,7 +334,11 @@ Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry 
 2. CI is green for the commit to be tagged, across all six offline jobs (Windows, macOS, Linux × Python 3.11, 3.14) and the pinned `protocol` job. A result from an earlier commit does not count.
 3. Run `python scripts/check_protocol.py --stdio-smoke` with Codex 0.167.0 and the latest CLI. Require `pinned` on 0.167.0, `compatible` or `pinned` on latest, and a passing stdio check on both. The canary is nonblocking in CI, so maintainers must review its result separately. A `breaking` result blocks release until understood. Regenerate and review the pinned fixtures for intentional protocol changes. The manual publish workflow enforces the pinned check.
 4. `python scripts/release_check.py --require-build --require-install` passes.
-5. An upgrade was tried: start the previous release once so that it creates its database, stop it, then run `server.py status` from the new version with the same state folder. The database must be upgraded, and a backup named `state.sqlite3.pre-v*.bak` must appear when the layout changed.
+5. Exercise an upgrade in disposable state. Start the previous release, stop the broker with the same settings before replacing files, then run `python3 server.py status` from the new version with the same state folder. If the layout changes, verify the migration and the `state.sqlite3.pre-v*.bak` backup.
+
+   For an optional offline rehearsal, run `python3 scripts/check_upgrade.py` with Python 3.11+, local broker IPC and a Git checkout containing the `v0.3.0` object `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`. The script extracts the old source with `git archive` without fetching anything. It uses temporary homes, projects and databases with a simulated Codex. It needs no installed CLI or user database.
+
+   The simulated CLI withholds a steering reply during backup. Reopening a copy tests recovery of the in-flight operation alongside existing receipts, task handles and history. For rollback, the script restores the original backup into a disposable directory and opens it with 0.3.0. It also checks that 0.3.0 reads a separate copy of the upgraded state after cancellation. This exercise simulates a lost acknowledgement without crashing a real worker or using a live account.
 6. `live_smoke.py`, `live_controls.py` and `live_supervision.py` pass against real Codex in throw-away state folders (see [live tests](#live-tests-use-real-codex-quota)). Run the other live scripts when their area changed.
 7. The README, the affected pages in `docs/` and their Chinese versions describe the new behaviour. Tool counts, version numbers and limits in the text match the code.
 8. A new row in [validation status](#validation-status) records the date, the environment and the results, including what was **not** run.
@@ -336,6 +353,7 @@ Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry 
 
 | Date | Environment | Result |
 |---|---|---|
+| 2026-12-19 (0.4.0, unreleased) | Local Linux, Python 3.11.18 and 3.14.4 | The simulated upgrade and rollback passed for `full` and `core` on layout 11. The original cursors still paged through all 51 turns and the event journal. Active and completed handles, existing receipts and expired keys survived. The in-flight operation became `uncertain` on restart. Recovery replayed zero execution writes. Explicit cancellation interrupted the original turn once and one fresh turn completed. The official MCP Python SDK 1.26.0 negotiated MCP 2025-11-25 with the bridge. Checks using simulated Codex passed for initialization, all 34 tool schemas, errors in both profiles, structured results, the coding lifecycle and legacy and explicit approval reads and forms. Isolated `--stdio-smoke` checks passed with Codex 0.167.0 (`pinned`) and 0.172.0, 0.177.4 and 0.179.0 (`compatible`, still `untested` at runtime). No live account or real-model routing tests ran. A fresh official Glama scan of the full catalog remains unverified. For hosted CI results, look up the exact candidate commit in [GitHub Actions Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) |
 | 2026-12-14 (0.3.0) | GitHub Actions, Ubuntu (`protocol-canary`), Codex CLI 0.177.4 | The scheduled nonblocking canary on the default branch `main` at the SHA tagged `v0.3.0` ([job 152024995063](https://github.com/houyhlouis/codex-mcp/actions/runs/49393848909/job/152024995063)) failed because the earlier checker missed fields in a referenced alternative of `DynamicToolCallResponse` |
 | 2026-11-30 (0.3.0) | GitHub Actions, Ubuntu (`protocol-canary`), Codex CLI 0.172.0 | The scheduled nonblocking canary on the default branch `main` at the SHA tagged `v0.3.0` ([job 141971898037](https://github.com/houyhlouis/codex-mcp/actions/runs/46454009864/job/141971898037)) passed |
 | 2026-11-29 (0.3.0) | GitHub Actions (Ubuntu, Windows, and macOS, Python 3.11 and 3.14) | Tag validation for GitHub release `v0.3.0` at commit `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`. In [Actions run 46228164476](https://github.com/houyhlouis/codex-mcp/actions/runs/46228164476), all six OS and Python offline jobs and the pinned `protocol` job passed while `protocol-canary` was skipped as designed. Live tests (`live_smoke.py`, `live_controls.py`, `live_supervision.py`) were not run for 0.3.0, the optional `core` tool profile was not evaluated with a real model, and nothing was published to PyPI |
