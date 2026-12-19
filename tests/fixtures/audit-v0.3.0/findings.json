@@ -1,0 +1,554 @@
+{
+  "1": {
+    "input": "Deliver mcpServer/elicitation/request in form mode with threadId and no turnId. Attempt acceptance via tasks/update, then deliver item/agentMessage/delta on the same active turn.",
+    "expected": "Keep one pending question and the input_required handle until a decision or a lifecycle boundary.",
+    "observed": {
+      "bridge_status": "waiting",
+      "handle_status": ["input_required", "working"],
+      "pending": [1, 0],
+      "request_status": "expired",
+      "responses": 0,
+      "same_turn": true,
+      "task_positive_input": "human_review_required"
+    }
+  },
+  "2": {
+    "input": "After a restart, fail thread/resume once on a completed turn. Retry codex_resume with a fresh key. Fail thread/turns/list during history retrieval. Compare thread/read failures on claimed and idle tasks.",
+    "expected": "Preserve the native error and reservation. Offer inspection and deliberate retry without advising codex_delete.",
+    "observed": {
+      "claim_retained": true,
+      "claimed_read_advises_delete": true,
+      "delete_writes": 0,
+      "fresh_resume_turn_status": "completed",
+      "history_advises_delete": false,
+      "history_error": "native_rejected",
+      "history_native_code": -32603,
+      "idle_unclaimed_read_advises_delete": false,
+      "injected_native_code": -32603,
+      "resume_error": "state_conflict",
+      "resume_next_steps": 1,
+      "resume_retained_native_code": null,
+      "resume_writes": 2,
+      "same_thread_and_turn": true,
+      "sole_step_is_delete": true
+    }
+  },
+  "3": {
+    "input": "Exit the process before tasks/cancel writes. Reopen SQLite, resume the same working turn and explicitly cancel twice. Compare a fresh interrupt key and a lost acknowledgement.",
+    "expected": "One interrupt on explicit retry after a definite refusal. Never replay uncertain delivery.",
+    "observed": {
+      "automatic_interrupt_writes": 0,
+      "cancel_requested": false,
+      "explicit_retry_results": ["state_conflict", "state_conflict"],
+      "first_error": "state_conflict",
+      "first_interrupt_writes": 0,
+      "first_receipt": "done",
+      "fresh_key_control_writes_including_replay": 1,
+      "lost_ack_control_writes_including_replay": 1,
+      "operation_rejected": true,
+      "retry_interrupt_writes": 0,
+      "same_turn_recovered": true
+    }
+  },
+  "4": {
+    "input": "Read codex_events(view=outcome) over 51 completed tasks following only tasks_next_offset. Separately remove the middle task's project in a three-task listing.",
+    "expected": "Return 51 distinct handoffs at each limit. Keep both healthy outcomes reachable and reject an explicit inaccessible task.",
+    "observed": {
+      "limits": {
+        "1": {
+          "duplicates": 0,
+          "missing": 49,
+          "offsets": [0, 50],
+          "page_sizes": [1, 1],
+          "unique": 2
+        },
+        "50": {
+          "duplicates": 0,
+          "missing": 0,
+          "offsets": [0, 50],
+          "page_sizes": [50, 1],
+          "unique": 51
+        },
+        "7": {
+          "duplicates": 0,
+          "missing": 43,
+          "offsets": [0, 50],
+          "page_sizes": [7, 1],
+          "unique": 8
+        }
+      },
+      "removed_project": {
+        "before": 3,
+        "explicit_healthy": 1,
+        "explicit_removed": "bridge_error",
+        "global": "bridge_error",
+        "visible_in_list": 2
+      }
+    }
+  },
+  "5": {
+    "input": "One child has a pending ask_parent request. Poll codex_events on its parent with include_descendants false and true, then set wait_seconds=1 at the exact cursor or high-water mark with a mocked timeout.",
+    "expected": "All exact views wait with zero pending. Each family view and standalone codex_requests return one.",
+    "observed": {
+      "compact": {
+        "exact_events": 0,
+        "exact_pending": 1,
+        "exact_wait_entered": false,
+        "family_pending": 1
+      },
+      "default": {
+        "exact_events": 0,
+        "exact_pending": 1,
+        "exact_wait_entered": false,
+        "family_pending": 1
+      },
+      "outcome": {
+        "exact_events": 0,
+        "exact_pending": 0,
+        "exact_wait_entered": true,
+        "family_pending": 1
+      },
+      "standalone_family_pending": 1
+    }
+  },
+  "6": {
+    "input": "Dispatch codex_review against idle T1 in RT-05 with the case name as operation_id. Replay via request_id and both aliases, then change commit.",
+    "observed": {
+      "default_plus_commit": {
+        "args": {"commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "expected": "reject_before_admission",
+        "actual": {"type": "uncommittedChanges"},
+        "receipt_fingerprint": "b160e42dac8f0acf97a1c5b3f63344c1b3b40d8ad311026c72154c1b0223db78"
+      },
+      "branch_plus_instructions": {
+        "args": {"target": "baseBranch", "branch": "main", "instructions": "Inspect errors"},
+        "expected": "reject_before_admission",
+        "actual": {"type": "baseBranch", "branch": "main"},
+        "receipt_fingerprint": "48a53ad7a6cc13f107bc3234381630b11fad56ee543ff6897aaa90d3c83e4011"
+      },
+      "explicit_commit": {
+        "args": {"target": "commit", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "expected": {"type": "commit", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "actual": {"type": "commit", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        "receipt_fingerprint": "9e54ff0bbe2638134e48f22efde597c240f90718ba33e3fe0720ae41f53fa1db"
+      },
+      "default": {
+        "args": {},
+        "expected": {"type": "uncommittedChanges"},
+        "actual": {"type": "uncommittedChanges"},
+        "receipt_fingerprint": "2cb9cdfbbad00170e55f6d9204f81cc283486d67879093660365843b12d3416c"
+      }
+    },
+    "all_cases": {
+      "receipt_state": "done",
+      "ok": true,
+      "result_version": 1,
+      "request_id_alias_replayed": true,
+      "equal_dual_replayed": true,
+      "changed_arguments": "operation_conflict",
+      "review_starts": 1
+    }
+  },
+  "7": {
+    "input": "Call codex_list(limit=0), an unknown tool, a malformed name and hidden codex_review on core. Fail broker startup for codex_list and lose the reply after codex_rename.",
+    "expected": "For 2025-11-25 and 2026-07-28, route known value errors and read-only startup failures to tool errors. Preserve protocol errors and uncertain write identity.",
+    "observed": {
+      "revisions": ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"],
+      "known_list_limit_zero_and_unknown": {
+        "channel": "protocol",
+        "rpc": -32602,
+        "broker_starts": 0,
+        "code": "invalid_arguments",
+        "retryable": false,
+        "uncertain": false
+      },
+      "list_startup": {
+        "through_2025-03-26": {
+          "channel": "tool",
+          "isError": true,
+          "structured": false,
+          "broker_starts": 1,
+          "code": "transport_unavailable",
+          "retryable": true,
+          "uncertain": true
+        },
+        "2025-06-18_and_2025-11-25": {
+          "channel": "tool",
+          "isError": true,
+          "structured": true,
+          "broker_starts": 1,
+          "code": "transport_unavailable",
+          "retryable": true,
+          "uncertain": true
+        },
+        "2026-07-28": {
+          "channel": "protocol",
+          "rpc": -32603,
+          "broker_starts": 1,
+          "code": "transport_unavailable",
+          "retryable": false,
+          "uncertain": true
+        }
+      },
+      "hidden_in_core": {
+        "channel": "protocol",
+        "rpc": -32602,
+        "broker_starts": 0,
+        "code": "tool_not_in_profile",
+        "retryable": false,
+        "uncertain": false
+      },
+      "malformed_name_rpc": -32602,
+      "uncertain_write": {
+        "channel": "tool",
+        "isError": true,
+        "broker_starts": 1,
+        "code": "native_timeout",
+        "retryable": false,
+        "uncertain": true,
+        "ids": {"task_id": "T", "operation_id": "K"},
+        "structured_since": "2025-06-18"
+      },
+      "passive_review_request_aliases_2025-11-25_and_2026-07-28": {
+        "all_equal": true,
+        "identity_kind": "pending_request",
+        "offset": 0,
+        "proposal": "pending"
+      },
+      "modern_stale_review_state": {
+        "channel": "protocol",
+        "rpc": -32602,
+        "broker_starts": 1,
+        "code": "stale_request",
+        "retryable": false,
+        "uncertain": false
+      },
+      "modern_tasks_get_without_capability": {
+        "channel": "protocol",
+        "rpc": -32021,
+        "broker_starts": 0,
+        "code": "mcp_capability_required",
+        "retryable": false,
+        "uncertain": false
+      }
+    }
+  },
+  "8": {
+    "input": "Trace ten item/agentMessage/delta notifications, one execution handle update or creation, compact task pages in one project and explicit model selection.",
+    "measurement": "Local operation counts. Record sizes include the synthetic path. A 135-byte summary reproduces the audit's decoded byte total. SQL totals include transaction control.",
+    "audit_reported": {
+      "same_turn_decoded_json_bytes": 5259140,
+      "update_sql_statements": 1005,
+      "update_turn_point_queries": 999
+    },
+    "observed": {
+      "compact": {
+        "correct_slices": true,
+        "limit": 2,
+        "pages": [
+          {"offset": 0, "project_path_checks": 3, "task_projection_decodes": 3},
+          {"offset": 125, "project_path_checks": 128, "task_projection_decodes": 128},
+          {"offset": 250, "project_path_checks": 253, "task_projection_decodes": 253}
+        ],
+        "tasks": 256
+      },
+      "create": {
+        "handle_decodes": 801,
+        "statements_by_kind": {"INSERT": 1, "RELEASE": 2, "SAVEPOINT": 2, "SELECT": 206},
+        "statements_excluding_transaction_control": 207,
+        "total_traced_statements": 211,
+        "turn_point_queries": 200,
+        "working_handles": 200
+      },
+      "explicit_model": {"first_match_page": 1, "matched": true, "pages_available": 3, "pages_read": 3},
+      "same_turn": {
+        "decoded_json_bytes": 5256440,
+        "deltas": 10,
+        "diff_bytes": 262144,
+        "full_task_decodes": 20,
+        "journal_matches": true,
+        "record_bytes": 262822,
+        "summary_bytes": 0
+      },
+      "same_turn_sized_like_audit": {
+        "decoded_json_bytes": 5259140,
+        "deltas": 10,
+        "diff_bytes": 262144,
+        "full_task_decodes": 20,
+        "journal_matches": true,
+        "record_bytes": 262957,
+        "summary_bytes": 135
+      },
+      "update": {
+        "handle_decodes": 2002,
+        "statements_by_kind": {"INSERT": 1, "RELEASE": 2, "SAVEPOINT": 2, "SELECT": 1002},
+        "statements_excluding_transaction_control": 1003,
+        "total_traced_statements": 1007,
+        "turn_point_queries": 999,
+        "working_handles": 1000
+      }
+    }
+  },
+  "9": {
+    "input": "Use RT-01 with ten paired trials and seed 20261125. Lose one completion on C, tie the other nine and apply the original nonregression gate.",
+    "observed": {
+      "synthetic_C_minus_B": [-1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "difference": -0.1,
+      "ci95": [-0.3, 0.0],
+      "pairs": 10,
+      "actual_nonregression": true,
+      "expected_nonregression": false,
+      "actual_recommend_core": false,
+      "case_count": 16,
+      "full_only_cases": {"RT-07": ["codex_queue"]},
+      "missing_positive_routes": [
+        "codex_archive",
+        "codex_capabilities",
+        "codex_compact",
+        "codex_delete",
+        "codex_diff",
+        "codex_fork",
+        "codex_goal",
+        "codex_models",
+        "codex_plans",
+        "codex_projects",
+        "codex_rename",
+        "codex_requests",
+        "codex_revert",
+        "codex_review",
+        "codex_sessions",
+        "codex_settings",
+        "codex_skills",
+        "codex_terminals",
+        "codex_usage",
+        "codex_worktrees"
+      ]
+    }
+  },
+  "10": {
+    "input": "Encode complete modern tools/list results including metadata. Extend the first description with ASCII to one byte above the project cap.",
+    "observed": {
+      "source": "measurements.json",
+      "result_bytes": {"full": 53596, "core": 27551},
+      "full_bytes_above_reserve": 4,
+      "at_cap_plus_one": "result_too_large"
+    }
+  },
+  "11": {
+    "input": "Call codex_projects.select on an existing absolute directory with each key or limit=2. Repeat keyless select and create with offset=0 and limit=100.",
+    "observed": {
+      "guide": "docs/tools.md:36,41 includes project changes in the operation-key rule.",
+      "hidden_core_references": {
+        "codex_start.skills": ["codex_skills"],
+        "codex_send.description": ["codex_queue"],
+        "codex_send.skills": ["codex_skills"]
+      },
+      "in_action_fields": {"codex_review": false, "codex_projects": true},
+      "revisions": ["2025-11-25", "2026-07-28"],
+      "select_with_operation_id_request_id_or_nondefault_limit": {
+        "channel": "protocol",
+        "rpc": -32602,
+        "broker_starts": 0,
+        "code": "invalid_arguments",
+        "retryable": false,
+        "uncertain": false
+      },
+      "select": {"keyless_ok": true, "default_paging_retry_same_id": true},
+      "create": {"keyless_ok": true, "default_paging_retry_same_id": true},
+      "operations": 0
+    }
+  },
+  "12": {
+    "input": "With empty PATH, run modern static discovery and doctor on defaults, a configured fake executable, its moved path and invalid TOML. Repeat invalid TOML with a fixture on PATH. Simulate Windows sandbox rejection and connection loss.",
+    "observed": {
+      "bad_toml": {
+        "doctor": {
+          "diagnostic_codes": ["binary_missing", "config_invalid"],
+          "exit": 2,
+          "warnings": ["path_ignored"]
+        },
+        "serve": {"answered": [], "exit": 1, "missing_binary_error": false, "tools": 0}
+      },
+      "bad_toml_with_fixture_on_path": {
+        "doctor": {
+          "diagnostic_codes": ["binary_resolved", "config_invalid"],
+          "exit": 2,
+          "warnings": []
+        }
+      },
+      "custom": {
+        "doctor": {
+          "diagnostic_codes": ["binary_resolved", "config_ok"],
+          "exit": 1,
+          "warnings": ["path_ignored"]
+        },
+        "serve": {
+          "answered": ["server/discover", "tools/list"],
+          "exit": 0,
+          "missing_binary_error": false,
+          "tools": 34
+        }
+      },
+      "defaults": {
+        "doctor": {
+          "diagnostic_codes": ["binary_missing", "config_invalid"],
+          "exit": 2,
+          "warnings": ["path_ignored"]
+        },
+        "serve": {"answered": [], "exit": 1, "missing_binary_error": true, "tools": 0}
+      },
+      "disconnected": {
+        "cause": "ConnectionResetError",
+        "cleanup": true,
+        "reconnect_advice": true,
+        "reported": "transport_unavailable"
+      },
+      "removed": {
+        "doctor": {
+          "diagnostic_codes": ["binary_missing", "config_invalid"],
+          "exit": 2,
+          "warnings": ["path_ignored"]
+        },
+        "serve": {"answered": [], "exit": 1, "missing_binary_error": true, "tools": 0}
+      },
+      "unelevated": {
+        "cause": "native_protocol_incompatible",
+        "cleanup": true,
+        "reconnect_advice": true,
+        "reported": "transport_unavailable"
+      }
+    }
+  },
+  "13": {
+    "input": "Simulate missing required and optional methods. Compare subprocess environments with a synthetic sentinel and CODEX_PROFILE. Compare project selection with explicit toolchain read grants to empty test directories.",
+    "observed": {
+      "extra_grants": {
+        "codex_home": {"explicit_read_in_profiles": true, "project_allowed": false},
+        "home_aws": {"explicit_read_in_profiles": true, "project_allowed": false},
+        "home_ssh": {"explicit_read_in_profiles": true, "project_allowed": false},
+        "state": {"explicit_read_in_profiles": false, "project_allowed": false},
+        "state_child": {"explicit_read_in_profiles": true, "project_allowed": false},
+        "tools_only": {"explicit_read_in_profiles": true, "project_allowed": true}
+      },
+      "native_abi": {
+        "matching_pin": "pinned",
+        "mismatched_pin": "breaking",
+        "pin": "0.167.0",
+        "synthetic_canary": "0.172.0",
+        "thread/queue/add": {
+          "cached_unavailable": true,
+          "canary_class": "breaking",
+          "missing_wire_failures": 1,
+          "pinned_class": "breaking",
+          "policy": "optional",
+          "runtime": "optional_native_capability_unavailable"
+        },
+        "turn/interrupt": {
+          "cached_unavailable": false,
+          "canary_class": "breaking",
+          "missing_wire_failures": 1,
+          "pinned_class": "breaking",
+          "policy": "required",
+          "runtime": "native_rejected"
+        }
+      },
+      "probe_env": {
+        "contributor_checker": {
+          "arbitrary_variable_inherited": false,
+          "isolated_empty_codex_home": true,
+          "profile_inherited": false
+        },
+        "doctor_checker": {
+          "arbitrary_variable_inherited": true,
+          "isolated_empty_codex_home": true,
+          "profile_inherited": false
+        },
+        "doctor_schema": {
+          "arbitrary_variable_inherited": true,
+          "isolated_empty_codex_home": true,
+          "profile_inherited": false
+        },
+        "doctor_version": {
+          "arbitrary_variable_inherited": true,
+          "isolated_empty_codex_home": true,
+          "profile_inherited": false
+        }
+      }
+    }
+  },
+  "14": {
+    "inspection": "reconciliation.classify_native_claims is already pure. Observation, revision checks and application remain coupled in Service._reconcile_claims.",
+    "observed": {
+      "fixtures": {
+        "cases_by_class": {
+          "test_admission_failure_consistency.AdmissionFailureConsistencyTest": 2,
+          "test_admission_rejections.AdmissionRejectionTest": 1,
+          "test_claim_reconciliation.ClaimReconciliationTest": 2,
+          "test_control_concurrency.ControlConcurrencyTest": 3,
+          "test_mcp_modern.ModernMCPTest": 2,
+          "test_native_deadlines.ServiceDeadlineTest": 1,
+          "test_nested_turns.NestedTurnTest": 2,
+          "test_operation_identity.StoredOperationTest": 1,
+          "test_queue_consumption.QueueConsumptionTest": 3
+        },
+        "passed": 17,
+        "schema_version": 11,
+        "skipped": 0
+      },
+      "source": {
+        "extensions.py": {
+          "line_count": 1341,
+          "methods": {
+            "_delete_settled": {"await_expressions": 10, "lines": [595, 755]},
+            "queue": {"await_expressions": 19, "lines": [912, 1055]}
+          }
+        },
+        "service.py": {
+          "line_count": 2994,
+          "methods": {
+            "_on_message": {"await_expressions": 12, "lines": [2421, 2564]},
+            "_reconcile_claims": {"await_expressions": 16, "lines": [1145, 1352]},
+            "_run_operation": {"await_expressions": 5, "lines": [1732, 1814]},
+            "begin_turn": {"await_expressions": 0, "lines": [1898, 1915]},
+            "operation": {"await_expressions": 1, "lines": [1657, 1730]}
+          }
+        }
+      }
+    }
+  },
+  "15": {
+    "inspection": "The published v0.3.0 release required live checks before tagging and reported those checks as skipped. Compare release requirements, update order and manual publishing conditions at the pinned revision.",
+    "release_checked": "2026-12-19",
+    "sources": [
+      "https://github.com/houyhlouis/codex-mcp/releases/tag/v0.3.0",
+      "CHANGELOG.md:7-11",
+      "docs/development.md:249-265",
+      "README.md:198",
+      "docs/installation.md:281-287",
+      ".github/workflows/publish.yml:19-47"
+    ],
+    "observed": {
+      "changelog_blocks_tag_until_live": true,
+      "changelog_live_not_run": true,
+      "internal_versions_agree": "0.3.0",
+      "maintainer_pre_tag_live_required": true,
+      "maintainer_validation_live_not_run": true,
+      "upgrade": {
+        "installation_stop_before": true,
+        "maintainer_stop_after": true,
+        "readme_stop_before": true,
+        "readme_zh_stop_before": true
+      },
+      "workflow_source": {
+        "checkout_sha": true,
+        "manual_confirmation_conditions": 2,
+        "matrix_skipped_when_pinned_only": true,
+        "pinned_only": true,
+        "ref_or_tag_check_found": false,
+        "release_check_requires_both_licenses": true,
+        "transfer_zip_exclusion_documented": true,
+        "trusted_publish": true
+      }
+    }
+  }
+}
