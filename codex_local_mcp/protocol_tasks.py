@@ -36,7 +36,7 @@ def _decode(raw):
                 or len(raw.encode()) > RECORD_BYTES):
             raise ValueError("Invalid execution")
         return value
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         raise BridgeError("Stored MCP execution is invalid", code="state_invalid") from exc
 
 
@@ -500,13 +500,113 @@ class ProtocolTasks:
         await self.apply_inputs(self.task_record(execution_id), responses, form=form)
         return {"resultType": "complete"}
 
+    @staticmethod
+    def _interrupt_args(record, attempt):
+        # Attempt zero is the original key, including for pre-upgrade handles.
+        key = "mcp-cancel-" + record["id"] + (f"-{attempt}" if attempt else "")
+        return {"task_id": record["bridge_task_id"], "expected_turn_id": record["turn_id"], "request_id": key}
+
+    def _cancel_receipt(self, args):
+        key = args["request_id"]
+        running = self.service.operation_tasks.get(key)
+        if running and not running.done():
+            return "replay"
+        row = self.store.db.execute("""SELECT 'expired' state, fingerprint, task_id, NULL result FROM operation_tombstones WHERE id=?
+            UNION ALL SELECT state,fingerprint,task_id,result FROM operations WHERE id=?
+            UNION ALL SELECT 'orphaned',NULL,NULL,NULL FROM operation_details WHERE id=? LIMIT 1""", (key, key, key)).fetchone()
+        if not row:
+            return "missing"
+        if row["state"] == "orphaned":
+            raise BridgeError("Stored MCP cancellation receipt is missing", code="state_invalid")
+        if (row["state"] != "done" or row["task_id"] != args["task_id"]
+                or row["fingerprint"] != self.service.operation_fingerprint("codex_interrupt", args)):
+            return "replay"  # Service.operation owns joins, conflicts, tombstones and uncertain outcomes.
+        try:
+            result = json.loads(row["result"])
+            if result.get("operation_rejected") is not True:
+                if result.get("id") != args["task_id"]:
+                    raise ValueError
+                return "replay"
+            error = result["error_data"]
+            # For interrupts, only the service's durable pre-write rejection
+            # qualifies. A native error reply can itself have uncertain=False.
+            # Quarantine can report stale_turn for an unchanged turn in
+            # needs_resume. _cancel_args requires that exact turn to be active.
+            if error["uncertain"] is False and (error["code"] in ("state_conflict", "stale_turn") or (
+                    error["code"] in ("transport_unavailable", "native_timeout") and error["retryable"] is True)):
+                return "unsent"
+            return "replay"
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise BridgeError("Stored MCP cancellation receipt is invalid", code="state_invalid") from exc
+
+    def _check_cancel_binding(self, record):
+        # A new write must match the creation acknowledgement, even if the
+        # task has since acquired a different active turn.
+        row = self.store.db.execute("SELECT result FROM operations WHERE id=? AND state='done'", (record["operation_id"],)).fetchone()
+        try:
+            origin = json.loads(row[0]) if row else None
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise BridgeError("Stored MCP execution receipt is invalid", code="state_invalid") from exc
+        if (record["cancel_requested"] or not isinstance(origin, dict) or origin.get("id") != record["bridge_task_id"]
+                or origin.get("thread_id") != record["thread_id"] or origin.get("turn_id") != record["turn_id"]):
+            raise BridgeError("Stored MCP cancellation binding is invalid", code="state_invalid")
+
+    def _cancel_args(self, record):
+        args = self._interrupt_args(record, 0)
+        receipt = self._cancel_receipt(args)
+        if receipt != "unsent":
+            if receipt == "missing":
+                self._check_cancel_binding(record)
+            return args
+
+        # The first rejection's private outcome is retained with its task.
+        # Keep the public receipt and the closed v0.3.0 handle layout intact.
+        base = args["request_id"]
+        row = self.store.db.execute("SELECT data FROM operation_details WHERE id=? AND name='codex_interrupt' AND task_id=?",
+            (base, record["bridge_task_id"])).fetchone()
+        try:
+            details = json.loads(row[0])
+            outcome = details["operation_outcome"]
+            attempt = outcome.get("cancel_attempt", 0)
+            if (outcome["acknowledgement"] != "rejected" or type(attempt) is not int or not 0 <= attempt < 2**53
+                    or details["arguments"]["expected_turn_id"] != record["turn_id"]):
+                raise ValueError
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise BridgeError("Stored MCP cancellation attempt is invalid", code="state_invalid") from exc
+        if attempt:
+            args = self._interrupt_args(record, attempt)
+            receipt = self._cancel_receipt(args)
+            if receipt == "replay":
+                return args
+        self._check_cancel_binding(record)
+        if receipt == "missing":
+            # A caller reserved this attempt and may still be waiting for
+            # admission. A second caller must dispatch the same key.
+            if self._cancel_receipt(self._interrupt_args(record, attempt - 1)) != "unsent":
+                raise BridgeError("MCP cancellation attempt has no prior refusal", code="state_invalid")
+            return args
+        current = self.store.task_head(record["bridge_task_id"])
+        if (not self.service.backend.alive or current.get("thread_id") != record["thread_id"]
+                or current.get("turn_id") != record["turn_id"] or current["status"] not in ("running", "waiting", "interrupting")):
+            return args
+        # Reserve only on this explicit call, before yielding to dispatch.
+        outcome["cancel_attempt"] = attempt + 1
+        with self.store.transaction():
+            if not self.store.db.execute("UPDATE operation_details SET data=? WHERE id=? AND data=?",
+                    (json.dumps(details), base, row[0])).rowcount:
+                raise BridgeError("MCP cancellation attempt changed. Poll again", code="state_conflict")
+        return self._interrupt_args(record, attempt + 1)
+
     async def cancel(self, execution_id):
-        record = self.refresh(self.task_record(execution_id))
+        record = self.task_record(execution_id)
+        if type(record.get("cancel_requested")) is not bool or not all(isinstance(record.get(k), str) and record[k]
+                for k in ("operation_id", "bridge_task_id", "thread_id", "turn_id")):
+            raise BridgeError("Stored MCP cancellation binding is invalid", code="state_invalid")
+        record = self.refresh(record)
         if record["state"] not in FINAL:
-            await dispatch(self.service, "codex_interrupt", {"task_id": record["bridge_task_id"], "expected_turn_id": record["turn_id"],
-                "operation_id": "mcp-cancel-" + execution_id})
+            await dispatch(self.service, "codex_interrupt", self._cancel_args(record))
             latest = read_execution(self.store, execution_id)
-            if latest["state"] not in FINAL:
+            if latest["state"] not in FINAL and not latest["cancel_requested"]:
                 update_execution(self.store, execution_id, {"cancel_requested": True}, expected=latest["revision"])
         return {"resultType": "complete"}
 

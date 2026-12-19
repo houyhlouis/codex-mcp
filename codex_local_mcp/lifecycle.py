@@ -37,6 +37,25 @@ class TurnIdentity:
 class Lifecycle:
     def __init__(self, store):
         self.store = store
+        self.expired_requests = set()
+
+    @staticmethod
+    def active_turn(task):
+        return None if task.get("turn_status") in TERMINAL else task.get("turn_id")
+
+    @staticmethod
+    def request_turn(request):
+        """Local expiry boundary only. Authority always uses the native params."""
+        if request.get("protocol_scope") == "thread" and request["kind"] == "elicitation":
+            return request["observed_turn_id"]
+        return request["params"].get("turnId")
+
+    def _expire_stale_requests(self, task):
+        active = self.active_turn(task)
+        for _, request in self.store.records("requests", task_id=task["id"], statuses=("pending", "answering")):
+            if self.request_turn(request) != active:
+                self.store.update("requests", request["id"], {"status": "expired"})
+                self.expired_requests.add(request["id"])
 
     @staticmethod
     def view(task: dict) -> dict:
@@ -71,7 +90,13 @@ class Lifecycle:
         if "status" in fields and status not in STATUSES:
             raise BridgeError("Unknown task lifecycle status", code='state_conflict')
         with self.store.transaction():
-            return self.store.update("tasks", task_id, {**fields, "updated_at": time.time()}, expected=expected)
+            task = self.store.update("tasks", task_id, {**fields, "updated_at": time.time()}, expected=expected)
+            # Events, ACKs and recovery all commit their turn projections here.
+            # Duplicate or late events that leave the projection alone cannot
+            # invalidate requests on the current turn.
+            if task and ("turn_id" in fields or fields.get("turn_status") in TERMINAL):
+                self._expire_stale_requests(task)
+            return task
 
     def metadata(self, task_id: str, fields: dict, *, expected: dict | None = None) -> dict | None:
         if set(fields) & ({"id", "thread_id", "turn_id", "projection_turn_id", "turn_status", "status", "diff_turn_id"} | TURN_FIELDS):

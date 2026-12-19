@@ -65,8 +65,12 @@ class ExtendedControls:
         if family:
             for _, member in self.store.records("tasks", family_id=task["id"], light=True):
                 processes.require_acknowledgement(member)
-                if any(c["data"].get("reason") == "stored_state_unavailable" for c in self.store.claims(task_id=member["id"])):
-                    raise self.unavailable_conversation(member)
+                for claim in self.store.claims(task_id=member["id"]):
+                    data = claim["data"]
+                    if data.get("reason") == "stored_state_unavailable":
+                        if data.get("error_code") == "native_rejected":
+                            raise BridgeError.from_dict(data["error_data"])
+                        raise self.unavailable_conversation(member)
         self.assert_writable_session(task)
         tasks = (t for _, t in self.store.records("tasks", family_id=task["id"], light=True)) if family else [task]
         if any(t["status"] in BUSY or (family and any(not workspace_processes.held(c)
@@ -539,7 +543,7 @@ class ExtendedControls:
         except OptionalCapabilityUnavailable:
             raise
         except RpcError as exc:
-            raise self.unavailable_conversation(task) from exc
+            raise self.unavailable_conversation(task, exc) from exc
         if action == "unarchive":
             await self.check_capacity(task["project"], exclude=task_id)
             previous_claim = self.claim_snapshot(task_id, "uncertain")
@@ -638,10 +642,11 @@ class ExtendedControls:
                 await self.backend.call("thread/read", {"threadId": member["thread_id"], "includeTurns": False})
             except RpcError as exc:
                 validate()
+                if isinstance(exc, OptionalCapabilityUnavailable):
+                    raise
                 code = exc.error.get("code") if isinstance(exc.error, dict) else None
-                if (loaded is None or member["thread_id"] in loaded or isinstance(exc, OptionalCapabilityUnavailable)
-                        or code in (-32601, -32602) or type(code) is not int):
-                    raise self.unavailable_conversation(member) from exc
+                if loaded is None or member["thread_id"] in loaded or code in (-32601, -32602) or type(code) is not int:
+                    raise self.unavailable_conversation(member, exc) from exc
                 current = self.deletion_member_snapshot(key)
                 absent.add(key)
                 absence_proofs[key] = current
@@ -724,10 +729,12 @@ class ExtendedControls:
                     for key in sorted(absent):
                         try:
                             await self.backend.call("thread/read", {"threadId": members[key]["thread_id"], "includeTurns": False})
+                        except OptionalCapabilityUnavailable:
+                            raise
                         except RpcError as exc:
                             code = exc.error.get("code") if isinstance(exc.error, dict) else None
-                            if isinstance(exc, OptionalCapabilityUnavailable) or code in (-32601, -32602) or type(code) is not int:
-                                raise self.unavailable_conversation(members[key]) from exc
+                            if code in (-32601, -32602) or type(code) is not int:
+                                raise self.unavailable_conversation(members[key], exc) from exc
                         except (BridgeError, OSError, TimeoutError) as exc:
                             raise BridgeError("Conversation availability changed during deletion; retry after inspecting codex_get", code="state_conflict") from exc
                         else:

@@ -200,6 +200,13 @@ class Service(ExtendedControls):
         context = self.operation_context.get()
         if context and context["key"] == self.current_operation.get() and context["phase"] == "control":
             context["local_write"] = True
+        # An outer recovery transaction can roll back a turn transition.
+        # Discard raw inputs only after SQLite confirms their expiry.
+        if self.lifecycle.expired_requests and not self.store.db.in_transaction:
+            for request_id in self.lifecycle.expired_requests:
+                if self.store.db.execute("SELECT 1 FROM requests WHERE id=? AND status='expired'", (request_id,)).fetchone():
+                    self.raw_requests.pop(request_id, None)
+            self.lifecycle.expired_requests.clear()
 
     def check_local_write(self):
         context = self.operation_context.get()
@@ -787,11 +794,18 @@ class Service(ExtendedControls):
         raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new request_id", code="state_conflict")
 
     @staticmethod
-    def unavailable_conversation(task):
-        message = ("This conversation no longer exists in Codex or cannot be read. "
-            f"Use codex_delete with confirm_thread_id={task['thread_id']} to free this project")
-        return BridgeError(message, code="state_conflict", ids={"task_id": task["id"], "thread_id": task["thread_id"]},
-            next_steps=[f"codex_delete task_id={task['id']} confirm_thread_id={task['thread_id']} with a new operation_id"])
+    def unavailable_conversation(task, error=None, *, message="Stored conversation could not be read; workspace ownership was retained"):
+        # A native refusal is evidence about this call, never proof of absence.
+        ids = {"task_id": task["id"], "thread_id": task["thread_id"]}
+        steps = ["Inspect codex_get and codex_history before starting more work",
+                 "If recovery is still needed, retry codex_resume with a new operation_id"]
+        if error is None:  # Older claims did not retain a native error code.
+            return BridgeError(message, code="state_conflict", ids=ids, next_steps=steps)
+        # Preserve RpcError so operation cleanup respects the revision-checked
+        # claim observation. Keep arbitrary native payloads out of stored advice.
+        native_code = error.details.get("native_code")
+        return RpcError({"code": native_code} if type(native_code) is int else {},
+                        message=message, ids=ids, next_steps=steps)
 
     def workspace_busy(self, leading, claims, admissions):
         previous_processes = {c["task_id"] for c in claims if c["data"].get("reason") == processes.REASON}
@@ -819,9 +833,10 @@ class Service(ExtendedControls):
         for row in admissions[:8]:
             if row["family_id"].startswith("worktree:"):
                 message += f"Use codex_worktrees action=inspect path={row['project']} to inspect worktree operation {row['operation_id']}; no worktree mutation is retried automatically. "
-        for task_id in sorted({c["task_id"] for c in claims if c["data"].get("reason") == "stored_state_unavailable"})[:8]:
-            owner = self.store.task_head(task_id)
-            message += f"For task {task_id}, use codex_delete with confirm_thread_id={owner['thread_id']} to free the project if the conversation is no longer available. "
+        unreadable = sorted({c["task_id"] for c in claims
+                             if c["data"].get("reason") in ("stored_state_unavailable", "native_state_unavailable")})[:8]
+        for task_id in unreadable:
+            message += f"Inspect codex_history for task {task_id} before resuming. "
         if any(c["data"].get("reason") == processes.REASON for c in claims):
             message += processes.MESSAGE + ". "
         for claim in claims[:32]:
@@ -860,9 +875,8 @@ class Service(ExtendedControls):
                     c["state"] == "uncertain" and c["data"].get("reason") in ROUTINE_REASONS) for c in group):
                 candidates.update([family_id, *tasks])
         failure = WorkspaceBusy(message, sorted(candidates), blocking_claims=claims, pending_admissions=bool(admissions), admissions=admissions)
-        for task_id in sorted({c["task_id"] for c in claims if c["data"].get("reason") == "stored_state_unavailable"})[:8]:
-            owner = self.store.task_head(task_id)
-            failure.next_steps.append(f"codex_delete task_id={task_id} confirm_thread_id={owner['thread_id']} with a new operation_id to free the project")
+        for task_id in unreadable:
+            failure.next_steps.append(f"Inspect codex_history task_id={task_id} before resuming")
         if any(c["data"].get("reason") == processes.REASON for c in claims):
             failure.next_steps.append(processes.MESSAGE)
         for task_id in sorted(archived)[:8]:
@@ -1028,6 +1042,8 @@ class Service(ExtendedControls):
         if isinstance(error, OptionalCapabilityUnavailable):
             data.update(error_code=error.code, unavailable_method=error.method)
             data["error_data"] = {**error.as_dict(), "ids": {**error.ids, "task_id": task_id}}
+        elif isinstance(error, BridgeError) and error.code == "native_rejected":
+            data.update(error_code=error.code, error_data=error.as_dict())
         previous = self.reconciliation_failures.pop(task_id, {})
         sequence = self.reconciliation_sequence(task_id)
         signature = json.dumps(data, sort_keys=True)
@@ -1221,6 +1237,7 @@ class Service(ExtendedControls):
             unavailable = methods & self.backend.unavailable_methods
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
+            reading_thread = True
             final = await self.read_reconciliation_thread(task["thread_id"])
             if (final["id"] != native["id"] or final["cwd"] != native["cwd"]
                     or final["status"]["type"] != native["status"]["type"]):
@@ -1232,11 +1249,16 @@ class Service(ExtendedControls):
                 return
         except (BridgeError, OSError, TimeoutError, KeyError) as exc:
             reason = "reconciliation_failed"
+            failure = exc
             if isinstance(exc, RpcError) and not isinstance(exc, OptionalCapabilityUnavailable):
                 reason = "stored_state_unavailable" if reading_thread else "native_state_unavailable"
-                exc = "Stored conversation could not be read; workspace ownership was retained" if reading_thread else "Native workspace state could not be read; inspect history and re-check with codex_resume"
-            self.reconciliation_failed(task_id, reason, error=exc,
+                failure = (self.unavailable_conversation(task, exc) if reading_thread else
+                    self.unavailable_conversation(task, exc, message="Native workspace state could not be read. Inspect history and re-check with codex_resume"))
+            self.reconciliation_failed(task_id, reason, error=failure,
                                        expected_revision=snapshot.get("uncertain", 0))
+            if recovery and failure is not exc:
+                # Only a changed snapshot warrants another recovery attempt.
+                raise failure from exc
             if isinstance(exc, NativeCompatibilityError):
                 raise
             return
@@ -1908,10 +1930,6 @@ class Service(ExtendedControls):
         if (turn_id and task.get("turn_id") == turn_id and reservation.get("outcome") == "accepted"
                 and turn_id != reservation.get("after_turn_id")):
             self.record_execution(task_id, self.backend.generation)
-        for _, req in self.store.records("requests", task_id=task_id, statuses=("pending", "answering")):
-            if task.get("turn_id") == turn_id and req["task_id"] == task_id and req["status"] in ("pending", "answering") and req["params"].get("turnId") != turn_id:
-                self.store.update("requests", req["id"], {"status": "expired"})
-                self.raw_requests.pop(req["id"], None)
         return task
 
     def reserve_turn(self, task_id, fields=None):
@@ -2121,7 +2139,7 @@ class Service(ExtendedControls):
         except OptionalCapabilityUnavailable:
             raise
         except RpcError as exc:
-            raise self.unavailable_conversation(task) from exc
+            raise self.unavailable_conversation(task, exc, message="Codex could not resume this conversation. Inspect its history before retrying") from exc
         task = self.task(task_id)
         self.check_recovery(task_id, protocol_epoch, generation)
         self.verify_thread(task, result, generation=generation)
@@ -2228,13 +2246,24 @@ class Service(ExtendedControls):
 
     async def send_interrupt(self, task_id, expected_turn_id, *, before_send=None):
         task = self.task(task_id)
-        processes.require_acknowledgement(task)
-        if task["status"] not in ("running", "waiting", "interrupting") or task["turn_id"] != expected_turn_id:
-            raise BridgeError("Interrupt requires the current active expected_turn_id", code='stale_turn')
+        identity = TurnIdentity(task_id, task["thread_id"], expected_turn_id)
+
+        def check_target(current):
+            processes.require_acknowledgement(current)
+            if (current["status"] not in ("running", "waiting", "interrupting") or current.get("turn_status") in TERMINAL
+                    or current.get("thread_id") != identity.thread_id or current.get("turn_id") != identity.turn_id):
+                raise BridgeError("Interrupt requires the current active expected_turn_id", code='stale_turn')
+
+        def guard():
+            # The original turn may have ended while waiting for the writer.
+            check_target(self.store.task_head(task_id))
+            if before_send is not None:
+                before_send()
+
+        check_target(task)
         if not self.backend.alive:
             raise BridgeError("Codex disconnected; resume to reconcile its history", code='state_conflict')
-        identity = self.lifecycle.identity(task_id)
-        await self.backend.call("turn/interrupt", {"threadId": task["thread_id"], "turnId": expected_turn_id}, before_send=before_send)
+        await self.backend.call("turn/interrupt", {"threadId": task["thread_id"], "turnId": expected_turn_id}, before_send=guard)
         return identity
 
     def observe_interrupt_ack(self, identity):
@@ -2257,7 +2286,12 @@ class Service(ExtendedControls):
             params["turnId"] = turn_id
         else:
             params["itemsView"] = "summary"
-        result = await self.backend.call("thread/" + kind + "/list", params)
+        try:
+            result = await self.backend.call("thread/" + kind + "/list", params)
+        except OptionalCapabilityUnavailable:
+            raise
+        except RpcError as exc:
+            raise self.unavailable_conversation(task, exc, message="Codex could not read the requested conversation history") from exc
         if kind == "turns":
             scope = native_turns.for_task(self.store, task_id)
             scope.known.update(turn["id"] for turn in result.get("data", []))
@@ -2594,29 +2628,39 @@ class Service(ExtendedControls):
         else:
             request.update(proposal_hash=hashlib.sha256(json.dumps([self.backend.generation, method, params],
                 sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(), proposal_revision=1)
-        self.raw_requests[request["id"]] = params
+        rejected = None
         with self.store.transaction():
             if turn_id:
                 task = self.begin_turn(task["id"], turn_id, source="implicit")
-            if request["kind"] == "parent_question" and "envelope" in params["arguments"]:
+            if request["kind"] == "elicitation":
+                # Keep optional correlation out of native params, hashes and
+                # decision receipts. It only bounds the lifetime of this form.
+                request.update(protocol_scope="thread" if params.get("turnId") is None else "turn",
+                               observed_turn_id=self.lifecycle.active_turn(task))
+            # A request may be the first observation of a new turn. Check its
+            # native identity after begin_turn has resolved late or duplicate IDs.
+            if params.get("turnId") is not None and params["turnId"] != self.lifecycle.active_turn(task):
+                request["status"] = "expired"
+            elif request["kind"] == "parent_question" and "envelope" in params["arguments"]:
                 try:
                     record = decisions.bind(self, task, params["arguments"]["envelope"], kind="question", request_id=request["id"],
                         question=params["arguments"]["question"], context=params["arguments"].get("context"))
                 except decisions.DecisionError as exc:
-                    self.raw_requests.pop(request["id"], None)
                     rejected = exc
                 else:
                     request.update(decision_envelope=record, decision_summary=decisions.summary(record))
-                    rejected = None
-            else:
-                rejected = None
-            if rejected is not None:
+            if request["status"] == "expired":
+                self.store.save("requests", request)
+                self.store.event(task["id"], "bridge/request_rejected", {"method": method,
+                    "reason": "stale_turn", "turnId": params["turnId"], "request_id": request["id"]})
+            elif rejected is not None:
                 self.store.event(task["id"], "bridge/decision_rejected", {"code": rejected.code, "turnId": turn_id})
             else:
                 request.update(self.request_authority(request, params, task))
                 request = self.store.save("requests", request)
+                self.raw_requests[request["id"]] = params
                 self.store.event(task["id"], "bridge/request", self.public_request(request))
-                self.lifecycle.wait(task["id"], params.get("turnId"), request["blocking"])
+                self.lifecycle.wait(task["id"], self.lifecycle.request_turn(request), request["blocking"])
         if rejected is not None:
             await self.backend.respond(msg["id"], {"success": False, "contentItems": [{"type": "inputText", "text": json.dumps(rejected.as_dict())}]})
         self.schedule_budget_check(task["id"])
@@ -2632,10 +2676,6 @@ class Service(ExtendedControls):
         review = self.inline_reviews.get(task_id)
         if review and review["turn_id"] == turn_id:
             self.inline_reviews.pop(task_id, None)
-        for _, req in self.store.records("requests", task_id=task_id, statuses=("pending", "answering")):
-            if req["params"].get("turnId") in (None, turn_id):
-                self.store.update("requests", req["id"], {"status": "expired"})
-                self.raw_requests.pop(req["id"], None)
         for key in list(self.file_proposals):
             if key[1:3] == (task["thread_id"], turn_id):
                 self.file_proposals.pop(key, None)
@@ -2731,6 +2771,7 @@ class Service(ExtendedControls):
             task = self.task(req["task_id"])
             if (current["status"] != "answering" or current["generation"] != self.backend.generation
                     or not self.backend.alive or request_id not in self.raw_requests
+                    or self.lifecycle.request_turn(current) != self.lifecycle.active_turn(task)
                     or (params.get("turnId") is not None and (params["turnId"] != task.get("turn_id")
                         or task.get("turn_status") in TERMINAL))):
                 raise BridgeError("Request is resolved, expired, or disconnected; refresh codex_requests", code='state_conflict')
@@ -2789,7 +2830,7 @@ class Service(ExtendedControls):
                     turn_id=params.get("turnId"), item_id=params.get("itemId"),
                     proposal_revision=req.get("proposal_revision"), proposal_hash=req.get("proposal_hash"))
             self.store.event(req["task_id"], "bridge/response_sent", receipt)
-            self.lifecycle.answered(req["task_id"], params.get("turnId"), self.blocking_requests(req["task_id"]))
+            self.lifecycle.answered(req["task_id"], self.lifecycle.request_turn(req), self.blocking_requests(req["task_id"]))
         self.raw_requests.pop(request_id, None)
         await self.wake()
         return {"request_id": request_id, "status": "sent", "receipt": decision_receipt, "note": "Codex remains responsible for enforcing its policies"}

@@ -56,19 +56,28 @@ class MissingConversationTest(MissingConversationHarness):
         self.assertEqual(native.exception.error, {"code": -32600, "message": "no rollout found for thread id " + task["thread_id"]})
         with self.assertRaises(BridgeError) as error:
             await self.service.resume(task["id"])
-        self.assertEqual(error.exception.code, "state_conflict")
-        self.assertIn("codex_delete", str(error.exception))
-        self.assertNotIn('{"code"', str(error.exception))
         with self.assertRaises(BridgeError) as archived:
             await self.service.archive(task["id"])
-        self.assertEqual(archived.exception.code, "state_conflict")
-        self.assertIn("codex_delete", str(archived.exception))
+        # Even a missing rollout message is a single failed observation. The
+        # independent checks below still run for an explicit confirmed delete.
+        for failure in (error.exception, archived.exception):
+            data = failure.as_dict()
+            self.assertEqual((data["code"], data["native_code"]), ("native_rejected", -32600))
+            self.assertEqual(data["ids"], {"task_id": task["id"], "thread_id": task["thread_id"]})
+            self.assertNotIn('{"code"', str(failure))
+            self.assertNotIn("codex_delete", json.dumps(data))
+            self.assertIn("codex_history", str(data["next_steps"]))
+            self.assertIn("new operation_id", str(data["next_steps"]))
         with self.assertRaises(BridgeError) as busy:
             await self.start_task("hold", key="missing-refusal")
         self.assertEqual(busy.exception.code, "workspace_busy")
-        self.assertIn("confirm_thread_id=" + task["thread_id"], str(busy.exception))
+        self.assertNotIn("codex_delete", json.dumps(busy.exception.as_dict()))
+        self.assertIn(task["id"], busy.exception.ids["task_ids"])
+        self.assertTrue(self.service.get(task["id"])["workspace_reserved"])
         steps = self.service.get(task["id"], view="reconciliation")["reconciliation"]["next_steps"]
-        self.assertTrue(any(step["tool"] == "codex_delete" and step["arguments"]["confirm_thread_id"] == task["thread_id"] for step in steps))
+        self.assertEqual({s["tool"] for s in steps}, {"codex_history", "codex_resume"})
+        self.assertTrue(all(s["arguments"] == {"task_id": task["id"]} for s in steps))
+        self.assertTrue(next(s for s in steps if s["tool"] == "codex_resume")["requires_new_operation_id"])
 
     async def test_exact_delete_of_proven_unavailable_task_releases_and_can_expire_its_data(self):
         task = await self.missing()

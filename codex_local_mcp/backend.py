@@ -133,9 +133,10 @@ class EventBuffer:
 
 class RpcError(BridgeError):
     code = "native_rejected"
-    def __init__(self, error):
+    def __init__(self, error, *, message=None, ids=None, next_steps=None):
         self.error = redact(error)
-        super().__init__(json.dumps(self.error), details={"native_code": self.error.get("code") if isinstance(self.error, dict) else None})
+        super().__init__(message or json.dumps(self.error), ids=ids, next_steps=next_steps,
+                         details={"native_code": self.error.get("code") if isinstance(self.error, dict) else None})
 
 
 class OptionalCapabilityUnavailable(RpcError):

@@ -234,9 +234,13 @@ def report(service, task_id):
         if workspace_processes.held(claim):
             actions.append({"action": "stop_processes", "task_id": owner["id"], "pids": claim["data"]["pids"],
                 "reason": workspace_processes.message(claim)})
-        elif claim["data"].get("reason") == "stored_state_unavailable":
-            actions.append({"tool": "codex_delete", "arguments": {"task_id": owner["id"], "confirm_thread_id": owner["thread_id"]},
-                "requires_new_operation_id": True, "reason": "Explicitly delete the unavailable conversation to free its project; its audit is retained"})
+        elif (claim["data"].get("reason") in ("stored_state_unavailable", "native_state_unavailable")
+                and owner["id"] != task_id and not owner.get("deleted")):
+            actions.append({"tool": "codex_history", "arguments": {"task_id": owner["id"]},
+                "reason": "Inspect the family member whose native state could not be verified"})
+            if not owner.get("archived"):
+                actions.append({"tool": "codex_resume", "arguments": {"task_id": owner["id"]},
+                    "requires_new_operation_id": True, "reason": "Re-check this family member before continuing"})
         elif claim["data"].get("reason") == processes.REASON:
             if owner.get("archived"):
                 actions += [{"tool": "codex_archive", "arguments": {"task_id": owner["id"], "action": "unarchive"},
