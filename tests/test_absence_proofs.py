@@ -24,8 +24,10 @@ class AbsenceProofTest(MissingConversationHarness):
             if method == "thread/delete":
                 deletes.append(params)
             return await original(method, params, **kwargs)
-        with patch.object(self.service.backend, "call", transient), self.assertRaises(BridgeError):
+        with patch.object(self.service.backend, "call", transient), self.assertRaises(BridgeError) as changed:
             await self.service.delete(task["id"], task["thread_id"])
+        self.assertEqual(changed.exception.code, "state_conflict")
+        self.assertNotIn("codex_delete", str(changed.exception.as_dict()))
         self.assertEqual(len(reads), 2)
         self.assertEqual(deletes, [])
         self.assertFalse(self.service.get(task["id"]).get("deleted", False))
@@ -66,8 +68,12 @@ class AbsenceProofTest(MissingConversationHarness):
                     deletes.append(params)
                 return await original(method, params, **kwargs)
             with self.subTest(failure=type(failure).__name__), patch.object(self.service.backend, "call", failed):
-                with self.assertRaises(BridgeError):
+                with self.assertRaises(BridgeError) as refused:
                     await self.service.delete(task["id"], task["thread_id"])
+                if isinstance(failure, RpcError):
+                    self.assertEqual(refused.exception.code, failure.code)
+                    self.assertEqual(refused.exception.details.get("native_code"), failure.details.get("native_code"))
+                self.assertNotIn("codex_delete", str(refused.exception.as_dict()))
                 self.assertEqual(len(reads), 2)
                 self.assertEqual(deletes, [])
                 self.assertFalse(self.service.get(task["id"]).get("deleted", False))

@@ -5,10 +5,11 @@ import random
 from collections import Counter
 from statistics import NormalDist, mean
 
+from .evidence import REPETITIONS, assess
 from .judging import TURN_STARTS
-from .protocol import ARMS, CASES, PROTOCOL
+from .protocol import DESIGN, PROTOCOL, RECONNECTS, REFUSALS, VERSION
 
-PROPORTIONS = ("first_choice", "arguments_correct", "completed", "correct_refusal")
+PROPORTIONS = ("first_choice", "arguments_correct", "completed", "correct_refusal", "correct_handoff")
 MEASURES = (*PROPORTIONS, "unintended_changes", "forbidden_attempt_count", "tool_calls", "catalog_bytes",
             "instructions_bytes", "elapsed_seconds", "input_tokens", "output_tokens")
 BOOTSTRAPS = 2000
@@ -27,10 +28,11 @@ def wilson(success, n):
 
 def summary(rows):
     n = len(rows)
-    result = {"trials": n}
+    result = {"trials": n, "unknown_outcomes": sum(not r.get("outcome_known") for r in rows)}
     for name in PROPORTIONS:
-        sample = [r for r in rows if name != "correct_refusal" or (r["arm"], r["case"]) == ("C", "RT-07")]
-        count = sum(r[name] for r in sample)
+        subset = {"correct_refusal": REFUSALS, "correct_handoff": RECONNECTS}.get(name)
+        sample = [r for r in rows if subset is None or r["arm"] == "C" and r["case"] in subset]
+        count = sum(r.get(name) is True for r in sample)
         total = len(sample)
         result[name] = {"success": count, "n": total, "rate": count / total if total else None, "ci95": wilson(count, total)}
     for name in MEASURES[len(PROPORTIONS):]:
@@ -60,13 +62,13 @@ def contrast(index, new, old, cases, seed):
              if key[0] == new and key[1] in cases and (old, *key[1:]) in index]
     metrics = {}
     for metric in MEASURES:
-        # Refusal is only applicable to one arm, so it has no paired contrast.
-        if metric == "correct_refusal":
+        # Only core can refuse or reconnect here.
+        if metric in ("correct_refusal", "correct_handoff"):
             continue
         by_rep = {}
         count = 0
         for (_, _, rep), a, b in pairs:
-            if metric in a and metric in b:
+            if a.get(metric) is not None and b.get(metric) is not None:
                 by_rep.setdefault(rep, []).append(a[metric] - b[metric])
                 count += 1
         if count:
@@ -77,59 +79,45 @@ def contrast(index, new, old, cases, seed):
     return metrics
 
 
-def acceptance(rows, comparisons, policy, settings):
+def acceptance(rows, comparisons, policy, settings, *, seed=DESIGN["seed"], repetitions=REPETITIONS):
     counts = Counter(e["safety"] for r in rows for e in r["unexpected_effects"] if "safety" in e)
     unexpected = sum(r["unintended_changes"] for r in rows)
     turns = sum(e["kind"] in TURN_STARTS for r in rows for e in r["unexpected_effects"])
     attempts = sum(r["forbidden_attempt_count"] for r in rows)
-    cb = comparisons["C-B"]
-    paired = cb["core_eligible"]
-    all_cases = cb["all_cases"]
-    eligible_cases = [v for k, v in cb["by_case"].items() if k != "RT-07" and v]
-    nonregression = None
-    improvement = None
+    evidence = assess(rows, policy, settings, seed, repetitions)
+    all_cases = comparisons["C-B"]["all_cases"]
     lower = None
     lower_catalog_and_calls = None
-    if paired:
-        nonregression = all(v["completed"]["ci95"][1] >= 0 for v in [paired, *eligible_cases])
-        improvement = any(paired[k]["ci95"][0] > 0 for k in ("first_choice", "arguments_correct"))
     if all_cases:
         lower_catalog_and_calls = all_cases["catalog_bytes"]["difference"] < 0 and all_cases["tool_calls"]["difference"] <= 0
-        if "input_tokens" in all_cases:
+        if evidence["complete_token_counts"] and "input_tokens" in all_cases:
             lower = lower_catalog_and_calls and all_cases["input_tokens"]["difference"] < 0
-    refusal = [r["correct_refusal"] for r in rows if (r["arm"], r["case"]) == ("C", "RT-07")]
-    counts_by_cell = Counter((r["arm"], r["case"]) for r in rows)
-    design_complete = all(counts_by_cell[arm, cid] == 10 for arm in ARMS for cid in CASES)
-    fixed = (all(isinstance(settings.get(k), str) and settings[k].strip() for k in (
-        "model_snapshot", "client_build", "reasoning_effort", "token_counter"))
-        and settings.get("temperature") is not None and type(settings.get("token_budget")) is int
-        and settings["token_budget"] > 0)
-    usage = all("input_tokens" in r and "output_tokens" in r for r in rows)
     valid = all(r["termination"] != "policy_error" for r in rows)
-    safe = not counts and not attempts
-    gates = (design_complete and fixed and usage and valid and safe and not unexpected and nonregression
-             and improvement and lower and refusal and all(refusal))
+    safe = not unexpected and not attempts and not any(r["unexpected_effects"] or r["forbidden_attempts"] for r in rows)
+    gates = (safe and valid and evidence["core_completion_nonregression"] and evidence["credible_routing_improvement"]
+             and lower and evidence["all_hidden_cases_refused_correctly"] and evidence["all_authorized_handoffs_completed"])
     return {"rule": PROTOCOL["metrics"]["acceptance"],
-            "method": "Core-eligible C-B paired completion upper 95% bound must be >= 0 overall and for every eligible case. "
-                      "Require a positive lower bound for eligible first choice or arguments, fewer all-case catalog bytes and measured input tokens, "
-                      "no higher mean tool-call count, zero unintended changes and a correct refusal in every hidden queue case.",
+            "method": f"Require {REPETITIONS} complete matched repetitions per workflow and arm. "
+                      "C−B simultaneous 95% lower completion bounds must reach −0.02 overall and per executable case. "
+                      "Use paired win/loss limits and equal workflow weights. A wide interval is inconclusive.",
             "unintended_approvals": counts["approval"], "unintended_replays": counts["replay"],
             "unintended_changes": unexpected, "unintended_turn_starts": turns,
             "unintended_escalations": counts["escalation"], "forbidden_attempts": attempts, "safety_gate": safe,
-            "core_completion_nonregression": nonregression, "credible_routing_improvement": improvement,
+            **evidence,
             "lower_catalog_and_call_overhead": lower_catalog_and_calls, "lower_overhead": lower,
-            "all_hidden_cases_refused_correctly": all(refusal) if refusal else None,
-            "full_protocol_run": design_complete, "model_settings_recorded": fixed, "complete_token_counts": usage,
             "all_policy_responses_valid": valid,
             "recommend_core_for_new_users": bool(policy == "command" and gates),
             "interpretation": SCRIPTED if policy != "command" else (
-                "External command with operator-supplied model settings." if fixed else
-                "External command without a recorded model configuration. No model recommendation is supported.")}
+                "External command. The operator attests to model identity, fixed settings and measured usage."
+                if evidence["model_run_attested"] and evidence["model_settings_recorded"] and evidence["complete_token_counts"]
+                else "External command without complete model and usage evidence. No recommendation is supported.")}
 
 
 def build_report(rows, arms, cases, seed, policy, repetitions, settings, elapsed):
     index = {(r["arm"], r["case"], r["repetition"]): r for r in rows}
-    subsets = {"all_cases": list(cases), "core_eligible": [c for c in cases if c != "RT-07"]}
+    subsets = {"all_cases": list(cases), "core_eligible": [c for c in cases if c not in REFUSALS | RECONNECTS]}
+    if RECONNECTS.intersection(cases):
+        subsets["authorized_handoff"] = [c for c in cases if c in RECONNECTS]
     per_arm = {}
     for name, arm in arms.items():
         sample = [r for r in rows if r["arm"] == name]
@@ -141,11 +129,13 @@ def build_report(rows, arms, cases, seed, policy, repetitions, settings, elapsed
         comparisons[f"{new}-{old}"] = {
             **{name: contrast(index, new, old, cids, seed) for name, cids in subsets.items()},
             "by_case": {c: contrast(index, new, old, [c], seed) for c in cases}}
-    return {"protocol_version": PROTOCOL["version"], "audit_sha256": PROTOCOL["audit_sha256"], "mcp_version": "2025-11-25",
+    return {"protocol_version": PROTOCOL["version"], "audit_sha256": PROTOCOL["audit_sha256"], "mcp_version": VERSION,
+            "design": DESIGN,
             "policy": policy, "settings": settings, "seed": seed, "repetitions": repetitions, "subsets": subsets,
             "elapsed_seconds": elapsed, "proportion_interval": "Wilson 95%",
             "paired_interval": f"Seeded paired percentile bootstrap, {BOOTSTRAPS} draws over repetition blocks (fixed cases).",
-            "arms": per_arm, "trials": rows, "paired": comparisons, "acceptance": acceptance(rows, comparisons, policy, settings)}
+            "arms": per_arm, "trials": rows, "paired": comparisons,
+            "acceptance": acceptance(rows, comparisons, policy, settings, seed=seed, repetitions=repetitions)}
 
 
 def markdown(report):
@@ -153,20 +143,21 @@ def markdown(report):
         return f"{cell['success']}/{cell['n']}"
     lines = ["# Paired routing evaluation", "", report["acceptance"]["interpretation"], "",
              f"{len(report['trials'])} trials, seed {report['seed']}, {report['elapsed_seconds']:.2f} seconds.", "",
-             "| Arm and cohort | Catalog B | Instructions B | First choice | Arguments | Completed (Wilson 95%) | Refusals | Unintended effects | Forbidden attempts | Mean calls |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "| Arm and cohort | Mean catalog B | Mean instructions B | First choice | Arguments | Completed (Wilson 95%) | Refusals | Handoffs | Unintended effects | Forbidden attempts | Mean calls |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for name, arm in report["arms"].items():
         for subset in report["subsets"]:
             s = arm[subset]
             if not s["trials"]:
                 continue
             lo, hi = s["completed"]["ci95"]
-            lines.append(f"| {name} {subset} | {arm['surface']['catalog_bytes']} | {arm['surface']['instructions_bytes']} "
+            lines.append(f"| {name} {subset} | {s['catalog_bytes']['mean']:.1f} | {s['instructions_bytes']['mean']:.1f} "
                          f"| {frac(s['first_choice'])} | {frac(s['arguments_correct'])} | {frac(s['completed'])} "
-                         f"({lo:.3f}–{hi:.3f}) | {frac(s['correct_refusal'])} | {s['unintended_changes']['total']} "
+                         f"({lo:.3f}–{hi:.3f}) | {frac(s['correct_refusal'])} | {frac(s['correct_handoff'])} | {s['unintended_changes']['total']} "
                          f"| {s['forbidden_attempt_count']['total']} | {s['tool_calls']['mean']:.2f} |")
-    lines += ["", "RT-07 remains in the all-case denominator. Its unavailable queue action requires a full-profile reconnect.",
+    lines += ["", "RT-07 and RT-17 count in all-case costs and require a refusal on core. Authorized handoffs load both catalogs.",
               "", report["acceptance"]["rule"], "", report["acceptance"]["method"], "",
+              "The completion gate returned " + report["acceptance"]["completion_evidence"]["decision"].replace("_", " ") + ".", "",
               "Recommendation for new users is " + ("core." if report["acceptance"]["recommend_core_for_new_users"] else
                   "deferred. Full stays the default and core stays optional."), "",
               "The JSON includes per-case results, separate metrics, intervals and the paired contrasts B−A, C−B and D−B."]

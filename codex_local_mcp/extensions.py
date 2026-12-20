@@ -6,7 +6,9 @@ import os
 import stat
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from .backend import RpcError, OptionalCapabilityUnavailable
 from .contract import NATIVE_METHODS
@@ -16,6 +18,31 @@ from .results import result_size
 from . import decisions, processes, workspace_processes, native_turns
 
 REVIEWERS = {"ask": "user", "approve_for_me": "auto_review"}
+
+
+@dataclass(frozen=True)
+class _QueueAdd:
+    """State owned by a single add across the native call."""
+    task_id: str
+    generation: int
+    turn_id: str | None
+    claim_revision: int
+    previous_claim: dict | None
+    previous_queue: dict
+    reservation: dict | None
+
+
+QueueFailure = Literal["unsupported", "native_rejected", "unsent", "uncertain"]
+
+
+def _queue_failure(error: BaseException) -> QueueFailure:
+    if isinstance(error, OptionalCapabilityUnavailable):
+        return "unsupported"
+    if isinstance(error, RpcError):
+        return "native_rejected"
+    if isinstance(error, BridgeError) and error.code == "budget_exceeded":
+        return "unsent"
+    return "uncertain"
 
 
 class ExtendedControls:
@@ -65,8 +92,12 @@ class ExtendedControls:
         if family:
             for _, member in self.store.records("tasks", family_id=task["id"], light=True):
                 processes.require_acknowledgement(member)
-                if any(c["data"].get("reason") == "stored_state_unavailable" for c in self.store.claims(task_id=member["id"])):
-                    raise self.unavailable_conversation(member)
+                for claim in self.store.claims(task_id=member["id"]):
+                    data = claim["data"]
+                    if data.get("reason") == "stored_state_unavailable":
+                        if data.get("error_code") == "native_rejected":
+                            raise BridgeError.from_dict(data["error_data"])
+                        raise self.unavailable_conversation(member)
         self.assert_writable_session(task)
         tasks = (t for _, t in self.store.records("tasks", family_id=task["id"], light=True)) if family else [task]
         if any(t["status"] in BUSY or (family and any(not workspace_processes.held(c)
@@ -188,7 +219,7 @@ class ExtendedControls:
             context["write_attempted"] = True
         operation = self.operation_context.get()
         if execution and operation:
-            operation["pending_execution"] = True
+            operation.pending_execution = True
 
     @staticmethod
     def native_parent(thread):
@@ -539,7 +570,7 @@ class ExtendedControls:
         except OptionalCapabilityUnavailable:
             raise
         except RpcError as exc:
-            raise self.unavailable_conversation(task) from exc
+            raise self.unavailable_conversation(task, exc) from exc
         if action == "unarchive":
             await self.check_capacity(task["project"], exclude=task_id)
             previous_claim = self.claim_snapshot(task_id, "uncertain")
@@ -586,7 +617,8 @@ class ExtendedControls:
             await self.settle_family(task_id)
 
     async def delete(self, task_id, confirm_thread_id):
-        if (self.operation_context.get() or {}).get("delete_preflight") != task_id:
+        context = self.operation_context.get()
+        if context is None or context.delete_preflight != task_id:
             await self.prepare_deletion(task_id, confirm_thread_id)
         family = self.store.task_head(task_id).get("root_task_id", task_id)
         with self.store.bookkeeping_scope(self.store.family_ids(family)):
@@ -638,10 +670,11 @@ class ExtendedControls:
                 await self.backend.call("thread/read", {"threadId": member["thread_id"], "includeTurns": False})
             except RpcError as exc:
                 validate()
+                if isinstance(exc, OptionalCapabilityUnavailable):
+                    raise
                 code = exc.error.get("code") if isinstance(exc.error, dict) else None
-                if (loaded is None or member["thread_id"] in loaded or isinstance(exc, OptionalCapabilityUnavailable)
-                        or code in (-32601, -32602) or type(code) is not int):
-                    raise self.unavailable_conversation(member) from exc
+                if loaded is None or member["thread_id"] in loaded or code in (-32601, -32602) or type(code) is not int:
+                    raise self.unavailable_conversation(member, exc) from exc
                 current = self.deletion_member_snapshot(key)
                 absent.add(key)
                 absence_proofs[key] = current
@@ -724,10 +757,12 @@ class ExtendedControls:
                     for key in sorted(absent):
                         try:
                             await self.backend.call("thread/read", {"threadId": members[key]["thread_id"], "includeTurns": False})
+                        except OptionalCapabilityUnavailable:
+                            raise
                         except RpcError as exc:
                             code = exc.error.get("code") if isinstance(exc.error, dict) else None
-                            if isinstance(exc, OptionalCapabilityUnavailable) or code in (-32601, -32602) or type(code) is not int:
-                                raise self.unavailable_conversation(members[key]) from exc
+                            if code in (-32601, -32602) or type(code) is not int:
+                                raise self.unavailable_conversation(members[key], exc) from exc
                         except (BridgeError, OSError, TimeoutError) as exc:
                             raise BridgeError("Conversation availability changed during deletion; retry after inspecting codex_get", code="state_conflict") from exc
                         else:
@@ -923,9 +958,7 @@ class ExtendedControls:
         if action in ("add", "update", "reorder"):
             task = await self.verified_session(task_id)
         generation = self.backend.generation
-        reservation = None
-        previous_queue = {key: task.get(key) for key in
-                          ("status", "queued_after_turn_id", "queue_reservation", "queue_uncertain")}
+        addition = None
         params = {"threadId": task["thread_id"]}
         if inputs is not None:
             await self.add_input_attachments(task, inputs, images, skills)
@@ -937,32 +970,8 @@ class ExtendedControls:
         if action == "add":
             await self.check_capacity(task["project"], exclude=task_id)
             task = self.task(task_id)
-            previous_queue = {key: task.get(key) for key in previous_queue}
             params["clientUserMessageId"] = operation_id or str(uuid.uuid4())
-            previous_claim = next((c for c in self.store.claims(task_id=task_id, include_inactive=True) if c["kind"] == "queue"), None)
-            claim_revision = self.intent_claim(task_id, "queue")
-            if not task.get("queue_reservation"):
-                task = self.task(task_id)
-                snapshot = {"revision": task["revision"]}
-                try:
-                    previous = await self.latest_turn(task_id)
-                except BaseException:
-                    self.finish_intent(task_id, "queue", claim_revision)
-                    self.store.claim(task_id, "queue", previous_claim["state"] if previous_claim else "inactive",
-                        previous_claim["data"] if previous_claim else {}, expected_revision=claim_revision)
-                    raise
-                previous = previous or {}
-                reservation = {"id": params["clientUserMessageId"], "after_turn_id": previous.get("id"),
-                               "previous_status": task["status"], "outcome": "pending"}
-                with self.store.transaction():
-                    updated = self.lifecycle.queued(task_id, {"status": task["status"] if task["status"] in BUSY else "queued",
-                        "queued_after_turn_id": previous.get("id"), "queue_reservation": reservation,
-                        "queue_uncertain": False}, expected=snapshot)
-                if updated is None:
-                    reservation = None
-                task = self.task(task_id)
-            self.resources.bind(self.current_operation.get(), task_id, native_key=params["clientUserMessageId"],
-                                after_turn_id=(reservation or task.get("queue_reservation") or {}).get("after_turn_id"))
+            addition = await self._reserve_queue_add(task, generation, params["clientUserMessageId"])
         elif action == "reorder":
             if not ordered_ids or len(set(ordered_ids)) != len(ordered_ids):
                 raise BridgeError("Provide a nonempty list of unique ordered_ids", code='invalid_arguments')
@@ -979,69 +988,16 @@ class ExtendedControls:
         try:
             guard = (lambda: self.input_guard(task_id, generation, params.get("input"), execution=action == "add")) if action in ("add", "update", "reorder") else None
             result = await self.turn_control(task, "thread/queue/start", params) if action == "start" else await self.backend.call("thread/queue/" + action, params, before_send=guard)
-        except OptionalCapabilityUnavailable:
-            if action == "add":
-                self.finish_intent(task_id, "queue", claim_revision)
-                with self.store.transaction():
-                    if reservation:
-                        self.lifecycle.queued(task_id, previous_queue, expected={"queue_reservation": reservation})
-                    self.restore_rejected_claim(task_id, "queue", claim_revision, previous_claim)
-                    self.resources.finish(self.current_operation.get(), rejected=True)
-                await self.wake()
-            raise
-        except RpcError as exc:
-            if action == "add":
-                self.finish_intent(task_id, "queue", claim_revision)
-            if action == "add" and reservation:
-                # A rejection alone is insufficient: inspect for an accepted or
-                # already consumed submission before releasing the reservation.
-                try:
-                    await self.sync_queue(task_id, rejected_id=reservation["id"])
-                    current = self.task(task_id).get("queue_reservation") or {}
-                    if current.get("id") == reservation["id"] and current.get("outcome") != "accepted":
-                        self.mark_queue_uncertain(task_id, current)
-                except (BridgeError, OSError, TimeoutError):
-                    self.mark_queue_uncertain(task_id, reservation)
-                await self.wake()
-            if action == "add":
-                await self.reconcile_claims(task_id)
-                current = self.task(task_id)
-                if not current.get("queue_reservation") and not current.get("queue_uncertain"):
-                    self.resources.finish(self.current_operation.get(), rejected=True)
-            if "queued submission not found" in str(exc):
+        except BaseException as exc:
+            failure = _queue_failure(exc)
+            if addition is not None:
+                await self._queue_add_failed(addition, failure, wake=isinstance(exc, Exception))
+            if failure == "native_rejected" and "queued submission not found" in str(exc):
                 await self.sync_queue(task_id)
                 raise BridgeError("Queued instruction is no longer pending and may already be running. Inspect codex_get/history; do not re-add it blindly", code='invalid_arguments') from exc
             raise
-        except Exception as exc:
-            if action == "add":
-                self.finish_intent(task_id, "queue", claim_revision)
-                if isinstance(exc, BridgeError) and exc.code == "budget_exceeded":
-                    with self.store.transaction():
-                        if reservation:
-                            self.lifecycle.queued(task_id, previous_queue, expected={"queue_reservation": reservation})
-                        self.restore_rejected_claim(task_id, "queue", claim_revision, previous_claim)
-                        self.resources.finish(self.current_operation.get(), rejected=True)
-                else:
-                    self.mark_queue_uncertain(task_id, reservation)
-                await self.wake()
-            raise
-        except BaseException:
-            if action == "add":
-                self.finish_intent(task_id, "queue", claim_revision)
-                self.mark_queue_uncertain(task_id, reservation)
-            raise
-        if action == "add":
-            self.finish_intent(task_id, "queue", claim_revision)
-            with self.store.transaction():
-                self.resources.queue_accepted(self.current_operation.get(), (result.get("queuedSubmission") or {}).get("id"))
-                self.store.claim(task_id, "queue", "active", {"operation_id": self.current_operation.get()},
-                                 expected_revision=claim_revision)
-                current = self.store.task_head(task_id)
-                pending = current.get("queue_reservation") or {}
-                if reservation and pending.get("id") == reservation["id"] and pending.get("outcome") != "accepted":
-                    self.lifecycle.queued(task_id, {"queue_reservation": {**pending, "outcome": "accepted"}, "queue_uncertain": False})
-                if current.get("turn_id") and current["turn_id"] != task.get("turn_id"):
-                    self.record_execution(task_id, generation)
+        if addition is not None:
+            self._acknowledge_queue_add(addition, result)
         if action == "start":
             await self.reconcile_claims(task_id)
             return self.get(task_id)
@@ -1053,6 +1009,84 @@ class ExtendedControls:
         elif not result.get("nextCursor") and not cursor:
             await self.reconcile_claims(task_id)
         return self.safe_payload(result)
+
+    async def _reserve_queue_add(self, task, generation, native_key) -> _QueueAdd:
+        task_id = task["id"]
+        previous_queue = {key: task.get(key) for key in
+                          ("status", "queued_after_turn_id", "queue_reservation", "queue_uncertain")}
+        previous_claim = self.claim_snapshot(task_id, "queue")
+        claim_revision = self.intent_claim(task_id, "queue")
+        reservation = None
+        if not task.get("queue_reservation"):
+            task = self.task(task_id)
+            snapshot = {"revision": task["revision"]}
+            try:
+                previous = await self.latest_turn(task_id)
+            except BaseException:
+                self.finish_intent(task_id, "queue", claim_revision)
+                self.restore_rejected_claim(task_id, "queue", claim_revision, previous_claim)
+                raise
+            after = (previous or {}).get("id")
+            reservation = {"id": native_key, "after_turn_id": after,
+                           "previous_status": task["status"], "outcome": "pending"}
+            with self.store.transaction():
+                updated = self.lifecycle.queued(task_id, {"status": task["status"] if task["status"] in BUSY else "queued",
+                    "queued_after_turn_id": after, "queue_reservation": reservation, "queue_uncertain": False},
+                    expected=snapshot)
+            if updated is None:
+                reservation = None
+            task = self.task(task_id)
+        self.resources.bind(self.current_operation.get(), task_id, native_key=native_key,
+                            after_turn_id=(reservation or task.get("queue_reservation") or {}).get("after_turn_id"))
+        return _QueueAdd(task_id, generation, task.get("turn_id"), claim_revision, previous_claim, previous_queue, reservation)
+
+    async def _queue_add_failed(self, add: _QueueAdd, failure: QueueFailure, *, wake: bool):
+        task_id = add.task_id
+        self.finish_intent(task_id, "queue", add.claim_revision)
+        if failure == "native_rejected":
+            await self._reconcile_queue_rejection(add)
+            return
+        if failure in ("unsupported", "unsent"):
+            with self.store.transaction():
+                if add.reservation:
+                    self.lifecycle.queued(task_id, add.previous_queue, expected={"queue_reservation": add.reservation})
+                self.restore_rejected_claim(task_id, "queue", add.claim_revision, add.previous_claim)
+                self.resources.finish(self.current_operation.get(), rejected=True)
+        else:
+            self.mark_queue_uncertain(task_id, add.reservation)
+        if wake:
+            await self.wake()
+
+    async def _reconcile_queue_rejection(self, add: _QueueAdd):
+        # A native error can follow acceptance or even consumption. Inspect the
+        # queue and turn history before releasing this operation's budget slot.
+        task_id, reservation = add.task_id, add.reservation
+        if reservation:
+            try:
+                await self.sync_queue(task_id, rejected_id=reservation["id"])
+                current = self.task(task_id).get("queue_reservation") or {}
+                if current.get("id") == reservation["id"] and current.get("outcome") != "accepted":
+                    self.mark_queue_uncertain(task_id, current)
+            except (BridgeError, OSError, TimeoutError):
+                self.mark_queue_uncertain(task_id, reservation)
+            await self.wake()
+        await self.reconcile_claims(task_id)
+        current = self.task(task_id)
+        if not current.get("queue_reservation") and not current.get("queue_uncertain"):
+            self.resources.finish(self.current_operation.get(), rejected=True)
+
+    def _acknowledge_queue_add(self, add: _QueueAdd, result):
+        task_id, key = add.task_id, self.current_operation.get()
+        self.finish_intent(task_id, "queue", add.claim_revision)
+        with self.store.transaction():
+            self.resources.queue_accepted(key, (result.get("queuedSubmission") or {}).get("id"))
+            self.store.claim(task_id, "queue", "active", {"operation_id": key}, expected_revision=add.claim_revision)
+            current = self.store.task_head(task_id)
+            pending = current.get("queue_reservation") or {}
+            if add.reservation and pending.get("id") == add.reservation["id"] and pending.get("outcome") != "accepted":
+                self.lifecycle.queued(task_id, {"queue_reservation": {**pending, "outcome": "accepted"}, "queue_uncertain": False})
+            if current.get("turn_id") and current["turn_id"] != add.turn_id:
+                self.record_execution(task_id, add.generation)
 
     def mark_queue_uncertain(self, task_id, reservation):
         task = self.task(task_id)

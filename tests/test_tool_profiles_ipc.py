@@ -11,7 +11,7 @@ from codex_local_mcp.config import load_config
 from codex_local_mcp.tools import tool_catalog
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 from tests.test_mcp import Client
-from tests.test_tool_profiles import CORE_NAMES
+from tests.test_tool_profiles import expected_core
 
 
 class ProfileProcessTest(unittest.IsolatedAsyncioTestCase):
@@ -37,7 +37,7 @@ class ProfileProcessTest(unittest.IsolatedAsyncioTestCase):
         for profile in ("core", None):
             client = await self.connect(profile)
             catalog = (await client.request("tools/list"))["result"]["tools"]
-            self.assertEqual(catalog, [t for t in full if t["name"] in CORE_NAMES] if profile == "core" else full)
+            self.assertEqual(catalog, expected_core(full) if profile == "core" else full)
             self.assertEqual(await client.close(), "")
         self.assertFalse((self.base / "state").exists())
 

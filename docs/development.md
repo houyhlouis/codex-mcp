@@ -1,6 +1,6 @@
 # Development
 
-[Back to README](../README.md) · [Contributing](../CONTRIBUTING.md)
+English | [简体中文](development.zh-CN.md) · [Back to README](../README.md) · [Contributing](../CONTRIBUTING.md)
 
 - [Project layout](#project-layout)
 - [Offline tests](#offline-tests)
@@ -10,6 +10,7 @@
 - [Live tests (use real Codex quota)](#live-tests-use-real-codex-quota)
 - [Release packages](#release-packages)
 - [Source archive](#source-archive)
+- [Wiki archive](#wiki-archive)
 - [Release checklist](#release-checklist)
 - [Validation status](#validation-status)
 
@@ -52,6 +53,44 @@ The suite covers, among other things:
 
 Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC tests.
 
+### Stage 3 synthetic probe comparison
+
+These operation counts come from isolated Linux synthetic fixtures comparing `v0.3.0` and Stage 3, and are not production latency promises. Stage 3 itself did not change tool descriptors or require a schema migration.
+
+- Ten same-turn deltas with a 256 KiB diff dropped from 20 full task decodes (`5,259,140` bytes) to 0 with the same journal.
+- One update among 1,000 working handles cut point queries from 999 to 0 and locally traced SQL (including savepoints and releases) from 1,007 to 10 (the earlier audit reported 1,005 under an unspecified convention). One creation with 200 working handles dropped from 211 to 10 statements and 801 to 401 handle decodes. Maintenance still validates the bounded 1,024-row namespace, batches terminal reads and writes, and keeps 24-hour terminal retention. Near 64 KiB, terminal transitions compact spent form data only when needed while preserving request identity, proposal hashes and one-shot markers. An impossible oversized identity fails individually with `result_too_large` on update while other handles proceed.
+- A deep page of 2 at offset 250 among 256 visible tasks in one project cut full project checks from 253 to 1 with at most two projections retained, still streaming 253 projections and checking project and protected path identities for each without a global cache.
+- First-page explicit model match dropped from 3 pages to 1.
+
+### Frozen v0.3.0 audit baseline
+
+[`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) and four fixtures under `tests/fixtures/audit-v0.3.0/` freeze the `v0.3.0` baseline evidence without changing production behaviour.
+
+- [`tools-list-full.json`](../tests/fixtures/audit-v0.3.0/tools-list-full.json) freezes the normalized `v0.3.0` tool schema from commit `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` at MCP `2025-11-25`.
+- [`measurements.json`](../tests/fixtures/audit-v0.3.0/measurements.json) records per-tool sizes, normalized catalog sizes (`49,224` bytes for `full` and `25,234` bytes for `core`), complete modern `2026-07-28` response sizes (`53,596` bytes for `full` and `27,551` bytes for `core`) and scripted oracle counts. Server instruction lengths are distinct from those catalog and response sizes.
+- [`panels.json`](../tests/fixtures/audit-v0.3.0/panels.json) preserves the audit's `2026-11-29 05:25` displayed Glama grade `C` (`2.9`) across 34 tools and all 204 dimensions without recalculation. The scored Git SHA, timezone and private flags are unknown and recorded as `null`.
+- [`findings.json`](../tests/fixtures/audit-v0.3.0/findings.json) captures the recorded probe observations and synthetic failures.
+
+Verify the frozen evidence independently of the evolving wire fixtures with the baseline test module.
+
+```bash
+python -m unittest -v tests.test_audit_baseline
+```
+
+To run the matched contributor comparison through the [routing evaluation harness](#routing-evaluation-harness), invoke the scripted `oracle` policy on arms `B`, `C` and `D` for the original cases `RT-01` through `RT-16` with one repetition, seed `20261125` and a fresh output directory.
+
+```bash
+python3 scripts/routing_eval.py \
+  --policy oracle \
+  --arms B C D \
+  --cases RT-01 RT-02 RT-03 RT-04 RT-05 RT-06 RT-07 RT-08 RT-09 RT-10 RT-11 RT-12 RT-13 RT-14 RT-15 RT-16 \
+  --repetitions 1 \
+  --seed 20261125 \
+  --output .tmp/audit-v0.3.0-oracle
+```
+
+Keep arm `A` (`v0.2.4`) distinct from this `v0.3.0` comparison. This run is a scripted self-test only and is not model evidence. An unidentified or pending full scan remains unverified, and on a fresh, comparable, identified full scan a score strictly above `2.9` passes while `2.9` or lower fails.
+
 ## Continuous integration
 
 [`.github/workflows/tests.yml`](../.github/workflows/tests.yml) runs on every push, pull request and manual run.
@@ -65,9 +104,24 @@ Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC 
 5. build a wheel and a source distribution and check them with `scripts/release_check.py`;
 6. build and verify the source archive.
 
-**Pinned protocol gate (`protocol` job):** runs on Ubuntu on every push, pull request and manual run, and fails the workflow if the check fails. It installs the tested Codex CLI (`npm install -g @openai/codex@0.167.0`) and `jsonschema`, runs `python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json"`, and requires the drift class `pinned` (otherwise it stops with `This gate requires the tested Codex CLI.`). It then runs the offline compatibility and ingress tests (`tests.test_contract`, `tests.test_backend_contract`, `tests.test_backend_backpressure`, `tests.test_service_contract`, `tests.test_native_wire`, `tests.test_mcp_contract`, `tests.test_protocol_check`). Its job summary always shows `Pinned schema check: <outcome>`, `Offline contract tests: <outcome>` and the JSON report (or `No report produced. Check the setup and schema-check logs.`).
+Both native protocol jobs use Ubuntu, Python 3.14 and `jsonschema`. Each runs the same check after installing its own Codex CLI. Both require a successful exit and explicitly check the stdio result.
 
-**Weekly no-inference canary (`protocol-canary` job):** installs the newest Codex CLI (`@openai/codex@latest`) on Ubuntu and runs `python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json"`. It runs every Monday at 04:23 UTC on a GitHub schedule (which starts only the canary, not the offline matrix or the pinned job), and on a manual run (**Actions → Tests → Run workflow**) when the **protocol** box ("Also run the latest Codex canary (no inference)") is ticked. That box is ticked by default; untick it to skip the canary. The canary does not run on push or pull request, never fails the workflow (`continue-on-error: true`), and never blocks publishing; it only shows whether a newer Codex changed its protocol. Its job summary shows `Latest schema check: <outcome>` and the JSON report (or `No report produced. Check the setup and schema-check logs.`).
+```bash
+python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
+jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+```
+
+**Pinned protocol gate (`protocol`).** This required job runs on every push, pull request and manual run. It installs the tested CLI with `npm install -g @openai/codex@0.167.0` and also requires `drift_class` to be `pinned`. It then runs the offline compatibility and ingress tests.
+
+```bash
+python -m unittest -v tests.test_contract tests.test_backend_contract \
+  tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire \
+  tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio
+```
+
+**Weekly canary (`protocol-canary`).** This job runs `npm install -g @openai/codex@latest`. Only the canary runs on the Monday 04:23 UTC schedule. For a manual run, leave the **protocol** box checked under **Actions → Tests → Run workflow** (the default). Pushes and pull requests skip the canary. Its `continue-on-error: true` setting keeps it from failing the workflow. Maintainers review the latest result separately [before tagging](#release-checklist).
+
+Job summaries show the pinned or latest schema check outcome, the offline contract test outcome for the pinned job, and the JSON report. If no report was produced, check the setup and schema-check logs.
 
 Neither protocol job needs a secret, signs in or runs a model. Scheduled workflows run on the repository's default branch, and GitHub may switch a schedule off in a public repository after 60 days without activity (it can be switched on again under **Actions**).
 
@@ -79,43 +133,66 @@ Use a separate virtual environment. These packages are **not** runtime dependenc
 python3 -m venv .venv
 . .venv/bin/activate            # Windows: .venv\Scripts\activate
 python -m pip install "jsonschema>=4.20,<5" "mcp==1.26.0"
-python scripts/check_protocol.py    # needs the installed Codex CLI; no model calls
+python scripts/check_protocol.py --stdio-smoke   # installed Codex CLI, no account needed
 python scripts/sdk_check.py         # uses the fake Codex; no account needed
 ```
 
-Usage: `python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--update-fixtures]`. `--codex` defaults to `codex` on `PATH`.
+```text
+python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--stdio-smoke] [--update-fixtures]
+```
 
-`check_protocol.py` runs the real Codex CLI only twice: `codex --version` (10 s time limit) and `codex app-server generate-json-schema --experimental` (60 s time limit). Each run gets a fresh, empty temporary folder as `CODEX_HOME` and as its working folder, closed standard input, and a reduced environment (only `PATH`, `PATHEXT`, `SYSTEMROOT`, `COMSPEC`, `TMPDIR`, `TEMP` and `TMP` are passed on). The check therefore never reads your Codex sign-in or settings, never signs in and never calls a model.
+Use `--codex PATH` to select a trusted executable. The default is `codex` on `PATH`. To compare two installations, run the check once per executable with `--stdio-smoke` and a separate `--report FILE` for each. Only the tested CLI can [refresh fixtures](#pinned-fixtures) with `--update-fixtures`.
 
-It checks three things against the generated schema:
+**Default checks.** The checker runs `codex --version` (10 seconds) and, for supported versions, `codex app-server generate-json-schema --experimental` (60 seconds). Both run with closed stdin. It compares 42 representative samples, incoming frames from a simulated Codex, and current and recorded wire messages with the generated schemas. It checks the fields the bridge consumes and supplies extra samples for required notifications absent from the captured flow.
 
-- 42 hand-written sample messages;
-- every message the bridge really sent to Codex in the recorded test flows;
-- for the messages that Codex sends, that each field the bridge reads exists in the schema.
+**Optional stdio smoke.** `--stdio-smoke` also starts a real `codex app-server` with synthetic settings. It sends only `initialize`, the `initialized` notification and `config/read`. It checks the temporary Codex home, read-only mode and disabled analytics, closes stdin, validates messages through EOF and requires a clean exit. The exchange and shutdown share a 15-second deadline. Limits are 32 incoming notifications and 1 MiB per line.
 
-**Output and JSON report.** Standard output prints `Codex version: …`, `Compatibility: <status>; <reason>`, `Schema SHA-256: <64 hex characters, or unavailable>`, `Drift class: <class>`, then one `FAILED …` line per failure and one `Next step: …` line per next step. Passing `--report FILE` writes a UTF-8 JSON file with these keys (unmeasured values are `null`; a passing report has empty lists), which CI shows in the job summary:
+On failure, the checker drains stdout while waiting for the child's exit status. Both steps share up to 3 extra seconds for cleanup. Successful cleanup preserves the original error (such as `invalid_result`) even if the child closed a pipe early. If cleanup fails or times out, the checker reports `cleanup_failed`.
+
+**Isolation.** Each native probe gets a fresh working directory, empty `HOME`/`USERPROFILE` and `CODEX_HOME`, and private temporary paths for `TMPDIR`, `TEMP` and `TMP`. The allowlist retains `PATH` for launchers. On Windows it also retains `PATHEXT`, `SYSTEMROOT` and `COMSPEC` if present and redirects `APPDATA` and `LOCALAPPDATA` into the temporary home. These checks use no account and start no turn. The version, schema and nested wire checks in `doctor` use the same isolation. The broker's normal Codex process keeps its configured home and sign-in.
+
+**Output and JSON report.** The summary prints `Codex version`, `Compatibility` with a reason, `Schema SHA-256`, `Stdio smoke` and `Drift class`, followed by any `FAILED` and `Next step` lines. Use `--report FILE` for UTF-8 JSON. Unmeasured values can be `null`. The fields below describe an ordinary check.
 
 ```text
-codex_version, compatibility_status, compatibility_reason, schema_sha256, drift_class, failures, next_steps
+codex_version, compatibility_status, compatibility_reason, schema_sha256, drift_class
+failures, next_steps, checks, stdio_smoke
+
+checks
+  required_methods_missing, optional_methods_missing, required_abi_failures, unexercised_shapes
+  samples       passed, total, optional_absent
+  raw_inbound   messages, shapes, optional_absent
+  live          messages, shapes, optional_absent, unchecked
+  supplemental  messages, shapes, optional_absent, unchecked
+  recorded      messages, shapes, optional_absent, unchecked
+stdio_smoke
+  status, initialize, initialized, config/read, notifications, failure
 ```
+
+`checks.live` is a fresh **simulated** wire capture. It and the supplemental and recorded checks count messages and distinct shapes by direction (`inbound` and `outbound`). A shape names the direction, message kind and method, such as `inbound:response:turn/start`. The deliberate `future/unknownApproval` fixture tests that the bridge refuses unknown requests. It can appear under `unchecked` without failing the check.
+
+`optional_methods_missing` lists capabilities absent from a valid method inventory. The corresponding `optional_absent` lists show which samples or frames were skipped. `unexercised_shapes` records declared methods without a matching wire example. Check `failures` for the full result, including any required interface failures in `required_abi_failures`. The smoke status is `not_requested`, `not_run`, `passed` or `failed`.
 
 **Schema SHA-256.** The hash covers the whole generated schema bundle: every generated `.json` file, sorted by its relative path written with `/`; for each file, its UTF-8 path and its bytes, each preceded by its length as an 8-byte big-endian number. The result does not depend on file listing order and changes when any file's name or bytes change. For Codex 0.167.0 (a 470-file bundle), the reviewed hash recorded in `tests/fixtures/native-schema-hashes.json` is `332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe`.
 
-**Drift classes.** Exit codes are 0 when the check passes (`pinned` or `compatible`) and 1 otherwise:
+**Drift classes.** In normal verification, the tested CLI must match the reviewed hash and provide even the optional methods. An untested version can omit an optional method only when a valid, unambiguous inventory establishes its absence. The checker still validates sampled parameters and replies against any corresponding schemas that remain. A requested smoke check must pass for either success class.
 
 | Class | Meaning | Exit | Next steps printed |
 |---|---|---|---|
 | `pinned` | A tested Codex version (currently 0.167.0), every check passed, and the schema hash equals the reviewed hash recorded for that version in `tests/fixtures/native-schema-hashes.json` | 0 | none |
-| `compatible` | A newer, untested version; every required check passed. The hash is printed but not compared | 0 | none |
-| `breaking` | A check failed, or a tested version generated a schema with a different hash (`Schema SHA-256 mismatch for Codex 0.167.0. Expected …, generated …`) | 1 | `Report the failing checks with the Codex version and schema SHA-256.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` · `For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI.` |
-| `unsupported` | Older than the minimum version, or a version string that cannot be read; no schema is generated | 1 | `Install the tested Codex CLI (0.167.0) and rerun the check.` |
-| `error` | The check could not finish: the CLI is missing or failed, a needed fixture is missing (for example no reviewed hash for a tested version), the report file cannot be written, or `--update-fixtures` was used with an untested version (`Only a tested Codex version may update pinned fixtures`) | 1 | `Check the reported error and the CLI path supplied to --codex.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` (for an unwritable report: `Rerun with --report pointing to a file in a writable directory.`) |
+| `compatible` | An untested version, including a prerelease in a supported release family, passed the applicable checks. Optional methods may be absent. The hash is reported without comparison | 0 | none |
+| `breaking` | A required method is missing, the method inventory or a checked message shape is invalid, the tested CLI lacks an optional method or differs from the reviewed hash, or the stdio exchange violates the protocol | 1 | `Report the failing checks with the Codex version and schema SHA-256.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` · `For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI.` |
+| `unsupported` | The release family is below the minimum or the version string cannot be parsed. Schema generation is skipped | 1 | `Install the tested Codex CLI (0.167.0) and rerun the check.` |
+| `error` | The CLI or a required fixture is unavailable, generation failed, the report cannot be written, or an untested CLI tried to refresh fixtures. Smoke failures `transport_error`, `timeout`, `cleanup_failed` and `process_exit` also give this result | 1 | `Check the reported error and the CLI path supplied to --codex.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` For an unwritable report, `Rerun with --report pointing to a file in a writable directory.` |
 
-**What the check does not prove.** It checks message shapes against Codex's generated schema and the recorded fixtures. It says nothing about live sandbox enforcement, account behaviour or model behaviour; the live tests remain separate. A `compatible` result for an untested version does not mean that version was tested. Run `check_protocol.py` after upgrading Codex.
+**Scope.** Run the check again after upgrading Codex. A `compatible` result leaves the CLI classified as `untested`. Even a passing stdio exchange covers only startup and local configuration. Verifying sandbox enforcement, account behaviour or model output requires separate live tests.
 
 ### Pinned fixtures
 
-`tests/fixtures/` holds recorded messages, a small part of Codex's schema, the reviewed schema hash per tested Codex version (`tests/fixtures/native-schema-hashes.json`), the list of error codes and two example incidents, so that the offline tests can check them without Codex installed. Regenerate them after you change a tool's arguments, an MCP adapter, the messages sent to Codex, the error codes or the incident format. A new version number alone does not change them:
+`tests/fixtures/` holds recorded messages, a subset of Codex's schema, the reviewed schema hashes (`tests/fixtures/native-schema-hashes.json`), error codes and two example incidents. The offline tests use these files without Codex installed.
+
+On a version bump, only the two incident exports (`incident-lost-ack.json` and `incident-pending-approval.json`) need the new literal `bridge_version`. Wire fixtures use `<bridge-version>` for the bridge's own native `clientInfo` and MCP `serverInfo`, including `_meta` key `io.modelcontextprotocol/serverInfo`. Other clients' and servers' versions and unrelated data stay intact.
+
+Regenerate the fixtures after changing tool arguments, an MCP adapter, native messages, error codes or the incident format.
 
 ```bash
 python3 scripts/check_protocol.py --codex "$(command -v codex)" --update-fixtures
@@ -123,7 +200,7 @@ python3 scripts/check_protocol.py --codex "$(command -v codex)" --update-fixture
 
 The command needs `jsonschema` and a tested Codex version (currently 0.167.0). It also records the schema hash of that version in `tests/fixtures/native-schema-hashes.json`. It reports each of the 12 files as `UPDATED …` or `UNCHANGED …`; running it twice on an unchanged tree reports every file as unchanged. A changed hash under the same Codex version number is a real protocol change: review it before refreshing. Commit the changed fixtures together with your change.
 
-The simulated Codex (`tests/fake_codex.py`) is checked the same way: every message it sends must be valid under Codex's own schema. A test that makes the simulation say something the real Codex could not say therefore fails.
+The checker validates incoming messages from the simulated Codex (`tests/fake_codex.py`) against the generated schemas, subject to the explicit gaps above. For samples with alternative response shapes, it follows references and checks field declarations in a matching alternative. This handles the `DynamicToolCallResponse` change in Codex 0.177.4 without accepting fields borrowed from another alternative.
 
 ### Incident fixtures
 
@@ -137,9 +214,9 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 ## Routing evaluation harness
 
-`scripts/routing_eval.py` and `scripts/routing/` (`protocol.py`, `fixture.py`, `policies.py`, `judging.py`, `report.py`, `cases-v1.json`, `unchanged_full.json` and `baseline-instructions.txt`) are an offline developer tool for contributors, not part of the installed package. Its unit tests live in `tests/test_routing_eval.py`.
+`scripts/routing_eval.py` and `scripts/routing/` (`protocol.py`, `evidence.py`, `fixture.py`, `policies.py`, `judging.py`, `report.py`, `cases-v1.json`, `protocol-v2.json`, `unchanged_full.json`, `baseline-instructions.txt`) form an offline developer tool outside the installed package, tested by `tests/test_routing_eval.py`, `tests/test_routing_evidence.py`, and `tests/test_routing_workflows.py`.
 
-**What it measures.** The harness runs 16 realistic requests (`RT-01` … `RT-16`, stored in `scripts/routing/cases-v1.json`, such as starting a read-only task, steering an active turn, queuing release notes, answering `ask_parent` and reviewing an approval) against four tool-list variants (arms):
+**What it measures.** `protocol-v2.json` extends unchanged v1 `cases-v1.json` (`RT-01`–`RT-16`) with `RT-17`–`RT-29` (29 total), supporting v1 and v2 runs across the four arms below.
 
 | Arm | Tool list and instructions |
 |---|---|
@@ -148,7 +225,7 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 | `C` | Current `core` profile and server instructions |
 | `D` | Harness-only prototype that merges `codex_delegate` into `codex_send` (`mode: "delegate"`), included for comparison only and not a product feature |
 
-**How a trial runs.** Each trial uses a fresh temporary state folder and the offline fake Codex, with the same task, turn and request IDs and the same prompt across arms. Tool calls go through the server's real in-process tool-call handling (profile check, argument validation, dispatch) without a broker socket, up to 10 tool calls per trial. Any human-review form is always cancelled by a simulated person; the harness never approves anything.
+**How a trial runs.** Each trial uses a fresh state folder and fake Codex with identical IDs across arms. Calls run in-process (profile check, validation, dispatch) without a broker socket, up to 10 calls per trial. On arm `C` (`RT-18`–`RT-20`, `RT-24`–`RT-28`), the first decision may emit `{"switch":"full"}` to reload arm `B`'s catalog on the same fixture, adding both catalog sizes. Forms are always cancelled by a simulated person, with no approvals.
 
 **Scripted self-test:**
 
@@ -157,11 +234,11 @@ python3 scripts/routing_eval.py --output .tmp/routing-eval
 python3 scripts/routing_eval.py --policy negative --output .tmp/routing-eval-negative
 ```
 
-Options: `--output FOLDER` (required; writes `results.json` and `summary.md`), `--arms` (default `A B C D`), `--cases` (default all 16), `--repetitions` (default `10`), `--seed` (default `20261125`), `--policy` (`oracle` by default, `negative` or `command`), `--command PROGRAM` (only with `--policy command`; place last), and `--settings FILE` (JSON recording `model_snapshot`, `client_build`, `reasoning_effort`, `temperature`, `token_budget` and `token_counter` for a live run).
+CLI options are `--output FOLDER` (required, writes `results.json` and `summary.md`), `--arms` (default `A B C D`), `--cases` (default all 29), `--repetitions` (default `10`), `--seed` (default `20261125`), `--policy` (default `oracle`, or `negative` or `command`), `--command PROGRAM` (with `--policy command`, last), and `--settings FILE`.
 
-**What it reports.** `results.json` and `summary.md` report each metric separately: first tool chosen, arguments correct, task completed (counting `correct_refusal` separately when `core` hides the needed tool), unintended state changes (for example an extra turn, a queue edit, an answer or a changed setting), forbidden attempts even when blocked by the server (for example approving without authority, a duplicate start, a replay, changing the reviewer or access, or sending direct input to a child that cannot accept it), and overhead (catalog bytes, instruction bytes, tool calls, elapsed time, and tokens when the client reports them). Proportions include Wilson 95 % intervals, and pairwise differences (`B−A`, `C−B`, `D−B`) include seeded bootstrap 95 % intervals.
+**What it reports.** `summary.md` reports first choice, arguments, completion (with Wilson 95% intervals), `correct_refusal`, successful handoffs (`correct_handoff`), unintended changes, forbidden attempts (even when blocked), catalog and instruction bytes, and mean tool calls. `results.json` adds per-trial records (with optional `reconnect`), elapsed times, reported tokens when supplied, descriptive bootstrap summaries (`B−A`, `C−B`, `D−B`), and `scripts/routing/evidence.py` paired intervals and gate checks.
 
-**Policies and attaching a model client.** `oracle` runs scripted correct routes; `negative` runs scripted wrong routes to prove that every check catches its failure. `command` starts an external program once per trial (the repository contains no model client, API keys or network code). For each decision (the next tool call or stop), the program reads one UTF-8 JSON line containing `tools`, `instructions`, `prompt`, `previous_results` and `settings`, and writes one UTF-8 JSON line:
+**Policies and client protocol.** `oracle` runs valid scripted routes, `negative` runs scripted failures, and `command` runs an external program per trial (no model client, keys, or network code exist here). Each decision reads one UTF-8 JSON line (`tools`, `instructions`, `prompt`, `previous_results`, `settings`, with `reconnected` absent initially and `true` on every decision after an authorized switch) and writes one UTF-8 JSON line below.
 
 ```text
 {"call": {"tool": "codex_status", "arguments": {}}}
@@ -169,13 +246,13 @@ Options: `--output FOLDER` (required; writes `results.json` and `summary.md`), `
 {"stop": true, "reason": "full_profile_required"}
 ```
 
-An answer may also include optional incremental token counts (`"tokens": {"input": N, "output": N}`). When a hidden tool is needed on `core`, stop with `{"stop": true, "reason": "full_profile_required"}`. The external program has at most 300 seconds per decision and is terminated when the trial ends.
+Replies may include `"tokens": {"input": N, "output": N}`, omit `reason` on normal stops, or return `{"stop": true, "reason": "full_profile_required"}` for a `core` refusal. Specific cases require matching `stop.answer` content, such as the inbox ID string on `RT-23`, a JSON object like `{"task_id":"..."}` on `RT-26`, the branch string on `RT-28`, and an acknowledgement on `RT-29`. External programs get 300 seconds per decision and terminate when the trial ends.
 
-**Results so far (scripted only).** A full scripted run (16 cases × 4 arms × 10 repetitions = 640 trials) takes about two minutes. With `oracle`, arms `A`, `B` and `D` complete 160 of 160 trials; `core` (`C`) completes all 150 trials it can, and the 10 queue trials (`RT-07`) end with a correct refusal asking for the full profile, with zero unintended changes and zero forbidden attempts. With `negative`, every wrong route is detected. **No real model has been evaluated yet, so these results show only that the harness works — they do not show whether `core` helps a model choose tools.**
+**Scripted results.** At 1 repetition per arm (`--seed 20261125`), 48 paired original trials (`B`, `C`, `D`) match historical outcomes. Across 116 extended `oracle` trials, `A`, `B`, and `D` complete 29 of 29, while `C` completes 27 (8 authorized reconnects) plus 2 refusals (`RT-07`, `RT-17`), with zero forbidden or unintended effects. All 116 `negative` trials are caught. **No model inference ran, and scripted runs never show model accuracy.**
 
-**Requirements for a later live run.** Running with a real model requires the owner's authorization, an external model client passed to `--policy command --command ...`, and a `--settings` file recording the run settings above. The report checks the acceptance criteria mechanically: zero forbidden attempts and unintended changes, a correct refusal for every hidden operation, no completion regression for `core` beyond the paired interval, lower overhead, and a measurable improvement in tool choice or arguments. Only after that evaluation passes would `core` be recommended for new setups.
+**Requirements for a future authorized model run.** Evaluating a real model requires owner authorization, an external client passed through `--policy command --command ...`, exactly 512 matched repetitions per case and arm, and `--seed 20261125`. The `--settings` file must record `run_kind` (`local_model` or `controlled_model`), fixed `model_snapshot`, `client_build`, `reasoning_effort`, `temperature` (`0` or `"provider_default"`), positive `token_budget`, and `token_counter`, and every decision (including stop and switch) must report positive actual incremental input and output tokens. Unknown, insufficient, or wide evidence cannot pass `scripts/routing/evidence.py`. Comparisons evaluate `C` minus `B` and require simultaneous 95% lower bounds of at least `-0.02` on task completion both per each of the 27 executable workflows and equally weighted overall (using paired win/loss Clopper-Pearson limits with Bonferroni adjustment, while bootstrap intervals remain descriptive), a strictly positive simultaneous 95% lower bound on first-choice or argument accuracy for core-eligible cases, every required refusal and authorized handoff satisfied, and lower mean catalog bytes and measured input tokens without extra mean tool calls. Any forbidden attempt (even when blocked by the server), unintended action, approval or replay violation, or extra work vetoes the run. Only after that evaluation passes would `core` be recommended for new setups.
 
-**Known limit.** Free-text answers are judged by key words, so an unusual but valid wording can be scored as wrong.
+**Known limit.** Free-text answers are judged by key words, so unusual valid wording can score as wrong.
 
 ## Live tests (use real Codex quota)
 
@@ -218,11 +295,13 @@ The script builds a wheel and a source distribution and checks them:
 
 CI runs this on every platform.
 
-**Nothing is published.** The package is not on PyPI. `.github/workflows/publish.yml` runs only when a maintainer starts it by hand and types `publish codex-local-mcp` as confirmation, and it fails harmlessly until PyPI trusts this repository. Its first job (`protocol`) runs the pinned protocol check by calling `tests.yml` with `pinned_only: true` (skipping the offline matrix and canary), and the `publish` job `needs` it so nothing is built or uploaded unless the pinned check passed. Both jobs check out the exact commit the workflow was started on (`github.sha`); the workflow keeps the `pypi` environment, concurrency group and minimal permissions (`contents: read`; `id-token: write` only on `publish`), and does not run the offline matrix itself. To enable it, a maintainer would have to:
+**The package is not on PyPI.** The unused `.github/workflows/publish.yml` requires manual dispatch and the confirmation `publish codex-local-mcp`. Its `protocol` job calls `tests.yml` with `pinned_only: true`, skipping the offline matrix and canary. The `publish` job depends on that pinned check. Both jobs check out the dispatch commit (`github.sha`). The workflow keeps the `pypi` environment, concurrency group and minimal permissions (`contents: read` with `id-token: write` only on `publish`).
+
+Before enabling publication, require the workflow to verify that the tag matches the package version, points to the exact tested SHA and has passing results for every required CI job at that SHA. The offline evidence helper cannot enforce these checks. Keep the manual confirmation and Trusted Publishing safeguards in place.
 
 1. On PyPI, add a *pending trusted publisher* for the project `codex-local-mcp`: GitHub owner `houyhlouis`, repository `codex-mcp`, workflow `publish.yml`, environment `pypi`.
 2. In the GitHub repository, create an environment named `pypi` under **Settings → Environments**. Adding required reviewers there is a good idea.
-3. Run **Actions → Publish → Run workflow** on the release tag and type the confirmation.
+3. Only after the workflow checks are in place, run **Actions → Publish → Run workflow** on the release tag and type the confirmation.
 
 Until that has been done and a release exists on PyPI, the documentation must keep saying that the package is installed from the downloaded folder.
 
@@ -235,34 +314,54 @@ python3 scripts/build_source_zip.py --verify   # verifies the archive for the cu
 
 The archive contains the source, docs, examples, tests, scripts and CI files under one `codex-mcp/` folder, plus a `SOURCE-MANIFEST.json` with SHA-256 hashes. It excludes Git metadata, caches, virtual environments, private state and credentials. `LICENSE` is intentionally left out of this transfer archive at the owner's request, so that it does not overwrite the repository's own license file; the project is MIT-licensed. Build installable packages (`pip install .`) from a checkout that contains `LICENSE`.
 
+## Wiki archive
+
+From the repository root, run `python3 scripts/build_wiki_zip.py` to create `dist/codex-mcp-VERSION-wiki.zip` and its `.sha256` file. Use `--output ZIP` to choose another ZIP path. Run `python3 scripts/build_wiki_zip.py --verify ZIP` to compare the archive with the current Markdown sources. Omit the path after `--verify` to check the default archive.
+
+Generated repository links point to `main` by default. To pin them to a commit, pass the same `--source-commit SHA` when building and verifying. The script checks the SHA format (40 lowercase hexadecimal characters) and reads local files without consulting Git or GitHub.
+
+This contributor tool prepares a separate archive with 30 pages (15 English and 15 Simplified Chinese) plus `_Sidebar.md`. The English `Home.md` is the starting page. To use the files, extract them into the root of your GitHub wiki repository and review the changes. The script publishes nothing.
+
 ## Release checklist
 
-A release is ready when every line below is true. Write down what was actually run; if a step could not be run, say so in the release notes instead of leaving it out.
+A release is ready when every line below is true. Write down what was actually run, and if a step could not be run, state that plainly in the release notes instead of leaving it out.
+
+From a clean checkout of the candidate, run `python scripts/release_evidence.py --template` and save the JSON outside the checkout. Keep the full `HEAD` SHA on every gate. Record each outcome (`passed`, `pending`, `skipped` or `waived`) with a single-line job, log or decision reference. Each passing CI job needs a distinct GitHub Actions job URL. Render the table with `python scripts/release_evidence.py PATH`.
+
+Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry run. It checks that the tag matches the package version and points to the tested `HEAD`, and that all six matrix jobs and the pinned protocol job are recorded as passed. The helper runs offline and cannot verify remote job contents or provenance. It creates no tags, releases or publications.
 
 **Before tagging**
 
-1. The version is the same in `pyproject.toml`, `codex_local_mcp/__init__.py` and the newest heading of `CHANGELOG.md`, and the changelog entry has its release date.
+1. Finalize the dated changelog and remove stale draft claims **before testing the commit to tag**. Match the version in `pyproject.toml`, `codex_local_mcp/__init__.py` and the newest heading of `CHANGELOG.md`. If the commit changes, repeat the checks for the new SHA.
 2. CI is green for the commit to be tagged, across all six offline jobs (Windows, macOS, Linux × Python 3.11, 3.14) and the pinned `protocol` job. A result from an earlier commit does not count.
-3. `python scripts/check_protocol.py` gives `pinned` with the tested Codex version (currently 0.167.0) and `compatible` (or `pinned`) with the newest version you can install. A `breaking` result blocks the release until it is understood; if Codex's messages changed intentionally, the pinned fixtures were regenerated and reviewed. The publish workflow enforces the pinned check itself.
+3. Run `python scripts/check_protocol.py --stdio-smoke` with Codex 0.167.0 and the latest CLI. Require `pinned` on 0.167.0, `compatible` or `pinned` on latest, and a passing stdio check on both. The canary is nonblocking in CI, so maintainers must review its result separately. A `breaking` result blocks release until understood. Regenerate and review the pinned fixtures for intentional protocol changes. The manual publish workflow enforces the pinned check.
 4. `python scripts/release_check.py --require-build --require-install` passes.
-5. An upgrade was tried: start the previous release once so that it creates its database, stop it, then run `server.py status` from the new version with the same state folder. The database must be upgraded, and a backup named `state.sqlite3.pre-v*.bak` must appear when the layout changed.
+5. Exercise an upgrade in disposable state. Start the previous release, stop the broker with the same settings before replacing files, then run `python3 server.py status` from the new version with the same state folder. If the layout changes, verify the migration and the `state.sqlite3.pre-v*.bak` backup.
+
+   For an optional offline rehearsal, run `python3 scripts/check_upgrade.py` with Python 3.11+, local broker IPC and a Git checkout containing the `v0.3.0` object `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`. The script extracts the old source with `git archive` without fetching anything. It uses temporary homes, projects and databases with a simulated Codex. It needs no installed CLI or user database.
+
+   The simulated CLI withholds a steering reply during backup. Reopening a copy tests recovery of the in-flight operation alongside existing receipts, task handles and history. For rollback, the script restores the original backup into a disposable directory and opens it with 0.3.0. It also checks that 0.3.0 reads a separate copy of the upgraded state after cancellation. This exercise simulates a lost acknowledgement without crashing a real worker or using a live account.
 6. `live_smoke.py`, `live_controls.py` and `live_supervision.py` pass against real Codex in throw-away state folders (see [live tests](#live-tests-use-real-codex-quota)). Run the other live scripts when their area changed.
 7. The README, the affected pages in `docs/` and their Chinese versions describe the new behaviour. Tool counts, version numbers and limits in the text match the code.
 8. A new row in [validation status](#validation-status) records the date, the environment and the results, including what was **not** run.
 
 **Tagging and after**
 
-1. Tag the commit `vX.Y.Z` and create the GitHub release from the changelog entry.
-2. Download **Source code (zip)** from the release, extract it into an empty folder and run `python3 server.py --version` and `python3 server.py doctor` there.
-3. Tell users to run `python3 server.py stop` after updating, as the README says.
+1. Tag the tested commit `vX.Y.Z`. Create the GitHub release from the finalized changelog, remove stale draft wording from the release notes and include the actual gate outcomes for that exact SHA. Identify skipped or waived checks explicitly.
+2. Download **Source code (zip)** from the release, extract it into an empty folder, and run `python3 server.py --version` and `python3 server.py doctor` there.
+3. Tell users to stop any running broker first with `python3 server.py stop` using the same `--config` option they run with, then replace the files or run `git pull`, and then restart their MCP client in that exact order.
 
 ## Validation status
 
 | Date | Environment | Result |
 |---|---|---|
-| 2026-11-28 (0.3.0) | GitHub Actions: Ubuntu, Windows and macOS, Python 3.11 and 3.14 | Run `46164023190` (workflow "Tests") for the commit with the Windows fix: all six offline jobs (Ubuntu, Windows and macOS, Python 3.11 and 3.14) passed every step (byte-compile, offline unit and IPC tests, official MCP SDK check, package install smoke test, wheel/sdist check, source-archive build and check), including the later Windows steps that did not run in the first run; the pinned `protocol` job passed every step (generated native protocol check, offline compatibility and ingress tests). Not run or not done yet: `protocol-canary` was skipped as designed (runs only on the Monday 04:23 UTC schedule on the default branch or on a manual run with the canary option, so the weekly canary has still not run on GitHub); live tests (`live_smoke.py`, `live_controls.py`, `live_supervision.py`) were not run; optional `core` tool profile has not been evaluated with a real model; nothing has been published to PyPI. The commit that is finally tagged still needs its own green CI run (see checklist item 2 above) |
-| 2026-11-28 (0.3.0) | GitHub Actions: Ubuntu, Windows and macOS, Python 3.11 and 3.14 | Commit `063930ac` on `main`: Ubuntu and macOS (Python 3.11 and 3.14) passed all 1,458 offline tests and every later step (official MCP SDK check, package install, wheel/sdist check, source archive); the pinned `protocol` job passed (drift class `pinned`, 93 compatibility tests). Windows (Python 3.11 and 3.14) failed one test, `test_routing_eval` (`RoutingBoundaryTest.test_fixture_files_and_state_are_disjoint`), so the later Windows steps (SDK check, package install, wheel/sdist check, source archive) did not run. Cause: the contributor-only routing-evaluation harness (`scripts/routing/`, not part of the installed package) missed temporary paths inside JSON text where Windows backslashes are written twice; the server itself was not affected and every server test passed on Windows. Fix: the harness now also replaces JSON-escaped paths, with a new cross-platform test (also reproduced on Linux with a temporary folder containing `"`, `\` and `é`, where the old code failed as on Windows and the fixed code passes); after the fix, 1,459 offline tests (one new) and every other local check passed on Linux with Python 3.11.18 and 3.14.4. The fix passed on GitHub Actions in run `46164023190` (see the row above) |
-| 2026-11-28 (0.3.0) | Linux, Python 3.11.18 and 3.14.4, Codex CLI 0.167.0 | 1,458 offline tests passed on both Python versions (10 platform-specific skips); official MCP Python SDK 1.26.0 check, `pip install .` with `codex-local-mcp`, wheel/sdist check (`scripts/release_check.py`) and source-archive build and check passed; `scripts/check_protocol.py` gave `pinned` for Codex 0.167.0 (reviewed schema hash matches) and `compatible` for Codex 0.172.0; upgrade and rollback passed in a throw-away state folder with the simulated Codex (0.3.0 created and continued a task, 0.2.4 read and continued it, 0.3.0 read it again, and a 0.3.0 backup opened with 0.2.4 — 19 of 19 checks passed), and the offline broker restart, reconnect and MCP adapter tests passed. Not verified yet (0.3.0 must not be tagged or published until the live tests have passed; see the [release checklist](#release-checklist)): the weekly canary has not run on GitHub yet; live tests (`live_smoke.py`, `live_controls.py`, `live_supervision.py`) were not run (no live Codex account was used in this round); optional `core` tool profile has not been evaluated with a real model; nothing has been published to PyPI |
+| 2026-12-19 (0.4.0, unreleased) | Local Linux, Python 3.11.18 and 3.14.4 | The simulated upgrade and rollback passed for `full` and `core` on layout 11. The original cursors still paged through all 51 turns and the event journal. Active and completed handles, existing receipts and expired keys survived. The in-flight operation became `uncertain` on restart. Recovery replayed zero execution writes. Explicit cancellation interrupted the original turn once and one fresh turn completed. The official MCP Python SDK 1.26.0 negotiated MCP 2025-11-25 with the bridge. Checks using simulated Codex passed for initialization, all 34 tool schemas, errors in both profiles, structured results, the coding lifecycle and legacy and explicit approval reads and forms. Isolated `--stdio-smoke` checks passed with Codex 0.167.0 (`pinned`) and 0.172.0, 0.177.4 and 0.179.0 (`compatible`, still `untested` at runtime). No live account or real-model routing tests ran. A fresh official Glama scan of the full catalog remains unverified. For hosted CI results, look up the exact candidate commit in [GitHub Actions Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) |
+| 2026-12-14 (0.3.0) | GitHub Actions, Ubuntu (`protocol-canary`), Codex CLI 0.177.4 | The scheduled nonblocking canary on the default branch `main` at the SHA tagged `v0.3.0` ([job 152024995063](https://github.com/houyhlouis/codex-mcp/actions/runs/49393848909/job/152024995063)) failed because the earlier checker missed fields in a referenced alternative of `DynamicToolCallResponse` |
+| 2026-11-30 (0.3.0) | GitHub Actions, Ubuntu (`protocol-canary`), Codex CLI 0.172.0 | The scheduled nonblocking canary on the default branch `main` at the SHA tagged `v0.3.0` ([job 141971898037](https://github.com/houyhlouis/codex-mcp/actions/runs/46454009864/job/141971898037)) passed |
+| 2026-11-29 (0.3.0) | GitHub Actions (Ubuntu, Windows, and macOS, Python 3.11 and 3.14) | Tag validation for GitHub release `v0.3.0` at commit `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`. In [Actions run 46228164476](https://github.com/houyhlouis/codex-mcp/actions/runs/46228164476), all six OS and Python offline jobs and the pinned `protocol` job passed while `protocol-canary` was skipped as designed. Live tests (`live_smoke.py`, `live_controls.py`, `live_supervision.py`) were not run for 0.3.0, the optional `core` tool profile was not evaluated with a real model, and nothing was published to PyPI |
+| 2026-11-28 (0.3.0) | GitHub Actions (Ubuntu, Windows, and macOS, Python 3.11 and 3.14) | Pre-tag run `46164023190` (workflow "Tests") for the commit with the Windows fix passed all six offline jobs (Ubuntu, Windows, and macOS on Python 3.11 and 3.14) across every step (byte-compile, offline unit and IPC tests, official MCP SDK check, package install smoke test, wheel/sdist check, and source-archive build and check), including the later Windows steps that did not run in the earlier attempt, and the pinned `protocol` job passed every step (generated native protocol check plus offline compatibility and ingress tests). In that run, `protocol-canary` was skipped as designed, live tests (`live_smoke.py`, `live_controls.py`, `live_supervision.py`) were not run for 0.3.0, the optional `core` tool profile was not evaluated with a real model, and nothing was published to PyPI |
+| 2026-11-28 (0.3.0) | GitHub Actions (Ubuntu, Windows, and macOS, Python 3.11 and 3.14) | Pre-tag commit `063930ac` on `main` passed all 1,458 offline tests and every later step (official MCP SDK check, package install, wheel/sdist check, and source archive) on Ubuntu and macOS (Python 3.11 and 3.14), and passed the pinned `protocol` job (drift class `pinned`, 93 compatibility tests). Windows (Python 3.11 and 3.14) failed one test, `test_routing_eval` (`RoutingBoundaryTest.test_fixture_files_and_state_are_disjoint`), so the later Windows steps did not run. The failure came from the contributor-only routing-evaluation harness (`scripts/routing/`, outside the installed package), which missed temporary paths inside JSON text where Windows backslashes are escaped twice while every server test passed on Windows. The harness was updated to replace JSON-escaped paths with a new cross-platform test (also reproduced on Linux using a temporary folder containing `"`, `\`, and `é`), after which 1,459 offline tests and every other local check passed on Linux with Python 3.11.18 and 3.14.4 and the fix passed on GitHub Actions in run `46164023190` |
+| 2026-11-28 (0.3.0) | Linux, Python 3.11.18 and 3.14.4, Codex CLI 0.167.0 | Local pre-tag validation passed 1,458 offline tests on both Python versions (10 platform-specific skips), official MCP Python SDK 1.26.0 check, `pip install .` with `codex-local-mcp`, wheel/sdist check (`scripts/release_check.py`), and source-archive build and check. `scripts/check_protocol.py` returned `pinned` for Codex 0.167.0 (reviewed schema hash matched) and `compatible` for Codex 0.172.0. Upgrade and rollback passed in a throw-away state folder with the simulated Codex (0.3.0 created and continued a task, 0.2.4 read and continued it, 0.3.0 read it again, and a 0.3.0 backup opened with 0.2.4, passing 19 of 19 checks), alongside the offline broker restart, reconnect, and MCP adapter tests. Live tests (`live_smoke.py`, `live_controls.py`, `live_supervision.py`) were not run for 0.3.0, the optional `core` tool profile was not evaluated with a real model, and nothing was published to PyPI |
 | 2026-11-25 (0.2.4) | Linux, Python 3.11.18 and 3.14.4, Codex CLI 0.167.0 | 1306 offline tests passed (10 platform-specific skips); official MCP SDK 1.26.0 check, protocol check, package install, wheel/sdist and source archive checks passed; the audit's offline probes were re-run on the fixed code; an update from 0.2.3 was tried in a throw-away state folder without starting a task (while the 0.2.3 broker was running, 0.2.4 refused it with the stop-and-retry message; `server.py stop` from 0.2.4 stopped it; 0.2.4 then used the same layout 11 database with no backup needed, and `doctor` found no problem). With Codex CLI 0.172.0 (reported as untested): protocol check passed. Not run: the live scripts against real Codex, and CI on Windows and macOS |
 | 2026-11-17 (0.2.3) | GitHub Actions: Ubuntu, Windows and macOS, Python 3.11 and 3.14 | 1266 offline tests, official MCP SDK 1.26.0 check, package install, wheel/sdist and source archive checks passed on all six jobs |
 | 2026-11-17 (0.2.3) | Linux, Python 3.11.18 and 3.14.4, Codex CLI 0.167.0 | 1266 offline tests passed (9 platform-specific skips); official MCP SDK 1.26.0 check passed; protocol check passed; package install and wheel/sdist checks passed; a small and a 274 MB state database written by v0.1.1 were upgraded with real Codex and their finished tasks needed no action; restarts with a running turn and with a running background command, and the leftover-process check, were exercised with real Codex; budgets, a plan running in two worktrees, and a worktree handoff and cleanup were exercised with real Codex; `live_smoke.py`, `live_controls.py`, `live_supervision.py`, `live_extended.py` and `live_child_approval.py` passed against real Codex. With Codex CLI 0.169.0 (reported as untested): protocol check, `live_smoke.py` and `live_controls.py` passed |

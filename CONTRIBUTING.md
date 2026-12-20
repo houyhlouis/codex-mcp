@@ -1,5 +1,7 @@
 # Contributing
 
+English | [简体中文](CONTRIBUTING.zh-CN.md)
+
 Thank you for helping improve Codex MCP. The server targets Python 3.11+ on Windows, macOS and Linux and uses only the standard library.
 
 ## Before you open a pull request
@@ -29,7 +31,7 @@ Both must pass. CI runs them on all three platforms and also runs the pinned pro
 | Starting and finding the broker; Windows pipes and permissions | `broker.py`, `platforms.py`, `windows.py` | `test_platforms.py`, `test_windows_pipes.py`, `test_pipe_control.py`, `test_broker_deadlines.py` |
 | `doctor`, `incident-export` | `diagnostics.py`, `incidents.py` | `test_diagnostics.py`, `test_doctor_wording.py`, `test_incidents.py`, `test_incident_request_bound.py` |
 | Routing evaluation harness | `scripts/routing_eval.py`, `scripts/routing/` | `test_routing_eval.py` |
-| Documentation | `README*.md`, `docs/`, `examples/` | `test_documentation_contract.py` checks every JSON example, tool name and internal link |
+| Documentation | Root Markdown files, `docs/`, `examples/` and the pull request template | `test_documentation_contract.py` checks JSON examples, tool names and internal links. See also `test_documentation_pairs.py` and `test_wiki_zip.py` |
 
 Two things make the tests trustworthy, and a change must keep both:
 
@@ -47,7 +49,7 @@ Use the issue forms. They ask for the output of `python3 server.py doctor` and r
 - **Keep the tool surface closed.** Do not add raw Codex RPC, an unrestricted shell, credential access, or any silent permission downgrade.
 - **Never approve on someone's behalf.** Preserve the approval rules in [docs/security.md](docs/security.md). Denials are always allowed; positive approvals need a human or the explicit `approval_relay` setting.
 - **Test the risky paths.** When changing recovery, retries, races or permission checks, add a regression test, ideally one that fails without your change.
-- **Keep docs in sync.** Update the README and the affected page in `docs/`. The pages that have a Simplified Chinese version (README, installation, usage, configuration, troubleshooting) should stay aligned with the English text.
+- **Keep docs in sync.** English is the primary language. Each English Markdown file has a Simplified Chinese counterpart with the same basename and a `.zh-CN.md` suffix. Update both versions together, including examples and templates. The [wiki archive](docs/development.md#wiki-archive) uses these same files.
 - **Keep examples portable.** No real credentials, personal paths, runtime databases or operator configuration.
 - **Be honest about testing.** In the pull request, say what you actually ran, and on which platform. Do not claim a platform or client was tested if it was not.
 - **Record user-visible changes** in [CHANGELOG.md](CHANGELOG.md). If a change requires users to restart the broker, bump the version in `pyproject.toml` and `codex_local_mcp/__init__.py`.

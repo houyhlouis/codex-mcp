@@ -130,22 +130,40 @@ def find_on_path(name):
     return None
 
 
-def resolve_codex(binary):
-    candidate = Path(binary).expanduser()
+class BinarySettingError(ValueError):
+    """Invalid setting, independent of the local installation."""
+
+
+class RelativeBinaryError(BinarySettingError):
+    pass
+
+
+def binary_candidate(binary):
+    """Validate the setting without searching PATH or probing the executable."""
+    if not isinstance(binary, str) or not binary.strip() or "\x00" in binary or binary in (".", ".."):
+        raise BinarySettingError("codex_binary must be a bare command name or an absolute path")
+    try:
+        candidate = Path(binary).expanduser()
+    except RuntimeError as exc:
+        raise BinarySettingError("codex_binary must name a known home or use an absolute path") from exc
     # The broker reloads configuration from a different working directory.
-    explicit_path = candidate.is_absolute()
-    if not explicit_path and (binary.startswith("~") or candidate.drive or os.sep in binary
-                              or bool(os.altsep and os.altsep in binary)):
-        raise ValueError(f"codex_binary={binary!r} is a relative path; the broker runs from a different "
-                         "working directory. Set codex_binary to an absolute path")
-    if explicit_path:
+    if not candidate.is_absolute() and (binary.startswith("~") or candidate.drive or os.sep in binary
+                                        or bool(os.altsep and os.altsep in binary)):
+        raise RelativeBinaryError(f"codex_binary={binary!r} is a relative path; the broker runs from a different "
+                                  "working directory. Set codex_binary to an absolute path")
+    return candidate
+
+
+def resolve_codex(binary):
+    candidate = binary_candidate(binary)
+    if candidate.is_absolute():
         found = str(candidate) if candidate.is_file() else None
     else:
         found = find_on_path(binary)
     if not found:
         message = (f"Codex executable not found for codex_binary={binary!r}; "
                    "install Codex or set codex_binary to an absolute path")
-        if not explicit_path and _path_directories()[1]:
+        if not candidate.is_absolute() and _path_directories()[1]:
             message += ". Empty or relative PATH entries were ignored"
         raise ValueError(message)
     path = Path(found).resolve()
@@ -183,7 +201,7 @@ def path_search_provenance():
 
 def executable_provenance(binary):
     """Describe the existing lookup policy without executing a candidate."""
-    candidate = Path(binary).expanduser()
+    candidate = binary_candidate(binary)
     explicit = candidate.is_absolute()
     found = str(candidate) if explicit else find_on_path(binary)
     result = {"configured": binary, "lookup": "absolute" if explicit else "absolute_PATH",

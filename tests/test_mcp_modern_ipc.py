@@ -3,15 +3,57 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from codex_local_mcp import broker
 from codex_local_mcp.config import load_config
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
+from codex_local_mcp.security import BridgeError
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 from tests.test_mcp import Client
 
 
 class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
+    async def test_review_refusal_and_lost_reply_use_only_the_pending_identity(self):
+        with tempfile.TemporaryDirectory(prefix="mipc-", dir=temp_root()) as directory:
+            base = Path(directory).resolve()
+            config_path = base / "config.toml"
+            write_config(config_path, base / "state", install_fake_codex(base))
+            config = load_config(str(config_path))
+            client = Client(config_path)
+            try:
+                await client.start()
+                for name, fields, code in (
+                    ("review_begin", {}, "not_found"),
+                    ("review_answer", {"requestState": "0" * 32, "inputResponses": {}}, "stale_request"),
+                ):
+                    reply = await client.request("tools/call", {"name": "codex_review_request",
+                        "arguments": {"pending_request_id": "R"}, **fields, "_meta": {
+                        META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: {"elicitation": {"form": {}}}}})
+                    if name == "review_answer":
+                        self.assertEqual(reply["error"]["code"], -32602)
+                        refused = reply["error"]["data"]["error"]
+                    else:
+                        self.assertTrue(reply["result"]["isError"])
+                        refused = reply["result"]["structuredContent"]["error"]
+                    self.assertEqual(refused["code"], code)
+                    self.assertEqual(refused["ids"], {"pending_request_id": "R"})
+                    # Lose the reply before the client receives any error_data.
+                    args = {"request_id": "R", "form": True, **fields}
+                    with (patch.object(broker, "IS_WINDOWS", True),
+                          patch("codex_local_mcp.windows.exchange", side_effect=BridgeError("Disconnected")) as exchange,
+                          self.assertRaises(BridgeError) as lost):
+                        await broker.rpc(config, "mcp_tasks", name=name, args=args)
+                    exchange.assert_awaited_once()
+                    error = lost.exception
+                    self.assertEqual((error.code, error.retryable, error.uncertain), ("transport_unavailable", False, True))
+                    self.assertEqual(error.ids, {"pending_request_id": "R"})
+            finally:
+                if hasattr(client, "process"):
+                    await asyncio.wait_for(client.close(), 8)
+                await asyncio.wait_for(stop_test_broker(config), 25)
+
     async def test_execution_handle_and_input_survive_frontend_reconnect(self):
         with tempfile.TemporaryDirectory(prefix="mipc-", dir=temp_root()) as directory:
             base = Path(directory).resolve()
@@ -41,9 +83,21 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 created = (await call(first, "tools/call", {"name": "codex_start", "arguments": {
                     "project_id": project["project_id"], "prompt": "approval", "operation_id": "ipc-task"}}))["result"]
                 domain = (await first.tool("codex_list"))["tasks"][0]
-                await asyncio.wait_for(wait_native(first, domain["id"], "waiting"), 30)
+                waiting = await asyncio.wait_for(wait_native(first, domain["id"], "waiting"), 30)
+                request_id = waiting["pending_requests"][0]["id"]
+                review = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id, "mode": "prompt"}}
+                form = (await call(first, "tools/call", review))["result"]
+                self.assertEqual(form["resultType"], "input_required")
+                key, = form["inputRequests"]
+                answer = {"requestState": form["requestState"], "inputResponses": {key: {"action": "cancel"}}}
                 await asyncio.wait_for(first.close(), 8)
                 second = await client()
+                wrong = await call(second, "tools/call", {**review, **answer, "arguments": {"request_id": request_id}})
+                self.assertEqual(wrong["error"]["code"], -32602)
+                self.assertEqual(wrong["error"]["data"]["error"]["code"], "stale_request")
+                self.assertEqual(wrong["error"]["data"]["error"]["ids"], {"pending_request_id": request_id})
+                dismissed = await call(second, "tools/call", {**review, **answer})
+                self.assertEqual(dismissed["result"]["structuredContent"]["status"], "pending")
                 pending = (await call(second, "tasks/get", {"taskId": created["taskId"]}))["result"]
                 self.assertEqual(pending["status"], "input_required")
                 key = next(iter(pending["inputRequests"]))

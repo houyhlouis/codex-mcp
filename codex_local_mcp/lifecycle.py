@@ -34,9 +34,37 @@ class TurnIdentity:
     turn_id: str | None
 
 
+@dataclass(frozen=True)
+class ObservedTurn:
+    """Logical identity of a native message before any projection is changed."""
+    turn_id: str | None
+    nested: bool = False
+    deferred_root: str | None = None
+    error: str | None = None
+
+
 class Lifecycle:
     def __init__(self, store):
         self.store = store
+        self.expired_requests = set()
+
+    @staticmethod
+    def active_turn(task):
+        return None if task.get("turn_status") in TERMINAL else task.get("turn_id")
+
+    @staticmethod
+    def request_turn(request):
+        """Local expiry boundary only. Authority always uses the native params."""
+        if request.get("protocol_scope") == "thread" and request["kind"] == "elicitation":
+            return request["observed_turn_id"]
+        return request["params"].get("turnId")
+
+    def _expire_stale_requests(self, task):
+        active = self.active_turn(task)
+        for _, request in self.store.records("requests", task_id=task["id"], statuses=("pending", "answering")):
+            if self.request_turn(request) != active:
+                self.store.update("requests", request["id"], {"status": "expired"})
+                self.expired_requests.add(request["id"])
 
     @staticmethod
     def view(task: dict) -> dict:
@@ -71,7 +99,13 @@ class Lifecycle:
         if "status" in fields and status not in STATUSES:
             raise BridgeError("Unknown task lifecycle status", code='state_conflict')
         with self.store.transaction():
-            return self.store.update("tasks", task_id, {**fields, "updated_at": time.time()}, expected=expected)
+            task = self.store.update("tasks", task_id, {**fields, "updated_at": time.time()}, expected=expected)
+            # Events, ACKs and recovery all commit their turn projections here.
+            # Duplicate or late events that leave the projection alone cannot
+            # invalidate requests on the current turn.
+            if task and ("turn_id" in fields or fields.get("turn_status") in TERMINAL):
+                self._expire_stale_requests(task)
+            return task
 
     def metadata(self, task_id: str, fields: dict, *, expected: dict | None = None) -> dict | None:
         if set(fields) & ({"id", "thread_id", "turn_id", "projection_turn_id", "turn_status", "status", "diff_turn_id"} | TURN_FIELDS):
@@ -94,6 +128,39 @@ class Lifecycle:
 
     def turn(self, task_id, turn_id):
         return self.store.db.execute("SELECT * FROM turns WHERE task_id=? AND turn_id=?", (task_id, turn_id)).fetchone()
+
+    def observe_turn(self, task, method, params, review) -> ObservedTurn:
+        """Resolve ownership against this thread, including starts that precede their ACK."""
+        scope = native_turns.for_task(self.store, task["id"])
+        turn_id = native_turns.event_id(params, scope)
+        turn = params.get("turn") or {}
+        root = turn.get("rootTurnId")
+        nested = bool(root and turn_id != turn["id"])
+        if method in ("turn/started", "turn/completed") and root and root != turn["id"] and not nested:
+            foreign = scope.foreign(root)
+            unresolved = review and review["turn_id"] != turn["id"]
+            if foreign and unresolved:
+                return ObservedTurn(turn_id, error="Inline review turn identity is ambiguous across threads; "
+                    "use codex_resume, then codex_history")
+            if not foreign and (unresolved or task.get("turn_start") and not scope.owns(turn["id"])):
+                return ObservedTurn(turn_id, deferred_root=root)
+        candidate = (review or {}).get("deferred", {}).get(params.get("turnId"))
+        if candidate and not scope.owns(candidate) and review["turn_id"] != params.get("turnId"):
+            return ObservedTurn(turn_id, error="Inline review turn identity is unresolved; use codex_resume, then codex_history")
+        return ObservedTurn(turn_id, nested=nested)
+
+    def tracked_progress(self, task, turn_id) -> bool:
+        """An indexed head alone cannot prove turn ownership or resource accounting."""
+        if not turn_id or turn_id != task.get("turn_id") or task.get("turn_start"):
+            return False
+        reservation = task.get("queue_reservation") or {}
+        if reservation.get("outcome") == "accepted" and turn_id != reservation.get("after_turn_id"):
+            return False
+        return self.store.db.execute("""SELECT 1 FROM turns t
+            JOIN resource_turns r ON r.task_id=t.task_id AND r.turn_id=t.turn_id
+            JOIN resource_threads h ON h.task_id=t.task_id AND h.thread_id=t.thread_id
+            WHERE t.task_id=? AND t.thread_id=? AND t.turn_id=?""",
+            (task["id"], task.get("thread_id"), turn_id)).fetchone() is not None
 
     def reserve(self, task_id: str, fields: dict | None = None) -> tuple[dict, str]:
         previous = self.store.get("tasks", task_id)

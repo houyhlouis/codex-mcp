@@ -154,8 +154,7 @@ class ProtocolCheckerTest(unittest.TestCase):
         self.assertTrue(all("no representative offline flow emitted this shape" in line for line in output))
 
 
-@unittest.skipUnless(jsonschema, "Optional development dependency: jsonschema")
-class ProtocolGateTest(unittest.TestCase):
+class ProtocolGateFixture:
     def setUp(self):
         from scripts import check_protocol as checker
         self.checker = checker
@@ -166,7 +165,8 @@ class ProtocolGateTest(unittest.TestCase):
         self.caller_home = self.root / "caller-home"
         self.caller_home.mkdir()
         (self.caller_home / "config.toml").touch()
-        self.enterContext(patch.dict(os.environ, CODEX_HOME=str(self.caller_home), OPENAI_API_KEY="unit-test"))
+        self.enterContext(patch.dict(os.environ, HOME=str(self.caller_home), CODEX_HOME=str(self.caller_home),
+                                     OPENAI_API_KEY="unit-test", CODEX_PROFILE="unit-test", ANY_SENTINEL="unit-test"))
         self.homes = []
         self.commands = []
         self.native_run = self.enterContext(patch.object(subprocess, "run", side_effect=self.fake_codex))
@@ -200,10 +200,12 @@ class ProtocolGateTest(unittest.TestCase):
         self.assertEqual(command[0], "fixture-codex")
         home = Path(env["CODEX_HOME"])
         self.assertNotEqual(home, self.caller_home)
-        self.assertEqual(home, Path(cwd))
-        self.assertEqual(list(home.iterdir()), [])
+        for key in ("CODEX_HOME", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"):
+            self.assertTrue(Path(env[key]).is_relative_to(Path(cwd).resolve()))
+            self.assertEqual(list(Path(env[key]).iterdir()), [])
         self.assertEqual(stdin, subprocess.DEVNULL)
-        self.assertNotIn("OPENAI_API_KEY", env.keys())
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        self.assertFalse({"OPENAI_API_KEY", "CODEX_PROFILE", "ANY_SENTINEL"} & env.keys())
         self.homes.append(home)
         (home / "created-by-cli").touch()
         self.commands.append(command[1:])
@@ -213,14 +215,17 @@ class ProtocolGateTest(unittest.TestCase):
         shutil.copytree(self.bundle, command[-1], dirs_exist_ok=True)
         return SimpleNamespace(stdout="")
 
-    def check(self, version, exit_code, drift, **options):
+    def check(self, version, exit_code, drift, *, invalid_version=False, **options):
         self.version = version
         with redirect_stdout(io.StringIO()) as output:
             code = self.checker.main("fixture-codex", report_path=self.report, **options)
+        self.output = output.getvalue()
         result = json.loads(self.report.read_text(encoding="utf-8"))
         self.assertEqual(code, exit_code, result)
         self.assertEqual(result["drift_class"], drift, result)
-        self.assertEqual(result["codex_version"], version)
+        self.assertEqual(result["codex_version"], None if invalid_version else version)
+        if invalid_version:
+            self.assertNotIn(version, output.getvalue() + json.dumps(result))
         self.assertIn(f"Drift class: {drift}", output.getvalue())
         self.assertIn(f"Schema SHA-256: {result['schema_sha256'] or 'unavailable'}", output.getvalue())
         self.assertEqual(bool(result["next_steps"]), bool(exit_code))
@@ -229,11 +234,16 @@ class ProtocolGateTest(unittest.TestCase):
         self.assertTrue(all(not home.exists() for home in self.homes))
         return result
 
+
+@unittest.skipUnless(jsonschema, "Optional development dependency: jsonschema")
+class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
     def test_pinned_report_and_isolated_native_commands(self):
         result = self.check("codex-cli 0.167.0", 0, "pinned")
         self.assertEqual(result["compatibility_status"], "tested")
         self.assertEqual(result["schema_sha256"], self.pinned)
         self.assertEqual(result["failures"], [])
+        self.assertEqual(result["stdio_smoke"]["status"], "not_requested")
+        self.assertEqual(len(set(self.homes)), 2)
         self.assertEqual([cmd[0] for cmd in self.commands], ["--version", "app-server"])
         self.assertEqual(os.environ["CODEX_HOME"], str(self.caller_home))
         self.assertEqual([p.name for p in self.caller_home.iterdir()], ["config.toml"])
@@ -274,12 +284,14 @@ class ProtocolGateTest(unittest.TestCase):
         self.assertIn("Unresolvable", " ".join(result["failures"]))
 
     def test_unsupported_version_stops_before_generating_or_recording(self):
-        for version in ("codex-cli 0.166.0", "unrecognized"):
+        for version in ("codex-cli 0.166.0", "unrecognized version-output-sentinel"):
             with self.subTest(version=version):
                 self.commands.clear()
-                result = self.check(version, 1, "unsupported")
+                result = self.check(version, 1, "unsupported", invalid_version=version.startswith("unrecognized"), stdio_smoke=True)
                 self.assertEqual(result["compatibility_status"], "unsupported")
                 self.assertIsNone(result["schema_sha256"])
+                self.assertIsNone(result["checks"])
+                self.assertEqual(result["stdio_smoke"]["status"], "not_run")
                 self.assertIn("0.167.0", " ".join(result["next_steps"]))
                 self.assertEqual(self.commands, [["--version"]])
                 self.capture.assert_not_awaited()
@@ -292,11 +304,23 @@ class ProtocolGateTest(unittest.TestCase):
 
     def test_generator_failure_produces_an_actionable_report(self):
         self.native_run.side_effect = [SimpleNamespace(stdout="codex-cli 0.172.0"),
-                                       subprocess.CalledProcessError(1, "fixture-codex", stderr="generation failed")]
+                                       subprocess.CalledProcessError(1, "fixture-codex", stderr="generation failed: stderr-sentinel")]
         result = self.check("codex-cli 0.172.0", 1, "error")
         self.assertIsNone(result["schema_sha256"])
-        self.assertIn("generation failed", result["failures"])
+        self.assertIn("Schema generation failed (CalledProcessError)", result["failures"])
+        self.assertNotIn("stderr-sentinel", json.dumps(result))
         self.capture.assert_not_awaited()
+
+    def test_requested_stdio_failure_prevents_both_pass_classes(self):
+        async def fail(command, validate, report):
+            report.update(status="failed", initialize="sent", failure="rpc_error")
+        with patch.object(self.checker, "run_stdio_smoke", side_effect=fail):
+            for version in ("codex-cli 0.167.0", "codex-cli 0.179.0"):
+                with self.subTest(version=version):
+                    result = self.check(version, 1, "breaking", stdio_smoke=True)
+                    self.assertEqual(result["stdio_smoke"]["failure"], "rpc_error")
+                    self.assertEqual(result["checks"]["samples"]["passed"], 1)
+                    self.assertEqual(result["failures"], ["Stdio smoke failed (rpc_error)"])
 
     def test_digest_includes_relative_paths_and_bytes_in_stable_order(self):
         nested = self.bundle / "subfolder"
@@ -335,6 +359,9 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn(pin, CODEX_TESTED_VERSIONS)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('.drift_class == "pinned"', job)
+        self.assertIn('--stdio-smoke', job)
+        self.assertIn('.stdio_smoke.status == "passed"', job)
+        self.assertIn("tests.test_native_compatibility tests.test_protocol_stdio", job)
         self.assertIn("python -m unittest -v tests.test_contract", job)
 
     def test_canary_runs_on_schedule_and_dispatch_and_always_reports(self):
@@ -346,6 +373,8 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("continue-on-error: true", job)
         self.assertIn("@openai/codex@latest", job)
         self.assertIn("python scripts/check_protocol.py --report", job)
+        self.assertIn('--stdio-smoke', job)
+        self.assertIn('.stdio_smoke.status == "passed"', job)
         self.assertIn("if: always()", job)
         self.assertIn("steps.schema.outcome", job)
         self.assertIn("GITHUB_STEP_SUMMARY", job)

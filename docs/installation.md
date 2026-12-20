@@ -18,7 +18,9 @@ The [README](../README.md#installation) has the step-by-step installation guide 
 
 ## How the server is started
 
-Your MCP client launches `server.py serve` and talks to it over stdin/stdout. On the first real tool call, `serve` starts a background **broker** process (or connects to the one already running). The broker launches `codex app-server` and keeps it running.
+Your MCP client launches `server.py serve` and talks to it over stdin/stdout. The server validates settings immediately. With valid settings, both `full` and `core` support legacy `initialize` or MCP 2026-07-28 `server/discover`, followed by `tools/list`, without Codex installed.
+
+The first request that needs the **broker** must find a trusted Codex executable. Then `serve` connects to the existing broker or starts one. The broker launches `codex app-server` and keeps it running. You can check `codex_status` while signed out. Sign in before asking Codex to run a model.
 
 | Command | Purpose |
 |---|---|
@@ -27,7 +29,7 @@ Your MCP client launches `server.py serve` and talks to it over stdin/stdout. On
 | `server.py start` | Start the broker if needed and print its process ID. |
 | `server.py stop` | Stop the broker and wait until it has exited. |
 | `server.py review REQUEST_ID` | Answer an approval or question in an interactive terminal. |
-| `server.py doctor` | Check the installation without starting anything. See [troubleshooting](troubleshooting.md#run-the-doctor-first). |
+| `server.py doctor` | Check the installation, including an isolated version check when Codex is available. Uses no model and starts no broker by default. See [troubleshooting](troubleshooting.md#run-the-doctor-first). |
 | `server.py backup` | Save a copy of the state database. See [backing up and cleaning up](#backing-up-and-cleaning-up). |
 | `server.py prune` | Remove old data from the state database, after showing a plan. |
 | `server.py incident-export` | Write the structure of a task, without its content, for a bug report. See [reporting a problem](troubleshooting.md#reporting-a-problem). |
@@ -146,7 +148,7 @@ Use the same `--config` for `status`, `stop` and `review`.
 
 - Use the `py` launcher (`py -3`) if `python` is not on `PATH`.
 - If `codex` was installed with npm, the bridge automatically finds the native `codex.exe` behind the `codex.cmd` launcher. If that fails, set `codex_binary` to the full path of `codex.exe` in a configuration file.
-- Codex's legacy **unelevated** Windows sandbox cannot block reads outside the project, so the bridge refuses to use it. Use the default sandbox that Codex sets up on first run. See OpenAI's [Windows sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox).
+- The legacy **unelevated** Windows sandbox cannot enforce denied reads. The bridge refuses it with `native_protocol_incompatible`. Select a working native MXC/elevated sandbox in Codex. See OpenAI's [Windows sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox).
 - Communication uses a private named pipe that only your Windows account can open. No network port is used.
 - State is stored in `%LOCALAPPDATA%\CodexMCP`. WSL is not required.
 
@@ -186,16 +188,16 @@ The MCP server then connects to that broker instead of starting its own.
 ## Verifying an installation
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.3.0
+python3 server.py --version     # codex-local-mcp 0.4.0
 python3 server.py status        # "signed_in": true, codex_version 0.167.0+
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
 
 None of these runs a model. To run the offline test suite, which needs no Codex sign-in, see [development](development.md).
 
-For a check that starts nothing, run `python3 server.py doctor`; see [troubleshooting](troubleshooting.md#run-the-doctor-first).
+To check the installation without starting a broker, run `python3 server.py doctor`. It may query a running broker for health and sign-in status. See [troubleshooting](troubleshooting.md#run-the-doctor-first).
 
-The output of `status` also contains `compatibility`. `tested` means that your Codex version is one the project is tested with. `untested` means a prerelease or a newer version, which normally works but has not been checked.
+The `compatibility` field in `status` identifies the tested version (`0.167.0`). A newer version or a prerelease in a supported release family stays `untested` even if it passes the [protocol checks](development.md#optional-compatibility-checks).
 
 ## What has been verified
 
@@ -203,7 +205,7 @@ The output of `status` also contains `compatibility`. `tested` means that your C
 
 | Level | Meaning |
 |---|---|
-| **Protocol** | The messages are checked automatically against the MCP specification or Codex's own schema, with a simulated Codex |
+| **Protocol** | Automated checks compare messages with the MCP specification or generated Codex schemas. The native stdio smoke check also starts a real CLI with temporary settings and no account |
 | **Platform** | The offline test suite ran on that operating system and Python version |
 | **Live** | Run against a real Codex account |
 | **Client** | Used through the real user interface of that client |
@@ -220,7 +222,7 @@ The output of `status` also contains `compatibility`. `tested` means that your C
 | WSL | not verified | See [WSL](#wsl) |
 | Sign-in with an API key | not verified | |
 
-A protocol check shows that the server speaks correctly. It does not show how a particular client displays a prompt or handles a long wait. The dated results behind this table are in [validation status](development.md#validation-status).
+These checks cover specific messages and flows. How a client displays a prompt or handles a long wait needs separate testing. See [validation status](development.md#validation-status) for dated results, including which releases skipped live tests.
 
 ## Backing up and cleaning up
 
@@ -231,6 +233,8 @@ The state folder grows with every task, and nothing in it is removed automatical
 ```bash
 python3 server.py backup
 ```
+
+If your broker uses a settings file, run `python3 server.py --config FILE backup` with that same file to back up the database in the configured `state_dir`.
 
 This writes a copy of the database into the state folder, named `state.sqlite3.backup-<number>.bak`, checks the copy and prints its path. It works while the broker is running and does not disturb active tasks.
 
@@ -275,6 +279,8 @@ After a cleanup, an old event cursor or an old operation key gets a clear error 
 **Right after an update from 0.1.x,** the plan may say that some tasks have not been re-checked since the upgrade, and protect everything. Start the server once (`python3 server.py start`), wait a moment while it checks the old tasks with Codex, stop it, and make a new plan.
 
 ## Updating
+
+If your client uses a settings file, use `python3 server.py --config FILE stop` with that same file for the stop step.
 
 ```bash
 cd codex-mcp

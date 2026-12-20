@@ -75,14 +75,15 @@ jobs:
         run: python -m pip install 'jsonschema>=4.19,<5'
       - name: Install tested Codex CLI
         run: npm install -g @openai/codex@0.167.0
-      - name: Check generated native protocol
+      - name: Check generated native protocol and account-free stdio
         id: schema
         run: |
-          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json"
+          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
           jq -e '.drift_class == "pinned" or error("This gate requires the tested Codex CLI.")' "$RUNNER_TEMP/protocol.json"
+          jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
       - name: Offline compatibility and ingress tests
         id: contracts
-        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check
+        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio
       - name: Report protocol result
         if: always()
         run: |
@@ -114,9 +115,11 @@ jobs:
         run: python -m pip install 'jsonschema>=4.19,<5'
       - name: Install current Codex CLI
         run: npm install -g @openai/codex@latest
-      - name: Check for native protocol drift
+      - name: Check for native protocol drift and account-free stdio
         id: schema
-        run: python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json"
+        run: |
+          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
+          jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
       - name: Report canary result
         if: always()
         run: |

@@ -158,10 +158,10 @@ class ToolErrorTest(ServiceHarness):
         with patch.object(self.service, "history", side_effect=disconnected()):
             await self.check_failure("codex_history", args, failure("transport_unavailable", "disconnected",
                 step, {"task_id": "owner", "turn_id": "[REDACTED]"}, retryable=True, uncertain=True))
-        # An adapter-side failure is serialized before args supply missing ids.
+        # Adapter-supplied ids need the same redaction as ids from the broker.
         exc = disconnected()
         self.assertEqual(mcp.tool_failure(exc, "codex_history", args), failure("transport_unavailable", "disconnected",
-            step, {"task_id": "owner", "turn_id": args["turn_id"]}, retryable=True, uncertain=True))
+            step, {"task_id": "owner", "turn_id": "[REDACTED]"}, retryable=True, uncertain=True))
         self.assertFalse(exc.retryable)
         self.assertEqual(exc.ids, {"task_id": "owner"})
 

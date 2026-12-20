@@ -12,16 +12,19 @@ import tempfile
 import time
 import tomllib
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__
 from . import procscan
 from .broker import ensure_broker, read_health, read_status
-from .config import Config, environment_identity, load_config
+from .config import Config, environment_identity, executable_accessible, load_config
 from .contract import (MCP_VERSIONS, CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, NATIVE_METHODS,
                        NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS, REQUIRED, codex_compatibility, parse_codex_version)
-from .platforms import IS_WINDOWS, default_state_dir, executable_argv, executable_provenance, _path_directories, path_search_provenance
-from .security import BridgeError, read_config_file, private_dir, private_file, checked_directory, redact
+from .platforms import (IS_WINDOWS, BinarySettingError, RelativeBinaryError, binary_candidate,
+                        default_state_dir, executable_argv, executable_provenance, _path_directories, path_search_provenance)
+from .probe_environment import probe_environment
+from .security import BridgeError, read_config_file, private_dir, private_file, checked_directory, redact, toolchain_path
 from .store import Store, SCHEMA_VERSION, APPLICATION_ID
 
 STEPS = {
@@ -300,11 +303,9 @@ async def schema_probe(binary, add, facts):
         with tempfile.TemporaryDirectory(prefix="cds-") as directory:
             root = Path(directory).resolve()
             private_dir(root)
-            output, home, temporary = root / "schemas", root / "codex-home", root / "tmp"
-            for path in (output, home, temporary):
-                path.mkdir(mode=0o700)
-            env = dict(os.environ, CODEX_HOME=str(home), TMPDIR=str(temporary), TEMP=str(temporary), TMP=str(temporary))
-            env.pop("CODEX_PROFILE", None)
+            env = probe_environment(root)
+            output = root / "schemas"
+            output.mkdir(mode=0o700)
             run = await asyncio.create_subprocess_exec(*executable_argv(binary), "app-server", "generate-json-schema", "--experimental", "--out", str(output),
                 cwd=root, env=env, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
@@ -344,8 +345,10 @@ async def schema_probe(binary, add, facts):
             if not script.is_file() or importlib.util.find_spec("jsonschema") is None:
                 add("info", "schema_wire_unchecked", "The full message check was not run because the source checkout or optional jsonschema package is missing.")
                 return
+            checker = root / "check"
+            checker.mkdir(mode=0o700)
             process = await asyncio.create_subprocess_exec(sys.executable, str(script), "--codex", binary,
-                cwd=root, env=env, stdin=asyncio.subprocess.DEVNULL,
+                cwd=checker, env=probe_environment(checker), stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             try:
                 code = await asyncio.wait_for(process.wait(), 90)
@@ -361,11 +364,7 @@ async def schema_probe(binary, add, facts):
 
 
 async def version_probe(binary, directory):
-    home, temporary = directory / "codex-home", directory / "tmp"
-    home.mkdir(mode=0o700)
-    temporary.mkdir(mode=0o700)
-    env = dict(os.environ, CODEX_HOME=str(home), TMPDIR=str(temporary), TEMP=str(temporary), TMP=str(temporary))
-    env.pop("CODEX_PROFILE", None)
+    env = probe_environment(directory)
     process = None
     try:
         process = await asyncio.create_subprocess_exec(*executable_argv(binary), "--version", cwd=directory, env=env,
@@ -414,10 +413,49 @@ async def diagnose(filename=None, *, start_broker=False, schema=False):
                 report["summary"] = "error" if report["exit_code"] == 2 else "warning"
 
 
+def _check_executable(settings, data, add, facts):
+    binary = settings.codex if settings else data.get("codex_binary")
+    directories, ignored = _path_directories()
+    facts["executable"] = {"configured": binary if isinstance(binary, str) else None, **path_search_provenance()}
+    if ignored:
+        add("warning", "path_ignored", f"PATH contains {facts['executable']['ignored_empty_entries']} empty entries and {facts['executable']['ignored_relative_entries']} relative entries. They were skipped.")
+    try:
+        if not settings:
+            # Diagnose malformed settings, but never guess or run a fallback.
+            if "codex_binary" in data:
+                binary_candidate(binary)
+            return None
+        provenance = executable_provenance(binary)
+        facts["executable"] = provenance
+        resolved = provenance["resolved"]
+        if not executable_accessible(resolved):
+            add("error", "binary_not_executable", f"The Codex program at {resolved} cannot be run or read.")
+            return None
+        add("ok", "binary_resolved", f"The Codex program is {resolved}. " + (
+            f"It was found on PATH in {provenance['path_directory']}." if provenance["path_directory"] else "It was selected by its full path."))
+        return resolved
+    except RelativeBinaryError:
+        add("error", "binary_relative", f"The Codex setting {binary!r} is a relative path.")
+    except BinarySettingError:
+        add("error", "binary_invalid", "The Codex setting must be a command name or a full path.")
+    except (OSError, ValueError) as exc:
+        candidate = Path(binary).expanduser()
+        try:
+            nonexecutable = candidate.is_file() if candidate.is_absolute() else any((d / binary).is_file() for d in directories)
+        except (OSError, ValueError):
+            nonexecutable = False
+        if "native executable" in str(exc):
+            add("error", "binary_invalid", f"The Codex setting {binary!r} does not name a supported program.")
+        elif nonexecutable:
+            add("error", "binary_not_executable", f"The Codex setting {binary!r} points to a file that cannot be run or read.")
+        else:
+            add("error", "binary_missing", f"No Codex program was found for {binary!r}.")
+
+
 async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_directory=None, temporary_error=None):
     findings, facts = [], {"python_version": sys.version.split()[0], "supported_mcp_revisions": list(MCP_VERSIONS),
         "minimum_codex_version": CODEX_MIN_VERSION, "tested_codex_versions": list(CODEX_TESTED_VERSIONS),
-        "probes": {"start_broker": start_broker, "schema": schema},
+        "probes": {"start_broker": start_broker, "schema": schema, "attempted": []},
         "temporary_probes": {"isolated": probe_directory is not None, "removed": probe_directory is None},
         "codex_compatibility": {"version": None, "status": "could_not_check", "reason": "Codex version could not be checked"}}
     if temporary_error is not None:
@@ -426,49 +464,27 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
         findings.append({"severity": severity, "code": code, "message": redact(message), "next_step": next_step or STEPS[code]})
     add("ok", "bridge_version", f"Codex MCP server {__version__}.")
     add("ok" if sys.version_info >= (3, 11) else "error", "python_version", f"Python {facts['python_version']}.")
-    path, data, config = Path(filename).expanduser().absolute() if filename else None, {}, None
+    path, data, settings = Path(filename).expanduser().absolute() if filename else None, {}, None
     try:
-        data = tomllib.loads(read_config_file(path)) if path else {}
-        config = load_config(filename)
-        add("ok", "config_ok", f"The settings file is {config.path}." if config.path else "No settings file was supplied. The server uses its default settings.")
-    except (BridgeError, OSError, ValueError) as exc:
+        settings = load_config(filename, defer_binary=True).settings
+        add("ok", "config_ok", f"The settings file is {settings.path}." if settings.path else "No settings file was supplied. The server uses its default settings.")
+    except (BridgeError, OSError, ValueError):
         add("error", "config_invalid", f"The settings file {path} is invalid." if path else "The default settings are invalid.")
-    facts["config_path"] = str(config.path if config else Path(os.path.normpath(str(path)))) if path else None
+        # Retain individual diagnostics for a readable but invalid settings file.
+        if path:
+            try:
+                data = tomllib.loads(read_config_file(path))
+            except (BridgeError, OSError, ValueError):
+                pass
+    facts["config_path"] = str(settings.path if settings else Path(os.path.normpath(str(path)))) if path else None
     state_value = data.get("state_dir", str(default_state_dir()))
-    state = config.state_dir if config else Path(state_value).expanduser().absolute() if isinstance(state_value, str) else default_state_dir().absolute()
+    state = settings.state_dir if settings else Path(state_value).expanduser().absolute() if isinstance(state_value, str) else default_state_dir().absolute()
     valid_state_value = isinstance(state_value, str)
     facts["state_dir"] = str(state) if valid_state_value else None
-    binary, resolved = data.get("codex_binary", "codex"), None
-    directories, ignored = _path_directories()
-    facts["executable"] = {"configured": binary if isinstance(binary, str) else None, **path_search_provenance()}
-    if ignored:
-        add("warning", "path_ignored", f"PATH contains {facts['executable']['ignored_empty_entries']} empty entries and {facts['executable']['ignored_relative_entries']} relative entries. They were skipped.")
-    try:
-        if not isinstance(binary, str):
-            raise ValueError("Invalid binary setting")
-        provenance = executable_provenance(binary)
-        facts["executable"] = provenance
-        resolved = provenance["resolved"]
-        if not os.access(resolved, os.R_OK if Path(resolved).suffix.lower() == ".py" else os.X_OK) or not Path(resolved).is_file():
-            add("error", "binary_not_executable", f"The Codex program at {resolved} cannot be run or read.")
-            resolved = None
-        else:
-            add("ok", "binary_resolved", f"The Codex program is {resolved}. " + (
-                f"It was found on PATH in {provenance['path_directory']}." if provenance["path_directory"] else "It was selected by its full path."))
-    except (OSError, ValueError) as exc:
-        candidate = Path(binary).expanduser() if isinstance(binary, str) else None
-        relative = candidate is not None and not candidate.is_absolute() and (binary.startswith("~") or candidate.drive or os.sep in binary or (os.altsep and os.altsep in binary))
-        try:
-            nonexecutable = candidate is not None and ((candidate.is_absolute() and candidate.is_file()) or any((directory / binary).is_file() for directory in directories))
-        except (OSError, ValueError):
-            nonexecutable = False
-        code = "binary_relative" if relative else "binary_invalid" if "native executable" in str(exc) else "binary_not_executable" if nonexecutable else "binary_missing" if isinstance(binary, str) else "binary_invalid"
-        messages = {"binary_relative": f"The Codex setting {binary!r} is a relative path.",
-            "binary_invalid": f"The Codex setting {binary!r} does not name a supported program." if isinstance(binary, str) else "The Codex setting must be a command name or a full path.",
-            "binary_not_executable": f"The Codex setting {binary!r} points to a file that cannot be run or read.",
-            "binary_missing": f"No Codex program was found for {binary!r}."}
-        add("error", code, messages[code])
+    resolved = _check_executable(settings, data, add, facts)
+    config = replace(settings, codex=resolved) if settings and resolved else None
     if resolved and probe_directory is not None:
+        facts["probes"]["attempted"].append("version")
         try:
             compatibility = facts["codex_compatibility"] = await version_probe(resolved, probe_directory)
             status = compatibility["status"]
@@ -487,7 +503,8 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
         facts["version_probe_error"] = temporary_error
         add("warning", "codex_version_unchecked", f"Codex at {resolved} was not checked because a private temporary folder is unavailable.")
     else:
-        add("info", "codex_version_unchecked", "The Codex version was not checked because no Codex program was found.")
+        reason = "no Codex program was available" if settings else "the settings file is invalid"
+        add("info", "codex_version_unchecked", f"The Codex version was not checked because {reason}.")
     safe_state, state_missing = False, False
     try:
         if not valid_state_value:
@@ -503,7 +520,7 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
         safe_state = False
         add("error", "state_unreadable", f"The state folder {state} could not be opened or its access could not be verified.")
     enabled = data.get("sandbox_process_check", True)
-    probe_config = config or Config(path, state, resolved or "codex",
+    probe_config = config or settings or Config(path, state, "codex",
         sandbox_process_check=enabled if type(enabled) is bool else True)
     facts["environment_identity"] = environment_identity(probe_config.codex_home)
     try:
@@ -539,21 +556,32 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
         add("info", "database_absent", "There is no database yet.")
     else:
         add("info", "database_unchecked", "The database was not checked because the state folder cannot be used.")
-    toolchains = data.get("toolchain_paths", [])
+    toolchains = [str(p) for p in settings.toolchain_paths] if settings else data.get("toolchain_paths", [])
     facts["toolchains"] = []
     if isinstance(toolchains, list):
         for value in toolchains:
-            valid = isinstance(value, str) and Path(value).expanduser().is_absolute()
+            rejected = False
             try:
+                valid = isinstance(value, str) and Path(value).expanduser().is_absolute()
                 item = Path(value).expanduser().resolve() if valid else None
                 readable = item is not None and item.exists() and os.access(item, os.R_OK | (os.X_OK if item.is_dir() else 0))
-            except OSError:
+                if readable and not settings:
+                    toolchain_path(probe_config, value)
+            except BridgeError:
+                rejected, readable = True, False
+            except (OSError, ValueError, RuntimeError):
                 item, readable = None, False
             facts["toolchains"].append({"path": str(item) if item else None, "exists": item.exists() if item else False, "readable": readable})
+            if rejected:
+                add("error", "toolchain_unreadable", f"The server cannot safely allow tools to read {value!r}.",
+                    "Set toolchain_paths to a dedicated tool file or folder. Use its full path without links, "
+                    "outside private state, settings and credential storage.")
+                continue
             add("ok" if readable else "error", "toolchain_readable" if readable else "toolchain_unreadable",
                 f"The tools folder {item} is readable." if readable else f"The tools folder {item} is missing or cannot be read." if item else "A tools folder setting is not a full path.")
     health = None
     if start_broker and config and endpoint_ok and (safe_state or state_missing):
+        facts["probes"]["attempted"].append("start_broker")
         missing_before_start = state_missing
         try:
             await asyncio.wait_for(ensure_broker(config), 20)
@@ -605,7 +633,8 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
             elif not isinstance(inputs, dict):
                 add("info", "broker_identity_unchecked", "The background server cannot report how it was started.")
             else:
-                add("info", "broker_unchecked", "The background server's settings were not compared because the settings file is invalid.")
+                reason = "no Codex program was available" if settings else "the settings file is invalid"
+                add("info", "broker_unchecked", f"The background server's settings were not compared because {reason}.")
             identity = health.get("environment_identity")
             if isinstance(identity, dict):
                 different = [key for key, value in facts["environment_identity"].items() if identity.get(key) != value]
@@ -678,12 +707,13 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
         except (BridgeError, OSError, ValueError, TimeoutError):
             add("warning", "signin_unchecked", "Codex did not answer the sign-in check.")
     else:
-        reason = "the settings file is invalid" if config is None else "no background server connection is available" if not health else (
+        reason = "the settings file is invalid" if settings is None else "no Codex program was available" if not resolved else "no background server connection is available" if not health else (
             "the background server uses different settings" if facts.get("broker", {}).get("different_fingerprint_inputs") else "Codex is not running")
         add("info", "signin_unchecked", f"Sign-in was not checked because {reason}.")
     facts["native_methods"] = dict(NATIVE_METHODS)
     add("info", "native_contract", "The server checks each task's folder and permissions before it runs. This check does not start a task.")
     if schema and resolved:
+        facts["probes"]["attempted"].append("schema")
         await schema_probe(resolved, add, facts)
     else:
         add("info", "schema_unchecked", "The Codex message format was not checked because --schema was not given." if not schema else "No Codex program was available to check its message format.")
@@ -698,9 +728,20 @@ def render(report):
     warnings = sum(item["severity"] == "warning" for item in report["findings"])
     summary = (f"{problems} problem{'s' if problems != 1 else ''}, {warnings} warning{'s' if warnings != 1 else ''}" if problems else
         f"{warnings} warning{'s' if warnings != 1 else ''}" if warnings else "everything looks fine")
-    lines = [f"Codex MCP doctor {report['bridge_version']}: {summary}",
-        "This check uses no model. It started the background server and Codex because of --start-broker." if facts.get("probes", {}).get("start_broker")
-        else "This check uses no model and starts nothing."]
+    probes = facts.get("probes", {})
+    attempted = probes.get("attempted", [])
+    activity = ["This check uses no model."]
+    checks = [label for key, label in (("version", "the Codex version (--version)"), ("schema", "the message format (--schema)"))
+              if key in attempted]
+    if checks:
+        activity.append("Doctor tried to check " + " and ".join(checks) + " in private temporary folders.")
+    if "start_broker" in attempted:
+        activity.append("It tried to connect to or start the background server for the sign-in check.")
+    elif probes.get("start_broker"):
+        activity.append("It skipped the requested background server startup.")
+    else:
+        activity.append("It did not start a background server.")
+    lines = [f"Codex MCP doctor {report['bridge_version']}: {summary}", " ".join(activity)]
     for heading, severity in (("Problems", "error"), ("Warnings", "warning"), ("Notes", "info"), ("Passed", "ok")):
         entries = [item for item in report["findings"] if item["severity"] == severity]
         if entries:

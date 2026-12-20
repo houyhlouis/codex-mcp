@@ -28,7 +28,7 @@
 2. **启动任务。** `codex_start` 会立即返回任务，Codex 在后台工作：
 
    ```json
-   {"project_id": "PROJECT_ID", "prompt": "修复失败的 parser 测试并运行它们。", "request_id": "fix-parser-1"}
+   {"project_id": "PROJECT_ID", "prompt": "修复解析器测试失败的问题并重新运行这些测试。", "request_id": "fix-parser-1"}
    ```
 
    `request_id` 是你为这次操作自己起的唯一标识。如果回复丢失，用相同的标识和相同的参数再调用一次，就会得到已保存的结果，不会启动第二个任务。一个标识只对应一组参数，换了参数再用同一个标识会报错。如果第一次调用失败了，或者无法确定它是否成功，重复调用只会告诉你这一状态，而不会再执行一遍。哪些工具需要这个标识，见[哪些调用需要 `request_id`](#哪些调用需要-request_id)。
@@ -41,17 +41,17 @@
 
    处理完这一页后保存返回的 `cursor`，再次调用。如果 `has_more` 为 true，立即获取下一页。每一页都会列出 `pending_requests`。
 
-   如果只是在等待，可以加上 `"view": "compact"` 来节省上下文。这时事件不带正文，但仍然能看到状态和所有待处理请求。详见[精简视图](tools.md#compact-view)。
+   等待时可以加上 `"view": "compact"` 来节省上下文。[精简视图](tools.zh-CN.md#精简视图)省略事件正文，保留任务状态和一页待处理请求。[待处理请求的分页](tools.zh-CN.md#进度与历史记录)与事件分页相互独立。只要 `pending_requests_has_more` 为 true，就在下次调用时将 `pending_requests_next_cursor` 的值作为 `requests_cursor` 传入。
 
 4. **处理请求。** 见[问题与审批](#问题与审批)。
 
 5. **读取结果。** 状态变为 `completed`（或 `failed` / `interrupted`）后，`codex_get` 返回总结、修改的文件、带退出码的命令、计划和 token 用量。
 
-   写报告时，用带 `"view": "result"` 的 `codex_get` 更合适：它为这个回合返回一条记录，把 Codex *说了什么*与它*报告的*命令和文件修改分开，并在有内容缺失时告诉你。见[回合结果](tools.md#turn-results-and-artifacts)。
+   写报告时，用带 `"view": "result"` 的 `codex_get` 更合适：它为这个回合返回一条记录，把 Codex *说了什么*与它*报告的*命令和文件修改分开，并在有内容缺失时告诉你。见[回合结果](tools.zh-CN.md#回合结果与产物)。
 
 每个任务就是一个持久的 Codex 对话。相关的后续工作请继续使用同一个 `task_id`。
 
-**调用失败时，**结果中有 `"ok": false` 和一个 `error`，其中的 `code` 是稳定的错误代码。有两个字段告诉主代理怎样做才安全：`retryable` 表示可以直接重复同一个调用；`uncertain` 表示操作可能已经生效，必须先检查任务。所有代码见[工具参考](tools.md#results-and-errors)。
+**调用失败时**，请同时处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。在工具结果或 JSON-RPC 错误的 `data`（如有）中查找 `"ok": false` 和 `error`，其中的 `code` 是稳定的错误代码。如果 `uncertain` 为 true，操作可能已经生效，请先检查任务。只有 `retryable` 为 true 时才可重试同一个调用。见[结果与错误](tools.zh-CN.md#结果与错误)。
 
 ## 问题与审批
 
@@ -66,15 +66,15 @@
 | `user_input` | 需要用户回答的问题 | 人工 |
 | `elicitation` | 外部 MCP 工具的表单 | 人工；主代理可以拒绝 |
 
-回答某个请求时，把它的 `id` 作为 `request_id` 传给 `codex_respond` 或 `codex_review_request`。在这两个工具里，`request_id` 指的是待处理的请求，而不是上一节所说的操作标识。
+回答请求时，把它的 `id` 作为 `pending_request_id` 传给 `codex_respond` 或 `codex_review_request`。这两个工具仍允许用 `request_id` 传入同一个 ID，但都不接受 `operation_id`。只有其他需要操作标识的工具才使用这个参数。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)。
 
-**回答主代理问题**（`codex_respond`）：
+**主代理用 `codex_respond` 回答 Codex 的提问。**
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "沿用现有的 parser 接口，并运行它的单元测试。"}}
+{"request_id": "PENDING_ID", "response": {"text": "沿用现有的解析器接口，并运行它的单元测试。"}}
 ```
 
-**获取人工决定。** 主代理调用 `codex_review_request`。如果客户端支持 MCP 表单提示，你会看到请求并做出选择；关闭提示或超时都不会批准任何内容。如果客户端不支持提示，请求会保持待处理，你可以在终端中回答：
+**需要人工决定时**，主代理调用 `codex_review_request`，传入 `pending_request_id`，将 `mode` 设为 `"prompt"`，并省略 `offset`（同时省略 `mode` 和 `offset` 也会进入表单审核流程）。如果客户端支持 MCP 表单提示，你会看到请求并做出选择。关闭提示框或超时都不会批准任何操作，主代理仍可用 `codex_respond` 拒绝请求。如果客户端不支持表单提示，请求会保持待处理状态，你可以用以下命令在终端中回答。
 
 ```bash
 python3 server.py review PENDING_ID
@@ -96,9 +96,9 @@ python3 server.py review PENDING_ID
 
 **含有隐藏内容的文件修改必须由你本人决定。** 如果补丁中有看起来像凭据的内容，服务器会在供审查的副本中把它隐藏起来，并给这个请求加上警告。这样的补丁只能由人来接受：在客户端的提示框里，或者在终端里。即使启用了 `approval_relay`，主代理也不能接受，因为除了你，没有人能审查被隐藏的内容。
 
-**每个决定都会留下一条记录**，说明是谁做的决定、针对的是哪个补丁。见[工具参考](tools.md#what-a-request-would-allow-and-who-decided)。
+**每个决定都会留下一条记录**，说明是谁做的决定、针对的是哪个补丁。见[请求涉及哪些权限、谁做了决定](tools.zh-CN.md#请求涉及哪些权限谁做了决定)。
 
-**较大的请求在列表中会被缩短。** 很大的补丁只显示摘要和预览。用 `offset: 0` 调用 `codex_review_request` 可以分页取得完整内容，见[工具参考中的 Large requests](tools.md#large-requests)（英文）。
+**列表会缩短大型请求的内容。** 较大的补丁只显示摘要和预览。调用 `codex_review_request` 并将 `mode` 设为 `"details"`，即可分页读取完整内容，不会弹出提示框（省略 `offset` 时从 `0` 开始）。也可以沿用旧版调用方式，省略 `mode` 并将 `offset` 设为 `0`。见[大型请求](tools.zh-CN.md#大型请求)。
 
 ## 后续指令、引导与中断
 
@@ -116,23 +116,24 @@ python3 server.py review PENDING_ID
 
 - **中断**：使用 `codex_interrupt`（`task_id`、`expected_turn_id`、`request_id`）。任务先变为 `interrupting`，Codex 确认后变为 `interrupted`。
 
-同一目录（或其子目录）中同一时间只能有一个独立任务在运行。如需并行工作，请使用不同的目录，例如不同的 Git worktree。
+同一目录（或其子目录）中同一时间只能有一个独立任务在运行。如需并行工作，请使用不同的目录，例如不同的 Git 工作树。
 
 ## 原生子代理
 
 用 `codex_delegate` 让父任务委派工作。子代理由 Codex 自己创建，桥接服务不会直接创建它们：
 
 ```json
-{"task_id": "TASK", "prompt": "用一个子代理检查 parser，另一个检查它的测试。修改文件前先汇报发现。", "request_id": "delegate-1"}
+{"task_id": "TASK", "prompt": "用一个子代理检查解析器，另一个检查它的测试。修改文件前先汇报发现。", "request_id": "delegate-1"}
 ```
 
 如果父任务正在运行，还要传入 `expected_turn_id`。
 
 - `codex_subagents` 列出经过验证的子代理，每个子代理都有自己的 `task_id`。请按结果中的 `next_steps` 继续调用，直到它变为 `[]`，这样才能完成发现阶段并列出全部已验证的子代理。
 - 轮询父任务的事件时会包含子代理的事件和请求（`include_descendants` 默认为 true）。
+- 只有 `codex_events` 接受 `include_descendants`。将其设为 `false` 并传入 `task_id`，默认视图、精简视图和结果视图就只返回该任务的事件和待处理请求。单独调用 `codex_requests` 时没有 `include_descendants` 参数，查询范围仍是整个任务组。即使只观察一个任务，结果视图仍可能报告任务组的占用情况或用量变化。如果 `requests_cursor` 与当前范围不兼容，请省略该游标并重新开始。
 - 只要还有子代理在工作，`family_status` 就保持 `active`。父任务这一轮结束并不代表所有子代理都已完成。
-- 如果子代理的 `can_accept_direct_input` 为 false，请通过父任务用 `codex_delegate` 向它发送指令。
-- 对于需要明确交付的工作，可以给 `codex_delegate` 加上 `contract`：目标、要交付什么、如何检查。反过来，Codex 也可以给问题附上选项，由主代理选择其中一个来回答。见[结构化问题与委派约定](tools.md#structured-questions-and-delegation-contracts)。
+- 如果子代理标有 `can_accept_direct_input: false`，请通过父任务用 `codex_delegate` 向它发送指令。
+- 对于需要明确交付的工作，可以给 `codex_delegate` 加上 `contract`：目标、要交付什么、如何检查。反过来，Codex 也可以给问题附上选项，由主代理选择其中一个来回答。见[结构化问题与委派约定](tools.zh-CN.md#结构化问题与委派约定)。
 - 如果取消子代理的审批后父任务一直在等待，请中断父任务的这一轮，等待 `interrupted`，再发送一条说明下一步做法的后续指令。
 
 ## 设置：模型、计划模式、审核方式、访问权限
@@ -171,7 +172,7 @@ python3 server.py review PENDING_ID
 | 目的 | 工具及主要参数 |
 |---|---|
 | 代码审查 | `codex_review`，`target` 为 `uncommittedChanges`、`baseBranch`（加 `branch`）、`commit`（加 `commit`）或 `custom`（加 `instructions`） |
-| 分叉对话 | `codex_fork`（可选 `name`、`last_turn_id`）。只复制历史，不创建 Git worktree |
+| 分叉对话 | `codex_fork`（可选 `name`、`last_turn_id`）。只复制历史，不创建 Git 工作树 |
 | 排队后续指令 | `codex_queue`，`action` 为 `list`、`add`、`update`、`delete`、`reorder`、`start`。空闲任务可能会立即执行新加入的条目 |
 | 查看差异 | `codex_diff`（Codex 报告的最近一轮差异） |
 | 压缩历史 | `codex_compact`（会消耗模型额度） |
@@ -183,7 +184,7 @@ python3 server.py review PENDING_ID
 | 导入原生会话 | `codex_sessions`（先 `list`，再用 `thread_id` 和 `confirm_stopped: true` 进行 `import`）。列出同一项目中来自 Codex CLI、VS Code 扩展、`codex exec` 或 app-server 客户端的原生 Codex 对话 |
 | 账户额度 | `codex_usage` |
 
-全部参数见[工具参考](tools.md)（英文）。
+全部参数见[工具参考](tools.zh-CN.md)。
 
 ### 哪些调用需要 `request_id`
 
@@ -203,8 +204,8 @@ python3 server.py review PENDING_ID
 - **MCP 客户端断开或重启。** 不会丢失任何东西，broker 仍在运行。从保存的游标继续轮询 `codex_events` 即可。
 - **broker 或 Codex 重启。** 正在进行的任务变为 `needs_resume`，待处理请求过期。调用 `codex_resume`，查看 `codex_history`，如有需要再发送后续指令。不会自动重放任何内容。
 - **状态为 `uncertain`。** 某个操作的确认丢失了。重试之前先查看 `codex_get` 和 `codex_history`，不要盲目重复工作。
-- **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.md#the-reconciliation-report)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
-- **回合已经结束，但项目仍被占用。** 回合结束时，服务器会向 Codex 询问项目里是否还有东西会运行，一旦确认没有，就立即释放项目。如果项目仍被占用，说明确实还有未完成的事情：排队中的指令、处于活动状态的目标、后台终端，或者结果未知的操作。拒绝信息和 `codex_get` 中的 `workspace_claims` 会指出是哪一项。在 Linux 上，服务器还会查找 Codex 已不再跟踪的命令，并列出它们的进程号。如果停止后台服务时仍有工作在运行，项目会一直被占用，直到你对那个任务调用 `codex_resume`，因为重启前启动的命令可能仍在运行。可以暂停或清除目标、清空队列或停止后台终端；调用 `codex_resume` 会立即重新检查。见[工具参考中的 Why a project stays busy](tools.md#why-a-project-stays-busy)（英文）。
+- **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.zh-CN.md#核对报告)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
+- **回合已经结束，但项目仍被占用。** 回合结束时，服务器会向 Codex 询问项目里是否还有东西会运行，一旦确认没有，就立即释放项目。如果项目仍被占用，说明确实还有未完成的事情：排队中的指令、处于活动状态的目标、后台终端，或者结果未知的操作。拒绝信息和 `codex_get` 中的 `workspace_claims` 会指出是哪一项。在 Linux 上，服务器还会查找 Codex 已不再跟踪的命令，并列出它们的进程号。如果停止后台服务时仍有工作在运行，项目会一直被占用，直到你对那个任务调用 `codex_resume`，因为重启前启动的命令可能仍在运行。可以暂停或清除目标、清空队列或停止后台终端；调用 `codex_resume` 会立即重新检查。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
 - **部分进度文本缺失。** 输出量过大时，服务器会跳过一部分流式文本，并用 `bridge/event_gap` 事件标出位置。最终结果和审批请求绝不会被跳过。完整输出可以用 `codex_history` 查看。
 - **重启后结果可能不完整。** 这时 `codex_get` 会显示 `evidence_complete: false`，原因列在 `evidence_gaps` 中。用 `codex_history` 翻页查看 Codex 保存的内容。
 
@@ -215,7 +216,7 @@ python3 server.py review PENDING_ID
 **1. 开始。** 用户要求修改一个已有的项目，并希望亲自决定审批：
 
 ```json
-{"workdir": "/Users/me/projects/shop", "prompt": "Add input validation to the checkout form and run the tests.", "approval_mode": "ask", "request_id": "checkout-start-1"}
+{"workdir": "/Users/me/projects/shop", "prompt": "为结账表单添加输入校验，并运行测试。", "approval_mode": "ask", "request_id": "checkout-start-1"}
 ```
 
 `codex_start` 立即返回 `task_id`，状态为 `running`。
@@ -228,21 +229,21 @@ python3 server.py review PENDING_ID
 
 它保存返回的 `cursor`，并在下一次调用中作为 `after` 传入。
 
-如果同时运行着多个任务，一次调用就可以同时观察它们，见[同时观察多个任务](tools.md#watching-several-tasks)。
+如果同时运行着多个任务，一次调用就可以同时观察它们，见[同时观察多个任务](tools.zh-CN.md#同时观察多个任务)。
 
 **3. Codex 向主代理提问。** 某一页列出了一个 `"kind": "parent_question"` 的待处理请求。主代理知道答案，自己回答：
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "Validate on the server as well. The tests are run with npm test."}}
+{"request_id": "PENDING_ID", "response": {"text": "服务端也要做校验。测试用 npm test 运行。"}}
 ```
 
 **4. Codex 请求审批。** 之后出现了一个 `"kind": "command_approval"` 的请求，因为 `npm install` 需要联网。这不能由主代理决定。它把请求展示给用户：
 
 ```json
-{"request_id": "PENDING_ID"}
+{"pending_request_id": "PENDING_ID", "mode": "prompt"}
 ```
 
-调用 `codex_review_request` 后，支持表单提示的客户端会显示这条命令，由用户选择接受或拒绝。如果结果是 `"status": "pending"`，说明客户端无法显示提示框，用户需要改为在终端运行：
+调用 `codex_review_request` 后，支持表单提示的客户端会显示这条命令，由用户选择接受或拒绝。如果结果是 `"status": "pending"`，可能是客户端无法显示提示框，也可能是用户关闭了提示框或取消了操作。这时请用以下命令在终端中审核。
 
 ```bash
 python3 server.py review PENDING_ID
@@ -267,7 +268,7 @@ python3 server.py review PENDING_ID
 第一个调用是 `codex_resume`，第二个是 `codex_history`。历史记录显示，回合在测试运行之前就被打断了，于是主代理在同一个对话中发送后续指令：
 
 ```json
-{"task_id": "TASK", "prompt": "The machine restarted. Check the state of your changes, then finish and run the tests.", "request_id": "checkout-continue-1"}
+{"task_id": "TASK", "prompt": "电脑刚刚重启了。请检查之前的改动，完成剩余工作并运行测试。", "request_id": "checkout-continue-1"}
 ```
 
 **6. 交付。** 状态变为 `completed` 后，主代理读取这个回合的结果：
@@ -280,13 +281,13 @@ python3 server.py review PENDING_ID
 
 这个例子的要点：
 
-- 每个操作都使用新的、唯一的 `request_id`（`checkout-start-1`、`checkout-resume-1`……）。在第 3、4 步中，`request_id` 是待处理请求的 ID。
+- 每个新操作都使用新的操作标识（`checkout-start-1`、`checkout-resume-1` 等）。第 3 步和第 4 步使用待处理请求的 ID。示例分别用了两种有效的传参名称，即 `request_id` 和 `pending_request_id`。
 - 主代理回答向它提出的问题；审批只能由用户决定。
 - 重启之后：先 `codex_resume`，再 `codex_history`，然后再做决定。绝不要盲目地重新发送原来的提示词。
 
 ## 获得好结果的建议
 
 - 给 Codex 明确的目标、预期结果以及测试方法。
-- 不要在提示词或回答中放入密码、token 或密钥。
+- 切勿在提示词或回答中放入密码、令牌或密钥。
 - 如实报告结果：`interrupted` 或 `failed` 的一轮不算成功。请查看 `codex_get` 中命令的退出码。
-- 把 [examples/CLAUDE.md](../examples/CLAUDE.md) 复制到项目中，让主代理遵循这些规则。
+- 把 [examples/CLAUDE.zh-CN.md](../examples/CLAUDE.zh-CN.md) 的内容复制到项目中，让主代理遵循这些规则。

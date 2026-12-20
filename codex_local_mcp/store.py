@@ -539,7 +539,9 @@ class Store:
         for row in self.db.execute(sql, args):
             yield row["position"], self._projection(table, row) if light else self._decode(table, row)
 
-    def request_count(self, family_id=None):
+    def request_count(self, family_id=None, *, task_id=None):
+        if task_id is not None:
+            return self.db.execute("SELECT COUNT(*) FROM requests WHERE status='pending' AND task_id=?", (task_id,)).fetchone()[0]
         if family_id is None:
             return self.db.execute("SELECT COUNT(*) FROM requests WHERE status='pending'").fetchone()[0]
         return self.db.execute(self.family_query() + "SELECT COUNT(*) FROM requests WHERE status='pending' AND task_id IN (SELECT id FROM family)", (family_id,)).fetchone()[0]

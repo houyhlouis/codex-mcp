@@ -167,19 +167,63 @@ def checked_directory(value, create=False):
     return path.resolve(strict=True)
 
 
+def project_boundaries(config):
+    """Unresolved paths that determine whether a project is accessible."""
+    home = Path.home()
+    private_dirs = [config.state_dir, home / ".ssh", home / ".aws"]
+    protected_files = [Path(config.codex_home) / "auth.json"] + ([config.path] if config.path else [])
+    return home, private_dirs, protected_files
+
+
+def _check_boundaries(config, resolved, label):
+    """Protect both a sensitive pathname and the target of any existing alias."""
+    home, private_dirs, protected_files = project_boundaries(config)
+    if within(home, resolved) or within(home.resolve(), resolved):
+        raise BridgeError(f"{label} must exclude the home directory and filesystem roots")
+
+    def overlaps(path):
+        return any(within(resolved, p) or within(p, resolved) for p in (path, path.resolve()))
+
+    if any(overlaps(path) for path in private_dirs):
+        raise BridgeError(f"{label} overlaps private state or credential storage")
+    if any(overlaps(path) for path in protected_files):
+        raise BridgeError(f"{label} overlaps the operator configuration or Codex credentials")
+
+
+def toolchain_path(config, value):
+    """An extra sandbox read may name a real directory or a single tool file."""
+    try:
+        path = canonical_system_path(Path(value).expanduser())
+        if not path.is_absolute() or ".." in path.parts or "\x00" in str(path):
+            raise BridgeError("Use an absolute path without '..'")
+        if IS_WINDOWS:
+            validate_windows_path(str(path))
+        info = path.lstat()
+        if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise BridgeError("Reparse points cannot be granted")
+        if stat.S_ISDIR(info.st_mode):
+            resolved = checked_directory(path)
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise BridgeError("Expected a regular file without links")
+            checked_directory(path.parent)
+            # Canonicalize the leaf as well, including Windows short filenames.
+            resolved = path.resolve(strict=True)
+        if not os.path.samestat(info, resolved.lstat()):
+            raise BridgeError("Toolchain path changed during validation")
+        _check_boundaries(config, resolved, "Toolchain path")
+        return resolved
+    except (BridgeError, OSError, ValueError, RuntimeError) as exc:
+        raise BridgeError(f"Invalid toolchain_paths entry {str(value)!r}. Use a dedicated absolute tool file or "
+                          "directory without links, outside private state, configuration and credential storage") from exc
+
+
 def project_path(config, value, create=False, *, allow_missing=False):
     path = Path(value).expanduser()
     if not path.is_absolute() or ".." in path.parts:
         raise BridgeError("The main agent must supply an absolute workdir")
     resolved = path.resolve()
-    if within(Path.home().resolve(), resolved):
-        raise BridgeError("Select a dedicated project directory, not the home directory or a filesystem root")
-    private_dirs = [config.state_dir, Path.home() / ".ssh", Path.home() / ".aws"]
-    if any(within(resolved, p.resolve()) or within(p.resolve(), resolved) for p in private_dirs):
-        raise BridgeError("Project directory overlaps private state or credential storage")
-    protected_files = [Path(config.codex_home) / "auth.json"] + ([config.path] if config.path else [])
-    if any(within(p.resolve(), resolved) for p in protected_files):
-        raise BridgeError("Project directory must not contain the operator configuration or Codex credentials")
+    _check_boundaries(config, resolved, "Project directory")
     if allow_missing and not create:
         existing = path
         while not os.path.lexists(existing):

@@ -11,11 +11,13 @@ import sys
 import uuid
 
 from . import __version__
-from .broker import BrokerReplyTimeout, ensure_broker, rpc
+from .broker import ensure_broker, rpc
+from .mcp_call import has_form, invoke_tool
 from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
 from .profiles import ToolProfile, catalog_for
 from .security import BridgeError, redact
-from .tools import BY_NAME, IDENTITY_FIELDS, arguments, tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size, tool_catalog, result_envelope, error_envelope, tool_failure
+from .tools import (pending_review, tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size,
+                    result_envelope, error_envelope, tool_failure)
 from .platforms import stdio_lines
 from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS
 from .backend import OptionalCapabilityUnavailable
@@ -196,21 +198,11 @@ class MCP:
             await self.error(request_id, -32603, str(exc), error_envelope(exc))
 
     async def call_tool(self, request_id, params):
-        try:
-            name = params.get("name")
-            if not isinstance(name, str):
-                raise BridgeError("Tool name must be a string", code='invalid_response')
-            self.profile.check_tool(name)
-            args = arguments(name, params.get("arguments", {}))
-        except BridgeError as exc:
-            await self.error(request_id, -32602, str(exc), error_envelope(exc))
-            return
-        try:
-            await ensure_broker(self.config)
+        async def execute(name, args):
             if name == "codex_review_request" and "offset" not in args:
                 result = await self.review(args["request_id"])
             else:
-                token = (params.get("_meta") or {}).get("progressToken")
+                token = params.get("_meta", {}).get("progressToken")
                 if name == "codex_events" and type(token) in (str, int, float):
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
                         "params": {"progressToken": token, "progress": 0, "total": 1,
@@ -223,21 +215,19 @@ class MCP:
             result = redact(result_envelope(result, **identity))
             if result_size(result) > RESULT_BUDGET:
                 raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
-            response = tool_result(result, structured=self.version >= "2025-06-18")
-        except (BridgeError, OSError, TimeoutError) as exc:
-            failure = tool_failure(exc, name, args)
-            response = tool_result(failure, structured=self.version >= "2025-06-18")
-            response["isError"] = True
+            return tool_result(result, structured=self.version >= "2025-06-18")
+
+        try:
+            response = await invoke_tool(self.config, self.profile, self.version, params, ensure_broker, execute)
+        except BridgeError as exc:
+            await self.error(request_id, -32602, str(exc), error_envelope(exc))
+            return
         await self.result(request_id, response)
 
     async def review(self, request_id):
         req = await fetch_review_request(self.config, request_id)
-        elicitation = self.capabilities.get("elicitation")
-        supported = elicitation is not None and (elicitation == {} or "form" in elicitation)
-        if not supported or self.version < "2025-06-18":
-            from .tools import request_summary
-            return {"status": "pending", "request": request_summary(req),
-                    "next_step": "Client has no form elicitation. Run the local review command, or relay a denial with codex_respond."}
+        if not has_form(self.capabilities) or self.version < "2025-06-18":
+            return pending_review(req)
         form, convert, fallback = review_form(req)
         if form is None:
             return {"status": "pending", "request_id": request_id, "next_step": fallback}
@@ -249,7 +239,10 @@ class MCP:
             if self.version < "2025-11-25":
                 elicitation_params.pop("mode")
             await self.write({"jsonrpc": "2.0", "id": ui_id, "method": "elicitation/create", "params": elicitation_params})
-            answer = await asyncio.wait_for(future, 300)
+            try:
+                answer = await asyncio.wait_for(future, 300)
+            except TimeoutError:
+                return {"status": "pending", "request_id": request_id, "next_step": "Review timed out; no approval was sent"}
             if "error" in answer or answer.get("result", {}).get("action") != "accept":
                 return {"status": "pending", "request_id": request_id,
                         "next_step": "Review was declined, dismissed, or unavailable; no Codex decision was sent"}
@@ -261,9 +254,5 @@ class MCP:
             if req["kind"] == "file_approval" and response.get("decision") == "accept":
                 args["proposal_hash"] = req.get("proposal_hash")
             return await rpc(self.config, "review", args=args)
-        except BrokerReplyTimeout:
-            raise  # The broker may already have sent the human's decision.
-        except TimeoutError:
-            return {"status": "pending", "request_id": request_id, "next_step": "Review timed out; no approval was sent"}
         finally:
             self.pending_ui.pop(ui_id, None)

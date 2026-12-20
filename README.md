@@ -44,7 +44,9 @@ Codex MCP is a small local MCP server. It turns the Codex CLI on your computer i
 | A Codex sign-in | ChatGPT account or API key | `codex login status` |
 | An MCP client | Claude Code, Claude Desktop, or [another stdio client](docs/installation.md#other-mcp-clients) | |
 
-Codex's own sandbox must work on your computer. The bridge never turns it off. On Windows, Codex's legacy `unelevated` sandbox is not supported; use the sandbox mode Codex sets up by default (see [installation details](docs/installation.md#windows-notes)).
+With valid settings, clients can discover and list tools in either profile (`full` or `core`) before you install Codex. Calls that use the broker need a working Codex CLI. Sign in to run a model.
+
+Codex's own sandbox must work on your computer. The bridge never turns it off. On Windows, use a supported [native MXC/elevated sandbox](docs/installation.md#windows-notes). The bridge refuses the legacy `unelevated` mode.
 
 ## Installation
 
@@ -73,6 +75,8 @@ codex login status
 The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older installation.
 
 ### Step 3: Download Codex MCP
+
+This guide covers the [unreleased 0.4.0 candidate](CHANGELOG.md). The latest GitHub release is `v0.3.0`. Check your copy with `python3 server.py --version`.
 
 Get the code from the [codex-mcp repository](https://github.com/houyhlouis/codex-mcp) and keep the folder in a permanent location (for example `~/tools/codex-mcp` or `C:\Tools\codex-mcp`), because your MCP client runs the server from there. The repository is public, so you don't need a GitHub account.
 
@@ -169,6 +173,8 @@ Continue the same Codex conversation: add a --json flag and run the tests again.
 
 Behind the scenes, the main agent selects a project with `codex_projects`, starts work with `codex_start`, and polls `codex_events` until the turn finishes. It answers Codex's questions with `codex_respond` and reads the result with `codex_get`. See the [usage guide](docs/usage.md) for the full workflow and more examples.
 
+For global `codex_events` polling with `view: "outcome"`, follow `tasks_next_offset`, accumulate returned per-task `cursors` across pages and page pending requests via `requests_cursor`. For one task, pass `task_id` with `include_descendants: false`. Handle both `isError: true` tool results and JSON-RPC errors, and inspect state before retrying uncertain calls. See the [tools reference](docs/tools.md).
+
 ## Approvals
 
 Codex asks for approval before actions outside its sandbox, such as running a command that needs network access. You choose who decides for each task with `approval_mode`:
@@ -179,7 +185,9 @@ Codex asks for approval before actions outside its sandbox, such as running a co
 | `ask` | You. The request is shown as a prompt in your MCP client, or you review it in a terminal |
 | `approve_for_me` | Codex's built-in automatic reviewer. It can approve or deny; the sandbox stays on |
 
-The main agent can always *deny* a request, but it cannot *approve* one on your behalf unless you explicitly enable `approval_relay` in the [configuration](docs/configuration.md). If your client cannot show prompts, review the request in a terminal:
+To inspect or resolve an existing pending approval proposal, call `codex_review_request` with its `pending_request_id` (while `codex_review` starts a new code review). Pass `mode` set to `"details"` to read the proposal in pages starting at `offset` `0` without prompting. Pass `mode` set to `"prompt"` without `offset` (even `0` is forbidden) to request a human decision. Omitting `mode` keeps legacy behavior where passing `offset` reads passively and omitting `offset` follows the form prompt path.
+
+The main agent can always *deny* a request, but it cannot *approve* one on your behalf unless you explicitly enable `approval_relay` in the [configuration](docs/configuration.md). If your client cannot show prompts, review the request in a terminal with the command below.
 
 ```bash
 python3 server.py review REQUEST_ID
@@ -187,7 +195,7 @@ python3 server.py review REQUEST_ID
 
 ## Updating and uninstalling
 
-**Update:**
+**Update** when no task is working. First check the old version with `python3 server.py --version` and keep a [private backup](docs/installation.md#backing-up-and-cleaning-up). If you use a settings file, stop the old broker with `python3 server.py --config FILE stop` using that same file.
 
 ```bash
 cd codex-mcp
@@ -195,9 +203,11 @@ python3 server.py stop
 git pull
 ```
 
-Then restart your MCP client. (Windows: `py -3 server.py stop`.) Always stop the broker before you update, so that the old broker never loads a file from the new version. Otherwise the client also reports that a broker from a different version is still running. Stop it when no task is working: a task that is interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
+For a ZIP installation, stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases). On Windows, use `py -3 server.py stop`.
 
-If you installed from a ZIP, run `python3 server.py stop` first, then replace the folder with the new **Source code (zip)** from [Releases](https://github.com/houyhlouis/codex-mcp/releases).
+When moving from 0.3.0 to the 0.4.0 candidate, narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths). Both versions use database layout 11. **Restart your MCP client** after the update and inspect any uncertain operations with `codex_get` and `codex_history` before sending another prompt.
+
+The broker identity includes the version. Stopping it first prevents it from loading new files and avoids a version mismatch when you reconnect. A task interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
 
 **Uninstall:**
 
@@ -210,11 +220,12 @@ If you installed from a ZIP, run `python3 server.py stop` first, then replace th
 
 | Problem | What to do |
 |---|---|
-| Anything unclear | Run `python3 server.py doctor`. It checks the installation without starting anything or using a model, and suggests a next step for each problem. See [troubleshooting](docs/troubleshooting.md#run-the-doctor-first). |
-| `Codex executable not found` | Make sure `codex --version` works in a new terminal, or set `codex_binary` to its full path in a [config file](docs/configuration.md). |
+| Anything unclear | Run `python3 server.py doctor`. It can check the CLI version in a temporary home and query a running broker. By default it starts no broker and uses no model. See [troubleshooting](docs/troubleshooting.md#run-the-doctor-first). |
+| `Codex executable not found` | If `doctor` reports `config_ok` and `binary_missing`, check your client's `PATH` or update `codex_binary` to the full path in your [config file](docs/configuration.md). Malformed TOML gives `config_invalid`. |
 | `codex` does not appear in `/mcp` | Check the path in your client's configuration and run the same command by hand, for example `python3 /path/to/server.py status`. |
 | A broker from a different version, configuration or Codex home (`CODEX_HOME`) is running | Run `python3 server.py stop` (with the same `--config` if you use one), then retry. Use one state folder (`state_dir`) per Codex home. |
 | A task is stuck in `waiting` | It is waiting for an answer or approval. Ask the main agent to list pending requests, or run `server.py review REQUEST_ID`. |
+| A conversation cannot be read or resumed | Native refusals preserve existing workspace claims and report a redacted `native_rejected` error with a numeric `native_code` when available, while transport failures or lost acknowledgements can return other error codes or uncertain delivery. Inspect `codex_get` and `codex_history`, then deliberately retry `codex_resume` with a new `operation_id` if recovery is still needed. Failed inspection alone never justifies deletion, and `codex_delete` is permanent with explicit intent and `confirm_thread_id`. See [docs/troubleshooting.md](docs/troubleshooting.md#common-problems). |
 | Something else | See [docs/troubleshooting.md](docs/troubleshooting.md). The private log is `broker.log` in the state folder. |
 
 ## How it works
@@ -232,6 +243,8 @@ The MCP server that your client starts is a thin adapter. A background *broker* 
 The sandbox applies to the commands Codex runs, not to Codex itself: the Codex process still uses your sign-in and the network to reach the model. [Security](docs/security.md#project-boundary-and-sandbox) lists exactly what commands can read and change.
 
 ## Documentation
+
+Browse these guides in English or Simplified Chinese on the [GitHub Wiki](https://github.com/houyhlouis/codex-mcp/wiki).
 
 | Guide | What it covers |
 |---|---|

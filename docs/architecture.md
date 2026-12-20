@@ -1,6 +1,6 @@
 # Architecture
 
-[Back to README](../README.md)
+English | [简体中文](architecture.zh-CN.md) · [Back to README](../README.md)
 
 ## Components
 
@@ -25,8 +25,9 @@ your project / OpenAI model service
 | Module | Responsibility |
 |---|---|
 | [`cli.py`](../codex_local_mcp/cli.py) | Command-line entry point (`serve`, `start`, `stop`, `status`, `doctor`, `backup`, `prune`, `incident-export`, `review`, `call`) |
-| [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | The checks behind `doctor`. Read-only by default |
-| [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio server, protocol negotiation, progress notifications, form elicitation (the form itself is built in `mcp_presentation.py`) |
+| [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | Installation checks, including the CLI version and any running broker's health. Only `doctor --start-broker` requests broker startup |
+| [`probe_environment.py`](../codex_local_mcp/probe_environment.py) | Temporary homes and an allowlisted environment for account-free CLI checks |
+| [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio server, protocol negotiation, progress notifications, form elicitation (the form itself is built in `mcp_presentation.py`, shared call handling in `mcp_call.py`) |
 | [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py), [`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | The separate adapter for MCP 2026-07-28: per-request capabilities, review forms and the Tasks extension |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | Server instructions and human-review notice, form and schema shared by both MCP adapters and `review` |
 | [`profiles.py`](../codex_local_mcp/profiles.py) | Static frontend tool profiles (`full` and `core`); the broker always serves all 34 tools |
@@ -34,6 +35,7 @@ your project / OpenAI model service
 | [`results.py`](../codex_local_mcp/results.py) | Result envelopes (`result_version`, `ok`), size accounting, truncation and response and frame size limits |
 | [`broker.py`](../codex_local_mcp/broker.py) | Starting, finding and stopping the broker; the private IPC transport |
 | [`service.py`](../codex_local_mcp/service.py) | Task operations, approval routing, event replay, recovery |
+| [`operation_context.py`](../codex_local_mcp/operation_context.py) | In-memory operation delivery phases and child-write fencing |
 | [`lifecycle.py`](../codex_local_mcp/lifecycle.py) | Task states and turn transitions. The only place that changes a task's status |
 | [`extensions.py`](../codex_local_mcp/extensions.py) | Settings, subagents, fork/review/queue/goal and other native controls |
 | [`backend.py`](../codex_local_mcp/backend.py) | The Codex app-server process, its permission profiles and the bounded event queue |
@@ -54,13 +56,13 @@ your project / OpenAI model service
 | [`worktrees.py`](../codex_local_mcp/worktrees.py), [`managed_worktrees.py`](../codex_local_mcp/managed_worktrees.py) | The restricted Git helper that prepares, hands off and removes worktrees, and its connection to projects, reservations and artifacts |
 | [`procscan.py`](../codex_local_mcp/procscan.py), [`workspace_processes.py`](../codex_local_mcp/workspace_processes.py) | Linux only: finds leftover Codex sandbox processes of a project by reading `/proc`, and holds the project while any exist. Never signals a process |
 | [`security.py`](../codex_local_mcp/security.py) | Path checks, private files and folders, redaction |
-| [`config.py`](../codex_local_mcp/config.py) | Optional settings file |
+| [`config.py`](../codex_local_mcp/config.py) | Settings validation, deferred executable lookup for `serve` and broker identity |
 | [`platforms.py`](../codex_local_mcp/platforms.py), [`windows.py`](../codex_local_mcp/windows.py) | OS-specific locking, process, stdio and Win32 named-pipe/ACL code |
 
 ## Lifecycle
 
-- The MCP client starts `server.py serve`. The handshake and `tools/list` work without starting anything else.
-- The first real tool call starts the broker, or connects to the one already running. A startup lock prevents two clients from starting two brokers. The broker runs detached, so it survives the client.
+- The MCP client starts `server.py serve`. After validating settings, the frontend handles legacy `initialize`, modern `server/discover` and each profile's `tools/list` locally. Discovery requires neither a Codex installation nor a running broker.
+- Before the first broker request, the frontend resolves the configured executable and checks access. It reuses that path for the broker identity and subsequent requests. It connects to an existing broker or starts one under a startup lock so two clients cannot start competing brokers. The broker runs detached, so it survives the client.
 - The broker starts `codex app-server` on demand. One app-server hosts all conversations.
 - `server.py stop` asks the broker to shut down and waits until the process has exited. On shutdown, the broker stops Codex.
 - The broker records a fingerprint of the server version, settings and canonical effective Codex home (`CODEX_HOME`, or `~/.codex` when unset or empty), and runs `codex app-server` with that captured home. A client with a different fingerprint is refused before any tool runs, while `server.py stop` and the health report remain reachable.
@@ -110,6 +112,9 @@ The server never calls the main agent's model itself. The main agent has to poll
 - Reading Codex's output and processing events are separate tasks. Handling a subagent event can therefore query Codex without blocking responses.
 - Changes to a task go through `lifecycle.py` and update single fields of the newest record. A slow call to Codex can therefore never write an old copy of a task over newer events. Results such as the diff carry the ID of the turn they belong to.
 - A project is reserved through *workspace claims* stored in the database, not through the task status alone. A queued instruction or an active goal therefore keeps the project reserved between turns and across restarts. When a turn ends, the broker checks Codex by itself and releases the claims that Codex confirms are finished. See [Why a project stays busy](tools.md#why-a-project-stays-busy).
+- `operation_context.py` tracks typed `before_write`, `write_attempted` and `acknowledged` delivery phases and fences child writes after rejection. An unsupported queue add or pre-send budget refusal restores the prior reservation and claim only if still current, a native rejection triggers reconciliation, uncertain delivery holds the reservation, and acknowledgement records acceptance before refresh. An operation receipt can remain `uncertain` even after reservation restoration.
+- `lifecycle.py` separates observed turn identity from known progress, avoiding redundant task decodes. Claim reconciliation freezes a `ClaimObservation`, classifies it purely in `reconciliation.py` and applies updates synchronously only while revisions match.
+- `tools.py` shares review and project selector rules while keeping current aliases, keyless project registration and unchanged descriptors.
 - Starting work takes a short global lock, only to check the limits and record the operation key. Calls to Codex then run under one lock per task family. Interrupts and answers bypass that lock, so a slow call for one project does not delay stopping another.
 - On macOS and Linux, each frontend-to-broker Unix socket request shares one deadline across connecting, sending and waiting for the reply (90 seconds for tool calls, 2 seconds for internal `ping`), with at most 1 second to close. The broker allows 10 seconds to read a request, 5 seconds to deliver its response and 1 second to close, so a stalled client cannot block `stop` or shutdown.
 - Outbound messages to Codex are bounded by a 30-second limit covering waiting to send, sending and (for requests) waiting for the reply. A timeout before anything is written is retryable, whereas a timeout while writing closes the shared Codex connection and triggers recovery so one stuck write cannot block other task families.

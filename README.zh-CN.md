@@ -2,17 +2,26 @@
 
 [English](README.md) | 简体中文
 
+[![houyhlouis/codex-mcp MCP 服务器](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/badges/score.svg)](https://glama.ai/mcp/servers/houyhlouis/codex-mcp)
+[![测试](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#环境要求)
+[![MIT 许可证](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+
+![支持 Windows](https://img.shields.io/badge/Windows-supported-0078D4)
+![支持 macOS](https://img.shields.io/badge/macOS-supported-000000?logo=apple&logoColor=white)
+![支持 Linux](https://img.shields.io/badge/Linux-supported-FCC624?logo=linux&logoColor=black)
+
 **让 Claude Code（或其他兼容的 MCP 客户端）把编程工作交给本机的 OpenAI Codex CLI，并与它保持双向对话。**
 
-Codex MCP 是一个本地 MCP 服务器。它把你电脑上的 Codex CLI 变成主代理的持久编程子代理：
+Codex MCP 是一个轻量的本地 MCP 服务器。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
 
-- **持久会话**：启动任务、发送后续指令、中途引导或中断，重启后还能恢复。
-- **双向沟通**：Codex 可以通过 `ask_parent` 向主代理提问，主代理负责回答。
-- **安全审批**：不会默默批准任何操作。审批请求交给你本人，或者在你选择 *Approve for me* 时交给 Codex 自带的自动审核器。
-- **按项目隔离的沙箱**：Codex 运行的命令只能修改任务所在项目文件夹里的文件，未经你批准不能联网。在项目之外，它们只能读取程序运行所需的文件。详见[安全模型](docs/security.md#project-boundary-and-sandbox)（英文）。
-- **Codex 原生功能**：子代理、计划模式、代码审查、分叉、排队、历史记录等，共 34 个工具。
-- **并行工作与限额**：可选的 Git worktree 让并行任务各自拥有独立的检出目录，并交回可审核的补丁；小型计划按顺序启动相互依赖的步骤；任务组预算可以限制回合数、时间、token 和存储的输出。
-- **无额外依赖**：只用 Python 标准库。支持 Windows、macOS 和 Linux，只用本地管道和套接字，从不监听网络端口。
+- 在**持久会话**中启动任务、发送后续指令、中途引导或中断，重启后还能恢复会话。
+- Codex 与主代理可以**双向沟通**。Codex 通过 `ask_parent` 向主代理提问，主代理负责回答。
+- **安全审批**由你本人负责。如果选择 *Approve for me*，则交由 Codex 自带的自动审核器决定。系统不会默默批准任何操作。
+- 在**按项目隔离的沙箱**中，Codex 运行的命令只能修改任务所在项目文件夹里的文件，未经你批准不能联网。在项目之外，它们只能读取程序运行所需的文件。详见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
+- 通过 34 个工具使用 **Codex 原生功能**，包括子代理、计划模式、代码审查、分叉、排队和历史记录等。
+- 你可以安排**并行工作并设置限额**。可选的 Git 工作树让并行任务各自拥有独立的检出目录，并交回可审核的补丁。小型计划按依赖顺序启动各步骤。任务组预算可以限制回合数、时间、token 用量和保存的输出量。
+- 服务器只使用 Python 标准库，**无额外依赖**。支持 Windows、macOS 和 Linux，只用本地管道和套接字，从不监听网络端口。
 
 ## 目录
 
@@ -35,7 +44,9 @@ Codex MCP 是一个本地 MCP 服务器。它把你电脑上的 Codex CLI 变成
 | Codex 登录 | ChatGPT 账号或 API 密钥 | `codex login status` |
 | MCP 客户端 | Claude Code、Claude Desktop，或[其他 stdio 客户端](docs/installation.zh-CN.md#其他-mcp-客户端) | |
 
-Codex 自身的沙箱必须能在你的电脑上正常工作，本桥接服务绝不会关闭它。在 Windows 上不支持 Codex 旧版的 `unelevated` 沙箱，请使用 Codex 默认设置的沙箱模式（见[安装细节](docs/installation.zh-CN.md#windows-说明)）。
+只要配置有效，即使尚未安装 Codex，客户端也能在两种工具集配置（`full` 或 `core`）下发现服务并列出工具。需要 broker 的调用要求 Codex CLI 能正常运行。运行模型前请先登录。
+
+Codex 自身的沙箱必须能在你的电脑上正常工作，桥接服务绝不会关闭它。在 Windows 上，请使用受支持的[原生 MXC/elevated 沙箱](docs/installation.zh-CN.md#windows-说明)。桥接服务会拒绝旧版 `unelevated` 模式。
 
 ## 安装
 
@@ -65,17 +76,19 @@ codex login status
 
 ### 第 3 步：下载 Codex MCP
 
+本指南适用于[尚未发布的 0.4.0 候选版本](CHANGELOG.zh-CN.md)。GitHub 上最新的正式发布版本为 `v0.3.0`。运行 `python3 server.py --version` 可查看本地版本。
+
 从 [codex-mcp 仓库](https://github.com/houyhlouis/codex-mcp)获取代码，并把文件夹放在一个固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
 
-- **Git**：
+- 使用 **Git** 克隆仓库。
 
   ```bash
   git clone https://github.com/houyhlouis/codex-mcp.git
   cd codex-mcp
   ```
 
-- **GitHub Desktop**：选择 **File → Clone repository**，打开 **URL** 选项卡，输入 `https://github.com/houyhlouis/codex-mcp`，选择本地路径，点击 **Clone**。
-- **ZIP**：在[最新发布页](https://github.com/houyhlouis/codex-mcp/releases/latest)下载 **Source code (zip)** 并解压，然后把解压出的文件夹重命名为 `codex-mcp`。
+- 在 **GitHub Desktop** 中选择 **File → Clone repository**，打开 **URL** 选项卡，输入 `https://github.com/houyhlouis/codex-mcp`，选择本地路径，点击 **Clone**。
+- 如需 **ZIP** 压缩包，请在[最新发布页](https://github.com/houyhlouis/codex-mcp/releases/latest)下载 **Source code (zip)** 并解压，然后把解压出的文件夹重命名为 `codex-mcp`。
 
 下载后不需要再安装任何东西，服务器直接从这个文件夹运行。如果你更想要一个 `codex-local-mcp` 命令，见[以 Python 包安装](docs/installation.zh-CN.md#以-python-包安装可选)。
 
@@ -136,7 +149,7 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 
 ### 第 6 步（可选）：告诉主代理工作流程
 
-把 [examples/CLAUDE.md](examples/CLAUDE.md) 复制到项目的 `CLAUDE.md`（或你的代理使用的说明文件）。它说明了如何轮询进度、回答问题和处理审批。
+把 [examples/CLAUDE.zh-CN.md](examples/CLAUDE.zh-CN.md) 的内容复制到项目的 `CLAUDE.md`（或你的代理使用的说明文件）中。它说明了如何轮询进度、回答问题和处理审批。
 
 不需要任何配置文件。如需自定义 Codex 路径、并发上限等可选设置，见 [docs/configuration.zh-CN.md](docs/configuration.zh-CN.md)。
 
@@ -160,6 +173,8 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 
 在后台，主代理会用 `codex_projects` 选择项目，用 `codex_start` 启动任务，并轮询 `codex_events` 直到本轮结束。它用 `codex_respond` 回答 Codex 的问题，用 `codex_get` 读取结果。完整流程和更多示例见[使用指南](docs/usage.zh-CN.md)。
 
+用 `codex_events` 全局轮询并指定 `view: "outcome"` 时，按 `tasks_next_offset` 翻页，逐页汇总各任务返回的 `cursors`，并用 `requests_cursor` 分页读取待处理请求。只跟踪一个任务时，请同时传入 `task_id` 和 `include_descendants: false`。客户端需要处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。若调用结果不确定，请先检查状态再重试。详见[工具参考](docs/tools.zh-CN.md)。
+
 ## 审批
 
 当 Codex 需要执行沙箱之外的操作（例如运行需要联网的命令）时，会先请求批准。每个任务可以用 `approval_mode` 选择由谁决定：
@@ -170,7 +185,9 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 | `ask` | 你本人：请求会以提示框形式出现在 MCP 客户端中，或在终端中审核 |
 | `approve_for_me` | Codex 内置的自动审核器。它可以批准或拒绝，沙箱始终有效 |
 
-主代理随时可以*拒绝*请求，但除非你在[配置](docs/configuration.zh-CN.md)中明确开启 `approval_relay`，它无法替你*批准*。如果客户端无法显示提示框，可以在终端中审核：
+要查看或处理已有的待审批请求，请调用 `codex_review_request` 并传入该请求的 `pending_request_id`。另一个工具 `codex_review` 用于发起新的代码审查。将 `mode` 设为 `"details"` 可从 `offset` 为 `0` 的位置开始分页读取请求，不会弹出提示框。需要人工决定时，将 `mode` 设为 `"prompt"`，并省略 `offset`（即使是 `0` 也不能传）。省略 `mode` 时沿用旧版行为，传入 `offset` 就只读取内容，省略 `offset` 则请求客户端显示表单。
+
+主代理随时可以*拒绝*请求，但只有你在[配置](docs/configuration.zh-CN.md)中明确开启 `approval_relay` 后，它才能替你*批准*。如果客户端无法显示提示框，可以用以下命令在终端中审核。
 
 ```bash
 python3 server.py review REQUEST_ID
@@ -178,7 +195,7 @@ python3 server.py review REQUEST_ID
 
 ## 更新与卸载
 
-**更新**：
+请在没有任务运行时**更新**。先用 `python3 server.py --version` 确认旧版本，并保留一份[私有备份](docs/installation.zh-CN.md#备份与清理)。如果客户端使用配置文件，请用 `python3 server.py --config FILE stop` 指定同一份配置文件来停止旧版 broker。
 
 ```bash
 cd codex-mcp
@@ -186,9 +203,11 @@ python3 server.py stop
 git pull
 ```
 
-然后重启 MCP 客户端（Windows：`py -3 server.py stop`）。更新前一定要先停止旧的 broker，这样旧的 broker 不会加载新版本的文件；否则客户端还会提示仍有其他版本的 broker 在运行。请在没有任务工作时停止：被这次停止打断的任务会一直占用它的项目，直到你对它调用 `codex_resume`。
+如果你是用 ZIP 安装的，请先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)**，解压后替换原文件夹。在 Windows 上，用 `py -3 server.py stop` 停止 broker。
 
-如果你是用 ZIP 安装的，请先运行 `python3 server.py stop`，再用 [Releases](https://github.com/houyhlouis/codex-mcp/releases) 中新的 **Source code (zip)** 替换原来的文件夹。
+从 0.3.0 升级到 0.4.0 候选版本时，如果[工具链路径](docs/configuration.zh-CN.md#工具链路径)的授权范围过宽，请缩小范围。两个版本的数据库结构版本号都是 11。更新后请**重启 MCP 客户端**。如果有结果尚不确定的操作，请先用 `codex_get` 和 `codex_history` 核实，再发送新的提示词。
+
+broker 的身份标识包含版本号。先停止旧版 broker，可以防止它加载新版本的文件，也能避免重新连接时出现版本不匹配。被这次停止打断的任务会一直占用项目，直到你对它调用 `codex_resume`。
 
 **卸载**：
 
@@ -201,41 +220,44 @@ git pull
 
 | 问题 | 解决方法 |
 |---|---|
-| 不确定问题出在哪里 | 运行 `python3 server.py doctor`。它在不启动任何东西、不使用模型的情况下检查安装情况，并为每个问题给出下一步建议。见[故障排查](docs/troubleshooting.zh-CN.md#先运行-doctor)。 |
-| `Codex executable not found` | 确认在新开的终端中 `codex --version` 能运行，或在[配置文件](docs/configuration.zh-CN.md)中把 `codex_binary` 设为完整路径。 |
+| 不确定问题出在哪里 | 运行 `python3 server.py doctor`。它可以在临时主目录中检查 CLI 版本，也可以查询正在运行的 broker。默认情况下不会启动 broker，也不会调用模型。见[故障排除](docs/troubleshooting.zh-CN.md#先运行-doctor)。 |
+| `Codex executable not found` | 如果 `doctor` 同时报告 `config_ok` 和 `binary_missing`，请检查客户端的 `PATH`，或在[配置文件](docs/configuration.zh-CN.md)中把 `codex_binary` 设为完整路径。TOML 格式错误时会报告 `config_invalid`。 |
 | `/mcp` 中没有 `codex` | 检查客户端配置中的路径，并手动运行相同的命令，例如 `python3 /path/to/server.py status`。 |
 | 提示有其他版本、配置或 Codex 主目录（`CODEX_HOME`）的 broker 正在运行 | 运行 `python3 server.py stop`（如使用了 `--config`，请加上相同参数），然后重试。每个 Codex 主目录请使用各自的状态文件夹（`state_dir`）。 |
 | 任务一直处于 `waiting` | 它在等待回答或审批。让主代理列出待处理请求，或运行 `server.py review REQUEST_ID`。 |
+| 无法读取或恢复对话 | 如果 Codex 拒绝请求，服务器会保留已有的工作区占用记录，返回已脱敏的 `native_rejected` 错误，并在可用时附上数字错误码 `native_code`。传输失败或确认消息丢失时，可能返回其他错误码，也可能无法确定请求是否送达。请先检查 `codex_get` 和 `codex_history`，确认仍需恢复后，再用新的 `operation_id` 重试 `codex_resume`。切勿因为检查失败就删除对话。`codex_delete` 会永久删除对话，必须明确要求删除并提供 `confirm_thread_id`。见[常见问题](docs/troubleshooting.zh-CN.md#常见问题)。 |
 | 其他问题 | 见 [docs/troubleshooting.zh-CN.md](docs/troubleshooting.zh-CN.md)。私有日志是状态文件夹中的 `broker.log`。 |
 
 ## 工作原理
 
 ```mermaid
 flowchart LR
-    A[主代理<br/>如 Claude Code] <-->|MCP over stdio| B[server.py serve]
+    A[主代理<br/>如 Claude Code] <-->|通过 stdio 传输 MCP 消息| B[server.py serve]
     B <-->|私有本地套接字 / 命名管道| C[后台 broker]
     C <-->|app-server 协议| D[Codex CLI]
     D --> E[你的项目]
 ```
 
-客户端启动的 MCP 服务器只是一个轻量适配层。后台 *broker* 持有与 Codex 的连接，把任务和事件保存在私有 SQLite 数据库中，客户端断开后也会继续运行。重新连接的客户端可以从上次的位置继续读取。详见[架构](docs/architecture.md)和[安全模型](docs/security.md)（英文）。
+客户端启动的 MCP 服务器只是一个轻量适配层。后台 *broker* 持有与 Codex 的连接，把任务和事件保存在私有 SQLite 数据库中，客户端断开后也会继续运行。重新连接的客户端可以从上次的位置继续读取。详见[架构](docs/architecture.zh-CN.md)和[安全模型](docs/security.zh-CN.md)。
 
-沙箱限制的是 Codex 运行的命令，而不是 Codex 本身：Codex 进程仍然要用你的登录信息和网络来访问模型。命令具体能读取和修改什么，见[安全模型](docs/security.md#project-boundary-and-sandbox)（英文）。
+沙箱只限制 Codex 运行的命令。Codex 进程本身仍然要用你的登录信息和网络来访问模型。命令具体能读取和修改什么，见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
 
 ## 文档
+
+你也可以从 [GitHub Wiki 中文首页](https://github.com/houyhlouis/codex-mcp/wiki/Home-zh-CN) 浏览这些指南的英文版或简体中文版。
 
 | 文档 | 内容 |
 |---|---|
 | [安装细节](docs/installation.zh-CN.md) | 其他 MCP 客户端、以 Python 包安装、Windows 说明、手动运行 broker |
 | [使用指南](docs/usage.zh-CN.md) | 任务流程、审批、子代理、计划模式、分叉、排队、恢复 |
+| [工具参考](docs/tools.zh-CN.md) | 全部 34 个工具的参数、任务状态和响应格式 |
 | [配置](docs/configuration.zh-CN.md) | 可选的配置文件 |
 | [故障排除](docs/troubleshooting.zh-CN.md) | 常见错误及解决方法 |
-| [工具参考](docs/tools.md)（英文） | 全部 34 个工具的参数、任务状态和响应格式 |
-| [安全模型](docs/security.md)（英文） | 信任模型、沙箱、审批和存储的数据 |
-| [架构](docs/architecture.md)（英文） | 组件、消息流和投递保证 |
-| [限制](docs/limitations.md)（英文） | 有意不支持的功能及替代方案 |
-| [开发](docs/development.md)（英文） | 测试、CI、真实环境测试和发布打包 |
-| [更新日志](CHANGELOG.md)（英文） | 版本说明 |
+| [安全模型](docs/security.zh-CN.md) | 信任模型、沙箱、审批和存储的数据 |
+| [架构](docs/architecture.zh-CN.md) | 组件、消息流和投递保证 |
+| [限制](docs/limitations.zh-CN.md) | 有意不支持的功能及替代方案 |
+| [开发](docs/development.zh-CN.md) | 测试、CI、真实环境测试和发布打包 |
+| [更新日志](CHANGELOG.zh-CN.md) | 版本说明 |
 
 ## 开发
 
@@ -243,7 +265,7 @@ flowchart LR
 python3 -m unittest discover -v
 ```
 
-离线测试使用模拟的 Codex 进程，不消耗模型额度。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行这些测试，并对照已测试的 Codex 版本检查原生协议。详见 [docs/development.md](docs/development.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
+离线测试使用模拟的 Codex 进程，不消耗模型额度。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行这些测试，并对照已测试的 Codex 版本检查原生协议。详见 [docs/development.zh-CN.md](docs/development.zh-CN.md) 和 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
 
 ## 许可证
 

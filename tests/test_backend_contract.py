@@ -1,7 +1,8 @@
 import asyncio
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
-from codex_local_mcp.backend import OptionalCapabilityUnavailable, RpcError
+from codex_local_mcp.backend import AppServer, OptionalCapabilityUnavailable, RpcError
 from codex_local_mcp.security import BridgeError
 from tests.native_wire import RecordingAppServer, completed, wait_for
 from tests.test_service import ServiceHarness
@@ -38,6 +39,37 @@ class BackendContractTest(ServiceHarness):
             self.assertIsNone(backend.process)
             self.assertEqual(backend.compatibility["status"], "unsupported")
             self.assertFalse(backend.frames)
+
+    async def test_windows_sandbox_refusal_survives_cleanup_and_disconnect_still_reports_transport(self):
+        for disconnected in (False, True):
+            with self.subTest(disconnected=disconnected):
+                app = AppServer(self.cfg, AsyncMock(), AsyncMock())
+                version = SimpleNamespace(communicate=AsyncMock(return_value=(b"codex-cli 0.167.0", b"")))
+                process = SimpleNamespace(returncode=None, terminate=Mock(), wait=AsyncMock(return_value=0))
+                reply = ConnectionResetError("fixture disconnect") if disconnected else {
+                    "config": {"windows": {"sandbox": "unelevated"}}}
+                with (patch("codex_local_mcp.backend.IS_WINDOWS", True),
+                      patch.object(asyncio, "create_subprocess_exec", side_effect=[version, process]),
+                      patch.object(app, "_read"), patch.object(app, "_stderr"), patch.object(app, "send"),
+                      patch.object(app, "call", side_effect=[{}, reply]) as call,
+                      self.assertRaises(BridgeError) as caught):
+                    await app.start()
+                self.assertTrue(app.closed)
+                process.terminate.assert_called_once()
+                process.wait.assert_awaited_once()
+                self.assertTrue(all(task.done() for task in (app.reader_task, app.stderr_task, app.event_task)))
+                self.assertEqual([args.args[0] for args in call.await_args_list], ["initialize", "config/read"])
+                error = caught.exception
+                if disconnected:
+                    self.assertEqual(error.code, "transport_unavailable")
+                    self.assertIs(error.__cause__, reply)
+                    self.assertIn("Reconnect", " ".join(error.next_steps))
+                else:
+                    self.assertEqual(error.code, "native_protocol_incompatible")
+                    self.assertFalse(error.uncertain or error.retryable)
+                    self.assertIn("unelevated", str(error))
+                    self.assertIn("MXC/elevated", " ".join(error.next_steps))
+                    self.assertNotRegex(str(error.as_dict()).lower(), r"reconnect|resum")
 
     async def test_optional_method_has_a_stable_error_and_observed_availability(self):
         await self.service.ensure_backend()

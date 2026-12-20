@@ -16,7 +16,8 @@ PREFIX = "codex-mcp/"
 MANIFEST = "SOURCE-MANIFEST.json"
 ROOT_FILES = {
     ".editorconfig", ".gitattributes", ".gitignore", "README.md", "README.zh-CN.md",
-    "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "pyproject.toml",
+    "CONTRIBUTING.md", "CONTRIBUTING.zh-CN.md", "SECURITY.md", "SECURITY.zh-CN.md",
+    "CHANGELOG.md", "CHANGELOG.zh-CN.md", "pyproject.toml",
     "config.example.toml", "server.py", "NOTICE",
 }
 TREES = {"codex_local_mcp", "docs", "examples", "scripts", "tests", ".github"}

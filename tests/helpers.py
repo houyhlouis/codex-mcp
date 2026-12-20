@@ -100,9 +100,12 @@ def normalise_bridge_version(value):
     if not isinstance(value, dict):
         return value
     result = {key: normalise_bridge_version(item) for key, item in value.items()}
-    for field, name in (("clientInfo", "codex_local_mcp"), ("serverInfo", "codex-local-mcp")):
-        info = result.get(field)
-        if isinstance(info, dict) and info.get("name") == name and "version" in info:
+    meta = result.get("_meta")
+    modern_server = meta.get("io.modelcontextprotocol/serverInfo") if isinstance(meta, dict) else None
+    for info, name in ((result.get("clientInfo"), "codex_local_mcp"),
+                       (result.get("serverInfo"), "codex-local-mcp"),
+                       (modern_server, "codex-local-mcp")):
+        if isinstance(info, dict) and info.get("name") == name and isinstance(info.get("version"), str):
             info["version"] = "<bridge-version>"
     return result
 

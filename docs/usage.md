@@ -41,7 +41,7 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
 
    Process the page, save the returned `cursor`, and call again. If `has_more` is true, fetch the next page right away. Every page also lists `pending_requests`.
 
-   To save context while you only wait, add `"view": "compact"`. The events then come without their bodies, and you still see the status and every pending request. See [compact view](tools.md#compact-view).
+   To save context while waiting, add `"view": "compact"`. The [compact view](tools.md#compact-view) omits event bodies but keeps the status and a page of pending requests. [Page through requests](tools.md#progress-and-history) independently of events. While `pending_requests_has_more` is true, pass `pending_requests_next_cursor` as `requests_cursor` on the next call.
 
 4. **Answer requests.** See [Questions and approvals](#questions-and-approvals).
 
@@ -51,7 +51,7 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
 
 Each task is one persistent Codex conversation. Use the same `task_id` for related follow-up work.
 
-**When a call fails,** the result has `"ok": false` and an `error` with a stable `code`. Two fields tell the main agent what is safe: `retryable` means the same call can simply be repeated, and `uncertain` means the action may already have happened, so the task must be inspected first. The [tool reference](tools.md#results-and-errors) lists all codes.
+**When a call fails,** handle both `isError: true` tool results and JSON-RPC errors. Look for `"ok": false` and an `error` with a stable `code` in the tool result or in JSON-RPC error `data` when present. If `uncertain` is true, the action may already have happened. Inspect the task first. Only retry the same call if `retryable` is true. See [results and errors](tools.md#results-and-errors).
 
 ## Questions and approvals
 
@@ -66,7 +66,7 @@ Pending requests appear in `codex_events`, `codex_get` and `codex_requests`. Eac
 | `user_input` | Answers to questions meant for the user | A human |
 | `elicitation` | A form from an external MCP tool | A human; the main agent may decline |
 
-To answer a request, pass its `id` as `request_id` to `codex_respond` or `codex_review_request`. In these two tools `request_id` names the pending request. It is not the per-action key from the previous section.
+To answer a request, pass its `id` as `pending_request_id` to `codex_respond` or `codex_review_request`. Both tools still accept `request_id` for that same ID. Neither accepts `operation_id`, which is reserved for other tools that take a per-action key. See [the two meanings of `request_id`](tools.md#two-kinds-of-request_id).
 
 **Answering a parent question** (`codex_respond`):
 
@@ -74,7 +74,7 @@ To answer a request, pass its `id` as `request_id` to `codex_respond` or `codex_
 {"request_id": "PENDING_ID", "response": {"text": "Use the existing parser interface and run its unit tests."}}
 ```
 
-**Getting a human decision.** The main agent calls `codex_review_request`. If the client supports MCP form prompts, you see the request and choose. Nothing is approved if you dismiss the prompt or it times out. If the client has no prompt support, the request stays pending and you answer it in a terminal:
+**Getting a human decision.** The main agent calls `codex_review_request` with `pending_request_id` and `mode` set to `"prompt"` without `offset` (omitting both `mode` and `offset` also follows the prompt path). If the client supports MCP form prompts, you see the request and choose. Nothing is approved if you dismiss the prompt or it times out, and the agent can still deny the request with `codex_respond`. If the client has no prompt support, the request stays pending and you can answer it in a terminal with the command below.
 
 ```bash
 python3 server.py review PENDING_ID
@@ -98,7 +98,7 @@ Silence never means approval. Requests expire when the turn ends or when the Cod
 
 **Every decision leaves a receipt** that records who decided and for which patch. See [tools](tools.md#what-a-request-would-allow-and-who-decided).
 
-**Large requests are shortened in lists.** A big patch appears as a summary with a preview. `codex_review_request` with `offset: 0` returns the full content in pages; see [Large requests](tools.md#large-requests).
+**Large requests are shortened in lists.** A big patch appears as a summary with a preview. Call `codex_review_request` with `mode` set to `"details"` to read the full content in pages without prompting (omitting `offset` starts at `0`), or use a legacy call with `mode` omitted and `offset` set to `0`. See [Large requests](tools.md#large-requests).
 
 ## Follow-ups, steering and interrupting
 
@@ -130,6 +130,7 @@ For a parent that is currently running, also pass `expected_turn_id`.
 
 - `codex_subagents` lists the verified children. Each child gets its own `task_id`. Follow `next_steps` in its result until it is `[]` so that discovery finishes and every verified child is listed.
 - Polling the parent's events includes the children's events and requests (`include_descendants` defaults to true).
+- Only `codex_events` accepts `include_descendants` (`false` with `task_id` scopes default, compact or outcome events and pending requests to that task). Standalone `codex_requests` has no `include_descendants` parameter and keeps family scope. Exact outcomes may still report changes to family claims or usage, and an incompatible `requests_cursor` requires restarting without it.
 - `family_status` stays `active` while any child is still working. A finished parent turn does not mean every child is done.
 - If a child has `can_accept_direct_input: false`, send instructions through the parent with `codex_delegate`.
 - For work with a clear hand-over, add a `contract` to `codex_delegate`: the goal, what to deliver and how it will be checked. Codex can in turn attach options to a question, and the main agent answers by choosing one. See [structured questions and delegation contracts](tools.md#structured-questions-and-delegation-contracts).
@@ -239,10 +240,10 @@ With several tasks running at once, one call can watch them all; see [watching s
 **4. Codex asks for an approval.** Later a request with `"kind": "command_approval"` appears, because `npm install` needs the network. The main agent must not decide this. It shows the request to the user:
 
 ```json
-{"request_id": "PENDING_ID"}
+{"pending_request_id": "PENDING_ID", "mode": "prompt"}
 ```
 
-With `codex_review_request`, a client that supports form prompts shows the command, and the user accepts or declines. If the result says `"status": "pending"`, the client could not show a prompt, and the user runs this in a terminal instead:
+With `codex_review_request`, a client supporting form prompts shows the command so the user can accept or decline. If the result reports `"status": "pending"`, either the client could not show a prompt or the user dismissed or cancelled it, so review it in a terminal below.
 
 ```bash
 python3 server.py review PENDING_ID
@@ -280,7 +281,7 @@ It reports to the user what Codex *said* it did, which commands and file changes
 
 What to remember from this example:
 
-- A new, unique `request_id` for every action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4 the `request_id` is the ID of the pending request instead.
+- Choose a fresh operation key for each new action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4, use the ID of the pending request. The examples show both accepted names, `request_id` and `pending_request_id`.
 - The main agent answers questions addressed to it, and only the user approves.
 - After a restart: `codex_resume`, then `codex_history`, then decide. Never send the original prompt again blindly.
 

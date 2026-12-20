@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import stat
 import sys
 import time
 import traceback
@@ -14,14 +15,15 @@ from pathlib import Path, PureWindowsPath
 
 from . import projects
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
-from .contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, native_message_error
+from .contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, REPLACEABLE_PROGRESS, native_message_error
 from .extensions import ExtendedControls
 from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
-from .security import BridgeError, exception_code, project_path, redact, within, same_path
+from .security import BridgeError, exception_code, project_boundaries, project_path, redact, within, same_path
 from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
 from . import reconciliation, outcomes, authority, decisions, processes, procscan, workspace_processes, native_turns
 from .supervision import request_description, touch, save_receipt
-from .managed_worktrees import ManagedWorktrees, WorktreeOperationError
+from .managed_worktrees import ManagedWorktrees
+from .operation_context import OperationContext
 from .execution_plans import Scheduler
 
 REQUEST_KINDS = {
@@ -55,10 +57,6 @@ RECOVERY_REASONS = frozenset({"broker_restart", "schema_upgrade", "backend_disco
     "native_state_unavailable", "conversation_not_loaded", "native_state_changed"})
 ROUTINE_REASONS = RECOVERY_REASONS | {"turn_completion", "child_adoption", "turn_rejected",
     "native_activity", "native_queue_changed", "native_goal_changed", "resume", "unarchive", "deletion_process_check"}
-
-
-class _RecoveryConflict(Exception):
-    pass
 
 
 class WorkspaceBusy(BridgeError):
@@ -129,7 +127,7 @@ class Service(ExtendedControls):
         self.process_activity = {}
         self.process_scanner = self.scan_projects
         self.current_operation = ContextVar("codex_control_operation", default=None)
-        self.operation_context = ContextVar("codex_operation_context", default=None)
+        self.operation_context: ContextVar[OperationContext | None] = ContextVar("codex_operation_context", default=None)
         self.process_acknowledgement = ContextVar("codex_process_acknowledgement", default=None)
         self.delegation_context = ContextVar("codex_delegation_contract", default=None)
         self.changed = asyncio.Condition()
@@ -187,24 +185,25 @@ class Service(ExtendedControls):
 
     def native_write(self):
         context = self.operation_context.get()
-        if context and context["key"] == self.current_operation.get():
-            if context["phase"] == "rejected":
-                raise BridgeError("Operation was rejected before native execution; use a new operation_id", code="state_conflict")
-            # The mutable record is shared with tasks spawned by the operation.
-            context["native_write"] = True
-            if context.pop("pending_execution", False):
-                context["execution_write"] = True
-                self.scheduler.execution_sent(context["key"])
+        if context and context.key == self.current_operation.get() and context.record_native_write():
+            self.scheduler.execution_sent(context.key)
 
     def local_write(self):
         context = self.operation_context.get()
-        if context and context["key"] == self.current_operation.get() and context["phase"] == "control":
-            context["local_write"] = True
+        if context and context.key == self.current_operation.get():
+            context.record_local_write()
+        # An outer recovery transaction can roll back a turn transition.
+        # Discard raw inputs only after SQLite confirms their expiry.
+        if self.lifecycle.expired_requests and not self.store.db.in_transaction:
+            for request_id in self.lifecycle.expired_requests:
+                if self.store.db.execute("SELECT 1 FROM requests WHERE id=? AND status='expired'", (request_id,)).fetchone():
+                    self.raw_requests.pop(request_id, None)
+            self.lifecycle.expired_requests.clear()
 
     def check_local_write(self):
         context = self.operation_context.get()
-        if context and context["key"] == self.current_operation.get() and context["phase"] == "rejected":
-            raise BridgeError("Operation was rejected before local execution; use a new operation_id", code="state_conflict")
+        if context and context.key == self.current_operation.get():
+            context.check_write("local")
 
     def reset_reconciliation(self, task_id):
         self.reconciliation_failures.pop(task_id, None)
@@ -356,7 +355,7 @@ class Service(ExtendedControls):
                     raise self.unowned_processes(result)
                 context = self.operation_context.get()
                 if context:
-                    context["process_admission_project"] = project
+                    context.process_admission_project = project
                 return
         raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new request_id", code="state_conflict")
 
@@ -479,7 +478,7 @@ class Service(ExtendedControls):
         task = self.store.task_head(task_id) if light else self.store.get("tasks", task_id)
         return self.checked_task(task, allow_deleted=allow_deleted)
 
-    def checked_task(self, task, *, allow_deleted=False, projects=None):
+    def checked_task(self, task, *, allow_deleted=False, projects=None, discovery=False):
         if task.get("deleted") and not allow_deleted:
             raise BridgeError("This native conversation was deleted; its audit journal remains available", code='state_conflict')
         if projects is not None:
@@ -490,8 +489,21 @@ class Service(ExtendedControls):
             descriptor = self.store.get("projects", task["project_id"])
         if descriptor.get("removed") and not allow_deleted:
             raise BridgeError("Managed worktree project was removed; its task history remains available", code="state_conflict")
-        current = project_path(self.config, descriptor["path"], allow_missing=allow_deleted and bool(descriptor.get("worktree")))
+        # Only a project access failure can hide an implicit outcome. Invalid
+        # stored descriptors and projections must still fail the observation.
+        try:
+            current = project_path(self.config, descriptor["path"], allow_missing=allow_deleted and bool(descriptor.get("worktree")))
+        except BridgeError as exc:
+            if discovery and exc.code in ("bridge_error", "scope_unverified"):
+                return None
+            raise
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            if discovery:
+                return None
+            raise
         if not same_path(current, task["project"]):
+            if discovery:
+                return None
             raise BridgeError("Project location changed; task access denied", code='scope_unverified')
         return {**task, "project_removed": True} if descriptor.get("removed") else task
 
@@ -514,13 +526,21 @@ class Service(ExtendedControls):
     def blocking_requests(self, task_id):
         return any(r.get("blocking", True) for _, r in self.store.records("requests", statuses=("pending",), family_id=task_id, light=True))
 
-    def request_page(self, task_id=None, cursor=None, limit=50):
+    def request_page(self, task_id=None, cursor=None, limit=50, *, include_descendants=True):
         if task_id:
             self.task(task_id, allow_deleted=True, light=True)
+        exact = task_id is not None and not include_descendants
+        scope = {"task_id": task_id} if exact else {"family_id": task_id}
+        # Keep the family prefix (including pre-retention cursors) for all
+        # standalone readers. A family position cannot resume an exact page.
+        prefix = f"exact_requests:{task_id}:" if exact else f"requests:{task_id or '*'}:"
         epoch = self.store.db.execute("SELECT request_epoch FROM retention_state WHERE id=1").fetchone()[0]
         try:
-            prefix = f"requests:{task_id or '*'}:"
             if cursor is not None and not cursor.startswith(prefix):
+                if cursor.startswith(("requests:", "exact_requests:", "outcome_requests:")):
+                    raise BridgeError("Pending-request scope changed; restart without a cursor", code="cursor_expired",
+                                      next_steps=["Restart codex_events without requests_cursor or codex_requests without cursor"],
+                                      details={"resume_cursor": None, "cursor_kind": "requests"})
                 raise ValueError
             parts = cursor[len(prefix):].split(":") if cursor is not None else ["0"]
             if len(parts) not in (1, 2):
@@ -538,7 +558,7 @@ class Service(ExtendedControls):
             prefix += f"{epoch}:"
         if after > self.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
             raise BridgeError("Pending-request cursor is ahead of this request list; restart without a cursor", code='invalid_arguments')
-        pending = list(self.store.records("requests", statuses=("pending",), family_id=task_id, light=True, after=after, limit=limit + 1))
+        pending = list(self.store.records("requests", statuses=("pending",), **scope, light=True, after=after, limit=limit + 1))
         summaries, last = [], after
         for seq, request in pending[:limit]:
             summary = request
@@ -548,7 +568,7 @@ class Service(ExtendedControls):
             last = seq
         more = any(seq > last for seq, _ in pending)
         return {"requests": summaries, "next_cursor": prefix + str(last) if more else None,
-                "has_more": more, "total": self.store.request_count(task_id)}
+                "has_more": more, "total": self.store.request_count(**scope)}
 
     @staticmethod
     def pending_fields(page):
@@ -605,22 +625,81 @@ class Service(ExtendedControls):
                 "workspace_claims_total": claims_total, "workspace_reserved": bool(claims_total),
                 "event_cursor": self.store.highwater()}
 
+    @staticmethod
+    def _listing_identity(parts):
+        identity = []
+        for part in parts:
+            try:
+                info = os.lstat(part)
+            except FileNotFoundError:
+                identity.append(None)
+                continue
+            # A protected link can stay unchanged while its target moves.
+            linked = stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            identity.append((info.st_dev, info.st_ino, info.st_mode, Path(part).resolve() if linked else None))
+        return identity
+
+    def _listed_project(self, task, projects, verified):
+        key, path = task["project_id"], task["project"]
+        if key not in projects:
+            # Keep at most one maximum page of descriptors, even when a deep
+            # offset traverses a different project for every historical task.
+            if len(projects) == 200:
+                oldest = next(iter(projects))
+                del projects[oldest]
+                verified.pop(oldest, None)
+            projects[key] = self.store.get("projects", key)
+        descriptor = projects[key]
+        # Aliases and potentially missing worktrees need the ordinary checks.
+        if path != descriptor["path"] or descriptor.get("worktree"):
+            self.checked_task(task, allow_deleted=True, projects=projects)
+            return descriptor
+        if key in verified and verified[key][0] == Path.home():
+            home, parts, previous = verified[key]
+        else:
+            directory = Path(path)
+            if not directory.is_absolute() or ".." in directory.parts or directory.drive.startswith("\\\\"):
+                return None
+            home, private_dirs, protected_files = project_boundaries(self.config)
+            paths = (directory, home, *private_dirs, *protected_files)
+            parts = tuple(dict.fromkeys(str(p) for end in paths for p in (*reversed(end.parents), end)))
+            previous = None
+        # Either the project or a protected path can change independently.
+        # Bind the full check to the same chains on both sides.
+        identity = self._listing_identity(parts)
+        if identity != previous:
+            self.checked_task(task, allow_deleted=True, projects=projects)
+            if home != Path.home() or identity != self._listing_identity(parts):
+                return None
+            verified[key] = home, parts, identity
+        return descriptor
+
     def list_tasks(self, offset=0, limit=50, view="default"):
-        visible, projects = [], {}
+        records, projects, verified = [], {}, {}
+        visible = 0
         for _, task in self.store.records("tasks", light=True, visible=True, reverse=True):
             try:
-                task = self.checked_task(task, allow_deleted=True, projects=projects)
+                project = self._listed_project(task, projects, verified)
             except (BridgeError, OSError):
                 continue
-            visible.append(task)
-            if len(visible) >= offset + limit + 1:
+            if project is None:
+                continue
+            visible += 1
+            if visible <= offset:
+                continue
+            if len(records) == limit:
                 break
-        records = [bounded_result(decisions.task_view({k: v for k, v in t.items() if k not in ("process_scan", "workspace_execution_project")} if view == "compact" else self.lifecycle.view({**self.store.get("tasks", t["id"]),
-            **({"project_removed": True} if t.get("project_removed") else {})})), 128 * 1024) for t in visible[offset:offset + limit]]
+            if view == "compact":
+                task = {k: v for k, v in task.items() if k not in ("process_scan", "workspace_execution_project")}
+            else:
+                task = self.lifecycle.view(self.store.get("tasks", task["id"]))
+            if project.get("removed"):
+                task["project_removed"] = True
+            records.append(bounded_result(decisions.task_view(task), 128 * 1024))
         while len(records) > 1 and result_size({"tasks": records}) > 6 * 1024 * 1024:
             records.pop()
         return {"tasks": records, "view": view,
-                "next_offset": offset + len(records) if offset + len(records) < len(visible) else None}
+                "next_offset": offset + len(records) if offset + len(records) < visible else None}
 
     def register_project(self, path):
         key = projects.project_id(path)
@@ -672,18 +751,19 @@ class Service(ExtendedControls):
         return await self.backend.call("model/list", {"cursor": cursor, "limit": limit})
 
     async def choose_model(self, model=None, effort=None, service_tier=None):
-        models, cursor = [], None
-        for _ in range(100):
+        cursor, seen = None, set()
+        while cursor not in seen and len(seen) < 100:
+            seen.add(cursor)
             page = await self.models(cursor)
-            models.extend(page["data"])
+            selected = next((m for m in page["data"]
+                             if (model in (m["id"], m["model"]) if model else m["isDefault"])), None)
+            if selected is not None:
+                break
             cursor = page.get("nextCursor")
             if not cursor:
-                break
+                raise BridgeError("Model is not in the visible Codex catalog; call codex_models", code='invalid_arguments')
         else:
             raise BridgeError("Model catalog pagination did not terminate", code='invalid_arguments')
-        selected = next((m for m in models if model in (m["id"], m["model"])), None) if model else next((m for m in models if m["isDefault"]), None)
-        if not selected:
-            raise BridgeError("Model is not in the visible Codex catalog; call codex_models", code='invalid_arguments')
         selected_effort = effort or selected["defaultReasoningEffort"]
         if selected_effort not in [e["reasoningEffort"] for e in selected["supportedReasoningEfforts"]]:
             raise BridgeError("Unsupported reasoning effort for this model; call codex_models", code='invalid_arguments')
@@ -772,7 +852,7 @@ class Service(ExtendedControls):
         own, context = self.admission(), self.operation_context.get()
         family = self.store.task_head(exclude).get("root_task_id", exclude) if exclude else own["family_id"] if own else "unregistered"
         if (not self.config.sandbox_process_check or self.family_executed(family, project)
-                or context and context.get("process_admission_project") == project):
+                or context and context.process_admission_project == project):
             return
         for _ in range(3):
             snapshot = self.workspace_snapshot(family)
@@ -787,11 +867,18 @@ class Service(ExtendedControls):
         raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new request_id", code="state_conflict")
 
     @staticmethod
-    def unavailable_conversation(task):
-        message = ("This conversation no longer exists in Codex or cannot be read. "
-            f"Use codex_delete with confirm_thread_id={task['thread_id']} to free this project")
-        return BridgeError(message, code="state_conflict", ids={"task_id": task["id"], "thread_id": task["thread_id"]},
-            next_steps=[f"codex_delete task_id={task['id']} confirm_thread_id={task['thread_id']} with a new operation_id"])
+    def unavailable_conversation(task, error=None, *, message="Stored conversation could not be read; workspace ownership was retained"):
+        # A native refusal is evidence about this call, never proof of absence.
+        ids = {"task_id": task["id"], "thread_id": task["thread_id"]}
+        steps = ["Inspect codex_get and codex_history before starting more work",
+                 "If recovery is still needed, retry codex_resume with a new operation_id"]
+        if error is None:  # Older claims did not retain a native error code.
+            return BridgeError(message, code="state_conflict", ids=ids, next_steps=steps)
+        # Preserve RpcError so operation cleanup respects the revision-checked
+        # claim observation. Keep arbitrary native payloads out of stored advice.
+        native_code = error.details.get("native_code")
+        return RpcError({"code": native_code} if type(native_code) is int else {},
+                        message=message, ids=ids, next_steps=steps)
 
     def workspace_busy(self, leading, claims, admissions):
         previous_processes = {c["task_id"] for c in claims if c["data"].get("reason") == processes.REASON}
@@ -819,9 +906,10 @@ class Service(ExtendedControls):
         for row in admissions[:8]:
             if row["family_id"].startswith("worktree:"):
                 message += f"Use codex_worktrees action=inspect path={row['project']} to inspect worktree operation {row['operation_id']}; no worktree mutation is retried automatically. "
-        for task_id in sorted({c["task_id"] for c in claims if c["data"].get("reason") == "stored_state_unavailable"})[:8]:
-            owner = self.store.task_head(task_id)
-            message += f"For task {task_id}, use codex_delete with confirm_thread_id={owner['thread_id']} to free the project if the conversation is no longer available. "
+        unreadable = sorted({c["task_id"] for c in claims
+                             if c["data"].get("reason") in ("stored_state_unavailable", "native_state_unavailable")})[:8]
+        for task_id in unreadable:
+            message += f"Inspect codex_history for task {task_id} before resuming. "
         if any(c["data"].get("reason") == processes.REASON for c in claims):
             message += processes.MESSAGE + ". "
         for claim in claims[:32]:
@@ -860,9 +948,8 @@ class Service(ExtendedControls):
                     c["state"] == "uncertain" and c["data"].get("reason") in ROUTINE_REASONS) for c in group):
                 candidates.update([family_id, *tasks])
         failure = WorkspaceBusy(message, sorted(candidates), blocking_claims=claims, pending_admissions=bool(admissions), admissions=admissions)
-        for task_id in sorted({c["task_id"] for c in claims if c["data"].get("reason") == "stored_state_unavailable"})[:8]:
-            owner = self.store.task_head(task_id)
-            failure.next_steps.append(f"codex_delete task_id={task_id} confirm_thread_id={owner['thread_id']} with a new operation_id to free the project")
+        for task_id in unreadable:
+            failure.next_steps.append(f"Inspect codex_history task_id={task_id} before resuming")
         if any(c["data"].get("reason") == processes.REASON for c in claims):
             failure.next_steps.append(processes.MESSAGE)
         for task_id in sorted(archived)[:8]:
@@ -1028,6 +1115,8 @@ class Service(ExtendedControls):
         if isinstance(error, OptionalCapabilityUnavailable):
             data.update(error_code=error.code, unavailable_method=error.method)
             data["error_data"] = {**error.as_dict(), "ids": {**error.ids, "task_id": task_id}}
+        elif isinstance(error, BridgeError) and error.code == "native_rejected":
+            data.update(error_code=error.code, error_data=error.as_dict())
         previous = self.reconciliation_failures.pop(task_id, {})
         sequence = self.reconciliation_sequence(task_id)
         signature = json.dumps(data, sort_keys=True)
@@ -1158,7 +1247,6 @@ class Service(ExtendedControls):
         if task_id in self.protocol_quarantine:
             return
         task = self.task(task_id, allow_deleted=True, light=True)
-        protocol_epoch = self.protocol_epochs.get(task_id, 0)
         if task.get("deleted"):
             for claim in self.store.claims(task_id=task_id):
                 self.store.claim(task_id, claim["kind"], "inactive", expected_revision=claim["revision"])
@@ -1166,13 +1254,48 @@ class Service(ExtendedControls):
         if processes.pending(task) and self.process_acknowledgement.get() != task_id and not check_only:
             processes.hold(self, task_id)
             return
-        if task.get("deleted") or not task.get("thread_id"):
+        if not task.get("thread_id"):
             if not self.store.db.execute("SELECT 1 FROM operations WHERE task_id=? AND state='running'", (task_id,)).fetchone():
                 for claim in self.store.claims(task_id=task_id):
                     self.store.claim(task_id, claim["kind"], "inactive", expected_revision=claim["revision"])
             return
+        observation = await self._observe_claims(task, explicit=explicit, check_only=check_only, recovery=recovery)
+        if observation is None:
+            return
+        can_retry = explicit and not recovery and _attempt < 2
+        if observation.thread_changed:
+            self.reconciliation_failed(task_id, "native_state_changed", expected_revision=observation.revisions.get("uncertain", 0),
+                error="Native thread activity changed during the check; workspace ownership was retained")
+        elif not observation.current(self):
+            if not self.backend.alive or self.shutting_down:
+                return
+            self.reset_reconciliation(task_id)
+        else:
+            decision = observation.classify(same_path)
+            if isinstance(decision, str):
+                self.reconciliation_failed(task_id, "unknown_native_intent", expected_revision=observation.revisions.get("uncertain", 0))
+                return
+            if check_only:
+                return observation.report(decision)
+            scanned, release_snapshot = await self.prepare_release_scan(task_id, decision.states, force=recovery)
+            outcome = reconciliation.apply_claims(self, observation, decision, scanned, release_snapshot,
+                                                   explicit=explicit, recovery=recovery)
+            if outcome == "stale":
+                self.schedule_reconciliation(task_id)
+                return
+            if outcome == "rolled_back":
+                return
+            if outcome == "applied" or not can_retry:
+                return self._finish_claims(task_id, observation, decision, outcome)
+        if can_retry:
+            return await self.reconcile_claims(task_id, explicit=True, check_only=check_only, _attempt=_attempt + 1)
+        self.schedule_reconciliation(task_id)
+
+    async def _observe_claims(self, task, *, explicit, check_only, recovery):
+        """Record positive evidence immediately. Releasing ownership requires a complete read."""
+        task_id = task["id"]
         snapshot = {c["kind"]: c["revision"] for c in self.store.claims(task_id=task_id, include_inactive=True)}
-        revision = task["revision"]
+        protocol_epoch = self.protocol_epochs.get(task_id, 0)
         generation = self.backend.generation
         reading_thread = True
         try:
@@ -1221,133 +1344,40 @@ class Service(ExtendedControls):
             unavailable = methods & self.backend.unavailable_methods
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
+            reading_thread = True
             final = await self.read_reconciliation_thread(task["thread_id"])
-            if (final["id"] != native["id"] or final["cwd"] != native["cwd"]
-                    or final["status"]["type"] != native["status"]["type"]):
-                self.reconciliation_failed(task_id, "native_state_changed", expected_revision=snapshot.get("uncertain", 0),
-                    error="Native thread activity changed during the check; workspace ownership was retained")
-                if explicit and not recovery and _attempt < 2:
-                    return await self.reconcile_claims(task_id, explicit=True, check_only=check_only, _attempt=_attempt + 1)
-                self.schedule_reconciliation(task_id)
-                return
         except (BridgeError, OSError, TimeoutError, KeyError) as exc:
             reason = "reconciliation_failed"
+            failure = exc
             if isinstance(exc, RpcError) and not isinstance(exc, OptionalCapabilityUnavailable):
                 reason = "stored_state_unavailable" if reading_thread else "native_state_unavailable"
-                exc = "Stored conversation could not be read; workspace ownership was retained" if reading_thread else "Native workspace state could not be read; inspect history and re-check with codex_resume"
-            self.reconciliation_failed(task_id, reason, error=exc,
+                failure = (self.unavailable_conversation(task, exc) if reading_thread else
+                    self.unavailable_conversation(task, exc, message="Native workspace state could not be read. Inspect history and re-check with codex_resume"))
+            self.reconciliation_failed(task_id, reason, error=failure,
                                        expected_revision=snapshot.get("uncertain", 0))
+            if recovery and failure is not exc:
+                # Only a changed snapshot warrants another recovery attempt.
+                raise failure from exc
             if isinstance(exc, NativeCompatibilityError):
                 raise
             return
-        if (not self.backend.alive or generation != self.backend.generation
-                or task_id in self.protocol_quarantine or self.protocol_epochs.get(task_id, 0) != protocol_epoch
-                or self.task(task_id, allow_deleted=True, light=True)["revision"] != revision):
-            if self.backend.alive and not self.shutting_down:
-                self.reset_reconciliation(task_id)
-                if explicit and not recovery and _attempt < 2:
-                    return await self.reconcile_claims(task_id, explicit=True, check_only=check_only, _attempt=_attempt + 1)
-                self.schedule_reconciliation(task_id)
-            return
-        decision = reconciliation.classify_native_claims(task, native, goal, turn, queue, terminals, not_loaded, same_path)
-        if isinstance(decision, str):
-            self.reconciliation_failed(task_id, "unknown_native_intent", expected_revision=snapshot.get("uncertain", 0))
-            return
-        native_status, goal_status, states = decision
-        running = states["turn"]
-        checked = not not_loaded and not processes.relevant(self.store.task_head(task_id))
-        observation = {"generation": generation, "observed_at": time.time(),
-            "thread_status": native_status, "latest_turn": {"id": turn["id"], "status": turn["status"],
-                **({"source": "journal", "event_seq": turn["_source_event_seq"]} if "_source_event_seq" in turn else {})} if turn else None,
-            "goal_status": goal_status, "queue": [{k: q.get(k) for k in ("id", "queuedSubmissionId", "clientUserMessageId")} for q in queue[:200]],
-            "queue_total": len(queue), "background_terminals": len(terminals) if checked else None,
-            "background_terminals_checked": checked, "current_backend_background_terminals": None if not_loaded else len(terminals)}
-        if check_only:
-            return observation
-        scanned, release_snapshot = await self.prepare_release_scan(task_id, states, force=recovery)
-        if scanned is False:
-            self.schedule_reconciliation(task_id)
-            return
-        # No await may separate this check from the field/claim transaction.
-        if self.workspace_snapshot(task.get("root_task_id", task_id)) != release_snapshot:
-            self.schedule_reconciliation(task_id)
-            return
-        conflicted = False
-        try:
-            with self.store.transaction():
-                for kind, active in states.items():
-                    current = self.claim_snapshot(task_id, kind)
-                    if kind == "background" and not active and current and workspace_processes.held(current):
-                        continue
-                    if kind == "uncertain" and active:
-                        continue
-                    operation_id = (current or {}).get("data", {}).get("operation_id")
-                    if (task_id, kind) in self.intent_inflight:
-                        conflicted |= recovery
-                        continue
-                    if operation_id in self.operation_tasks and operation_id != self.current_operation.get():
-                        conflicted |= recovery
-                        continue
-                    if (kind == "turn" and current and current["data"].get("start_token")
-                            and not explicit and not running
-                            and current["data"]["start_token"] == task.get("turn_start")
-                            and (not turn or turn["id"] == task.get("turn_id"))):
-                        continue
-                    data = {"source": "native_reconciliation"}
-                    if kind == "goal":
-                        data["status"] = goal_status
-                    if kind == "background" and terminals:
-                        commands, truncated = processes.preview([entry.get("command") for entry in terminals])
-                        data = {"source": "native_terminal_observation", "commands_preview": commands, "commands_truncated": truncated}
-                    if kind == "turn" and turn:
-                        data["turn_id"] = turn["id"]
-                    if not self.store.claim(task_id, kind, "active" if active else "inactive", data,
-                                            expected_revision=snapshot.get(kind, 0), if_changed=True):
-                        conflicted = True
-                        self.schedule_reconciliation(task_id)
-                if recovery:
-                    if conflicted or states["uncertain"]:
-                        raise _RecoveryConflict()
-                    current = self.task(task_id, light=True)
-                    self.assert_writable_session(current, allow_recovery=True)
-                    newer_terminal = (turn and current.get("turn_id") == turn["id"]
-                        and current.get("turn_status") in TERMINAL and turn["status"] == "inProgress")
-                    if newer_terminal:
-                        self.lifecycle.gap(task_id, "history_mismatch")
-                    if current["status"] in ("needs_resume", "uncertain", "starting") or (turn and
-                            (current.get("turn_id") != turn["id"] or current.get("turn_status") != turn["status"]) and not newer_terminal):
-                        current = self.task(task_id, light=True)
-                        recovered_turn = {**turn, "status": current["turn_status"]} if newer_terminal else turn
-                        current = self.lifecycle.recover(task_id, recovered_turn, native_status == "active", expected_revision=current["revision"])
-                    if (turn and (current.get("turn_id") != turn["id"] or (current.get("turn_status") != turn["status"] and not newer_terminal))) or current["status"] == "needs_resume":
-                        raise _RecoveryConflict()
-                    if queue and not running and current["status"] != "queued":
-                        self.lifecycle.queued(task_id, {"status": "queued"})
-                    fields = {"verified_generation": generation}
-                    if any(current.get(key) != value for key, value in fields.items()):
-                        self.lifecycle.metadata(task_id, fields)
-                    processes.acknowledge(self, task_id)
-                self.apply_release_scan(task_id, scanned)
-                if not conflicted:
-                    self.resources.reconcile(task_id, turn, idle=not running and native_status != "active" and not states["goal"], queue=queue, goal_active=states["goal"])
-        except _RecoveryConflict:
-            return None
-        if conflicted and explicit and not recovery and _attempt < 2:
-            return await self.reconcile_claims(task_id, explicit=True, _attempt=_attempt + 1)
-        if states["uncertain"]:
+        return reconciliation.ClaimObservation.capture(task, generation, protocol_epoch, snapshot,
+            native, final, goal, turn, queue, terminals)
+
+    def _finish_claims(self, task_id, observation, decision, outcome):
+        if decision.states["uncertain"]:
             self.reconciliation_failed(task_id, "conversation_not_loaded",
                 error="Stored latest turn is not terminal; resume and inspect history before more work")
-        else:
-            if self.reconciliation_failures.get(task_id, {}).get("source") != workspace_processes.SOURCE:
-                self.reconciliation_failures.pop(task_id, None)
+        elif self.reconciliation_failures.get(task_id, {}).get("source") != workspace_processes.SOURCE:
+            self.reconciliation_failures.pop(task_id, None)
         self.remember_process_check(task_id)
         if not self.watch_claims(task_id):
             timer = self.reconciliation_timers.pop(task_id, None)
             if timer:
                 timer.cancel()
 
-        self.native_observations[task_id] = observation
-        if not conflicted:
+        self.native_observations[task_id] = observation.report(decision)
+        if outcome == "applied":
             self.schedule_budget_check(task_id)
         return self.native_observations[task_id]
 
@@ -1731,7 +1761,7 @@ class Service(ExtendedControls):
 
     async def _run_operation(self, key, name, family, function, admission=None):
         token = self.current_operation.set(key)
-        context = {"key": key, "phase": "admission", "native_write": False, "local_write": False, "execution_write": False}
+        context = OperationContext(key)
         context_token = self.operation_context.set(context)
         try:
             if admission is not None:
@@ -1747,24 +1777,18 @@ class Service(ExtendedControls):
             if name == "codex_delete" and admission is not None:
                 args = admission[0]
                 await self.prepare_deletion(args["task_id"], args["confirm_thread_id"])
-                context["delete_preflight"] = args["task_id"]
+                context.delete_preflight = args["task_id"]
                 family = self.store.task_head(args["task_id"]).get("root_task_id", args["task_id"])
             if name in ("codex_interrupt", "codex_worktrees"):
-                context["phase"] = "control"
+                context.phase = "control"
                 result = await function()
             else:
                 lock = self.family_locks.setdefault(family, asyncio.Lock())
                 async with lock:
-                    context["phase"] = "control"
+                    context.phase = "control"
                     result = await function()
         except BaseException as exc:
-            phase = context["phase"]
-            rejected = (phase == "admission" and isinstance(exc, Exception)) or (
-                isinstance(exc, BridgeError) and exc.code == "budget_exceeded" and not context["execution_write"]) or (
-                isinstance(exc, decisions.DecisionError) and exc.before_write) or (
-                isinstance(exc, WorktreeOperationError) and exc.before_write) or (
-                isinstance(exc, BridgeError) and not context["native_write"] and not context["local_write"])
-            context["phase"] = "rejected" if rejected else "finished"
+            rejected = context.finish_failure(exc)
             cache_context = self.operation_context.set(None)
             try:
                 with self.store.transaction():
@@ -1777,7 +1801,8 @@ class Service(ExtendedControls):
                     if rejected:
                         failure["operation_rejected"] = True
                         reconciliation.operation_outcome(self.store, key, "rejected", failure["error_data"]["code"])
-                    self.resources.finish(key, rejected=rejected or not context["execution_write"], uncertain=not rejected and context["execution_write"])
+                    uncertain_execution = not rejected and context.execution_write
+                    self.resources.finish(key, rejected=not uncertain_execution, uncertain=uncertain_execution)
                     failure = redact(failure)
                     self.store.db.execute("UPDATE operations SET state=?,result=? WHERE id=?",
                         ("done" if rejected else "uncertain", json.dumps(failure), key))
@@ -1795,7 +1820,7 @@ class Service(ExtendedControls):
                 raise BridgeError.from_dict(failure["error_data"]) from exc
             raise
         else:
-            context["phase"] = "finished"
+            context.phase = "acknowledged"
             with self.store.transaction():
                 reconciliation.operation_outcome(self.store, key, "acknowledged")
                 self.resources.finish(key, queued=name == "codex_queue" and admission is not None and admission[0].get("action") == "add")
@@ -1908,11 +1933,18 @@ class Service(ExtendedControls):
         if (turn_id and task.get("turn_id") == turn_id and reservation.get("outcome") == "accepted"
                 and turn_id != reservation.get("after_turn_id")):
             self.record_execution(task_id, self.backend.generation)
-        for _, req in self.store.records("requests", task_id=task_id, statuses=("pending", "answering")):
-            if task.get("turn_id") == turn_id and req["task_id"] == task_id and req["status"] in ("pending", "answering") and req["params"].get("turnId") != turn_id:
-                self.store.update("requests", req["id"], {"status": "expired"})
-                self.raw_requests.pop(req["id"], None)
         return task
+
+    def _apply_observed_turn(self, task, observed, method, params):
+        """Called inside the notification transaction, before journaling and evidence."""
+        if not observed.turn_id or not method.startswith(("item/", "turn/")):
+            return task
+        entry = (params.get("item", {}).get("type") == "enteredReviewMode"
+                 or method == "turn/completed" and not observed.nested)
+        if method in REPLACEABLE_PROGRESS and self.lifecycle.tracked_progress(task, observed.turn_id):
+            return task
+        source = "event" if method == "turn/started" else "implicit"
+        return self.begin_turn(task["id"], observed.turn_id, source=source, review_entry=entry)
 
     def reserve_turn(self, task_id, fields=None):
         task = self.task(task_id)
@@ -1944,7 +1976,7 @@ class Service(ExtendedControls):
         self.resources.assert_execution(task_id)
         context = self.operation_context.get()
         if context:
-            context["pending_execution"] = True
+            context.pending_execution = True
 
     def record_execution(self, task_id, generation):
         # Only acknowledgement/accepted-consumption paths may call this.
@@ -2121,7 +2153,7 @@ class Service(ExtendedControls):
         except OptionalCapabilityUnavailable:
             raise
         except RpcError as exc:
-            raise self.unavailable_conversation(task) from exc
+            raise self.unavailable_conversation(task, exc, message="Codex could not resume this conversation. Inspect its history before retrying") from exc
         task = self.task(task_id)
         self.check_recovery(task_id, protocol_epoch, generation)
         self.verify_thread(task, result, generation=generation)
@@ -2228,13 +2260,24 @@ class Service(ExtendedControls):
 
     async def send_interrupt(self, task_id, expected_turn_id, *, before_send=None):
         task = self.task(task_id)
-        processes.require_acknowledgement(task)
-        if task["status"] not in ("running", "waiting", "interrupting") or task["turn_id"] != expected_turn_id:
-            raise BridgeError("Interrupt requires the current active expected_turn_id", code='stale_turn')
+        identity = TurnIdentity(task_id, task["thread_id"], expected_turn_id)
+
+        def check_target(current):
+            processes.require_acknowledgement(current)
+            if (current["status"] not in ("running", "waiting", "interrupting") or current.get("turn_status") in TERMINAL
+                    or current.get("thread_id") != identity.thread_id or current.get("turn_id") != identity.turn_id):
+                raise BridgeError("Interrupt requires the current active expected_turn_id", code='stale_turn')
+
+        def guard():
+            # The original turn may have ended while waiting for the writer.
+            check_target(self.store.task_head(task_id))
+            if before_send is not None:
+                before_send()
+
+        check_target(task)
         if not self.backend.alive:
             raise BridgeError("Codex disconnected; resume to reconcile its history", code='state_conflict')
-        identity = self.lifecycle.identity(task_id)
-        await self.backend.call("turn/interrupt", {"threadId": task["thread_id"], "turnId": expected_turn_id}, before_send=before_send)
+        await self.backend.call("turn/interrupt", {"threadId": task["thread_id"], "turnId": expected_turn_id}, before_send=guard)
         return identity
 
     def observe_interrupt_ack(self, identity):
@@ -2257,7 +2300,12 @@ class Service(ExtendedControls):
             params["turnId"] = turn_id
         else:
             params["itemsView"] = "summary"
-        result = await self.backend.call("thread/" + kind + "/list", params)
+        try:
+            result = await self.backend.call("thread/" + kind + "/list", params)
+        except OptionalCapabilityUnavailable:
+            raise
+        except RpcError as exc:
+            raise self.unavailable_conversation(task, exc, message="Codex could not read the requested conversation history") from exc
         if kind == "turns":
             scope = native_turns.for_task(self.store, task_id)
             scope.known.update(turn["id"] for turn in result.get("data", []))
@@ -2303,15 +2351,20 @@ class Service(ExtendedControls):
         if task_id:
             self.task(task_id, allow_deleted=True, light=True)
         family_root = task_id if task_id and include_descendants else None
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + min(wait_seconds, 25)
         async with self.changed:
-            result = self.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-            if not result["events"] and wait_seconds and not self.store.request_count(task_id):
-                try:
-                    await asyncio.wait_for(self.changed.wait(), wait_seconds)
-                except TimeoutError:
-                    pass
+            while True:
                 result = self.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-        result.update(self.pending_fields(self.request_page(task_id, requests_cursor, requests_limit)))
+                page = self.request_page(task_id, requests_cursor, requests_limit, include_descendants=include_descendants)
+                remaining = deadline - clock()
+                if result["events"] or page["total"] or remaining <= 0:
+                    break
+                try:
+                    await asyncio.wait_for(self.changed.wait(), remaining)
+                except TimeoutError:
+                    break
+        result.update(self.pending_fields(page))
         result["view"] = view
         if task_id:
             task = self.task(task_id, allow_deleted=True, light=True)
@@ -2439,33 +2492,24 @@ class Service(ExtendedControls):
             task = self.task(task["id"])
         if task:
             # Adoption and queue reconciliation may await native I/O.
-            task = self.store.get("tasks", task["id"])
-            scope = native_turns.for_task(self.store, task["id"])
-            turn_id = native_turns.event_id(params, scope)
-            turn = params.get("turn") or {}
-            root = turn.get("rootTurnId")
+            stream = "id" not in msg and method.startswith("item/") and method in REPLACEABLE_PROGRESS
+            task = self.store.task_head(task["id"]) if stream else self.store.get("tasks", task["id"])
             review = self.inline_reviews.get(task["id"])
-            reviewing = bool(review and review["sent"] and review["generation"] == self.backend.generation)
-            if method in ("turn/started", "turn/completed") and root and root != turn["id"] and not scope.owns(root):
-                foreign = scope.foreign(root)
-                if reviewing and foreign and review["turn_id"] != turn["id"]:
-                    await self.protocol_error(msg, task,
-                        "Inline review turn identity is ambiguous across threads; use codex_resume, then codex_history")
-                    return
-                pending = bool(task.get("turn_start"))
-                if not foreign and ((reviewing and review["turn_id"] != turn["id"]) or pending and not scope.owns(turn["id"])):
-                    if reviewing:
-                        review["deferred"][turn["id"]] = root
-                    with self.store.transaction():
-                        self.mark_native_intent(task["id"], "turn", "unresolved_turn_identity")
-                        self.store.event(task["id"], method, self.safe_payload(params))
-                    self.schedule_reconciliation(task["id"])
-                    await self.wake()
-                    return
-            candidate = (review or {}).get("deferred", {}).get(params.get("turnId"))
-            if reviewing and candidate and not scope.owns(candidate) and review["turn_id"] != params.get("turnId"):
-                await self.protocol_error(msg, task,
-                    "Inline review turn identity is unresolved; use codex_resume, then codex_history")
+            if review and (not review["sent"] or review["generation"] != self.backend.generation):
+                review = None
+            observed = self.lifecycle.observe_turn(task, method, params, review)
+            turn_id = observed.turn_id
+            if observed.error:
+                await self.protocol_error(msg, task, observed.error)
+                return
+            if observed.deferred_root:
+                if review:
+                    review["deferred"][turn_id] = observed.deferred_root
+                with self.store.transaction():
+                    self.mark_native_intent(task["id"], "turn", "unresolved_turn_identity")
+                    self.store.event(task["id"], method, self.safe_payload(params))
+                self.schedule_reconciliation(task["id"])
+                await self.wake()
                 return
         if method == "bridge/event_gap" and "id" not in msg:
             with self.store.transaction():
@@ -2500,9 +2544,7 @@ class Service(ExtendedControls):
                 if deletion_check is not False:
                     break
         with self.store.transaction():
-            if turn_id and method.startswith(("item/", "turn/")):
-                entry = params.get("item", {}).get("type") == "enteredReviewMode" or method == "turn/completed" and not native_turns.nested(params["turn"], scope)
-                task = self.begin_turn(task["id"], turn_id, source="event" if method == "turn/started" else "implicit", review_entry=entry)
+            task = self._apply_observed_turn(task, observed, method, params)
             if (method in ("turn/started", "turn/completed") or method in ("item/started", "item/completed")
                     and params.get("item", {}).get("type") == "commandExecution" or method == "thread/status/changed"):
                 self.invalidate_process_check(task["project"])
@@ -2540,7 +2582,7 @@ class Service(ExtendedControls):
                 self.lifecycle.project(task["id"], turn_id, {"diff": safe.get("diff", ""), "diff_turn_id": turn_id})
             elif method.startswith("item/autoApprovalReview/") or method.startswith("autoApprovalReview/"):
                 self.lifecycle.project(task["id"], turn_id or task.get("turn_id"), {"last_automatic_review": {"method": method, "data": safe}})
-            elif method == "turn/completed" and not native_turns.nested(params["turn"], scope):
+            elif method == "turn/completed" and not observed.nested:
                 self.complete_turn(task["id"], turn_id, params["turn"])
             elif method == "serverRequest/resolved":
                 for _, req in self.store.records("requests", task_id=task["id"], rpc_id=params.get("requestId"), statuses=("pending", "answering")):
@@ -2594,29 +2636,39 @@ class Service(ExtendedControls):
         else:
             request.update(proposal_hash=hashlib.sha256(json.dumps([self.backend.generation, method, params],
                 sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(), proposal_revision=1)
-        self.raw_requests[request["id"]] = params
+        rejected = None
         with self.store.transaction():
             if turn_id:
                 task = self.begin_turn(task["id"], turn_id, source="implicit")
-            if request["kind"] == "parent_question" and "envelope" in params["arguments"]:
+            if request["kind"] == "elicitation":
+                # Keep optional correlation out of native params, hashes and
+                # decision receipts. It only bounds the lifetime of this form.
+                request.update(protocol_scope="thread" if params.get("turnId") is None else "turn",
+                               observed_turn_id=self.lifecycle.active_turn(task))
+            # A request may be the first observation of a new turn. Check its
+            # native identity after begin_turn has resolved late or duplicate IDs.
+            if params.get("turnId") is not None and params["turnId"] != self.lifecycle.active_turn(task):
+                request["status"] = "expired"
+            elif request["kind"] == "parent_question" and "envelope" in params["arguments"]:
                 try:
                     record = decisions.bind(self, task, params["arguments"]["envelope"], kind="question", request_id=request["id"],
                         question=params["arguments"]["question"], context=params["arguments"].get("context"))
                 except decisions.DecisionError as exc:
-                    self.raw_requests.pop(request["id"], None)
                     rejected = exc
                 else:
                     request.update(decision_envelope=record, decision_summary=decisions.summary(record))
-                    rejected = None
-            else:
-                rejected = None
-            if rejected is not None:
+            if request["status"] == "expired":
+                self.store.save("requests", request)
+                self.store.event(task["id"], "bridge/request_rejected", {"method": method,
+                    "reason": "stale_turn", "turnId": params["turnId"], "request_id": request["id"]})
+            elif rejected is not None:
                 self.store.event(task["id"], "bridge/decision_rejected", {"code": rejected.code, "turnId": turn_id})
             else:
                 request.update(self.request_authority(request, params, task))
                 request = self.store.save("requests", request)
+                self.raw_requests[request["id"]] = params
                 self.store.event(task["id"], "bridge/request", self.public_request(request))
-                self.lifecycle.wait(task["id"], params.get("turnId"), request["blocking"])
+                self.lifecycle.wait(task["id"], self.lifecycle.request_turn(request), request["blocking"])
         if rejected is not None:
             await self.backend.respond(msg["id"], {"success": False, "contentItems": [{"type": "inputText", "text": json.dumps(rejected.as_dict())}]})
         self.schedule_budget_check(task["id"])
@@ -2632,10 +2684,6 @@ class Service(ExtendedControls):
         review = self.inline_reviews.get(task_id)
         if review and review["turn_id"] == turn_id:
             self.inline_reviews.pop(task_id, None)
-        for _, req in self.store.records("requests", task_id=task_id, statuses=("pending", "answering")):
-            if req["params"].get("turnId") in (None, turn_id):
-                self.store.update("requests", req["id"], {"status": "expired"})
-                self.raw_requests.pop(req["id"], None)
         for key in list(self.file_proposals):
             if key[1:3] == (task["thread_id"], turn_id):
                 self.file_proposals.pop(key, None)
@@ -2731,6 +2779,7 @@ class Service(ExtendedControls):
             task = self.task(req["task_id"])
             if (current["status"] != "answering" or current["generation"] != self.backend.generation
                     or not self.backend.alive or request_id not in self.raw_requests
+                    or self.lifecycle.request_turn(current) != self.lifecycle.active_turn(task)
                     or (params.get("turnId") is not None and (params["turnId"] != task.get("turn_id")
                         or task.get("turn_status") in TERMINAL))):
                 raise BridgeError("Request is resolved, expired, or disconnected; refresh codex_requests", code='state_conflict')
@@ -2789,7 +2838,7 @@ class Service(ExtendedControls):
                     turn_id=params.get("turnId"), item_id=params.get("itemId"),
                     proposal_revision=req.get("proposal_revision"), proposal_hash=req.get("proposal_hash"))
             self.store.event(req["task_id"], "bridge/response_sent", receipt)
-            self.lifecycle.answered(req["task_id"], params.get("turnId"), self.blocking_requests(req["task_id"]))
+            self.lifecycle.answered(req["task_id"], self.lifecycle.request_turn(req), self.blocking_requests(req["task_id"]))
         self.raw_requests.pop(request_id, None)
         await self.wake()
         return {"request_id": request_id, "status": "sent", "receipt": decision_receipt, "note": "Codex remains responsible for enforcing its policies"}

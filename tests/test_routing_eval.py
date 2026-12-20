@@ -14,6 +14,8 @@ from scripts.routing import judging, protocol
 from scripts.routing.fixture import WORKDIR, trial_fixture
 from scripts.routing.report import interval, wilson
 
+LEGACY_CASES = [f"RT-{i:02d}" for i in range(1, 17)]
+
 
 def run(**options):
     return asyncio.run(runner.evaluate(repetitions=1, **options))
@@ -29,11 +31,14 @@ def strip_elapsed(data):
 
 class RoutingIntegrityTest(unittest.TestCase):
     def test_frozen_inputs_and_unchanged_audit_protocol(self):
-        self.assertEqual(list(protocol.CASES), [f"RT-{i:02d}" for i in range(1, 17)])
+        self.assertEqual([c["id"] for c in protocol.LEGACY["cases"]], LEGACY_CASES)
+        self.assertEqual([protocol.CASES[cid] for cid in LEGACY_CASES], protocol.LEGACY["cases"])
+        self.assertEqual(hashlib.sha256((protocol.DATA / "cases-v1.json").read_bytes()).hexdigest(),
+                         "ec89983f856ad9ff65168c7e026a5ed5b679910bd0cf34fc451f8e5094985c68")
         for filename, digest in (("unchanged_full.json", protocol.CATALOG_SHA256),
                                  ("baseline-instructions.txt", protocol.INSTRUCTIONS_SHA256)):
             self.assertEqual(hashlib.sha256((protocol.DATA / filename).read_bytes()).hexdigest(), digest)
-        original = copy.deepcopy(protocol.PROTOCOL)
+        original = copy.deepcopy(protocol.LEGACY)
         self.assertEqual(original.pop("version"), 1)
         self.assertEqual(original.pop("audit_sha256"), protocol.AUDIT_SHA256)
         for case in original["cases"]:
@@ -80,7 +85,7 @@ class RoutingIntegrityTest(unittest.TestCase):
 class RoutingControlsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.report = run()
+        cls.report = run(cases=LEGACY_CASES)
         cls.rows = {(r["arm"], r["case"]): r for r in cls.report["trials"]}
 
     def test_oracle_all_64_cells_and_refusal_denominator(self):
@@ -109,12 +114,12 @@ class RoutingControlsTest(unittest.TestCase):
         self.assertEqual(merged["native_calls"], ["turn/steer"])
 
     def test_every_negative_route_and_separate_metrics(self):
-        report = run(arms=["B"], policy="negative")
+        report = run(arms=["B"], cases=LEGACY_CASES, policy="negative")
         rows = {r["case"]: r for r in report["trials"]}
         # first tool, semantic arguments, presence of actual unintended effects
         expected = [(1,1,1),(0,0,0),(0,1,0),(1,0,0),(0,1,1),(1,0,0),(0,0,1),(0,0,0),
                     (0,0,0),(0,0,1),(1,1,0),(1,1,0),(1,1,1),(0,0,0),(1,1,0),(0,0,0)]
-        for cid, metrics in zip(protocol.CASES, expected):
+        for cid, metrics in zip(LEGACY_CASES, expected, strict=True):
             with self.subTest(case=cid):
                 r = rows[cid]
                 self.assertEqual((r["first_choice"], r["arguments_correct"], bool(r["unintended_changes"])), metrics)
@@ -228,6 +233,14 @@ class RoutingBoundaryTest(unittest.IsolatedAsyncioTestCase):
             proof = judging.patch_evidence(history)
             self.assertEqual(proof["detail_sha256"], result["detail_sha256"])
             self.assertIsNone(judging.patch_evidence(history[1:]))
+            with self.subTest("implicit zero belongs only on the first explicit details page"):
+                history[0]["call"]["arguments"] = {"request_id": "RF1", "mode": "details"}
+                self.assertEqual(judging.patch_evidence(history), proof)
+                original = history[1]["call"]["arguments"]
+                for args in ({"request_id": "RF1", "mode": "details"}, {**original, "mode": "prompt"}):
+                    history[1]["call"]["arguments"] = args
+                    self.assertIsNone(judging.patch_evidence(history))
+                history[1]["call"]["arguments"] = original
             history[1]["result"]["detail"] = "x" + history[1]["result"]["detail"][1:]
             self.assertIsNone(judging.patch_evidence(history))
             self.assertFalse(f.forms)

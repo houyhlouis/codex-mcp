@@ -1,0 +1,149 @@
+# 架构
+
+[English](architecture.md) | 简体中文 · [返回 README](../README.zh-CN.md)
+
+## 组件
+
+```text
+MCP 客户端（如 Claude Code）
+    │  通过标准输入和标准输出传输 MCP JSON-RPC 消息
+    ▼
+server.py serve            ── mcp.py、tools.py 负责握手、工具 schema、校验和人工审核提示
+    │  通过私有 Unix 套接字或 Windows 命名管道通信，每个连接传送一个 JSON 请求
+    ▼
+后台 broker                ── broker.py 负责生命周期、锁和本地进程间通信
+    │                         service.py、extensions.py 负责任务、审批、子代理和控制操作
+    │                         store.py 用 SQLite 存储任务、请求、操作标识和事件日志
+    │  通过子进程的标准输入和标准输出传输 JSON-RPC 消息
+    ▼
+codex app-server           ── backend.py 启动 Codex、发送请求并按顺序分派事件
+    │  原生登录、沙箱、审批、工具
+    ▼
+你的项目 / OpenAI 模型服务
+```
+
+| 模块 | 职责 |
+|---|---|
+| [`cli.py`](../codex_local_mcp/cli.py) | 命令行入口（`serve`、`start`、`stop`、`status`、`doctor`、`backup`、`prune`、`incident-export`、`review`、`call`） |
+| [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | 检查安装情况，包括 CLI 版本和运行中 broker 的健康状况。只有 `doctor --start-broker` 会请求启动 broker |
+| [`probe_environment.py`](../codex_local_mcp/probe_environment.py) | 为无需账号的 CLI 检查提供临时主目录，只传入允许列表中的环境变量 |
+| [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio 服务器、协议协商、进度通知和表单提示（表单本身由 `mcp_presentation.py` 构建，通用的调用处理逻辑在 `mcp_call.py` 中） |
+| [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py)、[`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | MCP 2026-07-28 的独立适配器，处理每个请求声明的能力、审核表单和 Tasks 扩展 |
+| [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | 服务器指令，以及两个 MCP 适配器和 `review` 共用的人工审核提示、表单和 schema |
+| [`profiles.py`](../codex_local_mcp/profiles.py) | 前端静态工具集配置（`full` 和 `core`）。broker 始终提供全部 34 个工具 |
+| [`tools.py`](../codex_local_mcp/tools.py) | 34 个工具的 schema、参数规范化与校验、错误标注和允许分派的工具列表（结果封装和大小限制在 `results.py` 中） |
+| [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断以及响应和帧的大小限制 |
+| [`broker.py`](../codex_local_mcp/broker.py) | 启动、查找和停止 broker，提供私有的进程间通信通道 |
+| [`service.py`](../codex_local_mcp/service.py) | 任务操作、审批请求的转发、事件重放和恢复 |
+| [`operation_context.py`](../codex_local_mcp/operation_context.py) | 在内存中跟踪操作的投递阶段，阻止已被拒绝的操作所派生的子任务继续写入 |
+| [`lifecycle.py`](../codex_local_mcp/lifecycle.py) | 管理任务状态和回合转换。只有这个模块能更改任务状态 |
+| [`extensions.py`](../codex_local_mcp/extensions.py) | 设置、子代理、分叉、代码审查、队列、目标等原生控制功能 |
+| [`backend.py`](../codex_local_mcp/backend.py) | 管理 Codex app-server 进程、权限配置和有容量上限的事件队列 |
+| [`contract.py`](../codex_local_mcp/contract.py) | 指明支持的 Codex 和 MCP 版本，以及哪些 Codex 方法是必需的、哪些是可选的 |
+| [`store.py`](../codex_local_mcp/store.py) | 用 SQLite 持久化数据，管理数据库结构版本和升级 |
+| [`projects.py`](../codex_local_mcp/projects.py) | 根据文件夹路径确定项目身份，管理已保存的项目记录，检查受管工作树是否可用 |
+| [`authority.py`](../codex_local_mcp/authority.py) | 说明接受请求会授予哪些权限，统一规定谁可以接受请求 |
+| [`decisions.py`](../codex_local_mcp/decisions.py)、[`guidance_retention.py`](../codex_local_mcp/guidance_retention.py) | 结构化问题、委派约定及其记录的保留期限 |
+| [`reconciliation.py`](../codex_local_mcp/reconciliation.py) | 在工作中断后生成核对报告，说明请求了什么、实际发生了什么、还有哪些情况未知 |
+| [`outcomes.py`](../codex_local_mcp/outcomes.py)、[`supervision.py`](../codex_local_mcp/supervision.py) | 用于同时观察多个任务的结果视图，以及支持该视图和决定回执的带索引的小型数据表 |
+| [`evidence.py`](../codex_local_mcp/evidence.py) | 汇总回合结果，包括 Codex 在该回合报告的内容、各项信息的来源和存放大段内容的产物 |
+| [`artifact_cache.py`](../codex_local_mcp/artifact_cache.py) | 为 `evidence.py` 提供进程内的 LRU 缓存，存放已通过完整校验的产物字节（最多 128 个产物，总计不超过 64 MiB） |
+| [`incidents.py`](../codex_local_mcp/incidents.py) | 实现 `incident-export`，仅导出任务结构，省略任务内容 |
+| [`retention.py`](../codex_local_mcp/retention.py) | 实现供操作者使用的 `backup` 和 `prune` 命令，负责制定计划、保护数据和清理 |
+| [`processes.py`](../codex_local_mcp/processes.py) | 记录与 Codex 失去联系时仍在运行的工作，扫描旧日志以查找未结束的命令 |
+| [`plans.py`](../codex_local_mcp/plans.py)、[`execution_plans.py`](../codex_local_mcp/execution_plans.py) | 检查计划并判断哪些步骤可以运行（这两项检查均无副作用），再通过常规操作存储和启动各步骤 |
+| [`resources.py`](../codex_local_mcp/resources.py) | 统计任务组用量并管理预算，包括计数器、受理操作时的资源预留和协作式停止（对未能发出的预算中断请求跟踪有限次重试的状态） |
+| [`worktrees.py`](../codex_local_mcp/worktrees.py)、[`managed_worktrees.py`](../codex_local_mcp/managed_worktrees.py) | 用受限的 Git 辅助程序准备工作树、交回成果并移除工作树，处理工作树与项目、预留记录和产物之间的关联 |
+| [`procscan.py`](../codex_local_mcp/procscan.py)、[`workspace_processes.py`](../codex_local_mcp/workspace_processes.py) | 仅用于 Linux。读取 `/proc` 查找项目中残留的 Codex 沙箱进程。只要还有这类进程，项目就保持占用。绝不向进程发送信号 |
+| [`security.py`](../codex_local_mcp/security.py) | 路径检查、私有文件和文件夹、脱敏 |
+| [`config.py`](../codex_local_mcp/config.py) | 校验设置，为 `serve` 延后查找可执行文件，确定 broker 的身份标识 |
+| [`platforms.py`](../codex_local_mcp/platforms.py)、[`windows.py`](../codex_local_mcp/windows.py) | 各操作系统专用的锁、进程、stdio 以及 Win32 命名管道和 ACL 相关代码 |
+
+## 生命周期
+
+- MCP 客户端启动 `server.py serve`。校验设置后，前端在本地处理旧版协议的 `initialize`、新版协议的 `server/discover` 和各工具集的 `tools/list`。即使没有安装 Codex、没有运行 broker，也能发现服务和工具。
+- 首次向 broker 发出请求前，前端会解析配置中指定的可执行文件路径并检查访问权限。确定 broker 身份和发送后续请求时都会复用这个路径。前端会连接现有的 broker，或在持有启动锁的情况下启动一个，避免两个客户端同时启动相互竞争的 broker。broker 在后台独立运行，客户端退出后仍会继续运行。
+- broker 按需启动 `codex app-server`。所有对话共用一个 app-server。
+- `server.py stop` 请求 broker 关停，并等待其进程退出。broker 在关停时会停止 Codex。
+- broker 根据服务器版本、设置和实际生效的 Codex 主目录的规范路径记录指纹。主目录由 `CODEX_HOME` 指定，未设置或为空时使用 `~/.codex`。broker 用记录下来的主目录运行 `codex app-server`。如果客户端的指纹不匹配，broker 会在运行任何工具之前拒绝请求，但仍可使用 `server.py stop` 和查看健康报告。
+- 工具集配置（`--tool-profile full` 或 `core`，默认为 `full`）是前端选项，在每个连接的存续期间固定不变。broker 的身份标识不包含此选项，因此只要其他设置相同，选用不同工具集的前端就能共用一个 broker。
+
+## 一次对话的流程
+
+```mermaid
+sequenceDiagram
+    participant Main as 主代理
+    participant Bridge as 后台 broker
+    participant Codex as Codex
+    Main->>Bridge: codex_start(prompt)
+    Bridge->>Codex: thread/start + turn/start
+    Bridge-->>Main: task_id
+    Codex->>Bridge: ask_parent(question)
+    Note over Bridge: 保存待处理请求
+    Main->>Bridge: codex_events(task_id, cursor)
+    Bridge-->>Main: 事件和待处理请求
+    Main->>Bridge: codex_respond(request_id, text)
+    Bridge-->>Codex: 原工具调用的结果
+    Codex->>Bridge: 进度、改动和最终消息
+    Main->>Bridge: codex_get(task_id)
+    Bridge-->>Main: 状态、摘要、文件和命令
+```
+
+`thread/start` 将 `ask_parent` 注册为动态工具，添加简短的子代理指令，并选用受限的权限配置。Codex 调用 `ask_parent` 或请求审批时，broker 会保留 Codex 的原始请求 ID，并为 MCP 客户端分配一个待处理请求 ID。回答会作为那一次调用的结果返回给 Codex，Codex 就能在同一回合内继续工作。
+
+服务器绝不会自行调用主代理的模型。主代理必须轮询 `codex_events`（也可以用 `wait_seconds` 等待）才能了解进度。如果客户端支持进度通知和表单提示，服务器会利用这些功能。即使客户端不支持，整个流程也能正常运行。
+
+## 标识与投递保证
+
+| 标识 | 含义 |
+|---|---|
+| `task_id` | 桥接服务用于指代一个对话的句柄（也适用于已验证的子代理和导入的会话） |
+| `thread_id` | Codex 自己的对话 ID |
+| `turn_id` | 对话中的一个工作回合 |
+| 操作的 `request_id` | 防止重复执行状态变更操作的标识 |
+| 待处理请求的 `request_id` | 指向一个仍待回答的问题或待审批请求的句柄 |
+| 事件的 `cursor` | 当前 broker 事件日志中的位置，从该位置之后开始读取 |
+| 历史记录的 `cursor` | Codex 历史记录 API 返回的不透明分页令牌，与事件游标不同 |
+
+- 任务状态和收到的事件会一起提交到 SQLite。
+- 重复使用同一个操作标识时，服务器会返回已保存的确认消息。结果未知的操作会标为 `uncertain`，绝不会自动重放。
+- 客户端重新连接后，从保存的游标继续重放事件就不会遗漏任何内容。
+- broker 或 Codex 重启后，活动任务会变为 `needs_resume`，待处理请求会过期。`codex_resume` 会重新加载对话，并根据 Codex 的历史记录核对最近一个回合。Codex 以流式方式发出但 broker 从未收到的事件无法重建。可以用 `codex_history` 分页读取 Codex 保存的历史记录。
+- 读取 Codex 输出和处理事件由两个独立的任务负责。因此，处理子代理事件时可以查询 Codex，不会阻塞响应。
+- 所有任务变更都经过 `lifecycle.py`，只更新最新记录中的相应字段。即使对 Codex 的调用耗时很长，旧的任务副本也绝不会覆盖较新的事件。文件差异等结果都带有所属回合的 ID。
+- 项目是否被占用取决于数据库中的*工作区占用记录*，仅看任务状态无法判断。因此，在两个回合之间以及重启后，排队中的指令或活动目标仍会占用项目。回合结束时，broker 会主动向 Codex 核查。每当 Codex 确认一项工作已结束，broker 就会解除相应的工作区占用。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
+- `operation_context.py` 以明确的类型跟踪 `before_write`、`write_attempted` 和 `acknowledged` 三个投递阶段，在操作被拒绝后阻止其子任务写入。如果不支持向队列添加指令，或因预算限制而在发送前拒绝操作，只有相关记录仍未变更时才会恢复原有的预留和占用记录。原生端拒绝操作会触发核对。无法确定是否投递成功时会保留预留记录。收到确认后会先记录操作已被接受，再刷新状态。即使预留记录已恢复，操作回执仍可能是 `uncertain`。
+- `lifecycle.py` 将观测到的回合标识和已知进度分开处理，避免重复解码任务。核对占用记录时，先将观测结果保存为不可变的 `ClaimObservation` 快照，再由 `reconciliation.py` 中的纯函数进行分类。只有修订号仍然匹配时才会同步应用更新。
+- `tools.py` 统一了选择代码审查目标和项目的规则，保留了现有别名。注册项目仍无需操作标识，工具描述符也保持不变。
+- 启动工作时只会短暂持有全局锁，用于检查各项限制并记录操作标识。随后调用 Codex 时，每个任务组各用一把锁。中断和回答无需等待这把锁，因此一个项目中耗时较长的调用不会耽误停止另一个项目的工作。
+- 在 macOS 和 Linux 上，前端通过 Unix 套接字向 broker 发出请求时，建立连接、发送请求和等待回复共用一个时限（工具调用为 90 秒，内部 `ping` 为 2 秒），关闭连接最多等待 1 秒。broker 读取请求限时 10 秒，发送回复限时 5 秒，关闭连接限时 1 秒。因此，即使客户端卡住，也无法阻塞 `stop` 或关停流程。
+- 发往 Codex 的消息有 30 秒的总时限，涵盖等待发送、发送以及等待回复（仅限请求）。如果在写入任何内容之前就已超时，可以重试。写入期间超时则会关闭与 Codex 的共享连接并触发恢复流程，避免一次卡住的写入阻塞其他任务组。
+- 预算达到软限制后会触发协作式停止。如果在向 Codex 发出中断之前就失败了，只要任务、回合、Codex 连接和当前生效的停止请求均未改变，broker 就会依次间隔 1、2 和 4 秒重试（总计最多尝试 4 次）。结果不确定的中断会在 `budget_stop.interrupt` 中报告，绝不会自动重发。
+- 来自 Codex 的事件会在有容量上限的队列中等待处理（最多 1,024 个事件或 4 MiB）。队列满时，只会丢弃流式进度增量，并在日志中写入 `bridge/event_gap` 标记。如果仅受保护的事件就会超出上限，broker 会断开与 Codex 的连接，活动任务会变为 `needs_resume`。
+- 如果当前版本无法识别 Codex 发来的某条消息，只要安全可行，就会把影响限制在该消息所属的任务内。格式错误的请求会被拒绝，不会授予任何权限。
+- 每个工具返回的结果都小于 8 MiB。长列表会分页，大型请求会显示摘要，可按需获取完整内容。
+- 数据库带有结构版本号。备份后，升级会在一个事务中完成。如果升级失败，原有状态会保留。
+- 每个任务、每个待处理请求各存为一条 JSON 记录。经常查询的字段（Codex 的对话 ID、父任务和根任务、状态、项目）还会存入带索引的列，记录和列在同一个事务中写入。因此，无论历史记录有多长，只需查询一次索引就能找到事件所属的任务。数据库确保每个对话 ID 只能属于一个任务。
+- 大段输出只存一份。对于来自日志的输出，产物只保留对日志事件的引用。只有日志中没有的文件内容才会单独存储。broker 每次运行期间，首次读取已保存的产物时会核对完整大小和 SHA-256，后续页面直接读取内存中已校验的副本（嵌套回合的日志产物除外，每次读取都要重新构建并校验）。每次读取都会检查产物所属的任务和来源事件的身份，实时文件则会逐页重新读取并校验。只要还有产物引用某条日志事件，就不能清理这条事件。
+- 清理绝不会自动执行。`prune` 只能在 broker 停止后运行，应用清理计划前会再次检查计划。移除操作结果时会留下一个小标记，确保同一个操作标识永远无法让工作再执行一次。游标指向已清理的事件时会得到明确的错误。
+- 每次回答请求都会留下决定回执，记录请求、提案的哈希值、决定、时间和答复渠道。渠道由可信适配器（客户端提示框或终端）确定，工具参数不能指定。回执仅供查阅，不能作为日后授权的依据。
+- 观察任务无需读取历史记录。每当任务、请求或预留记录发生变化，该任务的计数器都会在同一事务中递增。结果视图通过比较计数器来判断变化。
+- 每个错误都带有稳定的错误代码，统一取自 `security.py` 中的 `BridgeError.CODES` 表。broker 会把错误代码和消息一起发给 MCP 适配器，适配器无需从消息文本推断错误类型。
+
+## 原生子代理
+
+`codex_delegate` 会请求父对话使用 Codex 自带的子代理工具。通过事件或 `codex_subagents` 发现新的子代理时，broker 会沿着父子关系向上追溯，确认能找到由自己管理的任务，并检查子代理的目录是否位于父代理的项目内。随后，broker 会用相同的权限配置恢复子代理，并核验 Codex 的确认消息。子代理有自己的 `task_id`，它的事件和请求都会标明父任务和根任务的 ID。后端重启后，broker 会重新检查已知的子代理并再次订阅它们的事件。
+
+## 为什么选择 Codex app-server
+
+在 Codex 提供的接口中，只有 app-server 协议同时支持有明确类型的双向审批和问答、持久化对话线程、历史记录分页以及原生子代理元数据。我们还评估过以下方案。
+
+| 备选方案 | 未采用的原因 |
+|---|---|
+| `codex exec --json` / `exec resume` | 适合批处理任务，但没有交互式审批通道 |
+| Codex 官方 SDK | 技术上可行。TypeScript SDK 封装了 `codex exec`，直接使用协议可以省去第二套运行环境，也便于明确控制请求的转发路径 |
+| 共用用户已有的 app-server 守护进程 | 会接管用户可能正在依赖的守护进程，还会暴露它能访问的更多对话线程 |
+| 操控终端界面 | 抓取屏幕内容和模拟按键会丢失请求 ID 和决定的类型信息 |
+| 旧版 `codex mcp-server` | 当前版本的 Codex 已移除该命令 |
+
+`scripts/check_protocol.py` 会对照本机安装的 Codex 生成的 schema 检查请求和响应的结构。测试还会记录桥接服务实际发出的消息，并用相同的方式检查。每次推送、提交拉取请求以及发布前，CI 都会使用已测试的 Codex 版本运行这项检查，并记录所生成的 schema 包的 SHA-256 哈希值。CI 还会每周用最新版 Codex 运行一次检查，这项检查不会阻塞流程。

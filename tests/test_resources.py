@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from codex_local_mcp.evidence import artifact
+from codex_local_mcp.operation_context import OperationContext
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch, encoded_size
 from tests.test_service import ServiceHarness
@@ -302,16 +303,16 @@ class ResourceTest(ServiceHarness):
 
     async def test_failed_input_validation_does_not_label_a_later_read_as_execution(self):
         task = await self.start_task("hold")
-        context = {"key": "test-guard", "phase": "control", "native_write": False, "execution_write": False}
-        key = self.service.current_operation.set(context["key"])
+        context = OperationContext("test-guard", phase="control")
+        key = self.service.current_operation.set(context.key)
         operation = self.service.operation_context.set(context)
         try:
             with patch.object(self.service, "retain_input_images", side_effect=BridgeError("Input was rejected")):
                 with self.assertRaises(BridgeError):
                     self.service.input_guard(task["id"], self.service.backend.generation, [])
             self.service.native_write()  # A recovery read would still be native I/O.
-            self.assertTrue(context["native_write"])
-            self.assertFalse(context["execution_write"])
+            self.assertTrue(context.native_write)
+            self.assertFalse(context.execution_write)
         finally:
             self.service.operation_context.reset(operation)
             self.service.current_operation.reset(key)

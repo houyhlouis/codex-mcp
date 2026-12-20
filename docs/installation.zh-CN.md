@@ -18,7 +18,9 @@
 
 ## 服务器如何启动
 
-MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。第一次真正调用工具时，`serve` 会启动后台 **broker** 进程（或连接到已经在运行的 broker）。broker 再启动 `codex app-server` 并保持其运行。
+MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。服务器会立即校验配置。只要配置有效，即使尚未安装 Codex，客户端也能在 `full` 和 `core` 两种工具集配置下先调用旧版 `initialize` 或 MCP 2026-07-28 的 `server/discover`，再用 `tools/list` 列出工具。
+
+首次处理需要 **broker** 的请求时，服务器必须先找到可信的 Codex 可执行文件。随后 `serve` 会连接到正在运行的 broker，或启动一个新的 broker。broker 会启动 `codex app-server` 并保持其运行。未登录时也能调用 `codex_status` 查看状态。请在让 Codex 运行模型前登录。
 
 | 命令 | 用途 |
 |---|---|
@@ -27,11 +29,11 @@ MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。�
 | `server.py start` | 必要时启动 broker，并输出其进程 ID |
 | `server.py stop` | 停止 broker，并等待它完全退出 |
 | `server.py review REQUEST_ID` | 在交互式终端中回答审批或问题 |
-| `server.py doctor` | 在不启动任何进程的情况下检查安装，见[故障排查](troubleshooting.zh-CN.md#先运行-doctor) |
+| `server.py doctor` | 检查安装情况。如果 Codex 可用，还会在隔离环境中检查其版本。检查不调用模型，默认不启动 broker。见[故障排除](troubleshooting.zh-CN.md#先运行-doctor) |
 | `server.py backup` | 保存一份状态数据库副本，见[备份与清理](#备份与清理) |
 | `server.py prune` | 先显示计划，再从状态数据库中删除旧数据 |
 | `server.py incident-export` | 为问题报告导出某个任务的结构（不含内容），见[报告问题](troubleshooting.zh-CN.md#报告问题) |
-| `server.py worktree` | 在终端中准备、检查、交付或删除 Git worktree，与 [`codex_worktrees`](tools.md#worktrees)（英文）使用同一个辅助程序。请在没有 Codex 任务在主检出目录中工作时使用 |
+| `server.py worktree` | 在终端中准备、检查、交付或删除 Git 工作树，与 [`codex_worktrees`](tools.zh-CN.md#git-工作树) 使用同一个辅助程序。请在主检出目录中没有 Codex 任务运行时使用 |
 | `server.py call TOOL --args JSON` | 直接调用 34 个工具之一，用于诊断 |
 | `server.py --version` | 显示版本 |
 
@@ -76,7 +78,7 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 }
 ```
 
-Windows：
+Windows 上请使用以下配置。
 
 ```json
 {
@@ -96,9 +98,9 @@ Windows：
 - **命令**：`python3`（Windows：`py`）
 - **参数**：`/absolute/path/to/codex-mcp/server.py serve`（Windows：`-3 C:\path\to\codex-mcp\server.py serve`）
 
-**支持的 MCP 版本**：2024-11-05、2025-03-26、2025-06-18、2025-11-25 和 2026-07-28。在 2026-07-28 版本上只支持 stdio 传输，并可使用可选的 Tasks 扩展，详见[工具参考](tools.md#mcp-2026-07-28-and-tasks)。
+**支持的 MCP 版本**：2024-11-05、2025-03-26、2025-06-18、2025-11-25 和 2026-07-28。在 2026-07-28 版本上只支持 stdio 传输，并可使用可选的 Tasks 扩展，详见[工具参考](tools.zh-CN.md#mcp-2026-07-28-与-tasks)。
 
-**审批提示框**只有在客户端支持 *form elicitation*（MCP 2025-06-18 或更新）时才会显示在客户端里。使用其他客户端时，请在终端运行 `python3 server.py review REQUEST_ID` 来批准请求，其余功能不受影响。
+只有支持*表单交互*（form elicitation，MCP 2025-06-18 或更新版本）的客户端才能显示**审批提示框**。使用其他客户端时，请在终端运行 `python3 server.py review REQUEST_ID` 来批准请求，其余功能不受影响。
 
 **已测试的范围**见[已验证的范围](#已验证的范围)。
 
@@ -114,7 +116,7 @@ Windows：
 claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" serve --tool-profile core
 ```
 
-`core` 会列出 17 个核心工具（`codex_status`、`codex_projects`、`codex_models`、`codex_start`、`codex_list`、`codex_get`、`codex_events`、`codex_send`、`codex_resume`、`codex_interrupt`、`codex_history`、`codex_requests`、`codex_respond`、`codex_review_request`、`codex_subagents`、`codex_delegate`、`codex_diff`）并发送更短的服务器说明。完整与精简列表、目录字节数和拒绝详情见[工具参考中的 Tool profiles](tools.md#tool-profiles)（英文）。
+`core` 会列出 17 个核心工具（`codex_status`、`codex_projects`、`codex_models`、`codex_start`、`codex_list`、`codex_get`、`codex_events`、`codex_send`、`codex_resume`、`codex_interrupt`、`codex_history`、`codex_requests`、`codex_respond`、`codex_review_request`、`codex_subagents`、`codex_delegate`、`codex_diff`）并发送更短的服务器说明。仅完整工具集提供的工具、目录字节数和拒绝调用的详情见工具参考中的[工具集配置](tools.zh-CN.md#工具集配置)。
 
 工具集配置在一次连接期间固定不变，不能在连接中切换。要切换它，请修改客户端配置，让客户端重启 MCP 服务器，重新连接并刷新客户端缓存的工具列表。它不是安全边界，也不会写入配置文件：使用相同设置的 `core` 前端和 `full` 前端会共享同一个 broker，并看到相同的任务。
 
@@ -146,7 +148,7 @@ claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" 
 
 - 如果 `python` 不在 `PATH` 中，请使用 `py` 启动器（`py -3`）。
 - 如果 `codex` 是通过 npm 安装的，桥接服务会自动在 `codex.cmd` 启动脚本背后找到原生的 `codex.exe`。如果找不到，请在配置文件中把 `codex_binary` 设为 `codex.exe` 的完整路径。
-- Codex 旧版的 **unelevated** Windows 沙箱无法阻止读取项目外的文件，因此桥接服务拒绝使用它。请使用 Codex 首次运行时默认设置的沙箱，见 OpenAI 的 [Windows 沙箱指南](https://learn.chatgpt.com/docs/windows/windows-sandbox)。
+- 旧版 **unelevated** Windows 沙箱无法落实禁止读取的规则。桥接服务会拒绝使用它并返回 `native_protocol_incompatible`。请在 Codex 中选择能正常运行的原生 MXC/elevated 沙箱。见 OpenAI 的 [Windows 沙箱指南](https://learn.chatgpt.com/docs/windows/windows-sandbox)。
 - 通信使用只有你的 Windows 账户才能打开的私有命名管道，不使用网络端口。
 - 状态保存在 `%LOCALAPPDATA%\CodexMCP`。不需要 WSL。
 
@@ -186,16 +188,16 @@ python3 server.py start
 ## 验证安装
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.3.0
+python3 server.py --version     # codex-local-mcp 0.4.0
 python3 server.py status        # "signed_in": true，codex_version 为 0.167.0 或更新
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
 
-以上命令都不会调用模型。离线测试套件不需要登录 Codex，见[开发文档](development.md)（英文）。
+以上命令都不会调用模型。离线测试套件不需要登录 Codex，见[开发文档](development.zh-CN.md)。
 
-如果想做一次不启动任何东西的检查，请运行 `python3 server.py doctor`，见[故障排查](troubleshooting.zh-CN.md#先运行-doctor)。
+要在不启动 broker 的情况下检查安装，请运行 `python3 server.py doctor`。它可能会向已在运行的 broker 查询健康状况和登录状态。见[故障排除](troubleshooting.zh-CN.md#先运行-doctor)。
 
-`status` 的输出中还有 `compatibility` 一项。`tested` 表示你的 Codex 版本是本项目测试过的版本；`untested` 表示预发布版本或更新的版本，通常可以正常使用，但没有经过验证。
+`status` 输出中的 `compatibility` 字段会标明经过测试的版本（`0.167.0`）。受支持版本系列中的更新版本或预发布版本，即使通过了[协议检查](development.zh-CN.md#可选的兼容性检查)，仍会标为 `untested`。
 
 ## 已验证的范围
 
@@ -203,7 +205,7 @@ python3 server.py call codex_models --args '{"limit": 3}'
 
 | 级别 | 含义 |
 |---|---|
-| **协议** | 用模拟的 Codex，自动对照 MCP 规范或 Codex 自己的 schema 检查消息 |
+| **协议** | 自动对照 MCP 规范或 Codex 生成的 Schema 检查消息。原生 stdio 冒烟测试还会使用临时配置启动真实的 CLI，全程不使用账号 |
 | **平台** | 离线测试套件在该操作系统和 Python 版本上运行过 |
 | **真实运行** | 用真实的 Codex 账户运行过 |
 | **客户端** | 通过该客户端的真实界面使用过 |
@@ -218,9 +220,9 @@ python3 server.py call codex_models --args '{"limit": 3}'
 | Linux 上的 Claude Code | 客户端 | 曾配合 v0.1.1 长时间使用：启动任务、后续指令、回答 Codex 的问题、*Approve for me*、重启后恢复。它的审批提示框没有使用过 |
 | Claude Desktop 及其他客户端 | 未验证 | 它们使用相同的协议，预计可以正常工作 |
 | WSL | 未验证 | 见 [WSL](#wsl) |
-| 使用 API key 登录 | 未验证 | |
+| 使用 API 密钥登录 | 未验证 | |
 
-协议级别的检查说明服务器的通信是正确的，但不能说明某个客户端如何显示提示框，或如何处理长时间的等待。这张表背后带日期的结果见[验证状态](development.md#validation-status)（英文）。
+这些检查覆盖特定的消息和流程。客户端如何显示提示框或处理长时间的等待，需要另行测试。带日期的测试结果和跳过真实环境测试的版本见[验证状态](development.zh-CN.md#验证状态)。
 
 ## 备份与清理
 
@@ -232,9 +234,11 @@ python3 server.py call codex_models --args '{"limit": 3}'
 python3 server.py backup
 ```
 
-这会在状态目录中写入一份数据库副本，文件名为 `state.sqlite3.backup-<数字>.bak`，检查副本后输出其路径。broker 运行时也可以执行，不会影响正在进行的任务。
+如果 broker 使用了配置文件，请用 `python3 server.py --config FILE backup` 指定同一份配置文件，备份 `state_dir` 所指定目录中的数据库。
 
-如果要把副本写到别处，加上 `--destination /绝对路径/file.bak`。目标目录必须只有你的账户可以访问，并且不能位于项目目录内。已存在的文件不会被覆盖。这样生成的备份会一直保留，直到你自己删除。备份里有你的提示词和 Codex 的输出，请像对待状态目录一样对待它。
+这会在状态目录中写入一份数据库副本，文件名为 `state.sqlite3.backup-<number>.bak`，检查副本后输出其路径。broker 运行时也可以执行，不会影响正在进行的任务。
+
+如果要把副本写到别处，加上 `--destination /absolute/path/file.bak`。目标目录必须只有你的账户可以访问，并且不能位于项目目录内。已存在的文件不会被覆盖。这样生成的备份会一直保留，直到你自己删除。备份里有你的提示词和 Codex 的输出，请像保护状态目录一样保护它。
 
 ### 清理旧数据
 
@@ -259,7 +263,7 @@ python3 server.py backup
 
 broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker。两个命令都支持 `--json`。
 
-**会被删除的内容：**旧事件、已完成操作保存的结果、已关闭的问题和审批、回合结果及其附件、已结束任务的委派约定、已过期的 MCP 任务记录，以及从未发送给 Codex 的图片。
+**会被删除的内容**包括旧事件、已完成操作保存的结果、已关闭的问题和审批、回合结果及其产物、已结束任务的委派约定、已过期的 MCP 任务记录，以及从未发送给 Codex 的图片。
 
 **绝不会被删除的内容：**
 
@@ -270,11 +274,13 @@ broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker
 - 操作键已被使用的记录。结果被删除后，这个键仍然保持锁定，因此重复调用绝不会让工作执行两次；
 - `~/.codex` 中 Codex 自己的历史记录，以及你项目中的所有文件。
 
-清理之后，旧的事件游标或旧的操作键会得到明确的错误（`cursor_expired`、`operation_expired`），而不是错误的数据。见[工具参考](tools.md#error-codes)。
+清理之后，旧的事件游标或旧的操作键会得到明确的错误（`cursor_expired`、`operation_expired`），而不是错误的数据。见[工具参考](tools.zh-CN.md#错误代码)。
 
-**刚从 0.1.x 更新之后，**计划可能会提示有些任务在升级后尚未重新检查，并保护所有数据。这时启动一次服务器（`python3 server.py start`），稍等片刻让它向 Codex 核对旧任务，然后停止它，再重新生成计划。
+**刚从 0.1.x 升级后**，计划可能会提示有些任务尚未重新检查，并保护所有数据。这时启动一次服务器（`python3 server.py start`），稍等片刻让它向 Codex 核对旧任务，然后停止它，再重新生成计划。
 
 ## 更新
+
+如果客户端使用了配置文件，请在停止 broker 时运行 `python3 server.py --config FILE stop`，指定同一份配置文件。
 
 ```bash
 cd codex-mcp
@@ -284,7 +290,7 @@ git pull                  # 或下载新的 ZIP / 在 GitHub Desktop 中点击 "
 
 请在替换文件之前停止 broker，这样旧的 broker 不会加载新版本的文件；并且要在没有任务工作时停止。`stop` 会结束正在运行的回合，但不一定会结束这些回合启动的命令；停止时仍在工作的任务，之后会一直占用它的项目，直到你对它调用 `codex_resume`（见[仍在运行的命令](troubleshooting.zh-CN.md#仍在运行的命令)）。
 
-之后重启 MCP 客户端。已保存的任务和历史会保留。如果跳过 `stop`，工具调用会报错 *"A broker started by a different version or configuration is still running"*，直到你停止旧 broker 为止。
+之后重启 MCP 客户端。已保存的任务和历史会保留。如果跳过 `stop`，工具调用会报错 *"A broker started by a different version or configuration is still running"*，表示以其他版本或配置启动的 broker 仍在运行。停止旧版 broker 后才能继续调用工具。
 
 ## 卸载
 

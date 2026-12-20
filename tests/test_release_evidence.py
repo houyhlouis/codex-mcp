@@ -1,0 +1,144 @@
+"""Synthetic release records only. No checkout, tag or CI changes."""
+
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import call, patch
+
+from scripts import release_evidence as evidence
+
+SHA = "a" * 40
+OTHER = "b" * 40
+VERSION = "9.8.7"
+TAG = "refs/tags/v" + VERSION
+
+
+def records(*, ci=False):
+    data = evidence.template(SHA, VERSION)
+    for name, row in data["gates"].items():
+        row["reference"] = f"checklist.md#{name}"
+    if ci:
+        for number, name in enumerate(evidence.CI, 1):
+            link = f"https://github.com/houyhlouis/codex-mcp/actions/runs/111/job/{number}"
+            data["gates"][name].update(status="passed", reference=link)
+    return data
+
+
+class ReleaseEvidenceTest(unittest.TestCase):
+    def test_candidate_distinguishes_local_checks_missing_ci_live_and_official_scan(self):
+        data = records()
+        data["gates"]["offline"].update(status="passed", reference="offline.log | run 1")
+        data["gates"]["live"].update(status="skipped", reference="decisions.md#no-live-account")
+        data["gates"]["upgrade"].update(status="waived", reference="decisions.md#upgrade-waiver")
+        with patch.object(evidence, "git") as git:
+            table = evidence.report(data, SHA, VERSION)
+            git.assert_not_called()
+        self.assertIn("Local candidate (no tag checked)", table)
+        self.assertIn(SHA, table)
+        self.assertIn(VERSION, table)
+        self.assertEqual(table.count("CI offline /"), 6)
+        self.assertIn("CI pinned protocol and contracts | pending", table)
+        self.assertIn(r"Local offline tests | passed | `offline.log \| run 1`", table)
+        self.assertIn("Live account tests | skipped", table)
+        self.assertIn("Official Glama inspection | pending", table)
+        self.assertIn("explicitly waived | `decisions.md#upgrade-waiver`", table)
+        for name in ("latest", "sdk", "packaging", "pinned"):
+            self.assertIn("checklist.md#" + name, table)
+
+    def test_tag_dry_run_peels_exact_ref_and_checks_ci_without_claiming_release_readiness(self):
+        with patch.object(evidence, "git", side_effect=[OTHER, SHA]) as git:
+            table = evidence.report(records(ci=True), SHA, VERSION, TAG)
+        self.assertEqual(git.call_args_list, [call("show-ref", "--verify", "--hash", TAG),
+                                             call("rev-parse", "--verify", OTHER + "^{commit}")])
+        self.assertIn(TAG, table)
+        self.assertEqual(table.count("| passed |"), 7)
+        self.assertIn("unverified", table)
+        self.assertIn("does not establish release readiness", table)
+
+    def test_branch_dispatch_wrong_version_and_bare_tag_are_not_tag_refs(self):
+        for ref in ("refs/heads/v" + VERSION, "refs/tags/v0.0.1", "v" + VERSION, ""):
+            with self.subTest(ref=ref), patch.object(evidence, "git") as git:
+                with self.assertRaisesRegex(ValueError, "Expected release ref"):
+                    evidence.report(records(ci=True), SHA, VERSION, ref)
+                git.assert_not_called()
+
+    def test_wrong_tag_commit_and_stale_package_or_tested_commit_are_rejected(self):
+        data = records(ci=True)
+        with patch.object(evidence, "git", return_value=OTHER), self.assertRaisesRegex(ValueError, "Local tag"):
+            evidence.report(data, SHA, VERSION, TAG)
+        for field, value in (("version", "0.0.1"), ("sha", OTHER), ("sha", SHA[:7])):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "full HEAD SHA"):
+                evidence.report({**data, field: value}, SHA, VERSION)
+
+    def test_every_ci_job_must_pass_at_the_tested_commit_for_tag_check(self):
+        for name in evidence.CI:
+            for change in (None, {"sha": OTHER}, {"status": "skipped"}, {"status": "waived"}, {"status": "pending"}):
+                with self.subTest(gate=name, change=change), patch.object(evidence, "git", return_value=SHA):
+                    data = records(ci=True)
+                    if change:
+                        data["gates"][name].update(change)
+                    else:
+                        del data["gates"][name]
+                    with self.assertRaises(ValueError):
+                        evidence.report(data, SHA, VERSION, TAG)
+
+    def test_a_passed_ci_gate_needs_its_own_job_link(self):
+        data = records(ci=True)
+        duplicate = data["gates"]["ci-ubuntu-3.11"]["reference"]
+        for ref in (TAG, "local.log", duplicate, duplicate.replace("codex-mcp", "other")):
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "distinct GitHub Actions job"):
+                data["gates"]["ci-protocol"]["reference"] = ref
+                evidence.report(data, SHA, VERSION)
+
+    def test_status_references_and_sha_are_required_even_for_non_ci_gates(self):
+        for change in ({"sha": OTHER}, {"status": "green"}, {"reference": " "}, {"reference": "x\n| injected |"},
+                       {"status": "waived", "reference": ""}, {"status": "passed", "reference": None}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                data = records()
+                data["gates"]["live"].update(change)
+                evidence.report(data, SHA, VERSION)
+
+    def test_cli_template_and_tag_check_support_paths_with_spaces_and_fail_closed(self):
+        with (
+            tempfile.TemporaryDirectory(prefix="release test ") as directory,
+            patch.object(evidence, "REPO", Path(directory)),
+            patch.object(evidence, "release_version", return_value=VERSION),
+            patch.dict(os.environ, GIT_DIR="elsewhere"),
+            patch.object(subprocess, "check_output") as run,
+            redirect_stderr(io.StringIO()),
+        ):
+            path = Path(directory) / "test results.json"
+            run.side_effect = ["", "", SHA]
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(evidence.main(["--template"]), 0)
+            self.assertEqual(run.call_args.kwargs["cwd"], Path(directory))
+            self.assertNotIn("GIT_DIR", run.call_args.kwargs["env"])
+            self.assertEqual(run.call_args.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
+            self.assertEqual(json.loads(output.getvalue()), evidence.template(SHA, VERSION))
+            path.write_text(output.getvalue(), encoding="utf-8")
+            run.side_effect = ["", "", SHA]
+            self.assertEqual(evidence.main([str(path)]), 1)
+            path.write_text(json.dumps(records()), encoding="utf-8")
+            run.side_effect = ["", "", SHA]
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(evidence.main([str(path)]), 0)
+            self.assertIn("Local candidate", output.getvalue())
+            path.write_text(json.dumps(records(ci=True)), encoding="utf-8")
+            args = [str(path), "--check-tag", TAG]
+            run.side_effect = ["", "", SHA, OTHER, SHA]
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(evidence.main(args), 0)
+            self.assertIn(TAG, output.getvalue())
+            for replies in (["", " M pyproject.toml"], ["", "", SHA, subprocess.CalledProcessError(1, "git")]):
+                run.side_effect = replies
+                self.assertEqual(evidence.main(args), 1)
+            path.write_text('{"gates": {}, "gates": {}}', encoding="utf-8")
+            run.side_effect = ["", "", SHA]
+            with redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(evidence.main(args), 1)
+            self.assertIn("Duplicate evidence field", error.getvalue())

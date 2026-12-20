@@ -22,7 +22,7 @@ python3 server.py status       # starts the broker; should show "signed_in": tru
 python3 server.py doctor
 ```
 
-`doctor` checks the installation. Its report starts with a one-line verdict, then lists problems and warnings, each with what to do about it, then the checks that passed, and finally the paths and settings it found. It does not use a model. By default it starts nothing and changes nothing: it only creates a private temporary folder and removes it again.
+`doctor` gives a one-line verdict, suggested fixes for problems and warnings, the checks that passed and the paths and settings it found. It uses no model. By default it can run `codex --version` in a private temporary home and query an existing broker for health and sign-in status. It starts no broker unless you request it.
 
 It reports:
 
@@ -36,14 +36,16 @@ It reports:
 | Option | What it adds |
 |---|---|
 | `--json` | Machine-readable output |
-| `--start-broker` | Lets `doctor` start the broker and Codex, so that it can also report whether Codex is signed in. This creates the state folder |
-| `--schema` | Generates Codex's protocol description and checks the server's messages against it. No model is used |
+| `--start-broker` | Allows `doctor` to connect to or start the broker and Codex for a status check. Startup can create the state folder |
+| `--schema` | Requires a working Codex CLI. Checks the generated method list. A source checkout with `jsonschema` installed adds wire validation. Otherwise look for `schema_wire_unchecked`. The [stdio smoke check](development.md#optional-compatibility-checks) runs separately |
+
+In the JSON report, `facts.probes.start_broker` and `facts.probes.schema` record the options you requested. `facts.probes.attempted` lists which of `version`, `start_broker` and `schema` the doctor actually tried. The findings give the outcomes. For instance, with no executable, the list stays empty even if you requested both options.
 
 The exit code is 0 when everything is fine, 1 when there are warnings and 2 when there are errors. If you use a settings file, pass it as in your MCP client configuration: `python3 server.py --config /path/config.toml doctor`.
 
 Run `doctor` in the same environment as your MCP client. A check that passes in your terminal can fail inside a restricted container, and the other way round.
 
-With `--json`, `doctor` records the effective Codex home in three places:
+When the relevant settings and broker details are available, `--json` shows the effective Codex home in these fields.
 
 ```text
 facts.environment_identity.codex_home    # the client's Codex home
@@ -69,7 +71,8 @@ When `doctor` cannot check the database for another reason, it reports `database
 
 | Symptom | Cause and fix |
 |---|---|
-| `Codex executable not found` | Codex is not on the `PATH` that the MCP client sees. Set `codex_binary` to the absolute path in a [settings file](configuration.md). If the message ends with `Empty or relative PATH entries were ignored`, your `PATH` contains entries such as `.` that are never searched. |
+| `Codex executable not found` | `config_ok` with `binary_missing` means the settings are valid but the client's `PATH` lacks Codex or the configured executable has moved. Empty and relative entries such as `.` are skipped. Install Codex or correct the absolute `codex_binary` path in your [settings file](configuration.md). |
+| `config_invalid` | Check the settings file and its permissions. Malformed TOML stops discovery. The doctor does not guess a fallback executable or run it. |
 | `codex_binary=... is a relative path` | Write the absolute path of the Codex program in `codex_binary`. See [How Codex is found](configuration.md#how-codex-is-found). |
 | `Codex 0.167.0 or newer is required` | Run `codex update`, then `python3 server.py stop`. |
 | `optional_native_capability_unavailable: ...` | The installed Codex lacks an optional feature that this tool needs. Use another control, or install a tested Codex version and run `python3 server.py stop`. |
@@ -90,8 +93,8 @@ When `doctor` cannot check the database for another reason, it reports `database
 | ``The running broker uses a different Codex home (CODEX_HOME). Stop it with `python server.py stop` (add the same --config option if you use one), then retry. Use separate state directories (state_dir) to run different Codex homes at the same time.`` | The client's effective `CODEX_HOME` differs from the running broker's. Run `python3 server.py stop` (with the same `--config`, if any) and retry, or give each Codex home its own `state_dir`; see [Codex home and state folders](configuration.md#codex-home-and-state-folders). |
 | `Broker failed to start` / `did not become ready` | Read `broker.log` in the state folder. Some locked-down containers forbid Unix sockets. |
 | `Work directory ... missing` / `must be an absolute path` | Pass an absolute path, or let the main agent create the folder with `codex_projects` (`action: "create"`). |
-| `Select a dedicated project directory, not the home directory` | Choose a project subfolder. Your whole home folder or a drive root cannot be a project. |
-| `Project directory overlaps private state` | The project contains, or is inside, the state folder or the settings file. Use another folder. |
+| `Project directory must exclude the home directory and filesystem roots` | Pick a dedicated subfolder. Your home and its ancestors cannot be projects. |
+| `Project directory overlaps private state or credential storage` or `Project directory overlaps the operator configuration or Codex credentials` | Choose a folder outside the [protected paths](security.md#project-boundary-and-sandbox) that also contains none of them. Resolved targets count too. |
 | `State database schema version ... is newer than supported version ...` | The state folder was last used by a newer codex-mcp. Update the code to that version, or point `state_dir` to another folder. The database was not changed. |
 | `State database migration failed; previous state was preserved` | The upgrade was undone. Keep the state folder and the `state.sqlite3.pre-v*.bak` backup in it, and report the problem. |
 | `Another task is active in this project` | Another task still reserves the folder. The message names the task and the reason after `Blocking workspace claims:`, for example `[goal=active]` or `[background=active]`. Pause or clear the goal, empty the queue or stop the background terminals, then call `codex_resume` for that task. A project is freed automatically once Codex confirms nothing can still run in it; see [Why a project stays busy](tools.md#why-a-project-stays-busy). |
@@ -121,15 +124,15 @@ When `doctor` cannot check the database for another reason, it reports `database
 | `The worktree has commits outside its base; use keep_branch=True ...` | Cleanup with `keep_branch: true` removes the folder and keeps the branch with its commits. |
 | `The process list could not be read; workspace ownership is kept` | Linux only. The server could not read `/proc` and therefore cannot tell whether a leftover process is still running. Run `python3 server.py doctor`, which says why. If `/proc` cannot be made readable, set `sandbox_process_check = false` and restart the broker. |
 | `Workspace changed during the process check` | The project's reservations changed three times while the server was looking for leftover processes. Look at `codex_get`, then retry with a new `request_id`. |
-| `This conversation no longer exists in Codex or cannot be read` | The conversation was removed from Codex, for example with its session files. Free the project with `codex_delete` and the `confirm_thread_id` from the message. The task's audit records are kept. See [A task whose conversation is gone](tools.md#a-task-whose-conversation-is-gone). |
+| `Stored conversation could not be read` / `Codex could not resume this conversation. Inspect its history before retrying` / `Codex could not read the requested conversation history` | Codex refused to read or resume the conversation. The server preserves existing workspace claims and reports a redacted `native_rejected` error with a numeric `native_code` when available (or `state_conflict` for older stored claims), while transport failures or lost acknowledgements can return other error codes or uncertain delivery. Inspect `codex_get` and `codex_history`, then deliberately retry `codex_resume` with a new `operation_id` if recovery is still needed. Nothing is deleted automatically, and failed inspection alone never justifies deletion. `codex_delete` permanently deletes an existing conversation with explicit owner intent and `confirm_thread_id`, while locally retiring missing or unreadable history requires independent user confirmation and the server's two-pass absence checks. See [A task whose conversation is gone](tools.md#a-task-whose-conversation-is-gone). |
 | `File approval proposal is stale or unknown` | Codex changed the patch after it was shown. Review the request again. |
 | `Another task is active in this project` | Only one independent task may work in a folder at a time. Wait, interrupt it, or use a separate folder or worktree. |
 | `Concurrent task limit reached` | Finish or interrupt a task, or raise `max_tasks`. |
 | `Configuration must be owned by this user...` | Run `chmod 600` on the settings file (macOS/Linux). On Windows, make sure only your account can modify it. |
 | `State directory must be owned by this user with mode 0700` | `chmod 700` the state folder, or choose a new `state_dir`. |
 | `state_dir is too long for a Unix socket path` | Choose a shorter `state_dir`. |
-| `The legacy unelevated Windows sandbox cannot enforce denied reads` | Switch Codex to its default Windows sandbox (see [installation](installation.md#windows-notes)). |
-| A tool inside Codex is "not found" (for example a compiler in an unusual location) | Add its folder to `toolchain_paths`, then `stop` the broker. |
+| `The legacy unelevated Windows sandbox cannot enforce denied reads` | This startup refusal is `native_protocol_incompatible` with `uncertain: false`. Select a working [native MXC/elevated sandbox](installation.md#windows-notes) in Codex. An actual startup disconnect reports `transport_unavailable`. |
+| A tool inside Codex is "not found" or `doctor` reports `toolchain_unreadable` | Check that the tool exists and is readable. Grant only its real file or dedicated folder in [`toolchain_paths`](configuration.md#toolchain-paths). Stop the broker and restart the client after changing settings. |
 | `Model is not in the visible Codex catalog` / `Unsupported reasoning effort` | Call `codex_models` and use a listed combination. |
 | `Previous operation with this request_id is uncertain` | That key was already used and failed or was interrupted. Inspect the task, then use a new `request_id`. |
 | `Resume could not commit a consistent native recovery snapshot` | The task changed while `codex_resume` was reading its state from Codex, three times in a row. Nothing was acknowledged or released. Look at `codex_get`, then call `codex_resume` again with a new `request_id`. |
