@@ -2,9 +2,7 @@
 
 English | [简体中文](CHANGELOG.zh-CN.md)
 
-## 0.4.0 — Unreleased
-
-0.4.0 is unreleased. The latest GitHub release is `v0.3.0`. There is no `v0.4.0` tag or PyPI publication. For hosted CI results, find the exact candidate commit in [GitHub Actions Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml). A fresh official Glama inspection of the full catalog remains unverified. Live account tests and real-model routing evaluations were not run. See [local validation](docs/development.md#validation-status).
+## 0.4.0
 
 **Client compatibility.** This pre-1.0 minor update adds static discovery and an optional approval-review mode. It preserves all 34 tool names, existing aliases and operation receipts. The default remains `full` and the optional `core` profile still lists 17. For new code reviews, match the selector to the target. Use the default event scope to include descendants. During a mixed-version rollout, handle both JSON-RPC argument errors and `isError` tool results.
 
