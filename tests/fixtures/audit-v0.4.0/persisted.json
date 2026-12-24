@@ -1,0 +1,276 @@
+{
+  "schema_version": 11,
+  "fixture_time": 1764028800.0,
+  "source": "Independent synthetic v0.4 SQLite snapshots from routing fixtures RT-05, RT-07, RT-08 and RT-27. Project paths and identities use fixture labels. Plan and evidence digests reflect those substitutions. The queue receipt uses the historical unused limit default. The uncertain rename and expired unarchive keys were seeded explicitly. Rows are samples, not a database backup.",
+  "pending": {
+    "projects": [
+      {
+        "id": "fixture-project",
+        "data": "{\"id\": \"fixture-project\", \"project_id\": \"fixture-project\", \"path\": \"/fixture/parser\", \"created_at\": 1764028800.0}",
+        "revision": 1
+      }
+    ],
+    "tasks": [
+      {
+        "id": "T1",
+        "data": "{\"id\": \"T1\", \"thread_id\": \"native-T1\", \"project_id\": \"fixture-project\", \"project\": \"/fixture/parser\", \"status\": \"waiting\", \"model\": \"test-model\", \"effort\": \"medium\", \"access\": \"write\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"verified_generation\": 1, \"approval_mode\": \"ask\", \"approvals_reviewer\": \"user\", \"can_accept_direct_input\": true, \"created_at\": 1763942400.0, \"updated_at\": 1764028800.0, \"projection_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"turn_status\": \"inProgress\", \"evidence_complete\": true, \"evidence_gaps\": [], \"summary\": \"\", \"files\": [], \"commands\": [], \"plan\": [{\"step\": \"Run fixture\", \"status\": \"inProgress\"}], \"diff\": \"\", \"error\": null, \"active_settings\": {}, \"last_automatic_review\": null, \"recovered_turn_status\": null, \"projection_sources\": {}, \"diff_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"archived\": false, \"turn_start\": null, \"queue_reservation\": null, \"queue_uncertain\": false, \"usage_scope\": \"cumulative\", \"workspace_execution_project\": \"/fixture/parser\"}",
+        "revision": 8,
+        "thread_id": "native-T1",
+        "parent_task_id": null,
+        "root_task_id": "T1",
+        "status": "waiting",
+        "project_id": "fixture-project",
+        "project": "/fixture/parser",
+        "archived": 0,
+        "deleted": 0,
+        "projection": "{\"id\": \"T1\", \"thread_id\": \"native-T1\", \"project_id\": \"fixture-project\", \"project\": \"/fixture/parser\", \"status\": \"waiting\", \"model\": \"test-model\", \"effort\": \"medium\", \"access\": \"write\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"verified_generation\": 1, \"approval_mode\": \"ask\", \"approvals_reviewer\": \"user\", \"can_accept_direct_input\": true, \"created_at\": 1763942400.0, \"updated_at\": 1764028800.0, \"projection_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"turn_status\": \"inProgress\", \"evidence_complete\": true, \"evidence_gaps\": [], \"diff_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"archived\": false, \"turn_start\": null, \"queue_reservation\": null, \"usage_scope\": \"cumulative\", \"workspace_execution_project\": \"/fixture/parser\", \"counts\": {\"files\": 0, \"commands\": 0, \"plan\": 1}, \"has_diff\": false, \"has_error\": false, \"revision\": 8}"
+      }
+    ],
+    "requests": [
+      {
+        "id": "RQ1",
+        "data": "{\"id\": \"RQ1\", \"task_id\": \"T1\", \"method\": \"item/tool/requestUserInput\", \"kind\": \"user_input\", \"params\": {\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"itemId\": \"q1\", \"isBlocking\": true, \"questions\": [{\"id\": \"choice\", \"header\": \"Choose\", \"question\": \"Which option?\", \"options\": null}]}, \"content_redacted\": false, \"redaction_count\": 0, \"rpc_id\": 1001, \"generation\": 1, \"status\": \"pending\", \"created_at\": 1764028800.0, \"parent_task_id\": null, \"root_task_id\": \"T1\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null}",
+        "revision": 1,
+        "task_id": "T1",
+        "status": "pending",
+        "kind": "user_input",
+        "generation": "1",
+        "rpc_key": "1001",
+        "thread_id": "native-T1",
+        "turn_id": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+        "item_id": "q1",
+        "projection": "{\"id\": \"RQ1\", \"task_id\": \"T1\", \"method\": \"item/tool/requestUserInput\", \"kind\": \"user_input\", \"params\": {\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"itemId\": \"q1\", \"isBlocking\": true, \"questions\": [{\"id\": \"choice\", \"header\": \"Choose\", \"question\": \"Which option?\", \"options\": null}]}, \"content_redacted\": false, \"redaction_count\": 0, \"status\": \"pending\", \"created_at\": 1764028800.0, \"parent_task_id\": null, \"root_task_id\": \"T1\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null, \"revision\": 1, \"content_bytes\": 630, \"proposal_bytes\": 2, \"preview\": \"{\\\"isBlocking\\\":true,\\\"itemId\\\":\\\"q1\\\",\\\"questions\\\":[{\\\"header\\\":\\\"Choose\\\",\\\"id\\\":\\\"choice\\\",\\\"options\\\":null,\\\"question\\\":\\\"Which option?\\\"}],\\\"threadId\\\":\\\"native-T1\\\",\\\"turnId\\\":\\\"e87878e3-6999-463a-8d4a-3b430fa4b5d2\\\"}\", \"preview_truncated\": false, \"details_truncated\": false, \"detail_tool\": \"codex_review_request\", \"pending_request_id\": \"RQ1\", \"request_id_kind\": \"pending_request\"}"
+      }
+    ],
+    "turns": [
+      {
+        "ordinal": 1,
+        "task_id": "T1",
+        "thread_id": "native-T1",
+        "turn_id": "U0",
+        "status": "completed",
+        "error": "null",
+        "revision": 2
+      },
+      {
+        "ordinal": 2,
+        "task_id": "T1",
+        "thread_id": "native-T1",
+        "turn_id": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+        "status": "inProgress",
+        "error": "null",
+        "revision": 1
+      }
+    ],
+    "events": [
+      {
+        "seq": 1,
+        "task_id": "T1",
+        "kind": "bridge/input",
+        "at": 1764028800.0,
+        "data": "{\"text\": \"question\"}"
+      },
+      {
+        "seq": 2,
+        "task_id": "T1",
+        "kind": "turn/started",
+        "at": 1764028800.0,
+        "data": "{\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"turn\": {\"id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"status\": \"inProgress\", \"items\": []}}"
+      },
+      {
+        "seq": 3,
+        "task_id": "T1",
+        "kind": "turn/plan/updated",
+        "at": 1764028800.0,
+        "data": "{\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"plan\": [{\"step\": \"Run fixture\", \"status\": \"inProgress\"}]}"
+      },
+      {
+        "seq": 4,
+        "task_id": "T1",
+        "kind": "item/agentMessage/delta",
+        "at": 1764028800.0,
+        "data": "{\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"itemId\": \"message\", \"delta\": \"Working\"}"
+      },
+      {
+        "seq": 5,
+        "task_id": "T1",
+        "kind": "bridge/request",
+        "at": 1764028800.0,
+        "data": "{\"id\": \"RQ1\", \"task_id\": \"T1\", \"method\": \"item/tool/requestUserInput\", \"kind\": \"user_input\", \"params\": {\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"itemId\": \"q1\", \"isBlocking\": true, \"questions\": [{\"id\": \"choice\", \"header\": \"Choose\", \"question\": \"Which option?\", \"options\": null}]}, \"content_redacted\": false, \"redaction_count\": 0, \"status\": \"pending\", \"created_at\": 1764028800.0, \"parent_task_id\": null, \"root_task_id\": \"T1\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null, \"revision\": 1}"
+      }
+    ],
+    "turn_results": [
+      {
+        "id": "dd7fcb35-484d-4687-bfb3-5a0b74510d5a",
+        "task_id": "T1",
+        "turn_id": "U0",
+        "revision": 1,
+        "created_at": 1764028800.0,
+        "sha256": "cbbde91ba1e692f6d89367c904502709ae7d9b490dc11c42efb08189ddfbbb3d",
+        "data": "{\"format_version\": 1, \"task_id\": \"T1\", \"thread_id\": \"native-T1\", \"turn_id\": \"U0\", \"status\": \"completed\", \"evidence_completeness\": {\"complete\": true, \"gaps\": [], \"events_complete\": true, \"artifacts_complete\": true}, \"agent_claims\": [], \"observed_commands\": [], \"reported_changes\": [], \"artifacts\": [], \"limitations\": [{\"reason\": \"Agent claims, native file reports and command exit codes are evidence, not verification of correctness\"}]}"
+      }
+    ],
+    "workspace_claims": [
+      {
+        "task_id": "T1",
+        "kind": "turn",
+        "family_id": "T1",
+        "project": "/fixture/parser",
+        "state": "active",
+        "data": "{\"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\"}",
+        "revision": 5
+      },
+      {
+        "task_id": "T1",
+        "kind": "goal",
+        "family_id": "T1",
+        "project": "/fixture/parser",
+        "state": "inactive",
+        "data": "{\"source\": \"native_reconciliation\", \"status\": null}",
+        "revision": 1
+      },
+      {
+        "task_id": "T1",
+        "kind": "queue",
+        "family_id": "T1",
+        "project": "/fixture/parser",
+        "state": "inactive",
+        "data": "{\"source\": \"native_reconciliation\"}",
+        "revision": 1
+      },
+      {
+        "task_id": "T1",
+        "kind": "background",
+        "family_id": "T1",
+        "project": "/fixture/parser",
+        "state": "inactive",
+        "data": "{\"source\": \"native_reconciliation\"}",
+        "revision": 1
+      },
+      {
+        "task_id": "T1",
+        "kind": "uncertain",
+        "family_id": "T1",
+        "project": "/fixture/parser",
+        "state": "inactive",
+        "data": "{\"source\": \"native_reconciliation\"}",
+        "revision": 1
+      }
+    ],
+    "operations": [
+      {
+        "id": "op-send",
+        "fingerprint": "20a11c1233e09debc86334db26e077b061e7d963bd1521361ebae7feb18783e3",
+        "state": "done",
+        "result": "{\"id\": \"T1\", \"thread_id\": \"native-T1\", \"project_id\": \"fixture-project\", \"project\": \"/fixture/parser\", \"status\": \"waiting\", \"model\": \"test-model\", \"effort\": \"medium\", \"access\": \"write\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"verified_generation\": 1, \"approval_mode\": \"ask\", \"approvals_reviewer\": \"user\", \"can_accept_direct_input\": true, \"created_at\": 1763942400.0, \"updated_at\": 1764028800.0, \"projection_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"turn_status\": \"inProgress\", \"evidence_complete\": true, \"evidence_gaps\": [], \"summary\": \"\", \"files\": [], \"commands\": [], \"plan\": [{\"step\": \"Run fixture\", \"status\": \"inProgress\"}], \"diff\": \"\", \"error\": null, \"active_settings\": {}, \"last_automatic_review\": null, \"recovered_turn_status\": null, \"projection_sources\": {}, \"diff_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"archived\": false, \"turn_start\": null, \"queue_reservation\": null, \"queue_uncertain\": false, \"usage_scope\": \"cumulative\", \"workspace_execution_project\": \"/fixture/parser\", \"revision\": 8, \"process_state\": {\"os_process_check\": {\"available\": false, \"reason\": \"disabled\", \"processes_total\": null, \"pids\": [], \"truncated\": false, \"checked_at\": 1764028800.0}}, \"family_usage\": {\"active_seconds\": 0.0, \"turns\": 1, \"native_turns\": 1, \"tokens\": null, \"output_bytes\": {\"journal\": 1119, \"artifacts\": 0, \"total\": 1119}, \"complete\": false, \"gaps\": [\"tokens_not_reported\"], \"reserved_turns\": 0, \"children\": 0, \"reserved_children\": 0, \"native_limit_violations\": [], \"native_goal_budgets\": [], \"native_goal_budgets_truncated\": false, \"token_budget_preference\": \"family_soft_limit\"}, \"budget\": {}, \"budget_stop\": null, \"pending_requests\": [{\"id\": \"RQ1\", \"task_id\": \"T1\", \"method\": \"item/tool/requestUserInput\", \"kind\": \"user_input\", \"params\": {\"threadId\": \"native-T1\", \"turnId\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"itemId\": \"q1\", \"isBlocking\": true, \"questions\": [{\"id\": \"choice\", \"header\": \"Choose\", \"question\": \"Which option?\", \"options\": null}]}, \"content_redacted\": false, \"redaction_count\": 0, \"status\": \"pending\", \"created_at\": 1764028800.0, \"parent_task_id\": null, \"root_task_id\": \"T1\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null, \"revision\": 1, \"content_bytes\": 630, \"proposal_bytes\": 2, \"preview\": \"{\\\"isBlocking\\\":true,\\\"itemId\\\":\\\"q1\\\",\\\"questions\\\":[{\\\"header\\\":\\\"Choose\\\",\\\"id\\\":\\\"choice\\\",\\\"options\\\":null,\\\"question\\\":\\\"Which option?\\\"}],\\\"threadId\\\":\\\"native-T1\\\",\\\"turnId\\\":\\\"e87878e3-6999-463a-8d4a-3b430fa4b5d2\\\"}\", \"preview_truncated\": false, \"details_truncated\": false, \"detail_tool\": \"codex_review_request\", \"pending_request_id\": \"RQ1\", \"request_id_kind\": \"pending_request\"}], \"pending_requests_next_cursor\": null, \"pending_requests_has_more\": false, \"pending_requests_total\": 1, \"view\": \"default\", \"family_status\": \"active\", \"subagents\": [], \"subagents_next_offset\": null, \"workspace_claims\": [{\"task_id\": \"T1\", \"kind\": \"turn\", \"family_id\": \"T1\", \"project\": \"/fixture/parser\", \"state\": \"active\", \"data\": {\"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\"}, \"revision\": 5}], \"workspace_claims_next_offset\": null, \"workspace_claims_total\": 1, \"workspace_reserved\": true, \"event_cursor\": 5}",
+        "task_id": "T1"
+      },
+      {
+        "id": "op-rename",
+        "fingerprint": "a3e7a034c3d6eac26eb4d873b4fa38ced2970fc392698be6b051721e90467dcc",
+        "state": "uncertain",
+        "result": null,
+        "task_id": "T1"
+      }
+    ],
+    "operation_details": [
+      {
+        "id": "op-send",
+        "task_id": "T1",
+        "name": "codex_send",
+        "created_at": 1764028800.0,
+        "data": "{\"tool\": \"codex_send\", \"arguments\": {\"mode\": \"follow_up\", \"prompt_preview\": \"question\", \"prompt_truncated\": false}, \"acknowledged_turn\": {\"task_id\": \"T1\", \"thread_id\": \"native-T1\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"native_turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\"}, \"operation_outcome\": {\"acknowledgement\": \"acknowledged\", \"error_code\": null}}"
+      }
+    ],
+    "operation_tombstones": [
+      {
+        "id": "op-archive",
+        "fingerprint": "0d9d880d20a41b719c435c02202cbd06420591ed3cb8f0f363cd168a29b8b842",
+        "task_id": "T1",
+        "expired_at": 1764028799.0
+      }
+    ],
+    "metadata": [
+      {
+        "key": "mcp_execution:00000000000000000000000000000001",
+        "value": "{\"id\": \"00000000000000000000000000000001\", \"created_at\": 1764028800.0, \"revision\": 3, \"operation_id\": \"op-send\", \"tool_name\": \"codex_send\", \"bridge_task_id\": \"T1\", \"thread_id\": \"native-T1\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"state\": \"input_required\", \"generation\": 1, \"cancel_requested\": false, \"inputs\": {\"00000000000000000000000000000002\": {\"request_id\": \"RQ1\", \"generation\": 1, \"proposal_hash\": \"b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"item_id\": \"q1\", \"request_revision\": 1, \"consumed\": false, \"issued\": true, \"deny_only\": false, \"form_hash\": \"dae1783a450caf545d7aec2d5e1f3d381857140885f896c63904cf77e97b0ce6\", \"expires_at\": 1764029100.0}}, \"updated_at\": 1764028800.0}"
+      },
+      {
+        "key": "mcp_execution:00000000000000000000000000000003",
+        "value": "{\"id\": \"00000000000000000000000000000003\", \"created_at\": 1764028800.0, \"revision\": 4, \"state\": \"completed\", \"tool_name\": \"codex_review_request\", \"operation_id\": \"00000000000000000000000000000004\", \"bridge_task_id\": \"T1\", \"thread_id\": \"native-T1\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"generation\": 1, \"cancel_requested\": false, \"expires_at\": 1764029100.0, \"inputs\": {\"00000000000000000000000000000005\": {\"request_id\": \"RQ1\", \"generation\": 1, \"proposal_hash\": \"b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938\", \"turn_id\": \"e87878e3-6999-463a-8d4a-3b430fa4b5d2\", \"item_id\": \"q1\", \"request_revision\": 1, \"consumed\": true, \"issued\": true, \"deny_only\": false, \"form_hash\": \"dae1783a450caf545d7aec2d5e1f3d381857140885f896c63904cf77e97b0ce6\", \"expires_at\": 1764029100.0, \"review_mode\": \"prompt\"}}, \"updated_at\": 1764028800.0, \"terminal_at\": 1764028800.0}"
+      }
+    ]
+  },
+  "delegate": {
+    "operations": [
+      {
+        "id": "op-delegate",
+        "fingerprint": "447fea92b6a7848894cce34bf2ecde99119a06cd7736d459198ef55b6dae626d",
+        "state": "done",
+        "result": "{\"id\": \"P1\", \"thread_id\": \"native-P1\", \"project_id\": \"fixture-project\", \"project\": \"/fixture/parser\", \"status\": \"running\", \"model\": \"test-model\", \"effort\": \"medium\", \"access\": \"write\", \"turn_id\": \"U2\", \"verified_generation\": 1, \"approval_mode\": \"ask\", \"approvals_reviewer\": \"user\", \"can_accept_direct_input\": true, \"created_at\": 1763942400.0, \"updated_at\": 1764028800.0, \"projection_turn_id\": \"U2\", \"turn_status\": \"inProgress\", \"evidence_complete\": true, \"evidence_gaps\": [], \"summary\": \"\", \"files\": [], \"commands\": [], \"plan\": [{\"step\": \"Run fixture\", \"status\": \"inProgress\"}], \"diff\": \"\", \"error\": null, \"active_settings\": {}, \"last_automatic_review\": null, \"recovered_turn_status\": null, \"projection_sources\": {}, \"diff_turn_id\": \"U2\", \"archived\": false, \"turn_start\": null, \"queue_reservation\": null, \"queue_uncertain\": false, \"usage_scope\": \"cumulative\", \"revision\": 3, \"process_state\": {\"os_process_check\": {\"available\": false, \"reason\": \"disabled\", \"processes_total\": null, \"pids\": [], \"truncated\": false, \"checked_at\": 1764028800.0}}, \"family_usage\": {\"active_seconds\": 0.0, \"turns\": 0, \"native_turns\": 1, \"tokens\": null, \"output_bytes\": {\"journal\": 587, \"artifacts\": 0, \"total\": 587}, \"complete\": false, \"gaps\": [\"tokens_not_reported\"], \"reserved_turns\": 0, \"children\": 1, \"reserved_children\": 1, \"native_limit_violations\": [], \"native_goal_budgets\": [], \"native_goal_budgets_truncated\": false, \"token_budget_preference\": \"family_soft_limit\"}, \"budget\": {}, \"budget_stop\": null, \"pending_requests\": [], \"pending_requests_next_cursor\": null, \"pending_requests_has_more\": false, \"pending_requests_total\": 0, \"view\": \"default\", \"family_status\": \"active\", \"subagents\": [{\"id\": \"C1\", \"thread_id\": \"native-C1\", \"parent_task_id\": \"P1\", \"nickname\": null, \"status\": \"idle\", \"can_accept_direct_input\": false}], \"subagents_next_offset\": null, \"workspace_claims\": [{\"task_id\": \"P1\", \"kind\": \"turn\", \"family_id\": \"P1\", \"project\": \"/fixture/parser\", \"state\": \"active\", \"data\": {\"turn_id\": \"U2\"}, \"revision\": 1}], \"workspace_claims_next_offset\": null, \"workspace_claims_total\": 1, \"workspace_reserved\": true, \"event_cursor\": 4}",
+        "task_id": "P1"
+      }
+    ],
+    "operation_details": [
+      {
+        "id": "op-delegate",
+        "task_id": "P1",
+        "name": "codex_delegate",
+        "created_at": 1764028800.0,
+        "data": "{\"tool\": \"codex_delegate\", \"arguments\": {\"expected_turn_id\": \"U2\", \"prompt_preview\": \"Check the parser\", \"prompt_truncated\": false}, \"operation_outcome\": {\"acknowledgement\": \"acknowledged\", \"error_code\": null}}"
+      }
+    ]
+  },
+  "plan": {
+    "plans": [
+      {
+        "id": "7ad1e54bc0be67ccdd7156f34820cb06ee6bc87cdba9b0efcb59cff09dcca657",
+        "spec": "{\"version\": 1, \"name\": \"Parser\", \"nodes\": [{\"id\": \"check\", \"action\": \"start\", \"target\": {\"project_id\": \"fixture-project\"}, \"prompt\": \"Inspect parser\", \"after\": [], \"priority\": 0, \"on_failure\": \"stop\", \"handoff\": true}], \"max_parallel\": 2, \"needs_resolution\": []}",
+        "created_at": 1764028800.0,
+        "updated_at": 1764028800.0,
+        "revision": 10,
+        "done": 1,
+        "outcome": "succeeded",
+        "cancel_requested": 0,
+        "decision": "{\"dispatch\": [], \"skip\": [], \"blocked\": [], \"interrupt\": [], \"done\": true, \"outcome\": \"succeeded\"}"
+      }
+    ],
+    "plan_nodes": [
+      {
+        "plan_id": "7ad1e54bc0be67ccdd7156f34820cb06ee6bc87cdba9b0efcb59cff09dcca657",
+        "node_id": "check",
+        "position": 0,
+        "status": "succeeded",
+        "since": 1764028800.0,
+        "task_id": "e3dc37e4-c24e-4b63-8505-41b146ab3d0f",
+        "turn_id": "ac34f9d6-e74a-4722-9358-7945750806e6",
+        "operation_id": "plan:7ad1e54bc0be67ccdd7156f34820cb06ee6bc87cdba9b0efcb59cff09dcca657:check:0",
+        "attempt": 0,
+        "result_ref": "{\"tool\": \"codex_get\", \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"result_id\": \"1b75df9e-8d95-47da-9f5a-e7e7bf3beecd\", \"arguments\": {\"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"result_id\": \"1b75df9e-8d95-47da-9f5a-e7e7bf3beecd\", \"view\": \"result\"}, \"artifact_ids\": [], \"artifacts_truncated\": false}",
+        "data": "{\"dispatch_arguments\": {\"request_id\": \"plan:7ad1e54bc0be67ccdd7156f34820cb06ee6bc87cdba9b0efcb59cff09dcca657:check:0\", \"project_id\": \"fixture-project\", \"prompt\": \"Inspect parser\"}, \"tool\": \"codex_start\", \"reason\": \"completed\", \"ready_since\": 1764028800.0, \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"start_token\": \"689636fa-3a89-411a-86c6-41c3502fca89\", \"before_turn_id\": null, \"reconciled\": false}"
+      }
+    ],
+    "turn_results": [
+      {
+        "id": "1b75df9e-8d95-47da-9f5a-e7e7bf3beecd",
+        "task_id": "e3dc37e4-c24e-4b63-8505-41b146ab3d0f",
+        "turn_id": "ac34f9d6-e74a-4722-9358-7945750806e6",
+        "revision": 1,
+        "created_at": 1764028800.0,
+        "sha256": "8576520598ea52fb3a0c4fbd7ee9b2005c9a31241adb819abb8a51bd4a282412",
+        "data": "{\"format_version\": 1, \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"status\": \"completed\", \"evidence_completeness\": {\"complete\": false, \"gaps\": [\"file_bytes_unavailable\"], \"events_complete\": true, \"artifacts_complete\": false}, \"agent_claims\": [{\"source\": {\"event_seq\": 9, \"method\": \"item/completed\", \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"item_id\": \"message\"}, \"reported\": {\"id\": \"message\", \"type\": \"agentMessage\", \"phase\": \"final_answer\", \"text\": \"Fixture summary: Inspect parser\"}, \"content_redacted\": false, \"redaction_count\": 0}], \"observed_commands\": [{\"source\": {\"event_seq\": 6, \"method\": \"item/completed\", \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"item_id\": \"89286d2a-6226-4dcf-b3a5-e2aa002368e8\"}, \"reported\": {\"id\": \"89286d2a-6226-4dcf-b3a5-e2aa002368e8\", \"type\": \"commandExecution\", \"command\": \"python -m unittest\", \"cwd\": \"/fixture/parser\", \"status\": \"completed\", \"exitCode\": 0, \"durationMs\": 1, \"commandActions\": []}, \"content_redacted\": false, \"redaction_count\": 0}], \"reported_changes\": [{\"source\": {\"event_seq\": 7, \"method\": \"item/completed\", \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"item_id\": \"file1\"}, \"reported\": {\"id\": \"file1\", \"type\": \"fileChange\", \"status\": \"completed\", \"changes\": [{\"path\": \"sample.py\", \"kind\": {\"type\": \"update\"}, \"diff\": \"+ example\"}]}, \"content_redacted\": false, \"redaction_count\": 0}, {\"source\": {\"event_seq\": 8, \"method\": \"turn/diff/updated\", \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"item_id\": null}, \"reported\": {\"diff\": \"+ example\", \"type\": \"native_diff\"}, \"content_redacted\": false, \"redaction_count\": 0}], \"artifacts\": [], \"limitations\": [{\"source\": {\"event_seq\": 7, \"method\": \"item/completed\", \"task_id\": \"e3dc37e4-c24e-4b63-8505-41b146ab3d0f\", \"thread_id\": \"4adb121a-cff9-4309-adcc-4a288e336c4e\", \"turn_id\": \"ac34f9d6-e74a-4722-9358-7945750806e6\", \"item_id\": \"file1\"}, \"path\": \"sample.py\", \"reason\": \"File bytes were not captured; native changes are reports\"}, {\"reason\": \"Agent claims, native file reports and command exit codes are evidence, not verification of correctness\"}, {\"reason\": \"Evidence may be incomplete\", \"gaps\": [\"file_bytes_unavailable\"]}]}"
+      }
+    ]
+  },
+  "legacy_queue": {
+    "operations": [
+      {
+        "id": "op-queue",
+        "fingerprint": "0b44d67de031d52f4dd62769e41e7ef9d0b28205681a82bd656a94905b29ad54",
+        "state": "done",
+        "result": "{\"queuedSubmission\": {\"id\": \"3685f483-9706-478b-b687-c12d2cd102c2\", \"input\": [{\"type\": \"text\", \"text\": \"Run tests\", \"text_elements\": []}], \"clientUserMessageId\": \"op-queue\"}}",
+        "task_id": "T1"
+      }
+    ]
+  }
+}

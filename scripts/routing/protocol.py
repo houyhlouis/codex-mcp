@@ -1,4 +1,4 @@
-"""Paired eager-loading protocol and the four advertised surfaces."""
+"""Paired eager-loading protocol, frozen v2 surfaces and working candidates."""
 
 import copy
 import hashlib
@@ -10,10 +10,18 @@ from pathlib import Path
 from codex_local_mcp import mcp_presentation, profiles
 
 DATA = Path(__file__).resolve().parent
+RELEASE = DATA.parents[1] / "tests" / "fixtures" / "audit-v0.4.0"
 VERSION = "2025-11-25"
 AUDIT_SHA256 = "33e9afd5d1e45f31f3945540d10714f780aaa27c2fd7daf9a39671fd1aaf68f5"
 CATALOG_SHA256 = "a365e745481ba247a2a5b6fc72c84160167b9507d96cd54e489e76b08b39b293"
 INSTRUCTIONS_SHA256 = "0766abe76fb55a9ef5621c597a4a55258658f3d4e0121883c803b33dcceb2757"
+# Raw UTF-8 bytes pinned by the v0.5 audit's verification appendix.
+RELEASE_SHA256 = {
+    "tools-list-full.json": "049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1",
+    "instructions-full.txt": "fc4e33934129398ee23b74351c74936b54ab497333ea9f9340e5abc98d229eeb",
+    "tools-list-core.json": "825f0a5642ce425b5dcac926458efa95f0332af2ae58e3c3ac59923028388110",
+    "instructions-core.txt": "d67e91baa22f5460438a9bd0d4887956b9c1b0dbc9fda41f40d5eca6b5230ac4",
+}
 LEGACY = json.loads((DATA / "cases-v1.json").read_bytes())
 DESIGN = json.loads((DATA / "protocol-v2.json").read_bytes())
 ARMS = tuple(DESIGN["arms"])
@@ -83,11 +91,31 @@ class Arm:
         return sorted(self.tools, key=rank)
 
 
+def _verified(path, digest):
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError(f"Frozen routing input changed: {path.name}")
+    return raw
+
+
+def _released_arm(name, profile):
+    def read(filename):
+        return _verified(RELEASE / filename, RELEASE_SHA256[filename])
+
+    return Arm(name, json.loads(read(f"tools-list-{profile}.json"))["tools"],
+               read(f"instructions-{profile}.txt").decode("utf-8"))
+
+
+def load_candidates():
+    """Measure current surfaces separately from the preregistered four-arm v2 study."""
+    return {profile: Arm(f"candidate-{profile}", copy.deepcopy(profiles.catalog_for(VERSION, profile)),
+                         mcp_presentation.instructions_for(profile)) for profile in ("full", "core")}
+
+
 def load_arms():
-    baseline = json.loads((DATA / "unchanged_full.json").read_bytes())["tools"]
-    a = Arm("A", baseline, (DATA / "baseline-instructions.txt").read_bytes().decode("utf-8"))
-    b = Arm("B", profiles.catalog_for(VERSION, "full"), mcp_presentation.instructions_for("full"))
-    c = Arm("C", profiles.catalog_for(VERSION, "core"), mcp_presentation.instructions_for("core"))
+    baseline = json.loads(_verified(DATA / "unchanged_full.json", CATALOG_SHA256))["tools"]
+    a = Arm("A", baseline, _verified(DATA / "baseline-instructions.txt", INSTRUCTIONS_SHA256).decode("utf-8"))
+    b, c = _released_arm("B", "full"), _released_arm("C", "core")
     merged = copy.deepcopy([tool for tool in b.tools if tool["name"] != "codex_delegate"])
     send = next(tool for tool in merged if tool["name"] == "codex_send")
     delegate = next(tool for tool in b.tools if tool["name"] == "codex_delegate")

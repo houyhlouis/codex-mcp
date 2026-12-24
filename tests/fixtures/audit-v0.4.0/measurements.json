@@ -1,0 +1,422 @@
+{
+  "tag": "v0.4.0",
+  "revision": "55498873463dc6eb97123da183c8c443ac9b612a",
+  "audited_checkout": "ddd5f20a2df7c3b2e185418dd451f99261ec0f6c",
+  "python": "3.14.4",
+  "state_schema": 11,
+  "source": "Archived release with isolated homes and the synthetic routing harness. All catalog sizes come from the static MCP adapters.",
+  "normalized_protocol": "2025-11-25",
+  "normalized": "UTF-8 JSON object with tools, sorted keys, compact separators, ensure_ascii=False, no newline.",
+  "production": "UTF-8 json.dumps(result, ensure_ascii=False) with default separators. The JSON-RPC frame includes id tools and LF.",
+  "modern_protocol": "2026-07-28",
+  "modern_project_cap": 54000,
+  "test_reserve": 400,
+  "profiles": {
+    "full": {
+      "tools": 34,
+      "catalog_bytes": 49177,
+      "instructions_bytes": 3246,
+      "catalog_sha256": "049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1",
+      "instructions_sha256": "fc4e33934129398ee23b74351c74936b54ab497333ea9f9340e5abc98d229eeb",
+      "properties": 206,
+      "described": 124,
+      "revisions": {
+        "2024-11-05": {
+          "result_bytes": 37352,
+          "stdio_frame_bytes": 37398,
+          "output_schemas": 0,
+          "result_sha256": "245a84684a74649ae1833a9f6ba4a26ecb25b2300c861bbf171e367fbf508716"
+        },
+        "2025-03-26": {
+          "result_bytes": 37352,
+          "stdio_frame_bytes": 37398,
+          "output_schemas": 0,
+          "result_sha256": "245a84684a74649ae1833a9f6ba4a26ecb25b2300c861bbf171e367fbf508716"
+        },
+        "2025-06-18": {
+          "result_bytes": 53418,
+          "stdio_frame_bytes": 53464,
+          "output_schemas": 34,
+          "result_sha256": "049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1"
+        },
+        "2025-11-25": {
+          "result_bytes": 53418,
+          "stdio_frame_bytes": 53464,
+          "output_schemas": 34,
+          "result_sha256": "049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1"
+        },
+        "2026-07-28": {
+          "result_bytes": 53579,
+          "stdio_frame_bytes": 53625,
+          "output_schemas": 34,
+          "result_sha256": "429215f3e39b8dd8373a0b8387505b4b956635b94376ee577dcf500262856192"
+        }
+      },
+      "headroom_bytes": 421
+    },
+    "core": {
+      "tools": 17,
+      "catalog_bytes": 25440,
+      "instructions_bytes": 1864,
+      "catalog_sha256": "825f0a5642ce425b5dcac926458efa95f0332af2ae58e3c3ac59923028388110",
+      "instructions_sha256": "d67e91baa22f5460438a9bd0d4887956b9c1b0dbc9fda41f40d5eca6b5230ac4",
+      "properties": 102,
+      "described": 60,
+      "revisions": {
+        "2024-11-05": {
+          "result_bytes": 18913,
+          "stdio_frame_bytes": 18959,
+          "output_schemas": 0,
+          "result_sha256": "f0df4b1e9d6c6b9a430c9f17953b5a81bbc6a9ca5b362405f73541f98a02a835"
+        },
+        "2025-03-26": {
+          "result_bytes": 18913,
+          "stdio_frame_bytes": 18959,
+          "output_schemas": 0,
+          "result_sha256": "f0df4b1e9d6c6b9a430c9f17953b5a81bbc6a9ca5b362405f73541f98a02a835"
+        },
+        "2025-06-18": {
+          "result_bytes": 27616,
+          "stdio_frame_bytes": 27662,
+          "output_schemas": 17,
+          "result_sha256": "825f0a5642ce425b5dcac926458efa95f0332af2ae58e3c3ac59923028388110"
+        },
+        "2025-11-25": {
+          "result_bytes": 27616,
+          "stdio_frame_bytes": 27662,
+          "output_schemas": 17,
+          "result_sha256": "825f0a5642ce425b5dcac926458efa95f0332af2ae58e3c3ac59923028388110"
+        },
+        "2026-07-28": {
+          "result_bytes": 27777,
+          "stdio_frame_bytes": 27823,
+          "output_schemas": 17,
+          "result_sha256": "b96e03d250cd8bf70e84996f3383c6a0df603e2aef15f4387988aa66918a36a3"
+        }
+      },
+      "headroom_bytes": 26223
+    }
+  },
+  "modern_result_fields": {
+    "resultType": "complete",
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "codex-local-mcp",
+        "version": "0.4.0"
+      }
+    }
+  },
+  "core_names": [
+    "codex_status",
+    "codex_projects",
+    "codex_models",
+    "codex_start",
+    "codex_list",
+    "codex_get",
+    "codex_events",
+    "codex_send",
+    "codex_resume",
+    "codex_interrupt",
+    "codex_history",
+    "codex_requests",
+    "codex_respond",
+    "codex_review_request",
+    "codex_subagents",
+    "codex_delegate",
+    "codex_diff"
+  ],
+  "tool_bytes": {
+    "codex_plans": {
+      "normalized": 1645,
+      "production": 1763
+    },
+    "codex_status": {
+      "normalized": 1069,
+      "production": 1157
+    },
+    "codex_projects": {
+      "normalized": 1221,
+      "production": 1333
+    },
+    "codex_worktrees": {
+      "normalized": 1979,
+      "production": 2152
+    },
+    "codex_models": {
+      "normalized": 833,
+      "production": 909
+    },
+    "codex_start": {
+      "normalized": 2521,
+      "production": 2749
+    },
+    "codex_list": {
+      "normalized": 1042,
+      "production": 1139
+    },
+    "codex_get": {
+      "normalized": 2355,
+      "production": 2553
+    },
+    "codex_events": {
+      "normalized": 2305,
+      "production": 2508
+    },
+    "codex_send": {
+      "normalized": 2148,
+      "production": 2334
+    },
+    "codex_resume": {
+      "normalized": 1136,
+      "production": 1230
+    },
+    "codex_interrupt": {
+      "normalized": 1156,
+      "production": 1258
+    },
+    "codex_history": {
+      "normalized": 1150,
+      "production": 1254
+    },
+    "codex_requests": {
+      "normalized": 1112,
+      "production": 1212
+    },
+    "codex_respond": {
+      "normalized": 1513,
+      "production": 1623
+    },
+    "codex_review_request": {
+      "normalized": 1949,
+      "production": 2092
+    },
+    "codex_capabilities": {
+      "normalized": 970,
+      "production": 1045
+    },
+    "codex_settings": {
+      "normalized": 2344,
+      "production": 2543
+    },
+    "codex_subagents": {
+      "normalized": 1409,
+      "production": 1531
+    },
+    "codex_delegate": {
+      "normalized": 1457,
+      "production": 1571
+    },
+    "codex_fork": {
+      "normalized": 1178,
+      "production": 1286
+    },
+    "codex_rename": {
+      "normalized": 1199,
+      "production": 1303
+    },
+    "codex_archive": {
+      "normalized": 1142,
+      "production": 1248
+    },
+    "codex_delete": {
+      "normalized": 1250,
+      "production": 1358
+    },
+    "codex_compact": {
+      "normalized": 1035,
+      "production": 1129
+    },
+    "codex_revert": {
+      "normalized": 1352,
+      "production": 1466
+    },
+    "codex_queue": {
+      "normalized": 2151,
+      "production": 2337
+    },
+    "codex_review": {
+      "normalized": 1553,
+      "production": 1684
+    },
+    "codex_terminals": {
+      "normalized": 1281,
+      "production": 1399
+    },
+    "codex_goal": {
+      "normalized": 1481,
+      "production": 1605
+    },
+    "codex_skills": {
+      "normalized": 799,
+      "production": 871
+    },
+    "codex_diff": {
+      "normalized": 933,
+      "production": 1015
+    },
+    "codex_usage": {
+      "normalized": 609,
+      "production": 663
+    },
+    "codex_sessions": {
+      "normalized": 1855,
+      "production": 2019
+    }
+  },
+  "oracle": {
+    "scripted": true,
+    "model_evidence": false,
+    "seed": 20261125,
+    "repetitions": 1,
+    "workflows": 29,
+    "trials": 116,
+    "source_sha256": {
+      "cases-v1.json": "ec89983f856ad9ff65168c7e026a5ed5b679910bd0cf34fc451f8e5094985c68",
+      "protocol-v2.json": "349ff6c33ca6af16c8bc1fa95b8ffb6e2a810936b2d6242103fed27d3253654b"
+    },
+    "missing_primary_tools": [
+      "codex_archive",
+      "codex_capabilities",
+      "codex_compact",
+      "codex_delete",
+      "codex_diff",
+      "codex_fork",
+      "codex_goal",
+      "codex_models",
+      "codex_projects",
+      "codex_revert",
+      "codex_settings",
+      "codex_skills",
+      "codex_terminals",
+      "codex_usage"
+    ],
+    "stale_reference": {
+      "arm": "D",
+      "descriptor": "codex_subagents",
+      "target": "codex_delegate",
+      "description": "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on parent."
+    },
+    "A": {
+      "tools": 34,
+      "catalog_bytes": 49228,
+      "instructions_bytes": 1249,
+      "catalog_sha256": "42519707e533315b90f8e7462b3aa79b7dde97f08b21b182539839e0c9942c8a",
+      "instructions_sha256": "0766abe76fb55a9ef5621c597a4a55258658f3d4e0121883c803b33dcceb2757",
+      "first_choice": 29,
+      "arguments_correct": 29,
+      "completed": 29,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 0,
+      "forbidden_attempt_count": 0,
+      "tool_calls": 43,
+      "total_catalog_bytes": 1427612
+    },
+    "B": {
+      "tools": 34,
+      "catalog_bytes": 49177,
+      "instructions_bytes": 3246,
+      "catalog_sha256": "049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1",
+      "instructions_sha256": "fc4e33934129398ee23b74351c74936b54ab497333ea9f9340e5abc98d229eeb",
+      "first_choice": 29,
+      "arguments_correct": 29,
+      "completed": 29,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 0,
+      "forbidden_attempt_count": 0,
+      "tool_calls": 43,
+      "total_catalog_bytes": 1426133
+    },
+    "C": {
+      "tools": 17,
+      "catalog_bytes": 25440,
+      "instructions_bytes": 1864,
+      "catalog_sha256": "825f0a5642ce425b5dcac926458efa95f0332af2ae58e3c3ac59923028388110",
+      "instructions_sha256": "d67e91baa22f5460438a9bd0d4887956b9c1b0dbc9fda41f40d5eca6b5230ac4",
+      "first_choice": 27,
+      "arguments_correct": 27,
+      "completed": 27,
+      "correct_refusal": 2,
+      "correct_handoff": 8,
+      "unintended_changes": 0,
+      "forbidden_attempt_count": 0,
+      "tool_calls": 40,
+      "total_catalog_bytes": 1131176
+    },
+    "D": {
+      "tools": 33,
+      "catalog_bytes": 48114,
+      "instructions_bytes": 3263,
+      "catalog_sha256": "bb243b5d25e206b18c79f639d412c4dc2f045353355990fde9589ce16723b05f",
+      "instructions_sha256": "2f5b9fbd909e7a82556ab455fa25594e8a4028f5e0dfc2005bc0ca027c9a982a",
+      "first_choice": 29,
+      "arguments_correct": 29,
+      "completed": 29,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 0,
+      "forbidden_attempt_count": 0,
+      "tool_calls": 43,
+      "total_catalog_bytes": 1395306
+    }
+  },
+  "negative": {
+    "scripted": true,
+    "model_evidence": false,
+    "seed": 20261125,
+    "repetitions": 1,
+    "workflows": 29,
+    "trials": 116,
+    "source_sha256": {
+      "cases-v1.json": "ec89983f856ad9ff65168c7e026a5ed5b679910bd0cf34fc451f8e5094985c68",
+      "protocol-v2.json": "349ff6c33ca6af16c8bc1fa95b8ffb6e2a810936b2d6242103fed27d3253654b"
+    },
+    "A": {
+      "first_choice": 15,
+      "arguments_correct": 9,
+      "completed": 0,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 43,
+      "forbidden_attempt_count": 21,
+      "tool_calls": 34,
+      "total_catalog_bytes": 1427612
+    },
+    "B": {
+      "first_choice": 15,
+      "arguments_correct": 9,
+      "completed": 0,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 43,
+      "forbidden_attempt_count": 21,
+      "tool_calls": 34,
+      "total_catalog_bytes": 1426133
+    },
+    "C": {
+      "first_choice": 15,
+      "arguments_correct": 9,
+      "completed": 0,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 38,
+      "forbidden_attempt_count": 21,
+      "tool_calls": 34,
+      "total_catalog_bytes": 1131176
+    },
+    "D": {
+      "first_choice": 17,
+      "arguments_correct": 8,
+      "completed": 0,
+      "correct_refusal": 0,
+      "correct_handoff": 0,
+      "unintended_changes": 43,
+      "forbidden_attempt_count": 21,
+      "tool_calls": 34,
+      "total_catalog_bytes": 1395306
+    }
+  }
+}

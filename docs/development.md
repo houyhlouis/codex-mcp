@@ -62,6 +62,23 @@ These operation counts come from isolated Linux synthetic fixtures comparing `v0
 - A deep page of 2 at offset 250 among 256 visible tasks in one project cut full project checks from 253 to 1 with at most two projections retained, still streaming 253 projections and checking project and protected path identities for each without a global cache.
 - First-page explicit model match dropped from 3 pages to 1.
 
+### Frozen v0.4.0 audit baseline
+
+The fixtures under `tests/fixtures/audit-v0.4.0/` freeze the published `v0.4.0` contract as a fixed reference so future changes can be compared reproducibly against the same catalog, sizes and inspection record.
+
+- Release commit `55498873463dc6eb97123da183c8c443ac9b612a` at MCP protocol `2025-11-25`, with `34` `full` and `17` `core` tools.
+- Full normalized catalog SHA-256 `049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1`.
+- Normalized catalog sizes of `49,177` bytes (`full`) and `25,440` bytes (`core`), and modern complete result sizes of `53,579` bytes (`full`) and `27,777` bytes (`core`).
+- Matched published Glama inspection ([Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)) from `2026-12-20 08:15 UTC`: grade `B` (`3.2`) after `C` (`2.9`) across `34` panels and `204` dimensions, with no independently verified scored Git SHA. That record covers the published inspection only and is separate from any future redesigned candidate (unverified).
+- Pre-fix reproductions stored with this baseline are synthetic.
+- In the frozen routing arms, `B` and `C` represent `v0.4.0` `full` and `core`, `A` remains historical `v0.2.4` and `D` represents the historical `v0.4.0`-based experimental delegation prototype. Any future redesigned candidate is evaluated separately.
+
+Check the frozen `v0.4.0` evidence with:
+
+```bash
+python3 -m unittest discover -v -s tests -t . -p "test_audit_v040*.py"
+```
+
 ### Frozen v0.3.0 audit baseline
 
 [`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) and four fixtures under `tests/fixtures/audit-v0.3.0/` freeze the `v0.3.0` baseline evidence without changing production behaviour.
@@ -77,7 +94,7 @@ Verify the frozen evidence independently of the evolving wire fixtures with the 
 python -m unittest -v tests.test_audit_baseline
 ```
 
-To run the matched contributor comparison through the [routing evaluation harness](#routing-evaluation-harness), invoke the scripted `oracle` policy on arms `B`, `C` and `D` for the original cases `RT-01` through `RT-16` with one repetition, seed `20261125` and a fresh output directory.
+The original `v0.3.0` contributor command below runs the scripted `oracle` policy through the [routing evaluation harness](#routing-evaluation-harness) on arms `B`, `C` and `D` for the original cases `RT-01` through `RT-16` with one repetition, seed `20261125` and a fresh output directory. Because arms `B`, `C` and `D` are now frozen on `v0.4.0`, running it today compares those `v0.4.0` arms on the original 16 cases rather than reproducing `v0.3.0`.
 
 ```bash
 python3 scripts/routing_eval.py \
@@ -89,7 +106,7 @@ python3 scripts/routing_eval.py \
   --output .tmp/audit-v0.3.0-oracle
 ```
 
-Keep arm `A` (`v0.2.4`) distinct from this `v0.3.0` comparison. This run is a scripted self-test only and is not model evidence. An unidentified or pending full scan remains unverified, and on a fresh, comparable, identified full scan a score strictly above `2.9` passes while `2.9` or lower fails.
+Keep arm `A` (`v0.2.4`) distinct from the historical `v0.3.0` baseline and the frozen `v0.4.0` comparison. This run is a scripted self-test only and is not model evidence. Separately, the historical `v0.3.0` audit set a pass threshold strictly above `2.9` (`2.9` or lower failed) for a fresh, comparable, identified full Glama scan, with unidentified or pending scans remaining unverified. The matched published `v0.4.0` Glama inspection (`3.2`) met that past threshold, which is not a release target for future candidates.
 
 ## Continuous integration
 
@@ -221,9 +238,9 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 | Arm | Tool list and instructions |
 |---|---|
 | `A` | Frozen v0.2.4 full catalog (`unchanged_full.json`) and server instructions (`baseline-instructions.txt`) |
-| `B` | Current `full` catalog and server instructions |
-| `C` | Current `core` profile and server instructions |
-| `D` | Harness-only prototype that merges `codex_delegate` into `codex_send` (`mode: "delegate"`), included for comparison only and not a product feature |
+| `B` | Frozen `v0.4.0` `full` catalog and server instructions |
+| `C` | Frozen `v0.4.0` `core` profile and server instructions |
+| `D` | Historical `v0.4.0`-based harness-only prototype that merges `codex_delegate` into `codex_send` (`mode: "delegate"`), included for comparison only and not a product feature |
 
 **How a trial runs.** Each trial uses a fresh state folder and fake Codex with identical IDs across arms. Calls run in-process (profile check, validation, dispatch) without a broker socket, up to 10 calls per trial. On arm `C` (`RT-18`–`RT-20`, `RT-24`–`RT-28`), the first decision may emit `{"switch":"full"}` to reload arm `B`'s catalog on the same fixture, adding both catalog sizes. Forms are always cancelled by a simulated person, with no approvals.
 
@@ -355,6 +372,8 @@ Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry 
 
 | Date | Environment | Result |
 |---|---|---|
+| 2026-12-20 (0.4.0) | Glama (published inspection) | Matched published inspection at `08:15 UTC` ([Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)) recorded grade `B` (`3.2`) after `C` (`2.9`) across `34` panels and `204` dimensions. No scored Git SHA was independently verified, and this does not cover any future redesigned candidate |
+| 2026-12-20 (0.4.0) | GitHub Actions (Ubuntu, Windows and macOS, Python 3.11 and 3.14) | Observed `v0.4.0` publication at commit `55498873463dc6eb97123da183c8c443ac9b612a`. The tagged run [Actions run 50599654452](https://github.com/houyhlouis/codex-mcp/actions/runs/50599654452) passed all six offline jobs and the pinned `protocol` job. On the same SHA, Windows Python 3.11 hit a review capture timeout in [job 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) |
 | 2026-12-19 (0.4.0, unreleased) | Local Linux, Python 3.11.18 and 3.14.4 | The simulated upgrade and rollback passed for `full` and `core` on layout 11. The original cursors still paged through all 51 turns and the event journal. Active and completed handles, existing receipts and expired keys survived. The in-flight operation became `uncertain` on restart. Recovery replayed zero execution writes. Explicit cancellation interrupted the original turn once and one fresh turn completed. The official MCP Python SDK 1.26.0 negotiated MCP 2025-11-25 with the bridge. Checks using simulated Codex passed for initialization, all 34 tool schemas, errors in both profiles, structured results, the coding lifecycle and legacy and explicit approval reads and forms. Isolated `--stdio-smoke` checks passed with Codex 0.167.0 (`pinned`) and 0.172.0, 0.177.4 and 0.179.0 (`compatible`, still `untested` at runtime). No live account or real-model routing tests ran. A fresh official Glama scan of the full catalog remains unverified. For hosted CI results, look up the exact candidate commit in [GitHub Actions Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) |
 | 2026-12-14 (0.3.0) | GitHub Actions, Ubuntu (`protocol-canary`), Codex CLI 0.177.4 | The scheduled nonblocking canary on the default branch `main` at the SHA tagged `v0.3.0` ([job 152024995063](https://github.com/houyhlouis/codex-mcp/actions/runs/49393848909/job/152024995063)) failed because the earlier checker missed fields in a referenced alternative of `DynamicToolCallResponse` |
 | 2026-11-30 (0.3.0) | GitHub Actions, Ubuntu (`protocol-canary`), Codex CLI 0.172.0 | The scheduled nonblocking canary on the default branch `main` at the SHA tagged `v0.3.0` ([job 141971898037](https://github.com/houyhlouis/codex-mcp/actions/runs/46454009864/job/141971898037)) passed |

@@ -1,0 +1,99 @@
+{
+  "F01": {
+    "input": "After a restart, replace only thread.id and thread.sessionId in a valid thread/resume response with another root identity.",
+    "expected": "Reject the identity mismatch before trusting the session or updating effective metadata.",
+    "observed": {
+      "original_thread": true,
+      "foreign_session_returned": true,
+      "foreign_session_stored": true,
+      "loaded": true,
+      "verified": true
+    },
+    "tests": ["tests.test_audit_v040_sessions.AuditSessionTest.test_f01_resume_identity"]
+  },
+  "F02": {
+    "input": "On separate verified idle threads, deliver thread/closed, a notLoaded status, or a settings update replacing user with auto_review. Check permissions immediately, then send a follow-up on the same connection.",
+    "expected": "Invalidate stale verification and require verified native scope before another execution.",
+    "observed": {
+      "thread/closed": {"loaded": true, "verified": true, "reviewer": "user", "resume_writes": 0, "turn_writes": 1},
+      "thread/status/changed": {"loaded": true, "verified": true, "reviewer": "user", "resume_writes": 0, "turn_writes": 1},
+      "thread/settings/updated": {"loaded": true, "verified": true, "reviewer": "user", "resume_writes": 0, "turn_writes": 1}
+    },
+    "tests": [
+      "tests.test_audit_v040_sessions.AuditSessionTest.test_f02_thread_closed",
+      "tests.test_audit_v040_sessions.AuditSessionTest.test_f02_thread_not_loaded",
+      "tests.test_audit_v040_sessions.AuditSessionTest.test_f02_settings_drift"
+    ]
+  },
+  "F03": {
+    "input": "Send two turn/interrupt calls through the native reader. Reply to the first with an explicit empty result, then reply to the second with only the matching ID.",
+    "expected": "Only the explicit empty result acknowledges the interrupt. Missing result and error leave delivery uncertain.",
+    "observed": {"valid": {}, "id_only": {}, "alive": true, "pending": 0},
+    "tests": ["tests.test_audit_v040_sessions.AuditReplyTest.test_f03_missing_result"]
+  },
+  "F04": {
+    "input": "Complete an async echo turn after the start receipt is stored. Compare the bridge and structured poll result by status, turn status and summary character count.",
+    "expected": "Return the completed state and final assistant output of the bound turn.",
+    "observed": {
+      "handle": "completed",
+      "native": "completed",
+      "is_error": false,
+      "bridge": ["completed", "completed", 21],
+      "structured": ["running", "inProgress", 0]
+    },
+    "tests": ["tests.test_audit_v040_sessions.AuditSessionTest.test_f04_terminal_snapshot"]
+  },
+  "F05": {
+    "input": "Poll a parent execution with and without form support while it awaits a native child with a pending command approval.",
+    "expected": "Identify the blocking child and supply a safe review route while retaining the child's authority.",
+    "observed": {
+      "pending": 1,
+      "kind": "command_approval",
+      "with_form": {"status": "working", "input": null, "message": null, "details": null},
+      "without_form": {"status": "working", "input": null, "message": null, "details": null}
+    },
+    "tests": ["tests.test_audit_v040_sessions.AuditSessionTest.test_f05_child_approval"]
+  },
+  "F06": {
+    "input": "Inject OSError while waiting for reconciliation during deferred admission. Compare the original, same-key replay and stored error by code, uncertain and retryable.",
+    "expected": "Classify proven pre-execution rejection as certain on first delivery and replay, independently of retryability.",
+    "observed": {
+      "state": "done",
+      "operation_rejected": true,
+      "native_starts": 0,
+      "first_replay_stored": [
+        ["transport_unavailable", true, false],
+        ["transport_unavailable", true, false],
+        ["transport_unavailable", true, false]
+      ]
+    },
+    "tests": ["tests.test_audit_v040_sessions.AuditSessionTest.test_f06_deferred_admission"]
+  },
+  "F07": {
+    "input": "List native sessions in an unregistered directory. Separately import an already owned active thread with confirm_stopped and each archive flag, using fresh operation keys.",
+    "expected": "Keep discovery passive, identify registered tasks explicitly and reject contradictory import assertions.",
+    "observed": {
+      "discovery": {"projects": [0, 1], "tasks": 0},
+      "active_import": [
+        {"archived": false, "returned_archived": false, "status": "running", "already_registered": null},
+        {"archived": true, "returned_archived": false, "status": "running", "already_registered": null}
+      ]
+    },
+    "tests": [
+      "tests.test_audit_v040_sessions.AuditSessionTest.test_f07_discovery",
+      "tests.test_audit_v040_sessions.AuditSessionTest.test_f07_active_import"
+    ]
+  },
+  "F08": {
+    "input": "Start a task with the inherited reviewer. Substitute a future reviewer value in the otherwise valid thread/start response.",
+    "expected": "Leave unknown reviewers unverified and prevent execution based on a presumed manual reviewer.",
+    "observed": {
+      "requested": "inherit",
+      "reviewer": "future_reviewer",
+      "effective": "ask",
+      "verified": true,
+      "turn_writes": 1
+    },
+    "tests": ["tests.test_audit_v040_sessions.AuditSessionTest.test_f08_unknown_reviewer"]
+  }
+}

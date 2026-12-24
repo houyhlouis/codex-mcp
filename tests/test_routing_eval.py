@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from codex_local_mcp import mcp_presentation, profiles, tools
 from codex_local_mcp.supervision import save_receipt
@@ -46,13 +47,12 @@ class RoutingIntegrityTest(unittest.TestCase):
         data = (json.dumps(original, ensure_ascii=False, indent=2) + "\n").encode()
         self.assertEqual(hashlib.sha256(data).hexdigest(), protocol.AUDIT_SHA256)
 
-    def test_runtime_catalogs_and_paired_permutation(self):
+    def test_frozen_arms_and_paired_permutation(self):
         arms = protocol.load_arms()
-        self.assertIs(arms["B"].tools, tools.tool_catalog(protocol.VERSION))
-        self.assertEqual(arms["C"].tools, profiles.catalog_for(protocol.VERSION, "core"))
-        self.assertEqual(tuple(t["name"] for t in arms["C"].tools), profiles.CORE_TOOLS)
         for name, profile in (("B", "full"), ("C", "core")):
-            self.assertEqual(arms[name].instructions, mcp_presentation.instructions_for(profile))
+            measured = arms[name].measurements()
+            self.assertEqual(measured["catalog_sha256"], protocol.RELEASE_SHA256[f"tools-list-{profile}.json"])
+            self.assertEqual(measured["instructions_sha256"], protocol.RELEASE_SHA256[f"instructions-{profile}.txt"])
         self.assertEqual([len(a.tools) for a in arms.values()], [34, 34, 17, 33])
         self.assertNotIn("codex_delegate", [t["name"] for t in arms["D"].tools])
         for arm in arms.values():
@@ -60,6 +60,32 @@ class RoutingIntegrityTest(unittest.TestCase):
             self.assertEqual(names, [t["name"] for t in arms["B"].ordered_tools(42, 1) if t["name"] in names])
             self.assertEqual(arm.measurements()["catalog_bytes"], len(protocol.compact({"tools": arm.tools})))
             self.assertEqual(arm.measurements()["instructions_bytes"], len(arm.instructions.encode()))
+
+    def test_working_catalogs_are_independent_candidates(self):
+        candidates = protocol.load_candidates()
+        self.assertEqual(candidates["full"].tools, tools.tool_catalog(protocol.VERSION))
+        self.assertEqual(candidates["core"].tools, profiles.catalog_for(protocol.VERSION, "core"))
+        self.assertEqual(tuple(t["name"] for t in candidates["core"].tools), profiles.CORE_TOOLS)
+        for profile, arm in candidates.items():
+            self.assertEqual(arm.instructions, mcp_presentation.instructions_for(profile))
+            self.assertNotIn(arm.name, protocol.ARMS)
+        frozen = protocol.load_arms()
+        with (patch.object(profiles, "catalog_for", return_value=[{"name": "changed"}]),
+              patch.object(mcp_presentation, "instructions_for", return_value="changed")):
+            changed = protocol.load_candidates()
+            for profile in candidates:
+                self.assertEqual(changed[profile].tools, [{"name": "changed"}])
+                self.assertEqual(changed[profile].instructions, "changed")
+            self.assertEqual(protocol.load_arms(), frozen)
+        for arm in frozen.values():
+            arm.tools.clear()
+        self.assertEqual([len(a.tools) for a in protocol.load_arms().values()], [34, 34, 17, 33])
+
+    def test_corrupt_frozen_surface_cannot_enter_a_study(self):
+        for filename in protocol.RELEASE_SHA256:
+            with self.subTest(filename=filename), patch.dict(protocol.RELEASE_SHA256, {filename: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "Frozen routing input changed"):
+                    protocol.load_arms()
 
     def test_selector_defaults_aliases_intent_and_wrong_initial_arguments(self):
         arm = protocol.load_arms()["B"]
