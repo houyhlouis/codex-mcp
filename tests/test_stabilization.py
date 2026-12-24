@@ -82,7 +82,7 @@ class StabilizationTest(ServiceHarness):
             "task_id": task["id"], "action": "add", "prompt": "hold", "request_id": "queue-reject"}))
         await gate.wait()
         gate.release.set()
-        with self.assertRaises(RpcError):
+        with self.assertRaises(RpcError) as first:
             await adding
         current = self.service.get(task["id"])
         self.assertEqual(current["status"], previous["status"])
@@ -90,9 +90,11 @@ class StabilizationTest(ServiceHarness):
         self.assertEqual(current["summary"], previous["summary"])
         self.assertEqual((await self.service.queue(task["id"]))["data"], [])
         self.assertEqual((await self.service.resume(task["id"]))["status"], previous["status"])
-        with self.assertRaisesRegex(BridgeError, "Previous operation"):
+        with self.assertRaisesRegex(BridgeError, "Confirmed rejection") as cached:
             await dispatch(self.service, "codex_queue", {
                 "task_id": task["id"], "action": "add", "prompt": "hold", "request_id": "queue-reject"})
+        self.assertEqual(first.exception.as_dict(), cached.exception.as_dict())
+        self.assertFalse(cached.exception.uncertain)
 
     async def test_completion_before_start_ack(self):
         gate = self.gate_call("start_ack", "turn/start")
@@ -425,7 +427,7 @@ class StabilizationTest(ServiceHarness):
         adding = asyncio.create_task(dispatch(self.service, "codex_queue", args))
         await gate.wait()
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await adding
         with self.assertRaisesRegex(BridgeError, "Previous operation.*uncertain"):
             await dispatch(self.service, "codex_queue", args)

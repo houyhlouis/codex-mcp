@@ -114,9 +114,12 @@ class ResultContractTest(ServiceHarness):
         self.assertEqual(error_envelope(RuntimeError("failed"))["error"]["code"], "internal_error")
         self.assertTrue(error_envelope(RuntimeError("failed"))["error"]["uncertain"])
         async def fail():
+            self.store.event(None, "bridge/local_effect", {})
             raise RuntimeError("Unexpected local failure")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(BridgeError) as first:
             await self.service.operation("unexpected", "internal", {}, fail)
+        self.assertIsInstance(first.exception.__cause__, RuntimeError)
+        self.assertTrue(first.exception.uncertain)
         with self.assertRaises(BridgeError) as repeated:
             await self.service.operation("unexpected", "internal", {}, fail)
         self.assertEqual(repeated.exception.code, "internal_error")
@@ -270,7 +273,7 @@ class ResultContractTest(ServiceHarness):
         adding = asyncio.create_task(dispatch(self.service, "codex_queue", args))
         await gate.wait()
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await adding
         with self.assertRaises(BridgeError) as caught:
             await dispatch(self.service, "codex_queue", args)

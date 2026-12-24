@@ -2,9 +2,27 @@
 
 English | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.5.0 (unreleased)
+
+This unreleased candidate fixes session verification, approval handling, and operation receipts.
+
+`approval_mode` set to `"inherit"` leaves reviewer choice to native Codex, including automatic review where eligible. Do not treat `inherit` as a guaranteed human reviewer. For sensitive inspection, set `approval_mode` to `"ask"` explicitly and `access` to `"read"`.
+
+Before updating from `v0.4.0`, keep a private backup and stop the old broker with its original settings (`--config FILE` when configured) before replacing files. After updating, restart your MCP client, refresh cached tools, and inspect any uncertain work with `codex_get` and `codex_history` before proceeding. When upgrading from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths).
+
+### Fixed
+
+- Verify native thread identity, project scope, and reviewer before trusting a session.
+- Drop cached trust for a thread after a thread unload or settings drift. The bridge requires re-verification before further writes (reopening can happen automatically, and `codex_resume` is the explicit recovery path). Expired approvals cannot be re-sent.
+- Fail closed when Codex returns malformed native acknowledgments.
+- Keep `uncertain` and `retryable` accurate on the first call and on retries. Definite pre-dispatch rejection and explicit native refusal with no partial effects set `uncertain: false` and retain the stored failure on an identical retry without running more work. After uncertain or partial effects (`uncertain: true`), inspect and reconcile state before deciding whether a new `operation_id` is needed.
+- Keep native session discovery passive and validate stopped-root imports, including existing registrations. `codex_sessions` `action: "import"` now accepts optional `access` (`read`/`write`) and `approval_mode` (`inherit`/`ask`/`approve_for_me`), both forbidden on `list`. New imports default omitted values to `write` and `inherit`. Existing matching inactive imports preserve current preferences when omitted and reject mismatched explicit values. Saved operation keys distinguish omission from explicit values, and `codex_settings` still rejects `inherit`.
+
 ## 0.4.0
 
 **Client compatibility.** This pre-1.0 minor update adds static discovery and an optional approval-review mode. It preserves all 34 tool names, existing aliases and operation receipts. The default remains `full` and the optional `core` profile still lists 17. For new code reviews, match the selector to the target. Use the default event scope to include descendants. During a mixed-version rollout, handle both JSON-RPC argument errors and `isError` tool results.
+
+**Release status.** GitHub release `v0.4.0` was published on 2026-12-20 at commit `55498873463dc6eb97123da183c8c443ac9b612a`.
 
 **Updating from 0.3.0.** Keep a private backup and stop the old broker with `python3 server.py stop` (use the same `--config` if configured) before replacing files. The broker identity includes the version. Narrow any rejected [toolchain grants](docs/configuration.md#toolchain-paths), then restart your MCP client. The database layout stays at 11. Inspect uncertain operations before sending new work.
 

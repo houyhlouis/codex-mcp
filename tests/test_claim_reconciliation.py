@@ -625,7 +625,7 @@ class ClaimReconciliationTest(ServiceHarness):
         starting = asyncio.create_task(self.start_task())
         await gate.wait()
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await starting
         await self.settled()
         self.assertFalse(self.store.claims())

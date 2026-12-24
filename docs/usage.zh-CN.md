@@ -51,7 +51,7 @@
 
 每个任务就是一个持久的 Codex 对话。相关的后续工作请继续使用同一个 `task_id`。
 
-**调用失败时**，请同时处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。在工具结果或 JSON-RPC 错误的 `data`（如有）中查找 `"ok": false` 和 `error`，其中的 `code` 是稳定的错误代码。如果 `uncertain` 为 true，操作可能已经生效，请先检查任务。只有 `retryable` 为 true 时才可重试同一个调用。见[结果与错误](tools.zh-CN.md#结果与错误)。
+**调用失败时**，请同时处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。在工具结果或 JSON-RPC 错误的 `data`（如有）中查找 `"ok": false` 和 `error`，其中的 `code` 是稳定的错误代码。`retryable` 独立于 `code` 和 `uncertain`。确定的派发前拒绝和没有部分生效的明确原生拒绝都会将 `uncertain` 设为 `false`（原样重试会保留已知失败，不会执行更多工作）。发生不确定或部分生效的情况（`uncertain: true`）后，请先检查并核对任务状态，再决定是否需要使用新的 `operation_id`。见[结果与错误](tools.zh-CN.md#结果与错误)。
 
 ## 问题与审批
 
@@ -88,9 +88,9 @@ python3 server.py review PENDING_ID
 
 有些命令只提供 `accept` 和 `cancel`，这时用 `cancel` 表示拒绝。对于 `permissions` 请求，`{"permissions": {}, "scope": "turn"}` 表示不授予任何权限。
 
-**Approve for me。** 启动任务时传入 `"approval_mode": "approve_for_me"`，或用 `codex_settings` 切换。之后由 Codex 自带的自动审核器决定符合条件的请求，它可以批准也可以拒绝，沙箱和项目边界保持不变。它与 `approval_relay` 设置无关，你不需要开启后者。
+**审核方选择与 Approve for me。** 将 `approval_mode` 设为 `"inherit"` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。不要将 `inherit` 视为确定由人工审核。进行需要人工监督的检查时，请显式传入 `"access": "read"` 和 `"approval_mode": "ask"`。如需显式选用 Codex 自带的自动审核器，请在启动任务时传入 `"approval_mode": "approve_for_me"`，或用 `codex_settings` 切换。它可以批准或拒绝，沙箱和项目边界保持不变。它与 `approval_relay` 设置无关，你不需要开启后者。
 
-沉默永远不代表批准。本轮结束或 Codex 连接重启时，请求会过期。过期的请求无法再回答；请恢复任务，让 Codex 重新发起请求。
+沉默永远不代表批准。本轮结束、Codex 连接重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突导致实时信任失效时，请求会过期。已过期的审批不能重发。请重新核验会话（`codex_resume` 是显式恢复路径），再让 Codex 重新发起请求。
 
 **文件审批与你看到的补丁绑定。** 每个待处理的文件审批都带有一个 `proposal_hash`。提示框和终端审核会自动把它发回去。如果在你做决定的过程中 Codex 修改了补丁，你的回答会被拒绝，请求保持待处理状态，这样你可以重新审核新的补丁。获准代为批准的主代理（`approval_relay`）必须把同一个 `proposal_hash` 传给 `codex_respond`。
 
@@ -150,7 +150,7 @@ python3 server.py review PENDING_ID
 | `next` | 作用于之后的各轮：`model`、`effort`、`approval_mode`、`collaboration_mode`、`service_tier`、`access` |
 | `current` | 只作用于正在进行的一轮（需要 `expected_turn_id`）：`model`、`effort`、`approval_mode`、`service_tier` |
 
-计划模式（`collaboration_mode: "plan"`）让 Codex 只提出计划而不实施；切换回 `default` 后再实施。`access` 可以是同一项目内的 `read` 或 `write`。`service_tier: "default"` 会清除之前选择的服务等级。
+计划模式（`collaboration_mode: "plan"`）让 Codex 只提出计划而不实施，切换回 `default` 后再实施。`access` 可以是同一项目内的 `read` 或 `write`。`codex_settings` 不能选择 `inherit`（仅 `codex_start` 和 `codex_sessions` 导入接受该值）。`service_tier: "default"` 会清除之前选择的服务等级。
 
 ## 参考文件、图片与技能
 
@@ -181,10 +181,18 @@ python3 server.py review PENDING_ID
 | 永久删除 | `codex_delete`，`confirm_thread_id` 必须等于任务的 `thread_id` |
 | 后台进程 | `codex_terminals`（`list`、`terminate`、`clean`） |
 | 持久目标 | `codex_goal`。只有在用户明确要求时才修改（`user_requested: true`） |
-| 导入原生会话 | `codex_sessions`（先 `list`，再用 `thread_id` 和 `confirm_stopped: true` 进行 `import`）。列出同一项目中来自 Codex CLI、VS Code 扩展、`codex exec` 或 app-server 客户端的原生 Codex 对话 |
+| 导入原生会话 | `codex_sessions`（先用可选布尔参数 `archived` 被动执行 `list`，再用根对话的 `thread_id`、`confirm_stopped: true` 和可选的 `access`/`approval_mode` 执行 `import`）。仅限精确匹配的项目目录。已登记且非活动的匹配根会话返回 `already_registered: true`，新导入返回 `already_registered: false` |
 | 账户额度 | `codex_usage` |
 
 全部参数见[工具参考](tools.zh-CN.md)。
+
+如需只读并由人工审核的导入，请先明确确认该对话已在所有其他 Codex 客户端中停止，再显式传入 `access: "read"` 和 `approval_mode: "ask"`（新导入省略它们时会默认为 `write` 和 `inherit`，已登记且非活动的匹配导入省略时会保留当前偏好，显式传入的值必须匹配）。
+
+```json
+{"action":"import","project_id":"PROJECT_ID","thread_id":"THREAD_ID","confirm_stopped":true,"access":"read","approval_mode":"ask","operation_id":"OPERATION_ID"}
+```
+
+`action: "list"` 禁止传入 `access` 和 `approval_mode`，已保存的操作键会区分省略与显式传入的值。
 
 ### 哪些调用需要 `request_id`
 
@@ -202,7 +210,7 @@ python3 server.py review PENDING_ID
 ## 重启或断开连接之后
 
 - **MCP 客户端断开或重启。** 不会丢失任何东西，broker 仍在运行。从保存的游标继续轮询 `codex_events` 即可。
-- **broker 或 Codex 重启。** 正在进行的任务变为 `needs_resume`，待处理请求过期。调用 `codex_resume`，查看 `codex_history`，如有需要再发送后续指令。不会自动重放任何内容。
+- **broker 或 Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突。** 受影响的实时审批会过期且不能重发。桥接服务在继续写入前要求重新核验（可以自动重新打开，`codex_resume` 是显式恢复路径）。请查看 `codex_history`，让 Codex 重新发起所需审批，如有需要再发送后续指令。不会自动重放任何内容。
 - **状态为 `uncertain`。** 某个操作的确认丢失了。重试之前先查看 `codex_get` 和 `codex_history`，不要盲目重复工作。
 - **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.zh-CN.md#核对报告)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
 - **回合已经结束，但项目仍被占用。** 回合结束时，服务器会向 Codex 询问项目里是否还有东西会运行，一旦确认没有，就立即释放项目。如果项目仍被占用，说明确实还有未完成的事情：排队中的指令、处于活动状态的目标、后台终端，或者结果未知的操作。拒绝信息和 `codex_get` 中的 `workspace_claims` 会指出是哪一项。在 Linux 上，服务器还会查找 Codex 已不再跟踪的命令，并列出它们的进程号。如果停止后台服务时仍有工作在运行，项目会一直被占用，直到你对那个任务调用 `codex_resume`，因为重启前启动的命令可能仍在运行。可以暂停或清除目标、清空队列或停止后台终端；调用 `codex_resume` 会立即重新检查。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。

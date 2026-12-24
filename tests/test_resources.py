@@ -201,7 +201,7 @@ class ResourceTest(ServiceHarness):
             if method == "thread/queue/add":
                 raise TimeoutError("Applied queue add lost ACK")
             return reply
-        with patch.object(self.service.backend, "call", lost), self.assertRaises(TimeoutError):
+        with patch.object(self.service.backend, "call", lost), self.assert_operation_timeout():
             await dispatch(self.service, "codex_queue", {"task_id": task["id"], "action": "add", "prompt": "hold", "request_id": "queued-unknown"})
         self.assertEqual(self.service.get(task["id"])["family_usage"]["reserved_turns"], 1)
         with self.assertRaises(BridgeError) as error:
@@ -260,7 +260,7 @@ class ResourceTest(ServiceHarness):
                 self.service.native_write()
                 raise TimeoutError("Queue start may have reached Codex")
             return await original(method, params, **kwargs)
-        with patch.object(self.service.backend, "call", unknown), self.assertRaises(TimeoutError):
+        with patch.object(self.service.backend, "call", unknown), self.assert_operation_timeout():
             await dispatch(self.service, "codex_queue", {"task_id": task["id"], "action": "start", "request_id": "unknown-start"})
         with self.assertRaises(BridgeError) as error:
             await dispatch(self.service, "codex_queue", {"task_id": task["id"], "action": "start", "request_id": "unsafe-extra-start"})

@@ -206,7 +206,8 @@ class IndexedServiceTest(ServiceHarness):
             "project_id": project["id"], "summary": "x" * 1000000})
         responses = {"thread/goal/get": {"goal": {"status": "active"}}, "thread/queue/list": {"data": []},
             "thread/backgroundTerminals/list": {"data": []}, "thread/list": {"data": []}, "thread/turns/list": {"data": []},
-            "thread/read": {"thread": {"id": "native", "cwd": project["path"], "status": {"type": "idle"}}}}
+            "thread/read": {"thread": {"id": "native", "sessionId": "native", "source": "appServer",
+                                       "ephemeral": False, "cwd": project["path"], "status": {"type": "idle"}}}}
         fake = SimpleNamespace(alive=True, generation="generation", version="fixture", unavailable_methods=set(),
             call=AsyncMock(side_effect=lambda method, params: responses[method]))
         with patch.object(self.service, "backend", fake), patch.object(self.store, "_decode", wraps=self.store._decode) as decode:

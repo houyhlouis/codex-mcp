@@ -66,6 +66,25 @@ class Lifecycle:
                 self.store.update("requests", request["id"], {"status": "expired"})
                 self.expired_requests.add(request["id"])
 
+    def expire_requests(self, task_id):
+        """Retire live requests and the form bindings that depend on their revisions."""
+        expired = False
+        with self.store.transaction():
+            for _, request in self.store.records("requests", task_id=task_id, statuses=("pending", "answering"), light=True):
+                self.store.update("requests", request["id"], {"status": "expired"})
+                self.expired_requests.add(request["id"])
+                expired = True
+        return expired
+
+    def invalidate_session(self, task, reason, *, quarantine):
+        task_id = task["id"]
+        with self.store.transaction():
+            self.expire_requests(task_id)
+            if quarantine or task["status"] in ACTIVE:
+                self.gap(task_id, reason, disconnected=True)
+            if quarantine or task["status"] in ACTIVE or self.store.claims(task_id=task_id):
+                self.store.claim(task_id, "uncertain", "uncertain", {"reason": reason})
+
     @staticmethod
     def view(task: dict) -> dict:
         result = dict(task)
@@ -128,6 +147,21 @@ class Lifecycle:
 
     def turn(self, task_id, turn_id):
         return self.store.db.execute("SELECT * FROM turns WHERE task_id=? AND turn_id=?", (task_id, turn_id)).fetchone()
+
+    def turn_boundary(self, previous):
+        # Events regularly overtake their start reply. Only identities known
+        # before the call are stale, even if a new turn has already finished.
+        ordinal = self.store.db.execute("SELECT COALESCE(MAX(ordinal),0) FROM turns").fetchone()[0]
+        return previous["id"], previous.get("turn_id"), ordinal
+
+    def predates_start(self, boundary, turn):
+        task_id, previous, ordinal = boundary
+        logical = native_turns.logical_id(turn, native_turns.for_task(self.store, task_id))
+        for identity in {logical, turn["id"]}:
+            known = self.turn(task_id, identity)
+            if identity == previous or (known and known["ordinal"] <= ordinal):
+                return True
+        return False
 
     def observe_turn(self, task, method, params, review) -> ObservedTurn:
         """Resolve ownership against this thread, including starts that precede their ACK."""
@@ -385,10 +419,14 @@ class Lifecycle:
             return self._write(task_id, {"archived": True, "status": "archived"})
         return self._write(task_id, {"archived": False, **({"status": "idle"} if task["status"] == "archived" else {})})
 
-    def rollback(self, task_id, token, previous, *, known_rejected=False):
+    def rollback(self, task_id, token, previous, *, known_rejected=False, settings=None):
         with self.store.transaction():
-            result = self._write(task_id, {"status": previous["status"], "turn_start": None},
-                               {"status": "starting", "turn_start": token, "turn_id": previous.get("turn_id")})
+            # Model and effort are tentative until the same start is accepted.
+            # A newer turn or a replacement setting must win the comparison.
+            restored = {key: previous[key] for key in settings or ()}
+            result = self._write(task_id, {"status": previous["status"], "turn_start": None, **restored},
+                               {"status": "starting", "turn_start": token, "turn_id": previous.get("turn_id"),
+                                "thread_id": previous.get("thread_id"), **(settings or {})})
             if result is not None and known_rejected and self.store.resources:
                 rows = self.store.db.execute("SELECT id FROM resource_reservations WHERE task_id=? AND token=? AND turns>0 AND native_key IS NULL", (task_id, token)).fetchall()
                 for row in rows:

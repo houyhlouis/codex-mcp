@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,16 @@ from tests.helpers import ControlledService, FaultGate, install_fake_codex, writ
 
 class ServiceHarness(unittest.IsolatedAsyncioTestCase):
     automatic_reconciliation = False
+
+    @contextmanager
+    def assert_operation_timeout(self):
+        """A dispatched mutation lost its reply. Preserve the original timeout as the cause."""
+        with self.assertRaises(BridgeError) as caught:
+            yield
+        error = caught.exception
+        self.assertIsInstance(error.__cause__, TimeoutError)
+        self.assertEqual((error.code, error.uncertain, error.retryable), ("native_timeout", True, False))
+        self.assertTrue(error.ids.get("operation_id"))
 
     async def asyncSetUp(self):
         self.addCleanup(os.umask, os.umask(0o022))
@@ -383,10 +394,15 @@ class ServiceTest(ServiceHarness):
     async def test_failed_operation_key_reports_the_original_error(self):
         self.service.projects("create", str(self.root / "a"))
         args = {"workdir": str(self.root / "a"), "prompt": "echo", "request_id": "bad-model", "model": "invented"}
-        with self.assertRaisesRegex(BridgeError, "visible Codex catalog"):
+        with self.assertRaisesRegex(BridgeError, "visible Codex catalog") as first:
             await dispatch(self.service, "codex_start", args)
-        with self.assertRaisesRegex(BridgeError, "uncertain.*visible Codex catalog.*codex_list"):
+        native_calls = self.service.backend.next_id
+        with self.assertRaisesRegex(BridgeError, "visible Codex catalog") as retry:
             await dispatch(self.service, "codex_start", args)
+        self.assertEqual(first.exception.as_dict(), retry.exception.as_dict())
+        self.assertFalse(first.exception.uncertain)
+        self.assertEqual(native_calls, self.service.backend.next_id)
+        self.assertFalse(self.store.all("tasks"))
 
     async def test_default_service_tier_is_not_sent_as_a_tier_id(self):
         self.service.projects("create", str(self.root / "a"))

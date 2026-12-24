@@ -17,7 +17,7 @@ Codex MCP is a small local MCP server. It turns the Codex CLI on your computer i
 
 - **Persistent conversations.** Start a task, send follow-ups, steer or interrupt it, and resume it after a restart.
 - **Two-way communication.** Codex can ask the main agent questions (`ask_parent`), and the main agent answers them.
-- **Safe approvals.** Nothing is approved silently. Approvals go to you, or to Codex's own automatic reviewer if you choose *Approve for me*.
+- **Safe approvals.** Nothing is approved silently. Choose `ask` for human review, or `approve_for_me` for Codex's automatic reviewer. The default `inherit` leaves reviewer choice to native Codex, including automatic review where eligible.
 - **Project-scoped sandbox.** Codex's commands can change files only in the task's project folder, and they have no network access unless you approve it. Outside the project they can read only what programs need to run. See [security](docs/security.md#project-boundary-and-sandbox).
 - **Native Codex features.** Subagents, plan mode, code review, forks, queues, history and more: 34 tools in total.
 - **Parallel work and limits.** Optional Git worktrees give parallel tasks their own checkout and hand back a reviewable patch; small plans start dependent steps in order; family budgets cap turns, time, tokens and stored output.
@@ -76,7 +76,7 @@ The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older
 
 ### Step 3: Download Codex MCP
 
-This guide covers the [unreleased 0.4.0 candidate](CHANGELOG.md). The latest GitHub release is `v0.3.0`. Check your copy with `python3 server.py --version`.
+This guide covers the [unreleased 0.5.0 candidate](CHANGELOG.md). The latest GitHub release is `v0.4.0`, published on 2026-12-20 at `55498873463dc6eb97123da183c8c443ac9b612a`. Check your copy with `python3 server.py --version`.
 
 Get the code from the [codex-mcp repository](https://github.com/houyhlouis/codex-mcp) and keep the folder in a permanent location (for example `~/tools/codex-mcp` or `C:\Tools\codex-mcp`), because your MCP client runs the server from there. The repository is public, so you don't need a GitHub account.
 
@@ -99,14 +99,14 @@ Run these commands in the `codex-mcp` folder.
 macOS / Linux:
 
 ```bash
-python3 server.py --version
+python3 server.py --version     # codex-local-mcp 0.5.0
 python3 server.py status
 ```
 
 Windows (PowerShell):
 
 ```powershell
-py -3 server.py --version
+py -3 server.py --version       # codex-local-mcp 0.5.0
 py -3 server.py status
 ```
 
@@ -181,9 +181,11 @@ Codex asks for approval before actions outside its sandbox, such as running a co
 
 | Mode | Who decides |
 |---|---|
-| `inherit` (default) | Whatever your Codex configuration already uses |
-| `ask` | You. The request is shown as a prompt in your MCP client, or you review it in a terminal |
-| `approve_for_me` | Codex's built-in automatic reviewer. It can approve or deny; the sandbox stays on |
+| `inherit` (default) | Native Codex chooses the reviewer according to your Codex configuration, including automatic review where eligible. Do not treat `inherit` as a guaranteed human reviewer. |
+| `ask` | You. The request is shown as a prompt in your MCP client, or you review it in a terminal. |
+| `approve_for_me` | Codex's built-in automatic reviewer. It can approve or deny while the sandbox stays on. |
+
+For sensitive inspection, set `approval_mode` to `"ask"` explicitly and `access` to `"read"`.
 
 To inspect or resolve an existing pending approval proposal, call `codex_review_request` with its `pending_request_id` (while `codex_review` starts a new code review). Pass `mode` set to `"details"` to read the proposal in pages starting at `offset` `0` without prompting. Pass `mode` set to `"prompt"` without `offset` (even `0` is forbidden) to request a human decision. Omitting `mode` keeps legacy behavior where passing `offset` reads passively and omitting `offset` follows the form prompt path.
 
@@ -205,7 +207,9 @@ git pull
 
 For a ZIP installation, stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases). On Windows, use `py -3 server.py stop`.
 
-When moving from 0.3.0 to the 0.4.0 candidate, narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths). Both versions use database layout 11. **Restart your MCP client** after the update and inspect any uncertain operations with `codex_get` and `codex_history` before sending another prompt.
+When moving from `v0.4.0` to the unreleased `0.5.0` candidate, back up privately and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. After updating, **restart your MCP client**, refresh cached tools, and inspect any uncertain work with `codex_get` and `codex_history` before proceeding. The final `0.5.0` storage layout is not yet fixed.
+
+If you are coming from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths) before starting the updated broker.
 
 The broker identity includes the version. Stopping it first prevents it from loading new files and avoids a version mismatch when you reconnect. A task interrupted by the stop keeps its project reserved until you call `codex_resume` for it.
 

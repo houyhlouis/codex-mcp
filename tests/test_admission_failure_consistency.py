@@ -26,10 +26,11 @@ TRANSPORT_STEP = "Reconnect and inspect codex_get; use codex_resume to reconcile
 
 
 def admission_failures():
-    # Worker admission already stores exception_code's defaults and a fallback for an empty message.
+    # Both checks precede dispatch. A worker failure keeps its public code and
+    # fallback message, with certainty supplied by the admission phase.
     return (
         ("_admit", OSError("failed password=fixture"), failure("internal_error", "failed [REDACTED]", INTERNAL_STEP, {})),
-        ("check_new_family", OSError(), failure("transport_unavailable", "OSError", TRANSPORT_STEP, {}, uncertain=True)),
+        ("check_new_family", OSError(), failure("transport_unavailable", "OSError", TRANSPORT_STEP, {})),
     )
 
 

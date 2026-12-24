@@ -611,6 +611,8 @@ class ProtocolTasks:
             return "replay"  # Service.operation owns joins, conflicts, tombstones and uncertain outcomes.
         try:
             result = json.loads(row["result"])
+            if result.get("operation_refused") is True:
+                return "replay"  # Native refusal is final even after the original turn reconnects.
             if result.get("operation_rejected") is not True:
                 if result.get("id") != args["task_id"]:
                     raise ValueError

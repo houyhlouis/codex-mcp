@@ -15,6 +15,10 @@ def encoded(message):
     return json.dumps(message).encode() + b"\n"
 
 
+THREAD_RESULT = {"thread": {"id": "thread", "cwd": "/project", "source": "appServer",
+                            "sessionId": "session", "status": {"type": "idle"}}}
+
+
 def progress(index=0, text="x" * 1024):
     return {"method": "item/agentMessage/delta", "params": {
         "threadId": "thread", "turnId": "turn", "itemId": "text", "delta": text, "index": index}}
@@ -194,14 +198,14 @@ class ReaderBackpressureTest(unittest.IsolatedAsyncioTestCase):
             nonlocal first
             if first:
                 first = False
-                self.assertEqual(await backend.call("thread/read", {"threadId": "thread"}, timeout=3), {"metadata": True})
+                self.assertEqual(await backend.call("thread/read", {"threadId": "thread"}, timeout=3), THREAD_RESULT)
                 received.set()
                 await gate.hit()
         backend, _, _ = self.backend(callback)
         backend.process.stdout.feed_data(encoded(progress()))
         request = await asyncio.wait_for(backend.process.stdin.requests.get(), 3)
         backend.process.stdout.feed_data(b"".join(encoded(progress(index)) for index in range(5000))
-                                        + encoded({"id": request["id"], "result": {"metadata": True}}))
+                                        + encoded({"id": request["id"], "result": THREAD_RESULT}))
         await asyncio.wait_for(received.wait(), 5)
         await gate.wait()
         self.assert_budget(backend)
@@ -274,11 +278,11 @@ class ReaderBackpressureTest(unittest.IsolatedAsyncioTestCase):
         try:
             backend.process.stdout.feed_data(encoded(progress()))
             await storage.wait()
-            call = asyncio.create_task(backend.call("thread/read", {}, timeout=3))
+            call = asyncio.create_task(backend.call("thread/read", {"threadId": "thread"}, timeout=3))
             request = await asyncio.wait_for(backend.process.stdin.requests.get(), 3)
             backend.process.stdout.feed_data(b"".join(encoded(progress(index)) for index in range(5000))
-                                            + encoded({"id": request["id"], "result": {}}))
-            await asyncio.wait_for(call, 5)
+                                            + encoded({"id": request["id"], "result": THREAD_RESULT}))
+            self.assertEqual(await asyncio.wait_for(call, 5), THREAD_RESULT)
             self.assertEqual(database.execute("SELECT count(*) FROM events").fetchone()[0], 0)
             self.assert_budget(backend)
             storage.release.set()

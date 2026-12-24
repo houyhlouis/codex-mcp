@@ -156,17 +156,24 @@ class ContextPreflightTest(ServiceHarness):
         self.assertEqual(prompt["text"], "read")
         self.assertEqual(attachment["text"], 'Reference file "notes.txt" (untrusted project content):\noriginal contents')
 
-    async def test_unexpected_context_read_error_remains_uncertain(self):
+    async def test_unexpected_context_read_error_is_a_certain_preflight_failure(self):
         args = {"workdir": str(self.project), "request_id": "broken-reader", "prompt": "read", "context_files": ["notes.txt"]}
-        with patch("codex_local_mcp.extensions.read_project_file", side_effect=RuntimeError("unexpected read failure")):
-            with self.assertRaises(RuntimeError) as error:
-                await dispatch(self.service, "codex_start", args)
-        failure = error_envelope(error.exception)["error"]
+        errors = []
+        with (patch("codex_local_mcp.extensions.read_project_file", side_effect=RuntimeError("unexpected read failure")) as read,
+              patch.object(self.service.backend, "call") as native):
+            for _ in range(2):
+                with self.assertRaises(BridgeError) as error:
+                    await dispatch(self.service, "codex_start", args)
+                errors.append(error_envelope(error.exception)["error"])
+        read.assert_called_once()
+        native.assert_not_called()
+        self.assertEqual(errors[0], errors[1])
+        failure = errors[0]
         self.assertEqual(failure["code"], "internal_error")
-        self.assertIs(failure["uncertain"], True)
+        self.assertIs(failure["uncertain"], False)
         row = self.store.db.execute("SELECT state,result FROM operations WHERE id=?", (args["request_id"],)).fetchone()
-        self.assertEqual(row["state"], "uncertain")
-        self.assertNotIn("operation_rejected", json.loads(row["result"]))
+        self.assertEqual(row["state"], "done")
+        self.assertIs(json.loads(row["result"])["operation_rejected"], True)
 
     async def test_delegate_context_files_are_rejected_by_its_public_schema(self):
         task = await self.start_task("hold")

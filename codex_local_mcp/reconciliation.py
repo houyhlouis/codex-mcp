@@ -323,7 +323,7 @@ def operations(service, task_id):
         outcome = details.pop("operation_outcome", {})
         error = stored.get("error_data") or {}
         acknowledgement = outcome.get("acknowledgement") or ("acknowledged" if row["state"] == "done" and not cached_omitted else "pending" if row["state"] == "running" else "unknown")
-        if stored.get("operation_rejected") is True:
+        if stored.get("operation_rejected") is True or stored.get("operation_refused") is True:
             acknowledgement = "rejected"
         elif turn:
             acknowledgement = "acknowledged"

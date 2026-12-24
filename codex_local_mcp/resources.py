@@ -364,6 +364,9 @@ class Resources:
     @atomic
     def finish(self, key, *, rejected=False, queued=False, uncertain=False):
         if not uncertain:
+            if rejected:
+                self.db.execute("""UPDATE resource_reservations SET token=NULL
+                    WHERE queue_owner=? AND token=(SELECT token FROM resource_reservations WHERE id=?)""", (key, key))
             self.db.execute("UPDATE resource_reservations SET queue_owner=NULL WHERE queue_owner=?", (key,))
         row = self.db.execute("SELECT * FROM resource_reservations WHERE id=?", (key,)).fetchone()
         if not row:
@@ -426,9 +429,11 @@ class Resources:
         if queue or goal_active:
             self.freeze_baseline(task_id)
         queued = {q["clientUserMessageId"]: q.get("id") for q in queue if isinstance(q.get("clientUserMessageId"), str)}
-        for row in self.db.execute("""SELECT r.*,o.state operation_state FROM resource_reservations r LEFT JOIN operations o ON o.id=r.id
+        for row in self.db.execute("""SELECT r.*,o.state operation_state,owner.state owner_state
+            FROM resource_reservations r LEFT JOIN operations o ON o.id=r.id
+            LEFT JOIN operations owner ON owner.id=r.queue_owner
             WHERE r.task_id=? ORDER BY (r.state LIKE 'goal_%'),r.rowid""", (task_id,)).fetchall():
-            if row["operation_state"] == "running":
+            if row["operation_state"] == "running" or row["owner_state"] == "running" and row["turns"]:
                 continue
             goal = row["state"].startswith("goal_")
             if row["state"] == "goal_admitted":

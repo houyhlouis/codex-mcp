@@ -274,7 +274,7 @@ class DecisionTest(ServiceHarness):
         await gate.wait()
         await self.until(task["id"], ("completed",))
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await asyncio.wait_for(sending, 5)
         self.assertEqual(self.service.get(task["id"])["delegation_contract"]["delivery"]["state"], "uncertain")
         self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id='lost-contract-ack'").fetchone()[0], "uncertain")

@@ -208,7 +208,7 @@ class MissingConversationTest(MissingConversationHarness):
         await self.service.respond(request["id"], {"decision": "decline"})
         await self.until(root["id"], ("completed",))
         await self.service.backend.call("thread/delete", {"threadId": root["thread_id"]})
-        self.store.update("tasks", root["id"], {"thread_id": "missing-parent"})
+        # Keep the recorded lineage intact. The native parent is now absent.
         self.store.claim(root["id"], "uncertain", "uncertain", {"reason": "stored_state_unavailable"})
         original, deleted = self.service.backend.call, []
         async def observed(method, params, **kw):
@@ -218,10 +218,10 @@ class MissingConversationTest(MissingConversationHarness):
         self.store.claim(child["id"], "goal", "active")
         self.service.lifecycle.begin(child["id"], "busy-child")
         with self.assertRaises(BridgeError):
-            await self.service.delete(root["id"], "missing-parent")
+            await self.service.delete(root["id"], root["thread_id"])
         self.service.lifecycle.complete(child["id"], "busy-child", "interrupted")
         with patch.object(self.service.backend, "call", observed):
-            result = await self.service.delete(root["id"], "missing-parent")
+            result = await self.service.delete(root["id"], root["thread_id"])
         self.assertEqual(result["native_conversation"], "unavailable")
         self.assertEqual(result["native_conversations_unavailable"], 1)
         self.assertEqual(deleted, [child["thread_id"]])

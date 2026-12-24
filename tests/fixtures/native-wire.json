@@ -450,7 +450,11 @@
             "/fixture/project"
           ],
           "sandbox": {
-            "type": "readOnly"
+            "excludeSlashTmp": true,
+            "excludeTmpdirEnvVar": true,
+            "networkAccess": false,
+            "type": "workspaceWrite",
+            "writableRoots": []
           },
           "thread": {
             "agentNickname": null,
@@ -458,6 +462,15 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000001",
             "model": "test-model",
@@ -1802,7 +1815,11 @@
             "/fixture/project"
           ],
           "sandbox": {
-            "type": "readOnly"
+            "excludeSlashTmp": true,
+            "excludeTmpdirEnvVar": true,
+            "networkAccess": false,
+            "type": "workspaceWrite",
+            "writableRoots": []
           },
           "thread": {
             "agentNickname": null,
@@ -1810,6 +1827,15 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000001",
             "model": "test-model",
@@ -2484,7 +2510,11 @@
             "/fixture/project"
           ],
           "sandbox": {
-            "type": "readOnly"
+            "excludeSlashTmp": true,
+            "excludeTmpdirEnvVar": true,
+            "networkAccess": false,
+            "type": "workspaceWrite",
+            "writableRoots": []
           },
           "thread": {
             "agentNickname": null,
@@ -2492,6 +2522,15 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000001",
             "model": "test-model",
@@ -2622,6 +2661,7 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": null,
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000001",
             "model": "test-model",
@@ -3186,7 +3226,11 @@
             "/fixture/project"
           ],
           "sandbox": {
-            "type": "readOnly"
+            "excludeSlashTmp": true,
+            "excludeTmpdirEnvVar": true,
+            "networkAccess": false,
+            "type": "workspaceWrite",
+            "writableRoots": []
           },
           "thread": {
             "agentNickname": "Fixture child",
@@ -3194,6 +3238,15 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000019",
             "model": "test-model",
@@ -3522,6 +3575,15 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000019",
             "model": "test-model",
@@ -3992,6 +4054,15 @@
               "cliVersion": "0.167.0",
               "createdAt": 0,
               "cwd": "/fixture/project",
+              "environments": [
+                {
+                  "cwd": "/fixture/project",
+                  "environmentId": "local",
+                  "runtimeWorkspaceRoots": [
+                    "/fixture/project"
+                  ]
+                }
+              ],
               "ephemeral": false,
               "id": "00000000-0000-4000-8000-000000000001",
               "model": "small",
@@ -4015,6 +4086,7 @@
               "cliVersion": "0.167.0",
               "createdAt": 0,
               "cwd": "/fixture/project",
+              "environments": null,
               "ephemeral": false,
               "id": "00000000-0000-4000-8000-000000000019",
               "model": "test-model",
@@ -4965,6 +5037,15 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000001",
             "model": "small",
@@ -5096,7 +5177,11 @@
             "/fixture/project"
           ],
           "sandbox": {
-            "type": "readOnly"
+            "excludeSlashTmp": true,
+            "excludeTmpdirEnvVar": true,
+            "networkAccess": false,
+            "type": "workspaceWrite",
+            "writableRoots": []
           },
           "thread": {
             "agentNickname": null,
@@ -5104,7 +5189,17 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
+            "forkedFromId": "00000000-0000-4000-8000-000000000001",
             "id": "00000000-0000-4000-8000-000000000036",
             "model": "small",
             "modelProvider": "test",
@@ -5428,6 +5523,58 @@
             "cliVersion": "0.167.0",
             "createdAt": 0,
             "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
+            "ephemeral": false,
+            "forkedFromId": "00000000-0000-4000-8000-000000000001",
+            "id": "00000000-0000-4000-8000-000000000036",
+            "model": "small",
+            "modelProvider": "test",
+            "name": "Fixture fork",
+            "parentThreadId": null,
+            "preview": "",
+            "projectId": null,
+            "reasoningEffort": "medium",
+            "sessionId": "00000000-0000-4000-8000-000000000036",
+            "source": "appServer",
+            "status": {
+              "type": "idle"
+            },
+            "turns": [],
+            "updatedAt": 0
+          }
+        }
+      },
+      "reply_to": "thread/unarchive"
+    },
+    {
+      "direction": "inbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 0,
+        "result": {
+          "thread": {
+            "agentNickname": null,
+            "canAcceptDirectInput": true,
+            "cliVersion": "0.167.0",
+            "createdAt": 0,
+            "cwd": "/fixture/project",
+            "environments": [
+              {
+                "cwd": "/fixture/project",
+                "environmentId": "local",
+                "runtimeWorkspaceRoots": [
+                  "/fixture/project"
+                ]
+              }
+            ],
             "ephemeral": false,
             "id": "00000000-0000-4000-8000-000000000001",
             "model": "small",
@@ -5448,39 +5595,6 @@
         }
       },
       "reply_to": "thread/revert"
-    },
-    {
-      "direction": "inbound",
-      "flow": "optional-controls",
-      "message": {
-        "id": 0,
-        "result": {
-          "thread": {
-            "agentNickname": null,
-            "canAcceptDirectInput": true,
-            "cliVersion": "0.167.0",
-            "createdAt": 0,
-            "cwd": "/fixture/project",
-            "ephemeral": false,
-            "id": "00000000-0000-4000-8000-000000000036",
-            "model": "small",
-            "modelProvider": "test",
-            "name": "Fixture fork",
-            "parentThreadId": null,
-            "preview": "",
-            "projectId": null,
-            "reasoningEffort": "medium",
-            "sessionId": "00000000-0000-4000-8000-000000000036",
-            "source": "appServer",
-            "status": {
-              "type": "idle"
-            },
-            "turns": [],
-            "updatedAt": 0
-          }
-        }
-      },
-      "reply_to": "thread/unarchive"
     },
     {
       "direction": "inbound",

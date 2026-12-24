@@ -10,7 +10,7 @@ Codex MCP is a **local, single-user** integration. It assumes the main agent, th
 - `serve` talks to the broker over a **Unix socket** (macOS/Linux) or a **named pipe** (Windows). There is no TCP/HTTP listener.
 - Unix sockets are mode `0600` in a `0700` folder, and the peer's user ID is checked. Windows pipes have an explicit DACL for your account and SYSTEM, reject remote clients, and check that the peer process belongs to your account and is not restricted.
 - Before any tool runs, the broker checks that the client matches its identity, which includes the effective Codex home (`CODEX_HOME`, or `~/.codex` when unset or empty) alongside the server version and settings.
-- The broker accepts only the 34 named tools, a health check, a read-only health report for `doctor`, local human-review answers and shutdown. The health report contains versions and settings, never task content or credentials. There is no raw Codex protocol passthrough and no shell tool.
+- The broker accepts only the 34 named tools, a health check, a read-only health report for `doctor`, `mcp_tasks` handling for MCP 2026-07-28, local human-review answers and shutdown. The health report contains versions and settings, never task content or credentials. There is no raw Codex protocol passthrough and no shell tool.
 - The optional `--tool-profile core` option is **not a security boundary**: it only limits which tools one MCP connection lists, and all 34 tools stay available through a `full` frontend and the command line.
 
 ## Project boundary and sandbox
@@ -31,7 +31,9 @@ Every Codex conversation uses a **named Codex permission profile** created for t
 - The server's state folder and settings file are explicitly denied.
 - Network access for commands is off unless an approval allows it.
 
-Before sending any work, the server checks that Codex confirmed this profile, the working directory, the workspace root and the `on-request` approval policy. If anything differs, it refuses to start. It never falls back to full access or disables the sandbox.
+Before sending any work, the server checks that Codex confirmed this profile, the exact native thread and session identity, the working directory, the single local environment and its workspace root, the `on-request` approval policy, and a recognized, permitted approval reviewer. If anything differs, or if an unknown reviewer or wrong native identity is reported, it refuses to start or trust the session. It never falls back to full access or disables the sandbox.
+
+A restart, `thread/closed`, `notLoaded`, or missing or conflicting settings (including partial `thread/settings/updated` snapshots that omit `environments`) drop live trust for the affected thread and require fresh verification (`codex_resume`). Affected live approvals expire when trust is invalidated, and a pending decision must not be resent.
 
 Independent tasks cannot work in overlapping directories at the same time. Codex's own subagents are adopted only after the server checks that their parent chain leads to an owned task and their directory is inside the parent's project.
 
@@ -62,7 +64,7 @@ Codex enforces its policies; the server only routes the requests. A *positive* a
 2. a human using the terminal command `server.py review REQUEST_ID`, or
 3. the operator setting `approval_relay = true`, which delegates this trust to the main agent.
 
-The main agent can always deny, and can always answer `ask_parent` questions, which provide context rather than permission. *Approve for me* uses Codex's own automatic reviewer and never fabricates an approval.
+The main agent can always deny, and can always answer `ask_parent` questions, which provide context rather than permission. `approval_mode` set to `inherit` leaves reviewer choice to native Codex, including automatic review where eligible (`auto_review` or legacy `guardian_subagent`). Do not treat `inherit` as a guaranteed human reviewer. For human-supervised inspection, explicitly set `access` to `read` and `approval_mode` to `ask`. *Approve for me* (`approve_for_me`) uses Codex's own automatic reviewer and never fabricates an approval.
 
 Further restrictions:
 
@@ -73,7 +75,7 @@ Further restrictions:
 - Every answer leaves a decision receipt that says through which channel it came (client prompt, terminal, relay, the main agent's denial, or Codex's own reviewer). The channel is set by the server's own adapter, not by anything the main agent can write. A receipt holds no answer text and no file content, and it is not a permission for later requests.
 - An answer that grants nothing counts as a denial, whatever its exact form.
 - Permission grants must be a subset of the request, apply to the current turn only, and stay inside the project.
-- Requests expire when the turn ends or Codex restarts. Dismissing a prompt, a timeout or a missing UI never approves anything.
+- Requests expire when the turn ends, when Codex restarts, when the thread reports `thread/closed` or `notLoaded`, or when missing or conflicting settings invalidate the thread's live trust. A pending decision must not be resent after invalidation. Re-verify the session with `codex_resume` and let Codex ask again. Dismissing a prompt, a timeout or a missing UI never approves anything.
 - Questions marked secret are refused. Use Codex's own sign-in for credentials.
 - On MCP 2026-07-28 the same rules apply. A person's answer is accepted only as the client's reply to a form that the server issued for that exact request, once, within 5 minutes, and only if the client declared that it can show forms. Tool arguments can never carry such an answer. Cancelling an MCP task interrupts the turn; it approves nothing.
 

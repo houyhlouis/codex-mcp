@@ -37,18 +37,20 @@ def decision_source(service, request, result, *, human, review_source):
 
 
 def settings_view(service, task):
-    from .extensions import REVIEWERS
+    from .sessions import REVIEWERS, reviewer_mode
     from .managed_worktrees import shared_resources
     project = service.store.get("projects", task["project_id"]) if hasattr(service, "store") and task.get("project_id") else {}
     requested = task.get("requested_settings") or {k: task.get(k) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
-    active = task.get("active_settings") or {}
-    if active.get("turn_id") != task.get("turn_id"):
-        active = {}
+    active = service.trust.current_settings(task)
     effective = {k: active.get(k, task.get(k)) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
-    effective.update(approvals_reviewer=REVIEWERS.get(active.get("approval_mode"), task.get("approvals_reviewer")), permission_profile=task.get("native_permission_profile"),
+    mode = reviewer_mode(task.get("approvals_reviewer"))
+    effective["approval_mode"] = active.get("approval_mode", mode)
+    effective.update(approvals_reviewer=REVIEWERS.get(effective["approval_mode"]), permission_profile=task.get("native_permission_profile"),
         approval_policy=task.get("native_approval_policy"), cwd=task.get("native_cwd"),
-        verified=not project.get("removed") and task.get("verified_generation") == service.backend.generation and service.backend.alive and task["id"] in service.loaded)
+        verified=not project.get("removed") and service.trust.verified(task))
     inherited = {k: effective.get(k) for k, v in requested.items() if v is None or (k == "approval_mode" and v == "inherit")}
+    if requested.get("approval_mode") == "inherit":
+        inherited["approval_mode"] = mode
     return redact({"format_version": 1, "requested": requested, "current_turn_overrides": active,
         "effective": effective, "inherited": inherited,
         "requested_source": "recorded_input" if task.get("requested_settings") else "stored_projection",

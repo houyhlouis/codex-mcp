@@ -47,7 +47,7 @@ class ServiceContractTest(ServiceHarness):
         await self.settled()
         return self.service.task(task["id"])
 
-    def assert_optional(self, exc, method):
+    def assert_optional(self, exc, method, *, uncertain=False):
         self.assertIsInstance(exc, OptionalCapabilityUnavailable)
         expected = {
             "code": "optional_native_capability_unavailable", "method": method,
@@ -56,7 +56,7 @@ class ServiceContractTest(ServiceHarness):
         data = exc.as_dict()
         self.assertEqual({k: data[k] for k in expected}, expected)
         self.assertFalse(data["retryable"])
-        self.assertFalse(data["uncertain"])
+        self.assertIs(data["uncertain"], uncertain)
         self.assertTrue(data["next_steps"])
         self.assertIsInstance(data["ids"], dict)
         self.assertIn(OptionalCapabilityUnavailable.next_step, str(exc))
@@ -184,10 +184,18 @@ class ServiceContractTest(ServiceHarness):
     async def test_unavailable_name_during_start_leaves_a_verified_idle_thread(self):
         self.rejected["thread/name/set"] = None
         self.service.projects("create", str(self.root / "named"))
-        with self.assertRaises(OptionalCapabilityUnavailable) as caught:
-            await dispatch(self.service, "codex_start", {"request_id": "named", "prompt": "never execute",
-                "workdir": str(self.root / "named"), "name": "unsupported"})
-        self.assert_optional(caught.exception, "thread/name/set")
+        errors = []
+        for _ in range(2):
+            with self.assertRaises(OptionalCapabilityUnavailable) as caught:
+                await dispatch(self.service, "codex_start", {"request_id": "named", "prompt": "never execute",
+                    "workdir": str(self.root / "named"), "name": "unsupported"})
+            # The name was refused, but creating the thread already succeeded.
+            self.assert_optional(caught.exception, "thread/name/set", uncertain=True)
+            errors.append(caught.exception.as_dict())
+        self.assertEqual(errors[0], errors[1])
+        self.assertEqual(self.rejection_count["thread/name/set"], 1)
+        self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id='named'").fetchone()[0], "uncertain")
+        self.assertEqual(len(self.store.all("tasks")), 1)
         task = self.store.all("tasks")[0]
         self.assertEqual(task["status"], "idle")
         self.assertTrue(task["thread_id"])

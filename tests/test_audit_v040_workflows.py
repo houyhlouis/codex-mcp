@@ -20,7 +20,7 @@ from codex_local_mcp.mcp_presentation import review_form
 from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, dispatch
+from codex_local_mcp.tools import BY_NAME, dispatch, validate
 from tests.helpers import ControlledService
 from tests.native_wire import RecordingAppServer, wait_for
 from tests.test_catalog_delivery import listing
@@ -204,27 +204,31 @@ class AuditWorkflowTest(ServiceHarness):
 
     async def test_f13_schema_runtime_matrix(self):
         expected = FINDINGS["F13"]["observed"]
-        matrix, rejected = [], 0
+        matrix, live, rejected = [], [], 0
         ensure_broker = AsyncMock()
 
         async def execute(name, arguments):
             return await dispatch(self.service, name, arguments)
 
         for profile, count in expected["cases_per_revision"].items():
+            frozen = json.loads(CORPUS.with_name(f"tools-list-{profile}.json").read_bytes())["tools"]
+            released = {tool["name"]: tool["inputSchema"] for tool in frozen}
             for revision in MCP_VERSIONS:
                 frame, _ = await listing(profile, revision)
                 schemas = {tool["name"]: tool["inputSchema"] for tool in frame["result"]["tools"]}
-                cases = [case for case in expected["cases"] if case["tool"] in schemas]
+                self.assertEqual(schemas.keys(), released.keys())
+                cases = [case for case in expected["cases"] if case["tool"] in released]
                 self.assertEqual(len(cases), count)
                 for case in cases:
                     name, args = case["tool"], case["arguments"]
-                    schema = schemas[name]
                     with self.subTest(profile=profile, revision=revision, tool=name, args=args):
-                        matrix.append([profile, revision, name, args, schema])
-                        if Draft202012Validator is not None:
-                            validator = Draft202012Validator(schema)
-                            validator.validate(args)
-                            self.assertFalse(validator.is_valid({**args, "unknown_field": True}))
+                        for target, schema in ((matrix, released[name]), (live, schemas[name])):
+                            target.append([profile, revision, name, args, schema])
+                            validate(args, schema)
+                            if Draft202012Validator is not None:
+                                validator = Draft202012Validator(schema)
+                                validator.validate(args)
+                                self.assertFalse(validator.is_valid({**args, "unknown_field": True}))
                         params = {"name": name, "arguments": args}
                         try:
                             reply = await invoke_tool(self.cfg, ToolProfile(profile), revision, params,
@@ -244,6 +248,10 @@ class AuditWorkflowTest(ServiceHarness):
         raw = json.dumps(matrix, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), expected["matrix_sha256"])
         self.assertEqual(len(matrix), expected["schema_acceptances"])
+        live_raw = json.dumps(live, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        self.assertEqual(hashlib.sha256(live_raw).hexdigest(),
+                         "ef78d96ba33413e0200783f47f53e7057701bfc758bc193bb3ed827f09ad47cd")
+        self.assertEqual(len(live), expected["schema_acceptances"])
         self.assertEqual(rejected, expected["bridge_rejections"])
         self.assertIsNone(self.store.db.execute("SELECT 1 FROM operations").fetchone())
         self.assertFalse(self.service.backend.frames)

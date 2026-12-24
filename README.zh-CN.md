@@ -17,7 +17,7 @@ Codex MCP 是一个轻量的本地 MCP 服务器。借助它，主代理可以�
 
 - 在**持久会话**中启动任务、发送后续指令、中途引导或中断，重启后还能恢复会话。
 - Codex 与主代理可以**双向沟通**。Codex 通过 `ask_parent` 向主代理提问，主代理负责回答。
-- **安全审批**由你本人负责。如果选择 *Approve for me*，则交由 Codex 自带的自动审核器决定。系统不会默默批准任何操作。
+- **安全审批**不会默默批准任何操作。需要人工审核时请显式选择 `ask`，需要 Codex 自动审核器时请选择 `approve_for_me`。默认的 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。
 - 在**按项目隔离的沙箱**中，Codex 运行的命令只能修改任务所在项目文件夹里的文件，未经你批准不能联网。在项目之外，它们只能读取程序运行所需的文件。详见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
 - 通过 34 个工具使用 **Codex 原生功能**，包括子代理、计划模式、代码审查、分叉、排队和历史记录等。
 - 你可以安排**并行工作并设置限额**。可选的 Git 工作树让并行任务各自拥有独立的检出目录，并交回可审核的补丁。小型计划按依赖顺序启动各步骤。任务组预算可以限制回合数、时间、token 用量和保存的输出量。
@@ -76,7 +76,7 @@ codex login status
 
 ### 第 3 步：下载 Codex MCP
 
-本指南适用于[尚未发布的 0.4.0 候选版本](CHANGELOG.zh-CN.md)。GitHub 上最新的正式发布版本为 `v0.3.0`。运行 `python3 server.py --version` 可查看本地版本。
+本指南适用于[尚未发布的 0.5.0 候选版本](CHANGELOG.zh-CN.md)。GitHub 上最新的正式发布版本为 `v0.4.0`（发布于 2026-12-20，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）。运行 `python3 server.py --version` 可查看本地版本。
 
 从 [codex-mcp 仓库](https://github.com/houyhlouis/codex-mcp)获取代码，并把文件夹放在一个固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
 
@@ -99,14 +99,14 @@ codex login status
 macOS / Linux：
 
 ```bash
-python3 server.py --version
+python3 server.py --version     # codex-local-mcp 0.5.0
 python3 server.py status
 ```
 
 Windows（PowerShell）：
 
 ```powershell
-py -3 server.py --version
+py -3 server.py --version       # codex-local-mcp 0.5.0
 py -3 server.py status
 ```
 
@@ -181,9 +181,11 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 
 | 模式 | 由谁决定 |
 |---|---|
-| `inherit`（默认） | 沿用你的 Codex 配置 |
-| `ask` | 你本人：请求会以提示框形式出现在 MCP 客户端中，或在终端中审核 |
-| `approve_for_me` | Codex 内置的自动审核器。它可以批准或拒绝，沙箱始终有效 |
+| `inherit`（默认） | 由原生 Codex 根据你的配置选择审核方，符合条件时可能使用自动审核。不要将 `inherit` 视为确定由人工审核。 |
+| `ask` | 你本人。请求会以提示框形式出现在 MCP 客户端中，或在终端中审核。 |
+| `approve_for_me` | Codex 内置的自动审核器。它可以批准或拒绝，沙箱始终有效。 |
+
+执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。
 
 要查看或处理已有的待审批请求，请调用 `codex_review_request` 并传入该请求的 `pending_request_id`。另一个工具 `codex_review` 用于发起新的代码审查。将 `mode` 设为 `"details"` 可从 `offset` 为 `0` 的位置开始分页读取请求，不会弹出提示框。需要人工决定时，将 `mode` 设为 `"prompt"`，并省略 `offset`（即使是 `0` 也不能传）。省略 `mode` 时沿用旧版行为，传入 `offset` 就只读取内容，省略 `offset` 则请求客户端显示表单。
 
@@ -205,7 +207,9 @@ git pull
 
 如果你是用 ZIP 安装的，请先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)**，解压后替换原文件夹。在 Windows 上，用 `py -3 server.py stop` 停止 broker。
 
-从 0.3.0 升级到 0.4.0 候选版本时，如果[工具链路径](docs/configuration.zh-CN.md#工具链路径)的授权范围过宽，请缩小范围。两个版本的数据库结构版本号都是 11。更新后请**重启 MCP 客户端**。如果有结果尚不确定的操作，请先用 `codex_get` 和 `codex_history` 核实，再发送新的提示词。
+从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请先保留私有备份，并在替换文件前使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。更新后请**重启 MCP 客户端**并刷新工具缓存，先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作，再继续操作。`0.5.0` 正式版的存储结构尚未确定。
+
+如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](docs/configuration.zh-CN.md#工具链路径)。
 
 broker 的身份标识包含版本号。先停止旧版 broker，可以防止它加载新版本的文件，也能避免重新连接时出现版本不匹配。被这次停止打断的任务会一直占用项目，直到你对它调用 `codex_resume`。
 

@@ -15,6 +15,7 @@ IDENTITY_FIELDS = ("task_id", "project_id", "thread_id", "turn_id", "expected_tu
 
 def request_summary(request):
     request = {**request, **review_markers(request)}
+    request.pop("session_revision", None)
     text = json_text(request)
     small = len(text.encode("utf-8")) <= 4096
     keys = ("id", "kind", "task_id", "parent_task_id", "root_task_id", "blocking", "requires_human",
@@ -52,7 +53,12 @@ def request_detail(request, offset=None, limit=DETAIL_CHARS):
 
 
 def string(description="", **kw):
-    return {"type": "string", **({"description": description} if description else {}), "minLength": 1, "maxLength": 100000, **kw}
+    # A closed enum already enforces these implicit bounds. Keep explicit
+    # bounds, and retain the defaults if any choice would exceed them.
+    limits = {"minLength": 1, "maxLength": 100000}
+    if kw.get("enum") and all(isinstance(s, str) and 1 <= len(s) <= 100000 for s in kw["enum"]):
+        limits = {}
+    return {"type": "string", **({"description": description} if description else {}), **limits, **kw}
 
 
 def integer(default, minimum=0, maximum=100):
@@ -130,6 +136,11 @@ BUDGET = {"type": "object", "properties": {name: {"type": "integer", "minimum": 
     for name, maximum in BUDGET_LIMITS.items()}, "additionalProperties": False,
     "description": "Root-only family lifetime caps apply now. Native children and continuations may exceed admission caps. Seconds/tokens/bytes may overshoot. {} clears."}
 APPROVAL_MODE = string("approve_for_me uses native auto_review in sandbox.", enum=["inherit", "ask", "approve_for_me"])
+IMPORT_SETTINGS = {
+    "access": string("Import only. New tasks default to write. Must match existing access.", enum=["read", "write"]),
+    "approval_mode": string("Import only. New tasks inherit by default. Use ask for human review or approve_for_me "
+                            "for native auto_review. Must match the registered preference.", enum=APPROVAL_MODE["enum"]),
+}
 INPUTS = {"images": {"type": "array", "items": string(), "maxItems": 10,
                      "description": "Project-relative PNG/JPEG/WebP/GIF paths"},
           "context_files": {"type": "array", "items": string(), "maxItems": 20,
@@ -287,7 +298,7 @@ TOOLS = [
     tool("codex_sessions", "List native project sessions beyond codex_list, including Codex CLI. "
          "Import a stopped root thread_id with a key to register or reuse a task. Native scope checked before work.",
          {**PROJECT, "action": string(enum=["list", "import"], default="list"),
-          "thread_id": string(), "cursor": CURSOR, "limit": integer(50, 1, 200),
+          "thread_id": string(), **IMPORT_SETTINGS, "cursor": CURSOR, "limit": integer(50, 1, 200),
           "archived": {"type": "boolean", "default": False}, "confirm_stopped": {"type": "boolean", "default": False,
               "description": "Import needs true (stopped in all other Codex clients)."}, "request_id": KEY}),
 ]
@@ -308,7 +319,8 @@ ACTION_FIELDS = {
         "delete": {"queued_id", "request_id"}, "reorder": {"ordered_ids", "request_id"}, "start": {"queued_id", "request_id"}}),
     "codex_terminals": ("action", "list", {"task_id"}, {"list": {"cursor", "limit"}, "terminate": {"process_id", "request_id"}, "clean": {"request_id"}}),
     "codex_goal": ("action", "get", {"task_id"}, {"get": set(), "set": {"objective", "status", "token_budget", "user_requested", "request_id"}, "clear": {"user_requested", "request_id"}}),
-    "codex_sessions": ("action", "list", {"workdir", "project_id"}, {"list": {"cursor", "limit", "archived"}, "import": {"thread_id", "archived", "confirm_stopped", "request_id"}}),
+    "codex_sessions": ("action", "list", {"workdir", "project_id"}, {"list": {"cursor", "limit", "archived"},
+        "import": {"thread_id", "archived", "confirm_stopped", "request_id", *IMPORT_SETTINGS}}),
 }
 ACTION_REQUIRED = {
     ("codex_plans", "submit"): ("spec", "request_id"), ("codex_plans", "inspect"): ("plan_id",),
@@ -331,6 +343,9 @@ for descriptor in TOOLS:
             schema["anyOf"] = [{"required": ["request_id"]}, {"required": [alias]}]
     if name in ("codex_get", "codex_list", "codex_events"):
         schema["properties"]["view"] = string("Details or summary.", enum=["default", "compact"], default="default")
+    if name == "codex_sessions":
+        schema["anyOf"] = [{"required": ["action"], "properties": {"action": {"const": "import"}}},
+                           {"properties": dict.fromkeys(IMPORT_SETTINGS, False)}]
     if name == "codex_get":
         schema["properties"]["view"]["enum"] += ["result", "artifact", "reconciliation", "permissions"]
         schema["properties"]["view"]["description"] = (
@@ -474,6 +489,10 @@ def arguments(name, values):
         raise BridgeError("Unknown tool", code='invalid_arguments')
     if name == "codex_settings" and isinstance(values, dict):
         validate_settings_reviewer(values.get("approval_mode"))
+    if name == "codex_sessions" and isinstance(values, dict) and values.get("action", "list") == "list":
+        for field in IMPORT_SETTINGS:
+            if field in values:
+                raise BridgeError(f"codex_sessions action=list: argument {field} does not apply", code="invalid_arguments")
     validate(values, descriptor["inputSchema"])
     result = dict(values)
     for alias in ("operation_id", "pending_request_id"):

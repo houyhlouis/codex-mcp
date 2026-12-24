@@ -4,6 +4,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from codex_local_mcp import plans
+from codex_local_mcp.backend import RpcError
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch, encoded_size, tool_catalog, validate, BY_NAME
@@ -524,24 +525,58 @@ class ExecutionPlanTest(ServiceHarness):
     async def test_unknown_interrupt_ack_blocks_cancel_and_is_not_retried(self):
         result = await self.submit(self.spec(self.node("interrupt-unknown", prompt="hold")))
         running = await self.wait_plan(result["plan_id"], lambda p: p["nodes"][0]["status"] == "running")
-        gate = self.gate_call("unknown-interrupt", "turn/interrupt", before=True, error=TimeoutError("Interrupt outcome unknown"))
-        await self.cancel(result["plan_id"])
-        await gate.wait()
-        job = self.service.scheduler.jobs[("cancel", result["plan_id"], "interrupt-unknown")]
-        gate.release.set()
-        await asyncio.gather(job, return_exceptions=True)
-        await self.settled()
-        blocked = self.view(result["plan_id"])
-        self.assertEqual(blocked["nodes"][0]["status"], "uncertain")
-        self.assertEqual(blocked["outcome"], "blocked")
-        await self.cancel(result["plan_id"], "unknown-cancel-again")
-        await self.settled()
+        # Lose the reply after dispatch. A pre-write failure now proves refusal.
+        backend = self.service.backend
+        write, sent = backend.process.stdin.write, []
+        def lose(frame):
+            request = json.loads(frame)
+            if request.get("method") != "turn/interrupt":
+                return write(frame)
+            sent.append(request)
+            backend.pending[request["id"]].set_exception(TimeoutError("Interrupt outcome unknown"))
+        with patch.object(backend.process.stdin, "write", lose):
+            await self.cancel(result["plan_id"])
+            await self.settled()
+            blocked = self.view(result["plan_id"])
+            self.assertEqual(blocked["nodes"][0]["status"], "uncertain")
+            self.assertEqual(blocked["outcome"], "blocked")
+            await self.cancel(result["plan_id"], "unknown-cancel-again")
+            await self.settled()
+        self.assertEqual(len(sent), 1)
         task_id, turn_id = running["nodes"][0]["task_id"], running["nodes"][0]["turn_id"]
         await dispatch(self.service, "codex_resume", {"task_id": task_id, "request_id": "unknown-cancel-resume"})
         await self.settled()
         self.assertFalse(self.view(result["plan_id"])["done"])
         await dispatch(self.service, "codex_interrupt", {"task_id": task_id, "expected_turn_id": turn_id, "request_id": "explicit-new-interrupt"})
         self.assertEqual((await self.wait_plan(result["plan_id"], lambda p: p["done"]))["outcome"], "cancelled")
+
+    async def test_explicit_native_refusal_never_advances_a_plan_attempt(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                async def refuse(**kwargs):
+                    self.service.native_write("thread/start")
+                    if restart:
+                        self.service.scheduler.enabled = False
+                    raise RpcError({"code": -32602, "message": "Native refusal"})
+
+                with patch.object(self.service, "start", side_effect=refuse) as sent:
+                    result = await self.submit(self.spec(self.node(f"refused-{restart}")), key=f"submit-{restart}")
+                    await self.settled()
+                    sent.assert_awaited_once()
+                if restart:
+                    await self.service.close()
+                    self.service = self.new_service()
+                with patch.object(self.service.backend, "call") as native:
+                    for _ in range(2):
+                        self.service.scheduler.schedule()
+                        await self.settled()
+                    native.assert_not_called()
+                node, = self.view(result["plan_id"])["nodes"]
+                self.assertEqual((node["status"], node["reason"], node["attempts"]), ("failed", "native_rejected", 1))
+                self.assertFalse(node["error"]["uncertain"])
+                row = self.store.db.execute("SELECT state,result FROM operations WHERE id=?", (node["operation_id"],)).fetchone()
+                self.assertEqual(row["state"], "done")
+                self.assertIs(json.loads(row["result"])["operation_refused"], True)
 
     async def test_finished_plan_references_are_retained_until_the_plan_expires(self):
         result = await self.submit(self.spec(self.node("retained")))

@@ -86,6 +86,24 @@ async def check_review(session, task_id, reviewed, *, explicit):
     assert current["status"] == "completed"
 
 
+async def check_native_import(session, task):
+    name = "codex_sessions"
+    selector = {"project_id": task["project_id"]}
+    for field, value in (("access", "read"), ("approval_mode", "inherit")):
+        await check_invalid_arguments(session, name, {**selector, field: value}, field, {})
+    values = {**selector, "action": "import", "thread_id": task["thread_id"], "confirm_stopped": True}
+    args = {**values, "access": "write", "approval_mode": "inherit"}
+    reused = await session.call_tool(name, {**args, "operation_id": "sdk-import"})
+    assert not reused.isError and reused.structuredContent["already_registered"], reused
+    assert reused.structuredContent["id"] == task["id"]
+    replay = await session.call_tool(name, {**args, "request_id": "sdk-import"})
+    assert not replay.isError and replay.structuredContent == reused.structuredContent
+    changed = await session.call_tool(name, {**values, "operation_id": "sdk-import"})
+    assert changed.isError and changed.structuredContent["error"]["code"] == "operation_conflict"
+    refused = await session.call_tool(name, {**values, "access": "read", "operation_id": "sdk-change"})
+    assert refused.isError and refused.structuredContent["error"]["code"] == "state_conflict"
+
+
 async def main():
     with tempfile.TemporaryDirectory(prefix="mcp-sdk-", dir=temp_root()) as directory:
         base = Path(directory).resolve()
@@ -120,6 +138,7 @@ async def main():
                         "operation_id": "sdk-prompt"})
                     assert not followup.isError, followup
                     await check_review(session, task["id"], reviewed, explicit=True)
+                    await check_native_import(session, task)
                     ids = {"task_id": task["id"], "operation_id": "sdk-invalid-review"}
                     await check_invalid_arguments(session, "codex_review", {**ids, "commit": "a" * 40}, "commit", ids)
             core = params.model_copy(update={"args": [*params.args, "--tool-profile", "core"]})
@@ -130,7 +149,7 @@ async def main():
                     await check_tool_errors(session, "codex_review", "tool_not_in_profile")
             print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
                   f"initialize, {len(TOOLS)} tool schemas, full and core tool errors, structured results, "
-                  "coding lifecycle, legacy and explicit review reads and forms passed")
+                  "coding lifecycle, import assertions and retries, legacy and explicit review reads and forms passed")
         finally:
             await stop_test_broker(config)
 

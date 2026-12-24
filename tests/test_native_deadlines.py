@@ -179,8 +179,9 @@ class NativeDeadlineTest(unittest.IsolatedAsyncioTestCase):
         with rpc_clock() as advance:
             call, request_id = await self.wait_for_reply_after_slow_write(advance)
             advance(10)
-            self.backend.process.stdout.feed_data(encoded({"id": request_id, "result": {"ok": True}}))
-            self.assertEqual(await asyncio.wait_for(call, 5), {"ok": True})
+            result = {"turn": {"id": "submitted", "status": "inProgress", "items": []}}
+            self.backend.process.stdout.feed_data(encoded({"id": request_id, "result": result}))
+            self.assertEqual(await asyncio.wait_for(call, 5), result)
         self.assertTrue(self.backend.alive)
         self.assertFalse(self.backend.pending)
 
@@ -209,7 +210,7 @@ class NativeDeadlineTest(unittest.IsolatedAsyncioTestCase):
         backend = self.backend
         process, generation = backend.process, backend.generation
         with rpc_clock() as advance:
-            other = asyncio.create_task(backend.call("thread/read", {}, timeout=120))
+            other = asyncio.create_task(backend.call("thread/read", {"threadId": "current"}, timeout=120))
             other_id = (await asyncio.wait_for(self.writer.requests.get(), 5))["id"]
             try:
                 slow = asyncio.create_task(backend.call("turn/start", {}, timeout=20))
@@ -222,9 +223,11 @@ class NativeDeadlineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(set(backend.pending), {other_id})
                 self.assertFalse(backend.pending[other_id].done())
                 # The reader must consume the late frame before the other reply.
+                current = {"thread": {"id": "current", "sessionId": "session", "cwd": "/project",
+                                      "source": "appServer", "status": {"type": "idle"}}}
                 process.stdout.feed_data(encoded({"id": expired_id, "result": {"turn": "late"}})
-                                         + encoded({"id": other_id, "result": {"thread": "current"}}))
-                self.assertEqual(await asyncio.wait_for(other, 5), {"thread": "current"})
+                                         + encoded({"id": other_id, "result": current}))
+                self.assertEqual(await asyncio.wait_for(other, 5), current)
             finally:
                 other.cancel()
                 await asyncio.gather(other, return_exceptions=True)

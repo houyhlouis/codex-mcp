@@ -30,12 +30,22 @@ NATIVE_METHODS.update(dict.fromkeys((
     "thread/goal/set", "thread/goal/get", "thread/goal/clear",
 ), OPTIONAL))
 
+# Only these calls can be dismissed as observations for operation delivery.
+# Unknown methods, server responses and new controls default to writes.
+NATIVE_OBSERVATIONS = frozenset({
+    "initialize", "initialized", "config/read", "account/read", "account/rateLimits/read",
+    "model/list", "collaborationMode/list", "permissionProfile/list", "skills/list",
+    "thread/list", "thread/loaded/list", "thread/read", "thread/turns/list", "thread/items/list",
+    "thread/goal/get", "thread/queue/list", "thread/backgroundTerminals/list",
+})
+
 NATIVE_NOTIFICATIONS = dict.fromkeys((
     "initialized", "thread/started", "turn/started", "turn/completed",
     "item/started", "item/completed", "item/fileChange/patchUpdated", "serverRequest/resolved", "error",
 ), REQUIRED)
 NATIVE_NOTIFICATIONS.update(dict.fromkeys((
-    "thread/status/changed", "thread/archived", "thread/unarchived", "thread/deleted",
+    "thread/status/changed", "thread/closed", "thread/settings/updated",
+    "thread/archived", "thread/unarchived", "thread/deleted",
     "thread/queue/changed", "thread/tokenUsage/updated", "turn/diff/updated",
     "turn/plan/updated", "item/agentMessage/delta", "item/reasoning/textDelta",
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
@@ -98,6 +108,8 @@ INBOUND_FIELDS = {
                        "?thread.parentThreadId": "string|null", "?thread.canAcceptDirectInput": "boolean|null",
                        "?thread.name": "string|null", "?thread.agentNickname": "string|null", "?thread.agentRole": "string|null"},
     "thread/status/changed": {"threadId": "string", "status": "object"},
+    "thread/closed": {"threadId": "string"},
+    "thread/settings/updated": {"threadId": "string", "threadSettings": "object"},
     "thread/archived": {"threadId": "string"},
     "thread/unarchived": {"threadId": "string"},
     "thread/deleted": {"threadId": "string"},
@@ -161,6 +173,144 @@ def _fields_error(value, fields, prefix="params"):
                 continue
             if item is _MISSING or _JSON_TYPES.get(type(item)) not in expected.split("|"):
                 return f"{prefix}.{field} must be {expected}"
+    return None
+
+
+# Check the response fields consumed by the bridge before any caller can
+# interpret the result. Additional native metadata is forward-compatible.
+_TURN_FIELDS = {"id": "string", "status": "string", "items": "array", "items.*": "object",
+                "?rootTurnId": "string|null", "?error": "object|null"}
+_THREAD_FIELDS = {"id": "string", "sessionId": "string", "cwd": "string", "status.type": "string",
+                  "source": "string|object", "?parentThreadId": "string|null", "?forkedFromId": "string|null",
+                  "?canAcceptDirectInput": "boolean|null", "?name": "string|null", "?environments": "array|null"}
+_QUEUE_FIELDS = {"id": "string", "clientUserMessageId": "string", "input": "array", "input.*": "object"}
+_PAGE_FIELDS = {
+    "model/list": {"id": "string", "model": "string", "isDefault": "boolean",
+                   "defaultReasoningEffort": "string", "supportedReasoningEfforts": "array",
+                   "supportedReasoningEfforts.*.reasoningEffort": "string", "?serviceTiers": "array",
+                   "?serviceTiers.*.id": "string"},
+    "thread/items/list": {"turnId": "string", "item.id": "string", "item.type": "string"},
+    "thread/backgroundTerminals/list": {"processId": "string", "?osPid": "integer|null"},
+    "skills/list": {"cwd": "string", "skills": "array", "skills.*.name": "string",
+                    "skills.*.path": "string", "skills.*.enabled": "boolean"},
+}
+_RESULT_FIELDS = {
+    "initialize": {"userAgent": "string", "codexHome": "string", "platformFamily": "string", "platformOs": "string"},
+    "config/read": {"config": "object", "?config.mcp_servers": "object", "?config.windows": "object|null",
+                    "?config.windows.sandbox": "string|null"},
+    "account/read": {"requiresOpenaiAuth": "boolean", "?account": "object|null", "?account.type": "string"},
+    "account/rateLimits/read": {"rateLimits": "object"},
+    "turn/settings/update": {"status": "string"},
+    "turn/steer": {"turnId": "string"},
+    "thread/queue/delete": {"deleted": "boolean"},
+    "thread/backgroundTerminals/terminate": {"terminated": "boolean"},
+    "thread/goal/clear": {"cleared": "boolean"},
+}
+
+
+def _identity(value):
+    return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
+
+
+def _record_error(kind, record):
+    fields = {"thread": _THREAD_FIELDS, "turn": _TURN_FIELDS, "queuedSubmission": _QUEUE_FIELDS}[kind]
+    error = _fields_error(record, fields, kind)
+    if error:
+        return error
+    if not _identity(record["id"]):
+        return f"{kind}.id must be a nonempty string"
+    if kind == "thread":
+        if not _identity(record["sessionId"]) or not _identity(record["cwd"]):
+            return "thread session identity or working directory is missing"
+        if record["status"]["type"] not in ("notLoaded", "idle", "active", "systemError"):
+            return "unknown thread status"
+    elif kind == "turn":
+        if record["status"] not in ("inProgress", "completed", "failed", "interrupted"):
+            return "unknown turn status"
+        if record.get("rootTurnId") is not None and not _identity(record["rootTurnId"]):
+            return "turn.rootTurnId must be a nonempty string or null"
+    elif not _identity(record["clientUserMessageId"]):
+        return "queuedSubmission.clientUserMessageId must be a nonempty string"
+    return None
+
+
+def _page_error(method, result):
+    error = _fields_error(result, {"data": "array", "?nextCursor": "string|null"}, "result")
+    if error:
+        return error
+    kind = {"thread/list": "thread", "thread/turns/list": "turn", "thread/queue/list": "queuedSubmission"}.get(method)
+    for entry in result["data"]:
+        if method == "thread/loaded/list":
+            if not _identity(entry):
+                return "loaded thread id must be a nonempty string"
+        elif not isinstance(entry, dict):
+            return "result.data must contain objects"
+        elif kind:
+            error = _record_error(kind, entry)
+        else:
+            error = _fields_error(entry, _PAGE_FIELDS.get(method, {}), "result.data.*")
+        if error:
+            return error
+    return None
+
+
+def native_reply_error(method, params, message):
+    """Validate a matched native reply. Neither malformed branch proves delivery."""
+    if "method" in message or "params" in message or message.get("jsonrpc", "2.0") != "2.0":
+        return "invalid response envelope"
+    if ("result" in message) == ("error" in message):
+        return "response must contain exactly one of result or error"
+    if "error" in message:
+        error = message["error"]
+        if (not isinstance(error, dict) or type(error.get("code")) is not int
+                or not -(2**63) <= error["code"] < 2**63 or not isinstance(error.get("message"), str)):
+            return "error must contain an integer code and a string message"
+        return None
+    result = message["result"]
+    if not isinstance(result, dict):
+        return "result must be an object"
+    if method.endswith("/list"):
+        return _page_error(method, result)
+    error = _fields_error(result, _RESULT_FIELDS.get(method, {}), "result")
+    if error:
+        return error
+    if method in ("thread/start", "thread/resume", "thread/fork", "thread/read", "thread/unarchive", "thread/revert"):
+        error = _record_error("thread", result.get("thread"))
+        if error:
+            return error
+        if method not in ("thread/start", "thread/fork") and result["thread"]["id"] != params.get("threadId"):
+            return "response identifies another thread"
+        if method in ("thread/start", "thread/resume", "thread/fork"):
+            return _fields_error(result, {"cwd": "string", "runtimeWorkspaceRoots": "array",
+                "runtimeWorkspaceRoots.*": "string", "activePermissionProfile.id": "string",
+                "approvalPolicy": "string|object", "approvalsReviewer": "string"}, "result")
+    elif method in ("turn/start", "review/start", "thread/queue/start") or (
+            method == "thread/compact/start" and "turn" in result):
+        if method == "review/start" and (not _identity(result.get("reviewThreadId"))
+                or params.get("delivery") == "inline" and result["reviewThreadId"] != params.get("threadId")):
+            return "missing or mismatched review thread identity"
+        return _record_error("turn", result.get("turn"))
+    elif method == "turn/steer":
+        if not _identity(result["turnId"]) or result["turnId"] != params.get("expectedTurnId"):
+            return "steering response identifies another turn"
+    elif method == "turn/settings/update" and result["status"] not in ("applied", "targetUnavailable"):
+        return "unknown turn settings status"
+    elif method in ("thread/queue/add", "thread/queue/update"):
+        record = result.get("queuedSubmission")
+        error = _record_error("queuedSubmission", record)
+        if error:
+            return error
+        if ((method.endswith("/add") and record["clientUserMessageId"] != params.get("clientUserMessageId"))
+                or (method.endswith("/update") and record["id"] != params.get("queuedSubmissionId"))):
+            return "queue response identifies another submission"
+    elif method in ("thread/goal/get", "thread/goal/set"):
+        goal = result.get("goal")
+        if goal is None and method == "thread/goal/get":
+            return None
+        if (not isinstance(goal, dict) or goal.get("status") not in (
+                "active", "paused", "blocked", "usageLimited", "budgetLimited", "complete")
+                or not _identity(goal.get("threadId")) or goal["threadId"] != params.get("threadId")):
+            return "invalid goal identity or status"
     return None
 
 

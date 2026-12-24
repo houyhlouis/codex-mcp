@@ -20,8 +20,6 @@
               "list",
               "cancel"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "limit": {
@@ -216,8 +214,6 @@
               "select",
               "create"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "limit": {
@@ -330,8 +326,6 @@
               "handoff",
               "cleanup"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "base": {
@@ -562,8 +556,6 @@
               "read",
               "write"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "approval_mode": {
@@ -574,8 +566,6 @@
               "ask",
               "approve_for_me"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "collaboration_mode": {
@@ -584,8 +574,6 @@
               "default",
               "plan"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "context_files": {
@@ -760,8 +748,6 @@
               "default",
               "compact"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           }
         },
@@ -920,8 +906,6 @@
               "reconciliation",
               "permissions"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           }
         },
@@ -1091,8 +1075,6 @@
               "compact",
               "outcome"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "wait_seconds": {
@@ -1225,8 +1207,6 @@
               "follow_up",
               "steer"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "model": {
@@ -1558,8 +1538,6 @@
               "turns",
               "items"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "limit": {
@@ -2097,8 +2075,6 @@
               "read",
               "write"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "approval_mode": {
@@ -2106,8 +2082,6 @@
               "ask",
               "approve_for_me"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "budget": {
@@ -2147,8 +2121,6 @@
               "default",
               "plan"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "effort": {
@@ -2185,8 +2157,6 @@
               "next",
               "current"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "service_tier": {
@@ -2735,8 +2705,6 @@
               "archive",
               "unarchive"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "operation_id": {
@@ -3160,8 +3128,6 @@
               "reorder",
               "start"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "context_files": {
@@ -3352,8 +3318,6 @@
               "commit",
               "custom"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "task_id": {
@@ -3438,8 +3402,6 @@
               "terminate",
               "clean"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "cursor": {
@@ -3543,8 +3505,6 @@
               "set",
               "clear"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "objective": {
@@ -3571,8 +3531,6 @@
               "blocked",
               "complete"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
             "type": "string"
           },
           "task_id": {
@@ -3869,15 +3827,48 @@
       "description": "List native project sessions beyond codex_list, including Codex CLI. Import a stopped root thread_id with a key to register or reuse a task. Native scope checked before work.",
       "inputSchema": {
         "additionalProperties": false,
+        "anyOf": [
+          {
+            "properties": {
+              "action": {
+                "const": "import"
+              }
+            },
+            "required": [
+              "action"
+            ]
+          },
+          {
+            "properties": {
+              "access": false,
+              "approval_mode": false
+            }
+          }
+        ],
         "properties": {
+          "access": {
+            "description": "Import only. New tasks default to write. Must match existing access.",
+            "enum": [
+              "read",
+              "write"
+            ],
+            "type": "string"
+          },
           "action": {
             "default": "list",
             "enum": [
               "list",
               "import"
             ],
-            "maxLength": 100000,
-            "minLength": 1,
+            "type": "string"
+          },
+          "approval_mode": {
+            "description": "Import only. New tasks inherit by default. Use ask for human review or approve_for_me for native auto_review. Must match the registered preference.",
+            "enum": [
+              "inherit",
+              "ask",
+              "approve_for_me"
+            ],
             "type": "string"
           },
           "archived": {

@@ -233,8 +233,10 @@ class ManagedWorktreesTest(ServiceHarness):
         plan = await self.planned()
         args = {"repo": str(self.repo), "name": "trial", "plan_id": plan["plan_id"], "request_id": "crashed-create"}
         with patch.object(self.service.managed_worktrees, "registered", side_effect=OSError("Registration interrupted")):
-            with self.assertRaises(OSError):
+            with self.assertRaises(BridgeError) as registration:
                 await self.call("create", **args)
+        self.assertIsInstance(registration.exception.__cause__, OSError)
+        self.assertEqual((registration.exception.code, registration.exception.uncertain), ("transport_unavailable", True))
         self.assertTrue(Path(plan["path"]).is_dir())
         self.assertFalse(self.store.db.execute("SELECT id FROM projects WHERE json_extract(data,'$.path')=?", (plan["path"],)).fetchone())
         self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id=?", (args["request_id"],)).fetchone()[0], "uncertain")
@@ -340,8 +342,10 @@ class ManagedWorktreesTest(ServiceHarness):
             if table == "projects" and fields and fields.get("removed"):
                 raise OSError("Injected registration failure after cleanup")
             return original(table, identity, fields, **kwargs)
-        with patch.object(self.store, "update", failed), self.assertRaises(OSError):
+        with patch.object(self.store, "update", failed), self.assertRaises(BridgeError) as registration:
             await self.call("cleanup", project_id=created["project_id"], request_id="uncertain-clean")
+        self.assertIsInstance(registration.exception.__cause__, OSError)
+        self.assertEqual((registration.exception.code, registration.exception.uncertain), ("transport_unavailable", True))
         self.assertFalse(Path(created["path"]).exists())
         self.assertIn("uncertain-clean", self.service.project_operations)
         await self.service.close()

@@ -220,7 +220,7 @@ class TurnScopeTest(ServiceHarness):
                     return {"data": [started], "nextCursor": None}
                 return await original(method, params, **kwargs)
             ack.release.set()
-            with self.assertRaises(TimeoutError):
+            with self.assert_operation_timeout():
                 await asyncio.wait_for(running, 5)
             with patch.object(self.service.backend, "call", unresolved_history):
                 await self.service.reconcile_claims(task["id"], explicit=True)

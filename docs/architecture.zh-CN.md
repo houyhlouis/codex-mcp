@@ -35,7 +35,10 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断以及响应和帧的大小限制 |
 | [`broker.py`](../codex_local_mcp/broker.py) | 启动、查找和停止 broker，提供私有的进程间通信通道 |
 | [`service.py`](../codex_local_mcp/service.py) | 任务操作、审批请求的转发、事件重放和恢复 |
-| [`operation_context.py`](../codex_local_mcp/operation_context.py) | 在内存中跟踪操作的投递阶段，阻止已被拒绝的操作所派生的子任务继续写入 |
+| [`sessions.py`](../codex_local_mcp/sessions.py) | 单个 Codex 连接上的原生线程与会话身份校验、`Scope` 匹配、按线程隔离的 `SessionTrust` 失效屏障以及审核方模式映射 |
+| [`native_sessions.py`](../codex_local_mcp/native_sessions.py) | 被动的原生会话发现（调用 `thread/list`，不登记项目也不启动工作），以及已停止根会话的显式导入校验与登记 |
+| [`operations.py`](../codex_local_mcp/operations.py) | 持久化的操作受理、执行、重放、失败结算、清理以及 `WorkspaceBusy` 错误 |
+| [`operation_context.py`](../codex_local_mcp/operation_context.py) | 在内存中跟踪操作投递状态（`before_write`、`native_refusal`、`acknowledged`、`unknown`、`partial_effect`），阻止已拒绝操作的子任务继续写入 |
 | [`lifecycle.py`](../codex_local_mcp/lifecycle.py) | 管理任务状态和回合转换。只有这个模块能更改任务状态 |
 | [`extensions.py`](../codex_local_mcp/extensions.py) | 设置、子代理、分叉、代码审查、队列、目标等原生控制功能 |
 | [`backend.py`](../codex_local_mcp/backend.py) | 管理 Codex app-server 进程、权限配置和有容量上限的事件队列 |
@@ -112,7 +115,10 @@ sequenceDiagram
 - 读取 Codex 输出和处理事件由两个独立的任务负责。因此，处理子代理事件时可以查询 Codex，不会阻塞响应。
 - 所有任务变更都经过 `lifecycle.py`，只更新最新记录中的相应字段。即使对 Codex 的调用耗时很长，旧的任务副本也绝不会覆盖较新的事件。文件差异等结果都带有所属回合的 ID。
 - 项目是否被占用取决于数据库中的*工作区占用记录*，仅看任务状态无法判断。因此，在两个回合之间以及重启后，排队中的指令或活动目标仍会占用项目。回合结束时，broker 会主动向 Codex 核查。每当 Codex 确认一项工作已结束，broker 就会解除相应的工作区占用。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
-- `operation_context.py` 以明确的类型跟踪 `before_write`、`write_attempted` 和 `acknowledged` 三个投递阶段，在操作被拒绝后阻止其子任务写入。如果不支持向队列添加指令，或因预算限制而在发送前拒绝操作，只有相关记录仍未变更时才会恢复原有的预留和占用记录。原生端拒绝操作会触发核对。无法确定是否投递成功时会保留预留记录。收到确认后会先记录操作已被接受，再刷新状态。即使预留记录已恢复，操作回执仍可能是 `uncertain`。
+- `operation_context.py` 独立于错误代码和重试策略，跟踪五种投递证据（`before_write`、`native_refusal`、`acknowledged`、`unknown`、`partial_effect`），并在操作被拒绝后阻止子任务写入。如果不支持向队列添加指令，或因预算限制在发送前拒绝操作，只有相关记录仍未变更时才会恢复原有的预留和占用记录。原生端返回错误响应会记录为 `native_refusal`（消息已发出，不可盲目重发）。结果未知或部分生效时保留预留记录。收到确认后会先记录操作已被接受，再刷新状态。即使预留记录已恢复，操作回执仍可能是 `uncertain`。
+- `sessions.py` 通过 `SessionTrust` 维护实时信任，仅在 `start`、`resume` 或 `fork` 通过核验后才会建立。消息进入时，读取器会在 broker 事件循环上同步触发失效屏障，早于有序事件工作器等待子代理发现，且绝不获取任务组锁、写入锁或等待其他原生消息。收到 `thread/settings/updated`（设置缺失或未通过 `Scope.matches` 校验，包括缺少 `environments`）、`thread/closed`，以及状态为 `notLoaded` 或格式无效的 `thread/status/changed` 时，只会推进该线程的修订号并使其失效。失效会清除实时 `Scope`、将任务移出已加载集合、递增 `protocol_epochs`、清理该线程缓存的 `native_observations` 和 `file_proposals`，按需隔离任务，并使受影响的实时审批过期。`incoming` 只记录不可丢弃的条目，受事件队列预算限制，断开连接时 `reset()` 会清空 `live`、`revisions`、`incoming` 和已加载任务集合。`write_guard` 在按线程作用域的变更写入前拍摄 `(generation, sequence)` 快照，后续恢复绝不会让旧修订号下的写入重新生效。
+- `native_sessions.py` 每次调用仅针对一个已授权的项目目录，发现阶段始终传入 `register=False`。只有 `_register` 会在单个 SQLite 事务中写入项目和任务登记记录，最终归属复核与登记之间不包含任何 `await`。
+- `operations.py` 仅在简短的预留和清理事务中持有 `admission_lock`，绝不跨越原生 I/O 或任务组锁。`submit` 在单个事务中检查 `operation_tombstones`、已存 `operations` 行、关停状态和 `admissions` 后再预留新键，释放锁与登记工作任务之间没有挂起点。控制操作在各自的任务组锁下运行（`codex_interrupt` 和 `codex_worktrees` 除外），`_acknowledge` 和 `_failure` 会在单个事务中一并提交回执和 `resources.finish`。`finally` 阶段会重新获取 `admission_lock`，除非 `managed_worktrees.retained(key)` 仍需保留，否则删除 `admissions` 行并移除 `project_operations[key]`。
 - `lifecycle.py` 将观测到的回合标识和已知进度分开处理，避免重复解码任务。核对占用记录时，先将观测结果保存为不可变的 `ClaimObservation` 快照，再由 `reconciliation.py` 中的纯函数进行分类。只有修订号仍然匹配时才会同步应用更新。
 - `tools.py` 统一了选择代码审查目标和项目的规则，保留了现有别名。注册项目仍无需操作标识，工具描述符也保持不变。
 - 启动工作时只会短暂持有全局锁，用于检查各项限制并记录操作标识。随后调用 Codex 时，每个任务组各用一把锁。中断和回答无需等待这把锁，因此一个项目中耗时较长的调用不会耽误停止另一个项目的工作。

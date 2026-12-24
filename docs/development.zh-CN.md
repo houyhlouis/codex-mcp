@@ -203,6 +203,16 @@ stdio_smoke
 
 **检查范围有限。** 升级 Codex 后请重新运行检查。即使结果为 `compatible`，CLI 仍被归类为 `untested`。stdio 通信检查即便通过，也只覆盖启动和本地配置。要验证沙箱限制是否生效、账户行为或模型输出，还需单独运行真实环境测试。
 
+### 可选的会话探测
+
+如需在不使用账号或模型回合的情况下，使用真实的 Codex 二进制文件核验会话身份和审核方行为，可运行以下命令。
+
+```bash
+python3 -m tests.session_probe --codex /absolute/path/to/codex
+```
+
+此可选检查使用私有临时主目录、无需认证的离线提供方和合成的本地历史，不启动任何模型回合。2026-12-24 在 Linux Python 3.14.4 上，Codex `0.167.0` 和 `0.180.0` 均在该提供方下对 `read` 和 `write` 返回 `user`，将 `guardian_subagent` 规范化为 `auto_review`，并在重启后恢复了未附着的分叉身份。只有 `0.180.0` 的 `thread/settings/updated` 通知包含 `environments`。请勿将这些离线提供方的结果推广到受管或符合自动审核条件的账户。CLI 兼容性检查仍将 `0.167.0` 归类为 `pinned`，将 `0.180.0` 归类为 `compatible`（第二个固定版本将在后续评审）。
+
 ### 固定版本的测试数据
 
 `tests/fixtures/` 中保存了已记录的消息、Codex Schema 的一部分、已审核的 Schema 哈希（`tests/fixtures/native-schema-hashes.json`）、错误代码和两个故障样本。离线测试可以直接使用这些文件，无需安装 Codex。

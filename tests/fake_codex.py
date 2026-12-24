@@ -58,9 +58,18 @@ def event(method, params):
     send({"method": method, "params": params})
 
 
+def live_job(thread):
+    job = jobs.get(thread["id"])
+    return bool(thread.get("fixture_drive_on_read") or job and not job.done())
+
+
 def view(thread):
-    active = thread["id"] in jobs and not jobs[thread["id"]].done() and bool(thread["turns"] and thread["turns"][-1]["status"] == "inProgress")
+    active = live_job(thread) and bool(thread["turns"] and thread["turns"][-1]["status"] == "inProgress")
+    environments = [{"environmentId": "local", "cwd": thread["options"]["cwd"],
+                     "runtimeWorkspaceRoots": thread["options"]["runtimeWorkspaceRoots"]}]
     return {"id": thread["id"], "cwd": thread["options"]["cwd"], "parentThreadId": thread.get("parent_id"),
+            "environments": environments if thread["id"] in loaded else None,
+            **({"forkedFromId": thread["forked_from_id"]} if thread.get("forked_from_id") else {}),
             "sessionId": thread.get("session_id", thread["id"]), "canAcceptDirectInput": thread.get("direct", True),
             "source": {"subAgent": {"thread_spawn": {"parent_thread_id": thread["parent_id"], "depth": 1}}} if thread.get("parent_id") else "appServer",
             "agentNickname": "Fixture child" if thread.get("parent_id") else None,
@@ -72,11 +81,15 @@ def view(thread):
 
 def configuration(thread):
     p = thread["options"]
+    policy = {"type": "readOnly", "networkAccess": False}
+    if p["permissions"].startswith("local_mcp_write_"):
+        policy = {"type": "workspaceWrite", "writableRoots": [], "networkAccess": False,
+                  "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
     return {"thread": view(thread),
             "cwd": p["cwd"], "runtimeWorkspaceRoots": p["runtimeWorkspaceRoots"],
             "activePermissionProfile": {"id": p["permissions"]},
             "approvalPolicy": p["approvalPolicy"], "approvalsReviewer": p.get("approvalsReviewer", "user"),
-            "model": p.get("model", "test-model"), "modelProvider": "test", "sandbox": {"type": "readOnly"}}
+            "model": p.get("model", "test-model"), "modelProvider": "test", "sandbox": policy}
 
 
 async def ask(method, params):
@@ -280,7 +293,7 @@ async def main():
                 loaded.add(thread["id"])
                 thread["options"].update(p)
                 for turn in thread["turns"]:
-                    if turn["status"] == "inProgress" and (thread["id"] not in jobs or jobs[thread["id"]].done()):
+                    if turn["status"] == "inProgress" and not live_job(thread):
                         turn["status"] = "interrupted"
                 result = configuration(thread)
                 persist()
@@ -288,7 +301,16 @@ async def main():
                 if p["threadId"] not in threads or threads[p["threadId"]].get("deleted"):
                     send({"id": msg["id"], "error": {"code": -32600, "message": "thread not loaded: " + p["threadId"]}})
                     continue
-                result = {"thread": view(threads[p["threadId"]])}
+                thread = threads[p["threadId"]]
+                # Routing fixtures seed an active turn. Release its first
+                # events at the read checkpoint after owner verification.
+                prompt = thread.pop("fixture_drive_on_read", None)
+                if prompt:
+                    persist()
+                    started = asyncio.Event()
+                    jobs[thread["id"]] = asyncio.create_task(drive(thread, thread["turns"][-1], prompt, started=started))
+                    await started.wait()
+                result = {"thread": view(thread)}
             elif method == "thread/loaded/list":
                 data = sorted(loaded)
                 offset, limit = int(p.get("cursor") or 0), p.get("limit", 50)
@@ -312,6 +334,8 @@ async def main():
                 source = threads[p["threadId"]]
                 target = copy.deepcopy(source)
                 target["id"] = str(uuid.uuid4())
+                target["forked_from_id"] = source["id"]
+                target["session_id"] = target["id"]
                 target.pop("parent_id", None)
                 target["options"].update(p)
                 if p.get("lastTurnId"):

@@ -178,7 +178,7 @@ class BudgetReviewTest(ServiceHarness):
             if method == "thread/goal/set":
                 raise TimeoutError("Applied goal lost ACK")
             return result
-        with patch.object(self.service.backend, "call", lost), self.assertRaises(TimeoutError):
+        with patch.object(self.service.backend, "call", lost), self.assert_operation_timeout():
             await dispatch(self.service, "codex_goal", {**args, "request_id": "lost-goal"})
         self.assertEqual(self.service.get(task["id"])["family_usage"]["reserved_turns"], 1)
         await self.service.reconcile_claims(task["id"], explicit=True)

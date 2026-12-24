@@ -325,10 +325,17 @@ class Scheduler:
         self.update(identity, node["node_id"], {"status": "failed"},
             data={"reason": error.code, "error": error.as_dict()}, reconciled=node["status"] == "uncertain")
 
-    def unavailable(self, identity, node, operation):
-        if not operation or operation["code"] != "optional_native_capability_unavailable":
+    def refused(self, identity, node, operation):
+        if not operation or operation["code"] not in ("native_rejected", "optional_native_capability_unavailable"):
             return False
-        error = json.loads(operation["result"])["error_data"]
+        result = json.loads(operation["result"])
+        error = result["error_data"]
+        # Legacy optional-capability receipts could be stored as uncertain
+        # despite a definite refusal. Other historical unknowns stay fenced.
+        if error.get("uncertain") is not False or (
+                operation["code"] == "native_rejected"
+                and (operation["state"] != "done" or result.get("operation_refused") is not True)):
+            return False
         self.live_starts.pop(node["operation_id"], None)
         self.update(identity, node["node_id"], {"status": "failed"}, reconciled=node["status"] == "uncertain",
             data={"reason": error["code"], "error": bounded_result(error, 8192)})
@@ -340,7 +347,7 @@ class Scheduler:
             if operation and not self.matches_operation(node, operation):
                 self.identity_conflict(node["plan_id"], node)
                 continue
-            if self.unavailable(node["plan_id"], node, operation):
+            if self.refused(node["plan_id"], node, operation):
                 continue
             if operation and operation["state"] == "done" and operation["rejected"] and node["status"] == "dispatching":
                 self.rejected(node["plan_id"], dict(node), operation["code"])
@@ -471,7 +478,7 @@ class Scheduler:
         if operation and not self.matches_operation(node, operation):
             self.identity_conflict(identity, node)
             return
-        if self.unavailable(identity, node, operation):
+        if self.refused(identity, node, operation):
             return
         cancelled = self.record(identity)["cancel_requested"]
         if cancelled and data.get("confirmed_task_delete"):
@@ -626,7 +633,8 @@ class Scheduler:
             error = error_envelope(exc)["error"]
             self.update(identity, node_id, data={"error": bounded_result(error, 8192)})
             known = ("invalid_arguments", "operation_expired", "operation_conflict", "optional_native_capability_unavailable")
-            if error["code"] in known[2:] or not self.db.execute("SELECT 1 FROM operations WHERE id=?", (args["request_id"],)).fetchone():
+            if (error["code"] in known[2:] and not error["uncertain"]
+                    or not self.db.execute("SELECT 1 FROM operations WHERE id=?", (args["request_id"],)).fetchone()):
                 self.update(identity, node_id, {"status": "failed" if error["code"] in known else "uncertain"}, data={"reason": error["code"]})
         else:
             row = self.db.execute("SELECT json_extract(d.data,'$.acknowledged_turn.task_id') task_id,json_extract(d.data,'$.acknowledged_turn.turn_id') turn_id FROM operation_details d WHERE d.id=?", (args["request_id"],)).fetchone()

@@ -203,6 +203,16 @@ stdio_smoke
 
 **Scope.** Run the check again after upgrading Codex. A `compatible` result leaves the CLI classified as `untested`. Even a passing stdio exchange covers only startup and local configuration. Verifying sandbox enforcement, account behaviour or model output requires separate live tests.
 
+### Optional session probe
+
+To verify session identity and reviewer behavior against a real Codex binary without an account or model turn, run:
+
+```bash
+python3 -m tests.session_probe --codex /absolute/path/to/codex
+```
+
+This opt-in check uses a private temporary home, an offline provider without authentication, synthetic local history, and no model turns. On Linux with Python 3.14.4 on 2026-12-24, both Codex `0.167.0` and `0.180.0` returned `user` on `read` and `write` with that provider, normalized `guardian_subagent` to `auto_review`, and restored unattached fork identity after a restart. `thread/settings/updated` exposed `environments` on `0.180.0` only. Do not generalize these offline-provider results to managed or eligible accounts. CLI compatibility checks still classify `0.167.0` as `pinned` and `0.180.0` as `compatible` (a second pin is reviewed next).
+
 ### Pinned fixtures
 
 `tests/fixtures/` holds recorded messages, a subset of Codex's schema, the reviewed schema hashes (`tests/fixtures/native-schema-hashes.json`), error codes and two example incidents. The offline tests use these files without Codex installed.

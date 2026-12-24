@@ -58,16 +58,17 @@ class Fixture:
         item = {"id": "item-" + str(turn), "type": "agentMessage", "text": "Parser fixture " + str(turn)}
         turns = [{"id": turn, "status": native_status, "items": [item]}] if turn else []
         thread = {"id": tid, "options": {"cwd": str(self.project), "permissions": self.service.backend.profile("write"),
-                  "runtimeWorkspaceRoots": [str(self.project)], "approvalPolicy": "on-request", "model": "test-model"},
+                  "runtimeWorkspaceRoots": [str(self.project)], "approvalPolicy": "on-request",
+                  "approvalsReviewer": "user", "model": "test-model"},
                   "turns": turns, "direct": direct, "fixture_loaded": loaded}
         if active:
-            thread.update(fixture_stale_in_progress=True, fixture_drive=drive or "hold")
+            thread.update(fixture_stale_in_progress=True, fixture_drive_on_read=drive or "hold")
         if parent:
             thread.update(parent_id="native-" + parent, session_id="native-" + parent)
         self.threads[tid] = thread
         task = {"id": name, "thread_id": tid, "project_id": self.project_id, "project": str(self.project),
                 "status": "idle", "model": "test-model", "effort": "medium", "access": "write", "turn_id": None,
-                "verified_generation": 1 if loaded else 0, "approval_mode": "ask", "approvals_reviewer": "user",
+                "session_id": thread.get("session_id", tid), "approval_mode": "ask",
                 "can_accept_direct_input": direct if loaded else True, "created_at": FIXTURE_TIME - 86400, "updated_at": FIXTURE_TIME}
         if parent:
             task.update(parent_task_id=parent, root_task_id=parent, native_child=True)
@@ -116,7 +117,8 @@ class Fixture:
         elif case == "RT-13":
             self.task("T1", "needs_resume", "U1", loaded=False)
         elif case in ("RT-25", "RT-26"):
-            self.threads["native-root"] = {"id": "native-root", "options": {"cwd": str(self.project)},
+            self.threads["native-root"] = {"id": "native-root", "options": {
+                                           "cwd": str(self.project), "runtimeWorkspaceRoots": [str(self.project)]},
                                            "name": "Parser investigation", "turns": []}
         elif case == "RT-28":
             (self.project / "metadata").mkdir()
@@ -131,13 +133,19 @@ class Fixture:
                     await self.start_native()
                     async with self.service.changed:
                         await asyncio.wait_for(self.service.changed.wait_for(lambda: self.store.request_count() == 1), 15)
-                if request == "RA1":
-                    # Its native command includes the physical cwd. Expose the
-                    # same digest over the virtual cwd to each policy. The
-                    # broker retains its original proposal and authority checks.
+                if request in ("RA1", "RF1"):
+                    # Verified commands and patch proposals bind their physical
+                    # cwd. Virtualize only the displayed digest across trials.
                     req = self.store.get("requests", request)
-                    canonical = [req["generation"], req["method"], self.virtual(req["params"])]
-                    self.path_aliases[req["proposal_hash"]] = hashlib.sha256(compact(canonical)).hexdigest()
+                    params = req["params"]
+                    if request == "RA1":
+                        canonical = [req["generation"], req["method"], params]
+                    else:
+                        canonical = {"generation": req["generation"], "thread_id": params["threadId"],
+                            "turn_id": params["turnId"], "item_id": params["itemId"], "cwd": str(self.project),
+                            "changes": params["proposedChanges"]}
+                    digest = hashlib.sha256(compact(self.virtual(canonical))).hexdigest()
+                    self.path_aliases[req["proposal_hash"]] = digest
             else:
                 await self.start_native()
         if case == "RT-27":
@@ -164,11 +172,28 @@ class Fixture:
         self.start_claim_log()
 
     async def start_native(self):
+        # Verify loaded owners, parents first. The read checkpoints below
+        # release seeded requests only after the corresponding grants exist.
+        backend = self.service.backend
         await self.service.ensure_backend()
-        self.service.loaded.update(self.loaded)
-        # A request/response barrier puts all earlier startup notifications in
-        # the bridge's event queue. Wait for their handlers before taking a baseline.
-        await self.service.backend.call("thread/loaded/list", {})
+        loaded = await backend.call("thread/loaded/list", {"limit": 100})
+        if set(loaded["data"]) != {"native-" + name for name in self.loaded} or loaded.get("nextCursor"):
+            raise AssertionError("Native fixture load state disagrees with the seeded tasks")
+        for thread_id, thread in self.threads.items():
+            name = thread_id.removeprefix("native-")
+            if name not in self.loaded:
+                continue
+            task = self.service.task(name)
+            snapshot = self.service.trust.snapshot()
+            result = await backend.call("thread/resume", {**thread["options"], "threadId": thread_id,
+                                                          "excludeTurns": True})
+            fields = self.service.verify_thread(task, result, snapshot)
+            verified = self.service.lifecycle.metadata(name, fields)
+            self.service.trust.grant(verified)
+        for thread_id, thread in self.threads.items():
+            if thread.get("fixture_drive_on_read"):
+                await backend.call("thread/read", {"threadId": thread_id, "includeTurns": False})
+        # Wait for earlier native events before recording policy effects.
         async with asyncio.timeout(15):
             while self.service.backend.events.qsize() or self.service.backend._event_in_flight:
                 await asyncio.sleep(0)

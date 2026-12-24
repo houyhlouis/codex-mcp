@@ -57,9 +57,12 @@ class AuditReplyTest(unittest.IsolatedAsyncioTestCase):
         # An explicit empty result is a valid acknowledgement for this method.
         valid = await interrupt({"result": {}})
         self.assertEqual(valid, {})
-        missing = await interrupt({})
-        self.assertEqual({"valid": valid, "id_only": missing, "alive": backend.alive,
-                          "pending": len(backend.pending)}, FINDINGS["F03"]["observed"])
+        with self.assertRaises(BridgeError) as missing:
+            await interrupt({})
+        self.assertEqual(missing.exception.code, "native_protocol_incompatible")
+        self.assertTrue(missing.exception.uncertain)
+        self.assertTrue(backend.alive)
+        self.assertFalse(backend.pending)
 
 
 class AuditSessionTest(ServiceHarness):
@@ -91,17 +94,16 @@ class AuditSessionTest(ServiceHarness):
                 result["thread"].update(id=foreign, sessionId=foreign)
             return result
 
-        with patch.object(self.service.backend, "call", substitute):
-            resumed = await dispatch(self.service, "codex_resume", {"task_id": task["id"], "operation_id": "resume"})
+        with patch.object(self.service.backend, "call", substitute), self.assertRaises(BridgeError) as failure:
+            await dispatch(self.service, "codex_resume", {"task_id": task["id"], "operation_id": "resume"})
+        self.assertEqual(failure.exception.code, "scope_unverified")
         self.assertEqual(len(self.writes("thread/resume")), 1)
         stored = self.store.get("tasks", task["id"])
-        self.assertEqual({
-            "original_thread": resumed["thread_id"] == task["thread_id"],
-            "foreign_session_returned": resumed["session_id"] == foreign,
-            "foreign_session_stored": stored["session_id"] == foreign,
-            "loaded": task["id"] in self.service.loaded,
-            "verified": self.permissions(task["id"])["effective"]["verified"],
-        }, FINDINGS["F01"]["observed"])
+        self.assertEqual((stored["thread_id"], stored["session_id"]), (task["thread_id"], task["session_id"]))
+        self.assertNotIn(task["id"], self.service.loaded)
+        self.assertFalse(self.permissions(task["id"])["effective"]["verified"])
+        self.assertTrue(self.store.claims(task_id=task["id"]))
+        self.assertEqual(self.writes("turn/start"), [])
 
     async def check_thread_notification(self, method, **fields):
         task = await self.start_task()
@@ -135,7 +137,8 @@ class AuditSessionTest(ServiceHarness):
         self.assertEqual({
             "loaded": loaded, "verified": after["verified"], "reviewer": after["approvals_reviewer"],
             "resume_writes": len(self.writes("thread/resume")), "turn_writes": len(self.writes("turn/start")),
-        }, FINDINGS["F02"]["observed"][method])
+        }, {"loaded": False, "verified": False, "reviewer": "user", "resume_writes": 1, "turn_writes": 1})
+        self.assertTrue(self.permissions(task["id"])["effective"]["verified"])
 
     async def test_f02_thread_closed(self):
         await self.check_thread_notification("thread/closed")
@@ -218,33 +221,35 @@ class AuditSessionTest(ServiceHarness):
             "native_starts": len(self.writes("thread/start")) + len(self.writes("turn/start")),
             "first_replay_stored": [[e["code"], e["uncertain"], e["retryable"]]
                                     for e in (*errors, receipt["error_data"])],
-        }, FINDINGS["F06"]["observed"])
+        }, {"state": "done", "operation_rejected": True, "native_starts": 0,
+            "first_replay_stored": [["transport_unavailable", False, False]] * 3})
 
     async def test_f07_discovery(self):
-        before = len(self.store.all("projects"))
+        before = self.store.db.total_changes
         listed = await dispatch(self.service, "codex_sessions", {"action": "list", "workdir": str(self.root)})
         self.assertEqual(listed["sessions"], [])
         request, = self.writes("thread/list")
         self.assertEqual(Path(request["cwd"]), self.root)
-        self.assertEqual({
-            "projects": [before, len(self.store.all("projects"))], "tasks": len(self.store.all("tasks")),
-        }, FINDINGS["F07"]["observed"]["discovery"])
+        self.assertEqual(self.store.all("projects"), [])
+        self.assertEqual(self.store.all("tasks"), [])
+        self.assertEqual(self.store.db.total_changes, before)
 
     async def test_f07_active_import(self):
         task = await self.start_task("hold")
         native = await self.service.backend.call("thread/read", {
             "threadId": task["thread_id"], "includeTurns": False})
         self.assertEqual(native["thread"]["status"]["type"], "active")
-        imports = []
+        before = self.service.task(task["id"])
         for archived in (False, True):
-            result = await dispatch(self.service, "codex_sessions", {
-                "action": "import", "workdir": task["project"], "thread_id": task["thread_id"],
-                "confirm_stopped": True, "archived": archived, "operation_id": f"import-{archived}"})
-            self.assertEqual((result["id"], result["turn_id"]), (task["id"], task["turn_id"]))
-            imports.append({"archived": archived, "returned_archived": result["archived"], "status": result["status"],
-                            "already_registered": result.get("already_registered")})
-        self.assertEqual(imports, FINDINGS["F07"]["observed"]["active_import"])
-        self.assertEqual(len(self.store.all("tasks")), 1)
+            with self.subTest(archived=archived):
+                with self.assertRaises(BridgeError) as caught:
+                    await dispatch(self.service, "codex_sessions", {
+                        "action": "import", "workdir": task["project"], "thread_id": task["thread_id"],
+                        "confirm_stopped": True, "archived": archived, "operation_id": f"import-{archived}"})
+                self.assertEqual(caught.exception.code, "state_conflict")
+                self.assertFalse(caught.exception.uncertain)
+        self.assertEqual(self.store.all("tasks"), [before])
+        self.assertEqual(self.writes("thread/resume"), [])
 
     async def test_f08_unknown_reviewer(self):
         call = self.service.backend.call
@@ -256,12 +261,15 @@ class AuditSessionTest(ServiceHarness):
                 result["approvalsReviewer"] = "future_reviewer"
             return result
 
-        with patch.object(self.service.backend, "call", substitute):
-            task = await self.start_task("hold")
+        with patch.object(self.service.backend, "call", substitute), self.assertRaises(BridgeError) as failure:
+            await self.start_task("hold")
+        self.assertEqual(failure.exception.code, "scope_unverified")
+        task, = self.store.all("tasks")
+        self.assertIsNone(task["thread_id"])
         view = self.permissions(task["id"])
         effective = view["effective"]
         self.assertEqual({
             "requested": view["requested"]["approval_mode"], "reviewer": effective["approvals_reviewer"],
             "effective": effective["approval_mode"], "verified": effective["verified"],
             "turn_writes": len(self.writes("turn/start")),
-        }, FINDINGS["F08"]["observed"])
+        }, {"requested": "inherit", "reviewer": None, "effective": None, "verified": False, "turn_writes": 0})

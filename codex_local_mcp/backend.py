@@ -12,13 +12,27 @@ from pathlib import Path
 from . import __version__
 from .security import BridgeError, redact, toolchain_path
 from .platforms import IS_WINDOWS, executable_argv, codex_environment
-from .contract import NATIVE_METHODS, OPTIONAL, REPLACEABLE_PROGRESS, codex_compatibility, method_unavailable
+from .contract import (NATIVE_METHODS, OPTIONAL, REPLACEABLE_PROGRESS, codex_compatibility,
+                       method_unavailable, native_reply_error)
 
 MAX_FRAME = 16 * 1024 * 1024
 NATIVE_RPC_TIMEOUT = 30
 EVENT_MAX_COUNT = 1024
 EVENT_MAX_BYTES = 4 * 1024 * 1024
 EVENT_GAP_METHOD = "bridge/event_gap"
+
+
+def _native_object(pairs):
+    # json.loads normally retains only the last occurrence. Conflicting ids
+    # or duplicate result/error fields cannot establish an acknowledgement.
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate native field")
+    return value
+
+
+def _invalid_number(_):
+    raise ValueError("non-finite native number")
 
 
 class EventBudgetExceeded(BridgeError):
@@ -151,6 +165,15 @@ class OptionalCapabilityUnavailable(RpcError):
         return {**super().as_dict(), "method": self.method, "codex_version": self.version,
                 "next_step": self.next_step}
 
+    @classmethod
+    def from_dict(cls, data):
+        error = cls(data["method"], data.get("codex_version"), {})
+        error.ids.update(data.get("ids", {}))
+        error.retryable = data.get("retryable", error.retryable)
+        error.uncertain = data.get("uncertain", error.uncertain)
+        error.next_steps = data.get("next_steps", error.next_steps)
+        return error
+
 
 def toml_inline(value):
     if isinstance(value, dict):
@@ -184,6 +207,7 @@ class AppServer:
         self.config, self.on_message, self.on_exit = config, on_message, on_exit
         self.process = None
         self.pending = {}
+        self._requests = {}
         self.next_id = 0
         self.reader_task = self.stderr_task = None
         self.event_task = None
@@ -295,6 +319,8 @@ class AppServer:
         if not self.alive:
             raise BridgeError("Codex connection is unavailable", code='transport_unavailable', retryable=True, uncertain=False)
         process, generation = self.process, self.generation
+        capture = getattr(self, "write_guard", None)
+        guard = capture(message) if capture is not None else None
         write_started = False
 
         def check_deadline():
@@ -309,6 +335,8 @@ class AppServer:
                         raise BridgeError("Codex connection changed before native write; resume before retrying",
                                           code='transport_unavailable', retryable=True, uncertain=False)
                     check_deadline()
+                    if guard is not None:
+                        guard()
                     if before_send is not None:
                         write_started = True
                         before_send()
@@ -317,7 +345,7 @@ class AppServer:
                     write_started = True
                     observer = getattr(self, "on_write", None)
                     if observer is not None:
-                        observer()
+                        observer(message.get("method"))
                         check_deadline()
                     try:
                         process.stdin.write(data)
@@ -344,6 +372,8 @@ class AppServer:
 
     async def call(self, method, params, timeout=None, *, before_send=None):
         def check_available():
+            if future.done():
+                raise NativeCompatibilityError(method, self.version, "reply arrived before the request was sent")
             if method in self.unavailable_methods:
                 raise OptionalCapabilityUnavailable(method, self.version, {})
             if before_send is not None:
@@ -357,18 +387,23 @@ class AppServer:
         deadline = loop.time() + (NATIVE_RPC_TIMEOUT if timeout is None else timeout)
         future = loop.create_future()
         self.pending[request_id] = future
+        self._requests[request_id] = method, params, process, generation
         try:
             await self.send({"id": request_id, "method": method, "params": params}, before_send=check_available, deadline=deadline)
             async with asyncio.timeout_at(deadline):
                 result = await future
             if self.closed or self.process is not process or self.generation != generation:
                 raise BridgeError("Codex connection changed while awaiting native response; resume before retrying", code='transport_unavailable')
+            acknowledge = getattr(self, "on_ack", None)
+            if acknowledge is not None:
+                acknowledge(method, result)
             # A late success cannot undo an unavailable observation from this
             # connection. Reconnecting resets the capability observations.
             return result
         except RpcError as exc:
             if self.closed or self.process is not process or self.generation != generation:
                 raise BridgeError("Codex connection changed while awaiting native response; resume before retrying", code='transport_unavailable') from exc
+            exc.method = method
             if NATIVE_METHODS.get(method) == OPTIONAL and method_unavailable(exc.error):
                 self.unavailable_methods.add(method)
                 raise OptionalCapabilityUnavailable(method, self.version, exc.error) from exc
@@ -379,6 +414,7 @@ class AppServer:
             raise BridgeError(f"Codex {method} response timed out; action outcome may be uncertain. Do not blindly retry", code='native_timeout') from exc
         finally:
             self.pending.pop(request_id, None)
+            self._requests.pop(request_id, None)
             if not future.done():
                 future.cancel()
             elif not future.cancelled():
@@ -400,22 +436,56 @@ class AppServer:
         except (ValueError, OSError):
             self.stderr.append("Codex stderr stream was interrupted")
 
+    def _reply(self, message):
+        # Only this side's monotonically increasing integer ids are replies.
+        # Python dicts otherwise alias True, 1.0 and 1. Invalid identities
+        # cannot be safely attributed to one pending call.
+        identifier = message.get("id")
+        if type(identifier) is not int or not 0 < identifier < 2**63:
+            raise NativeCompatibilityError("<response>", self.version, "invalid response id")
+        future = self.pending.get(identifier)
+        if future is None or future.done():
+            return  # Retired, late or duplicate. Never affect a newer call.
+        method, params, process, generation = self._requests[identifier]
+        if self.closed or self.process is not process or self.generation != generation:
+            # The call's waiter also checks generation. Fence synchronous
+            # invalidation hooks before stale data can affect a new owner.
+            future.set_exception(BridgeError("Codex connection changed while awaiting native response; resume before retrying",
+                                             code="transport_unavailable"))
+            return
+        reason = native_reply_error(method, params, message)
+        if reason is None and "result" in message and method in ("thread/revert", "thread/unarchive"):
+            verify = getattr(self, "on_thread_reply", None)
+            if verify is not None:
+                reason = verify(method, message["result"]["thread"])
+        if reason:
+            failure = NativeCompatibilityError(method, self.version, reason)
+            future.set_exception(failure)
+            invalidate = getattr(self, "on_invalid_reply", None)
+            if invalidate is not None and params.get("threadId"):
+                invalidate(method, params["threadId"], reason)
+        elif "error" in message:
+            future.set_exception(RpcError(message["error"]))
+        else:
+            observe = getattr(self, "on_thread_read", None)
+            if method == "thread/read" and observe is not None:
+                observe(message["result"]["thread"])
+            future.set_result(message["result"])
+
     async def _read(self):
         reason = "Codex app-server disconnected"
+        protocol_error = False
         try:
             while line := await self.process.stdout.readline():
-                message = json.loads(line)
+                message = json.loads(line, object_pairs_hook=_native_object, parse_constant=_invalid_number)
                 if not isinstance(message, dict):
                     raise NativeCompatibilityError("<frame>", self.version, "frame must be an object")
-                if "method" not in message and "id" in message:
-                    future = self.pending.get(message["id"])
-                    if future and not future.done():
-                        if "error" in message:
-                            future.set_exception(RpcError(message["error"]))
-                        else:
-                            future.set_result(message.get("result", {}))
-                    future = None
+                if "method" not in message or "result" in message or "error" in message:
+                    self._reply(message)
                 else:
+                    ingress = getattr(self, "on_ingress", None)
+                    if ingress is not None:
+                        ingress(message)
                     self.events.put_nowait(message, len(line))
         except EventBudgetExceeded as exc:
             reason = str(exc)
@@ -426,6 +496,7 @@ class AppServer:
                 except ProcessLookupError:
                     pass
         except (NativeCompatibilityError, ValueError, TypeError) as exc:
+            protocol_error = True
             reason = str(exc) if isinstance(exc, NativeCompatibilityError) else str(
                 NativeCompatibilityError("<frame>", self.version, f"invalid native frame ({type(exc).__name__})"))
             self.closed = True
@@ -442,7 +513,8 @@ class AppServer:
             self.closed = True
             for future in list(self.pending.values()):
                 if not future.done():
-                    future.set_exception(BridgeError(reason, code='transport_unavailable'))
+                    future.set_exception(BridgeError(reason, code="native_protocol_incompatible"
+                                                     if protocol_error else "transport_unavailable"))
             future = None
             if (self.events.qsize() or self._event_in_flight) and "event_gap_possible" not in reason:
                 reason += "; event_gap_possible"

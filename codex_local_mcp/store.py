@@ -180,6 +180,7 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.backup_path = None
         self._savepoint = 0
+        self._rolled_back_changes = 0
         self._bookkeeping = []
         try:
             if not empty and version < SCHEMA_VERSION:
@@ -323,19 +324,23 @@ class Store:
         self._savepoint += 1
         name = f"state_{self._savepoint}"
         before = self.db.total_changes
+        # sqlite3.total_changes includes writes rolled back to a savepoint.
+        # An inner release is provisional until the outer transaction commits.
+        committed_before = before - self._rolled_back_changes
         self.db.execute(f"SAVEPOINT {name}")
         try:
             yield
         except BaseException:
             self.db.execute(f"ROLLBACK TO {name}")
             self.db.execute(f"RELEASE {name}")
+            self._rolled_back_changes = self.db.total_changes - committed_before
             raise
         else:
             self.db.execute(f"RELEASE {name}")
         finally:
             callback = getattr(self, "on_write", None)
-            if callback is not None and self.db.total_changes != before:
-                callback()
+            if callback is not None and not self.db.in_transaction and self.db.total_changes != before:
+                callback(committed=self.db.total_changes - self._rolled_back_changes != committed_before)
 
     @staticmethod
     def _record(table, value, key=None):

@@ -49,11 +49,14 @@ class ActiveTurnServer(AppServer):
             result = {"config": {}}
         elif method in ("thread/start", "thread/read", "thread/resume"):
             result = {"thread": {"id": "thread", "cwd": str(self.project), "canAcceptDirectInput": True,
+                "source": "appServer", "sessionId": "thread", "ephemeral": False,
+                "environments": [{"environmentId": "local", "cwd": str(self.project), "runtimeWorkspaceRoots": [str(self.project)]}],
                 "status": {"type": "idle" if method == "thread/start" else "active"}}}
             if method != "thread/read":
                 result.update(cwd=params["cwd"], runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
                     activePermissionProfile={"id": params["permissions"]}, approvalPolicy=params["approvalPolicy"],
-                    approvalsReviewer="user")
+                    approvalsReviewer="user", sandbox={"type": "readOnly", "networkAccess": False},
+                    model="fixture", modelProvider="offline")
         elif method == "turn/start":
             result = {"turn": turn}
         elif method == "thread/turns/list":
@@ -296,13 +299,21 @@ class ProtocolCancelRetryTest(ServiceHarness):
 
     async def test_native_rejection_is_not_a_pre_write_refusal(self):
         self.service.backend.reject = True
+        errors = []
         for _ in range(2):
             with self.assertRaises(BridgeError) as error:
                 await self.cancel()
+            errors.append(error.exception.as_dict())
             self.assertEqual(error.exception.code, "native_rejected")
             self.assertFalse(error.exception.uncertain)
-            self.assertEqual(self.receipt(self.key)["state"], "uncertain")
+            receipt = self.receipt(self.key)
+            self.assertEqual(receipt["state"], "done")
+            result = json.loads(receipt["result"])
+            self.assertIs(result["operation_refused"], True)
+            self.assertNotIn("operation_rejected", result)
+            self.assertNotIn("cancel_attempt", self.details()["operation_outcome"])
             await self.reopen()
+        self.assertEqual(errors[0], errors[1])
         self.assertEqual(self.interrupts, [self.target])
 
     async def test_state_conflict_after_the_write_never_advances(self):

@@ -11,8 +11,40 @@ from codex_local_mcp import mcp_modern, tools
 from codex_local_mcp.contract import MCP_MODERN_CATALOG_BUDGET, MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp import MCP
 from codex_local_mcp.profiles import catalog_for
+from codex_local_mcp.security import BridgeError
 from tests.test_audit_baseline import BASELINE, shape
 from tests.test_tool_profiles import CORE_NAMES
+
+
+def release_tools(test, descriptors):
+    """Reverse only the proven v0.5 changes before comparing archived bytes."""
+    restored = copy.deepcopy(descriptors)
+    for tool in restored:
+        name, schema = tool["name"], tool["inputSchema"]
+        props = schema["properties"]
+        if name == "codex_sessions":
+            test.assertEqual(schema.pop("anyOf"), [
+                {"required": ["action"], "properties": {"action": {"const": "import"}}},
+                {"properties": {"access": False, "approval_mode": False}},
+            ])
+            test.assertEqual(props.pop("access"), {"type": "string", "enum": ["read", "write"],
+                "description": "Import only. New tasks default to write. Must match existing access."})
+            test.assertEqual(props.pop("approval_mode"), {"type": "string",
+                "enum": ["inherit", "ask", "approve_for_me"],
+                "description": "Import only. New tasks inherit by default. Use ask for human review or "
+                               "approve_for_me for native auto_review. Must match the registered preference."})
+        for key, field in props.items():
+            if "enum" not in field or (name, key) == ("codex_review_request", "mode"):
+                continue
+            # Every permitted value satisfies the removed bounds. The exact
+            # enum, type, aliases and defaults still have to match the archive.
+            test.assertEqual(field["type"], "string")
+            test.assertNotIn("minLength", field)
+            test.assertNotIn("maxLength", field)
+            test.assertTrue(field["enum"])
+            test.assertTrue(all(isinstance(s, str) and 1 <= len(s) <= 100000 for s in field["enum"]))
+            field.update(minLength=1, maxLength=100000)
+    return restored
 
 
 async def listing(profile, version):
@@ -54,13 +86,35 @@ class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
                     review = next(t for t in expected if t["name"] == "codex_review_request")
                     review["inputSchema"]["properties"]["mode"] = {"type": "string", "enum": ["details", "prompt"]}
                     # Preserves every required field, allowed alias, default, annotation and output.
-                    self.assertEqual(shape(result["tools"]), expected)
+                    self.assertEqual(shape(release_tools(self, result["tools"])), expected)
                     for tool in result["tools"]:
                         fields = tool["inputSchema"]["properties"]
                         for name, field in fields.items():
                             if "description" in field:
                                 self.assertEqual(field["description"], field["description"].strip())
                                 self.assertTrue(field["description"], (tool["name"], name))
+
+    def test_finite_enums_keep_all_values_and_explicit_length_constraints(self):
+        for tool in tools.TOOLS:
+            for name, prop in tool["inputSchema"]["properties"].items():
+                if "enum" not in prop:
+                    continue
+                with self.subTest(name=tool["name"], field=name):
+                    for value in prop["enum"]:
+                        tools.validate(value, prop)
+                    if "default" in prop:
+                        self.assertIn(prop["default"], prop["enum"])
+                    for invalid in ("", "unknown", "z" * 100001, True, None, [], {}):
+                        with self.assertRaises(BridgeError):
+                            tools.validate(invalid, prop)
+        for choice in ("", "z" * 100001):
+            with self.assertRaises(BridgeError):
+                tools.validate(choice, tools.string(enum=[choice]))
+        bounded = tools.string(enum=["a", "aa", "aaa"], minLength=2, maxLength=2)
+        tools.validate("aa", bounded)
+        for choice in ("a", "aaa"):
+            with self.assertRaises(BridgeError):
+                tools.validate(choice, bounded)
 
     async def test_both_profiles_fit_at_cap_and_refuse_the_next_byte_without_partial_listing(self):
         self.assertEqual(MCP_MODERN_CATALOG_BUDGET, 54000)

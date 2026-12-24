@@ -26,7 +26,7 @@ There is deliberately no tool for arbitrary shell commands, file reads, configur
 
 | Where | Meaning |
 |---|---|
-| Keyed state-changing actions (`codex_start`, `codex_send`, `codex_fork`, …) | An **operation key** that you choose. Repeating a call with the same key and identical arguments returns the saved result instead of doing the work twice. The same key with different arguments is rejected. If the first attempt failed or its outcome is uncertain, the key stays blocked. Inspect the task, then use a new key. A call that the server refuses before it has sent anything to Codex (the project is busy, the turn has changed, the task is in the wrong state) is saved as a finished refusal, so the same key returns the same error and nothing is left unknown. The first answer and every retry with the same key are identical, including a rejection caused by an unexpected local error (use a new key after fixing the cause). |
+| Keyed state-changing actions (`codex_start`, `codex_send`, `codex_fork`, …) | An **operation key** (`operation_id` or `request_id`) that you choose. Repeating a call with the same key and identical arguments returns the saved response and never dispatches again. The same key with different arguments is rejected. A definite pre-dispatch rejection sets `uncertain: false`. An explicit native refusal with no partial effects also sets `uncertain: false` and retains its known failure on an identical retry. After uncertain or partial effects (`uncertain: true`), inspect and reconcile task state before deciding whether a new `operation_id` is needed. |
 | `codex_respond`, `codex_review_request` | The **pending request ID** that the server returned for a question or approval. |
 
 Because one name for two things is easy to mix up, each kind also has a name of its own:
@@ -69,8 +69,8 @@ A failed call returns `isError: true` with this content:
 |---|---|
 | `code` | A stable name for the kind of failure. Decide what to do from the code, not from the message |
 | `message` | A description for people. Its wording can change between versions |
-| `retryable` | `true` only when repeating the same call is safe and may succeed |
-| `uncertain` | `true` when the server cannot tell whether the action happened. Inspect the task before doing anything else. Do not simply repeat a call that changes something |
+| `retryable` | `true` only when repeating the same call is safe and may succeed. `retryable` is independent of `code` and `uncertain` |
+| `uncertain` | `true` when the outcome is uncertain or partial effects may have occurred. Definite pre-dispatch rejection and explicit native refusal with no partial effects set `uncertain: false`. Repeating the same `operation_id` returns the stored response without dispatching again, so inspect and reconcile before deciding whether a new `operation_id` is needed |
 | `next_steps` | Short suggestions for what to do next |
 | `ids` | The IDs from your call that the error is about |
 
@@ -234,11 +234,11 @@ The server never substitutes another tool. A tool name that is unknown in `full`
 
 | MCP revision | `full` compact `{"tools":[...]}` | `core` compact `{"tools":[...]}` | `full` `tools/list` result | `core` `tools/list` result |
 |---|---:|---:|---:|---:|
-| 2024-11-05, 2025-03-26 | 34,615 | 17,550 | 37,352 | 18,913 |
-| 2025-06-18, 2025-11-25 | 49,177 | 25,440 | 53,418 | 27,616 |
-| 2026-07-28 | 49,177 | 25,440 | 53,579 | 27,777 |
+| `2024-11-05, 2025-03-26` | 34,396 | 17,253 | 37,074 | 18,580 |
+| `2025-06-18, 2025-11-25` | 48,958 | 25,143 | 53,140 | 27,283 |
+| `2026-07-28` | 48,958 | 25,143 | 53,301 | 27,444 |
 
-Compact `core` lists about 48% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately at 3,246 bytes for `full` and 1,864 bytes for `core`. Fewer bytes alone do not show that a model picks the right tool more often. Only a paired evaluation with a real model can measure tool-selection quality.
+Compact `core` lists about 49% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately at 3,246 bytes for `full` and 1,864 bytes for `core`. Fewer bytes alone do not show that a model picks the right tool more often. Only a paired evaluation with a real model can measure tool-selection quality.
 
 ## Projects, status and models
 
@@ -461,7 +461,16 @@ Every pending request carries a `permission_summary`, and its full form (through
 
 This is an explanation. It grants nothing, and Codex still enforces its own rules.
 
-`codex_get` with `view: "permissions"` returns `decision_receipts`, `permission_view` and `receipts_next_offset` (`offset` and `limit` count records: default 50, at most 200). It shows the settings of a task (what was requested, what is in effect, and what a subagent inherited from its parent) and the task's **decision receipts**:
+`codex_get` with `view: "permissions"` returns `decision_receipts`, `permission_view` and `receipts_next_offset` (`offset` and `limit` count records: default 50, at most 200). Directly under `permission_view`, it separates three views of the task's settings alongside `current_turn_overrides` (applied only when `turn_id` matches the active turn):
+
+| Field under `permission_view` | Meaning |
+|---|---|
+| `requested` | Values explicitly requested for the task (`requested_source` reports `recorded_input` or `stored_projection`). `approval_mode` may be `inherit` and optional fields may be `null` |
+| `inherited` | Effective values filled in for fields left `null` or `approval_mode` set to `inherit` (`inherited_from_task_id` names the parent task for subagents) |
+| `effective` | Active or enforced values for `access`, `approval_mode`, `model`, `effort`, `collaboration_mode`, and `service_tier`, plus `approvals_reviewer`, `permission_profile`, `approval_policy`, and `cwd` |
+| `effective.verified` | `true` only while the project exists, the thread holds live trust on the current Codex connection and invalidation revision, the task is loaded and neither deleted, archived nor quarantined, and the recognized reviewer matches `approval_mode` |
+
+`unknown` and `scope_verified` appear only on a pending proposal's separate permission view (for example through `codex_review_request`), not on `codex_get` with `view: "permissions"`. On a pending proposal, an unverified thread adds `native_thread_unverified` to `unknown` and sets `scope_verified` to `false`. An unknown native reviewer value (anything other than `user`, `auto_review`, or legacy `guardian_subagent`) or a wrong native thread, session, parent, root, or fork identity has no authority and cannot be trusted.
 
 ```json
 {"task_id": "TASK", "view": "permissions"}
@@ -516,7 +525,7 @@ The human prompt and the terminal review always load and verify the complete req
 
 Each child has `can_accept_direct_input`. When it is `false`, use `codex_delegate` on that child's parent (`parent_task_id`). Parent `codex_events` and `codex_requests` also show the children's requests. `codex_get` pages child summaries separately with `subagents_offset`, `subagents_limit` and `subagents_next_offset`.
 
-`approval_mode` values: `inherit` (start only; keep Codex's configured reviewer), `ask` (human reviewer), `approve_for_me` (Codex's automatic reviewer `auto_review`). `codex_settings` refuses `inherit` with `invalid_arguments`; choose one of the other two there. Service tiers must be offered by the chosen model; `default` clears a tier.
+`approval_mode` values: `inherit` (on `codex_start` and `codex_sessions` import, leaving reviewer choice to native Codex including automatic review where eligible, never a guaranteed human reviewer), `ask` (human reviewer `user`), `approve_for_me` (Codex's automatic reviewer `auto_review` or legacy `guardian_subagent`). For human-supervised inspection, explicitly pass `access: "read"` and `approval_mode: "ask"`. `codex_settings` refuses `inherit` with `invalid_arguments`, so choose `ask` or `approve_for_me` there. Service tiers must be offered by the chosen model, and `default` clears a tier.
 
 ### Structured questions and delegation contracts
 
@@ -632,7 +641,7 @@ All of these need `task_id` and `request_id`. Most require the task family to be
 | `codex_queue` | `action` (`list`, `add`, `update`, `delete`, `reorder`, `start`), `prompt`, `queued_id`, `ordered_ids`, `cursor`, `limit`, [rich input](#rich-input) | Manages Codex's native queued instructions (`list` needs no `request_id`). An added entry may run immediately. `start` uses the conversation's settings. `update` needs `prompt` as well as `queued_id` (otherwise `invalid_arguments`: `codex_queue action=update: argument prompt is required`) |
 | `codex_terminals` | `action` (`list`, `terminate`, `clean`), `process_id`, `cursor`, `limit` | Lists or stops the task's background processes: `terminate` stops one `process_id`, and `clean` stops all of that task's background processes. No shell execution or stdin input. `list` needs no `request_id` |
 | `codex_goal` | `action` (`get`, `set`, `clear`), `objective`, `status`, `token_budget`, `user_requested` | Native persistent goal: `get` reads it (no `request_id` needed), `set` takes `objective`, `status` or `token_budget`, and `clear` removes it. An active goal can keep Codex working and consume usage. `token_budget` is the native goal's own budget, separate from the [family budget](#family-usage-and-budgets) set with `codex_settings`. Neither is a cap on total cost. `set` and `clear` need an explicit human instruction, `user_requested: true` and `request_id` (otherwise `user_request_required`: `Goal mutations require an explicit user request; do not infer one from a coding task`) |
-| `codex_sessions` | `workdir` or `project_id`; `action` (`list`, `import`), `thread_id`, `confirm_stopped`, `cursor`, `limit`, `archived` | Lists or imports native Codex conversations (from the Codex CLI, the VS Code extension, `codex exec` or an app-server client) started in exactly this project. Import takes a root `thread_id` (as a bridge task), checks native scope before work, and requires `confirm_stopped: true` (stopped in all other Codex clients); with `confirm_stopped: false`, fails with `invalid_arguments`: `Confirm that this conversation is stopped in other Codex clients before importing it` |
+| `codex_sessions` | `workdir` or `project_id`, plus `action` (`list`, `import`), `thread_id`, `confirm_stopped`, `access`, `approval_mode`, `cursor`, `limit`, `archived` | Passively lists or explicitly imports native Codex root conversations (CLI, VS Code extension, `codex exec`, or app-server client) started in the exact project directory. `access` and `approval_mode` apply to `import` only. See details below |
 
 The four explicit target forms for `codex_review` each use a fresh `operation_id` and only the matching target selector field.
 
@@ -646,6 +655,20 @@ The four explicit target forms for `codex_review` each use a fresh `operation_id
 ```json
 {"task_id": "TASK", "operation_id": "OPERATION_ID", "target": "commit", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 ```
+
+**Listing and importing native sessions (`codex_sessions`).** Pass exactly one of `workdir` or `project_id`, and a boolean `archived` selector (`false` by default).
+
+- **Passive listing (`action: "list"`).** Lists durable root conversations without registering the project, loading threads, or starting work. Results are filtered to the exact canonical project `cwd`, `source` in `cli`, `vscode`, `exec`, or `appServer`, no parent or attached thread, `ephemeral: false`, and matching `archived` state. Each entry in `sessions` contains `id`, `name`, `cwd`, `updatedAt`, `source`, and `status`, and the page returns `nextCursor` alongside `sessions`.
+- **Import requirements (`action: "import"`).** Requires an explicit root `thread_id` and `confirm_stopped: true` confirming the conversation is stopped in all other Codex clients (with `confirm_stopped: false`, it fails with `invalid_arguments`: `Confirm that this conversation is stopped in other Codex clients before importing it`). Optional `access` (`read` or `write`) and `approval_mode` (`inherit`, `ask`, or `approve_for_me`) are allowed on `import` only and forbidden on `list`. For a new import, omitted values default to `write` and `inherit`. Saved operation keys distinguish omitted values from explicit values. For human-supervised inspection, explicitly confirm the conversation is stopped in other clients and pass `access: "read"` with `approval_mode: "ask"`:
+
+  ```json
+  {"action":"import","project_id":"PROJECT_ID","thread_id":"THREAD_ID","confirm_stopped":true,"access":"read","approval_mode":"ask","operation_id":"OPERATION_ID"}
+  ```
+
+  The thread must pass root identity checks, exact canonical `cwd`, `canAcceptDirectInput` not `false`, status `idle` or `notLoaded`, and a resolved latest turn (terminal or none). For new imports, model and effort are validated against the catalog. Non-archived imports also verify no active or unverified goal, an empty queue, and (when `idle`) no background terminals.
+- **Archived histories.** Archived conversations are eligible for listing and import with `archived: true`. Native archives reject goal and queue reads, so archived imports skip those checks and stay unloaded with `status: "archived"`.
+- **Existing registrations and ownership.** Importing a root thread already registered in the exact selected project with matching archive state, inactive status (`archived` when `archived: true`, otherwise `idle` or terminal), no queue reservation or uncertainty, and no quarantine returns the existing task with `already_registered: true`. Omitting `access` or `approval_mode` preserves the registered task's current preference, while any explicitly supplied value must match (otherwise rejected). Conflicting project, non-root ownership, active or mismatched archive state, or quarantine fail with `scope_unverified` or `state_conflict`. A newly registered import returns `already_registered: false` (unloaded if archived, otherwise resumed while stopped). If the resume after registration fails or is uncertain, the task can remain registered. Inspect and recover with `codex_get` and `codex_resume` instead of recreating it.
+- **Account scoping and older history limits.** On Codex `0.180.0` and newer, `thread/list` sends `currentAccountOnly: true` (and `includedThreadIds` during import lookup). Older servers without ID inclusion scan up to 100 `thread/list` pages of 100 rather than substituting a direct ID read. API-key logins and older records may still expose shared local history even when scoped.
 
 ## Worktrees
 
@@ -828,7 +851,7 @@ To turn it off, set `sandbox_process_check = false` in the [settings file](confi
 
 ### After a restart or an update
 
-When the broker stops, crashes or is updated, the Codex process it started ends too, and the new one knows nothing about commands the old one started. The server therefore treats two cases differently.
+When the broker stops, crashes or is updated, the Codex process it started ends too, and the new one knows nothing about commands the old one started. The server therefore treats two cases differently. A `thread/closed` event, a `notLoaded` status update, or missing or conflicting settings also clear live trust and expire affected live approvals. The bridge requires re-verification before further writes (reopening can happen automatically, and `codex_resume` is the explicit recovery path). Expired approvals cannot be re-sent.
 
 **Nothing was running.** The task had finished, with no running turn and no background terminal on record. The server then re-checks the task's claims on its own. It only reads what Codex has stored about the conversation: its state, its latest turn, its goal and its queue. It does not load, resume or start anything. If the latest turn has ended and no goal or queued instruction is active, the project is free. This is the normal case after an update from 0.1.x: old, finished tasks need no action.
 

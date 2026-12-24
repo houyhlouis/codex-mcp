@@ -51,7 +51,7 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
 
 Each task is one persistent Codex conversation. Use the same `task_id` for related follow-up work.
 
-**When a call fails,** handle both `isError: true` tool results and JSON-RPC errors. Look for `"ok": false` and an `error` with a stable `code` in the tool result or in JSON-RPC error `data` when present. If `uncertain` is true, the action may already have happened. Inspect the task first. Only retry the same call if `retryable` is true. See [results and errors](tools.md#results-and-errors).
+**When a call fails,** handle both `isError: true` tool results and JSON-RPC errors. Look for `"ok": false` and an `error` with a stable `code` in the tool result or in JSON-RPC error `data` when present. `retryable` is independent of `code` and `uncertain`. Definite pre-dispatch rejection and explicit native refusal with no partial effects set `uncertain: false` (an identical retry retains the known failure without running more work). After uncertain or partial effects (`uncertain: true`), inspect and reconcile task state before deciding whether a new `operation_id` is needed. See [results and errors](tools.md#results-and-errors).
 
 ## Questions and approvals
 
@@ -88,9 +88,9 @@ python3 server.py review PENDING_ID
 
 Some commands offer only `accept` and `cancel`. Then use `cancel` to deny. For a `permissions` request, `{"permissions": {}, "scope": "turn"}` grants nothing.
 
-**Approve for me.** Start the task with `"approval_mode": "approve_for_me"`, or switch with `codex_settings`. Codex's own automatic reviewer then decides eligible requests. It can approve or deny. The sandbox and project boundary stay in place. This is separate from the `approval_relay` setting, which you do not need to enable.
+**Reviewer choice and Approve for me.** `approval_mode` set to `"inherit"` leaves reviewer choice to native Codex, including automatic review where eligible. Do not treat `inherit` as a guaranteed human reviewer. For human-supervised inspection, explicitly pass `"access": "read"` and `"approval_mode": "ask"`. Start the task with `"approval_mode": "approve_for_me"`, or switch with `codex_settings`, to select Codex's own automatic reviewer explicitly. It can approve or deny while the sandbox and project boundary stay in place. This is separate from the `approval_relay` setting, which you do not need to enable.
 
-Silence never means approval. Requests expire when the turn ends or when the Codex connection restarts. An expired request cannot be answered; resume the task and let Codex ask again.
+Silence never means approval. Requests expire when the turn ends, when the Codex connection restarts, when the thread reports `thread/closed` or `notLoaded`, or when missing or conflicting settings invalidate live trust. Expired approvals cannot be re-sent. Re-verify the session (`codex_resume` is the explicit recovery path) and let Codex ask again.
 
 **File approvals are tied to the patch you saw.** Each pending file approval carries a `proposal_hash`. The prompt and the terminal review send it back automatically. If Codex changes the patch while you are deciding, your answer is rejected and the request stays open, so that you can review the new patch. A main agent that is allowed to approve (`approval_relay`) must pass the same `proposal_hash` to `codex_respond`.
 
@@ -150,7 +150,7 @@ For a parent that is currently running, also pass `expected_turn_id`.
 | `next` | Applies to future turns: `model`, `effort`, `approval_mode`, `collaboration_mode`, `service_tier`, `access` |
 | `current` | Applies to the running turn only (needs `expected_turn_id`): `model`, `effort`, `approval_mode`, `service_tier` |
 
-Plan mode (`collaboration_mode: "plan"`) makes Codex propose a plan without implementing it. Switch back to `default` to implement. `access` is `read` or `write` within the same project. `service_tier: "default"` clears a previously chosen tier.
+Plan mode (`collaboration_mode: "plan"`) makes Codex propose a plan without implementing it. Switch back to `default` to implement. `access` is `read` or `write` within the same project. `codex_settings` cannot select `inherit` (only `codex_start` and `codex_sessions` import accept it). `service_tier: "default"` clears a previously chosen tier.
 
 ## Context files, images and skills
 
@@ -181,10 +181,18 @@ Symbolic links are not followed.
 | Delete permanently | `codex_delete` with `confirm_thread_id` set to the task's `thread_id` |
 | Background processes | `codex_terminals` (`list`, `terminate`, `clean`) |
 | Persistent goal | `codex_goal`. Change it only when the user explicitly asks (`user_requested: true`) |
-| Import a native session | `codex_sessions` (`list`, then `import` with `thread_id` and `confirm_stopped: true`). Lists native Codex conversations from the CLI, the VS Code extension, `codex exec` or an app-server client in the same project |
+| Import a native session | `codex_sessions` (passive `list` with optional boolean `archived`, then `import` with root `thread_id`, `confirm_stopped: true`, and optional `access` / `approval_mode`). Exact project directory only. Matching inactive registered roots return `already_registered: true` and new imports return `already_registered: false` |
 | Account limits | `codex_usage` |
 
 See the [tool reference](tools.md) for all arguments.
+
+For a passive-safe import, first confirm that the conversation is stopped in all other Codex clients, then pass explicit `access: "read"` and `approval_mode: "ask"` (omitting them defaults to `write` and `inherit` for new imports, or preserves current preferences for an existing matching inactive import, and explicit assertions must match):
+
+```json
+{"action":"import","project_id":"PROJECT_ID","thread_id":"THREAD_ID","confirm_stopped":true,"access":"read","approval_mode":"ask","operation_id":"OPERATION_ID"}
+```
+
+`access` and `approval_mode` are rejected on `action: "list"`, and saved operation keys distinguish omission from explicit values.
 
 ### Which calls need a `request_id`
 
@@ -202,7 +210,7 @@ A call that changes something takes a `request_id`: a unique key that you choose
 ## After a restart or disconnect
 
 - **The MCP client disconnected or restarted.** Nothing is lost: the broker keeps running. Continue polling `codex_events` from your saved cursor.
-- **The broker or Codex restarted.** Active tasks become `needs_resume`, and pending requests expire. Call `codex_resume`, look at `codex_history`, then send a follow-up if more work is needed. Nothing is replayed automatically.
+- **The broker or Codex restarted, a thread reported `thread/closed` or `notLoaded`, or settings were missing or conflicting.** Affected live approvals expire and cannot be re-sent. The bridge requires re-verification before further writes (reopening can happen automatically, and `codex_resume` is the explicit recovery path). Inspect `codex_history`, let Codex re-issue any needed approval, then send a follow-up if more work is needed. Nothing is replayed automatically.
 - **A status is `uncertain`.** The acknowledgement for an action was lost. Check `codex_get` and `codex_history` before trying again. Do not repeat the work blindly.
 - **What exactly happened?** The result of `codex_resume` contains a [reconciliation report](tools.md#the-reconciliation-report): what was requested, what Codex acknowledged, what was restored from its history, and what is still unknown, with the safe next steps.
 - **A project is still busy after its turn finished.** When a turn ends, the server asks Codex whether anything can still run in the project, and frees the project as soon as nothing can. If it stays busy, something really is pending: a queued instruction, an active goal, background terminals, or an action whose outcome is unknown. The refusal message and `workspace_claims` in `codex_get` name it. On Linux the server also looks for commands that Codex has lost track of, and names their process IDs. If work was running when the broker was stopped, the project stays reserved until you call `codex_resume` for that task, because commands from before the restart may still be running. Pause or clear the goal, empty the queue or stop the terminals; `codex_resume` checks again at once. See [Why a project stays busy](tools.md#why-a-project-stays-busy).

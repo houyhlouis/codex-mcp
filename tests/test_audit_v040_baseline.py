@@ -8,14 +8,14 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp import tools
+from codex_local_mcp import __version__, tools
 from codex_local_mcp.mcp import MCP
 from codex_local_mcp.protocol_tasks import read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
 from scripts.routing import protocol
 from scripts.routing.fixture import trial_fixture
-from tests.test_catalog_delivery import listing
+from tests.test_catalog_delivery import listing, release_tools
 from tests.test_tool_profiles import request
 
 
@@ -211,7 +211,10 @@ class ReleaseAuditTest(unittest.TestCase):
 class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_static_discovery_on_both_profiles_and_all_five_revisions(self):
         metrics = load("measurements.json")
-        server = {"name": "codex-local-mcp", "version": "0.4.0"}
+        server = {"name": "codex-local-mcp", "version": __version__}
+        metadata = "io.modelcontextprotocol/serverInfo"
+        modern_fields = metrics["modern_result_fields"]
+        self.assertEqual(modern_fields["_meta"][metadata], {**server, "version": "0.4.0"})
         for profile, descriptors in rebuilt_catalogs().items():
             instructions = (ARCHIVE / f"instructions-{profile}.txt").read_bytes().decode()
             stats = metrics["profiles"][profile]
@@ -228,8 +231,8 @@ class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
                         expected["tools"] = [{k: v for k, v in t.items() if k != "outputSchema"} for t in descriptors]
                     if version == REVISIONS[-1]:
                         greeting = await request(host, version, "server/discover")
-                        expected.update(metrics["modern_result_fields"])
-                        handshake = {**metrics["modern_result_fields"], "supportedVersions": list(REVISIONS),
+                        expected.update(modern_fields)
+                        handshake = {**modern_fields, "_meta": {metadata: server}, "supportedVersions": list(REVISIONS),
                                      "capabilities": {"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}}
                     else:
                         greeting = await request(host, version, "initialize", {"protocolVersion": version,
@@ -238,12 +241,19 @@ class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
                                      "capabilities": {"tools": {"listChanged": False}}}
                     self.assertEqual(greeting["result"], {**handshake, "instructions": instructions})
                     frame, length = await listing(profile, version)
-                    self.assertEqual(frame, {"jsonrpc": "2.0", "id": "tools", "result": expected})
                     self.assertEqual(length, production_size(frame) + 1)
+                    # Check the running identity and the exact additions before
+                    # reproducing the historical catalog, frame and hash.
+                    if version == REVISIONS[-1]:
+                        identity = frame["result"]["_meta"][metadata]
+                        self.assertEqual(identity, server)
+                        identity["version"] = "0.4.0"
+                    frame["result"]["tools"] = release_tools(self, frame["result"]["tools"])
+                    self.assertEqual(frame, {"jsonrpc": "2.0", "id": "tools", "result": expected})
                     self.assertEqual(stats["revisions"][version], {
-                        "result_bytes": production_size(expected), "stdio_frame_bytes": length,
-                        "output_schemas": sum("outputSchema" in t for t in expected["tools"]),
-                        "result_sha256": sha(normalized(expected)),
+                        "result_bytes": production_size(frame["result"]), "stdio_frame_bytes": production_size(frame) + 1,
+                        "output_schemas": sum("outputSchema" in t for t in frame["result"]["tools"]),
+                        "result_sha256": sha(normalized(frame["result"])),
                     })
                     legacy.assert_not_called()
                     modern.assert_not_called()

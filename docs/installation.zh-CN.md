@@ -188,7 +188,7 @@ python3 server.py start
 ## 验证安装
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.4.0
+python3 server.py --version     # codex-local-mcp 0.5.0
 python3 server.py status        # "signed_in": true，codex_version 为 0.167.0 或更新
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
@@ -280,17 +280,20 @@ broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker
 
 ## 更新
 
-如果客户端使用了配置文件，请在停止 broker 时运行 `python3 server.py --config FILE stop`，指定同一份配置文件。
+从 `v0.4.0`（发布于 2026-12-20，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）升级到尚未发布的 `0.5.0` 候选版本前，请在没有任务运行时先保留一份[私有备份](#备份与清理)，再停止旧版 broker。如果客户端使用了配置文件，请为 `backup` 和 `stop` 传入同一份 `--config FILE`。
 
 ```bash
 cd codex-mcp
-python3 server.py stop    # 先停止旧的 broker
+python3 server.py backup  # 先保存私有备份
+python3 server.py stop    # 使用原有配置停止旧版 broker
 git pull                  # 或下载新的 ZIP / 在 GitHub Desktop 中点击 "Fetch origin" 和 "Pull"
 ```
 
-请在替换文件之前停止 broker，这样旧的 broker 不会加载新版本的文件；并且要在没有任务工作时停止。`stop` 会结束正在运行的回合，但不一定会结束这些回合启动的命令；停止时仍在工作的任务，之后会一直占用它的项目，直到你对它调用 `codex_resume`（见[仍在运行的命令](troubleshooting.zh-CN.md#仍在运行的命令)）。
+替换文件前先停止旧版 broker，可以避免旧进程加载新版文件。`stop` 会结束正在运行的回合，但回合启动的命令仍可能继续运行。被 `stop` 打断的任务会一直占用项目，直到你对它调用 `codex_resume`（见[仍在运行的命令](troubleshooting.zh-CN.md#仍在运行的命令)）。
 
-之后重启 MCP 客户端。已保存的任务和历史会保留。如果跳过 `stop`，工具调用会报错 *"A broker started by a different version or configuration is still running"*，表示以其他版本或配置启动的 broker 仍在运行。停止旧版 broker 后才能继续调用工具。
+更新后请重启 MCP 客户端并刷新工具缓存，先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作，再继续操作。如果跳过 `stop`，工具调用会报错 *"A broker started by a different version or configuration is still running"*，直到你停止旧版 broker 后才能继续。
+
+如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](configuration.zh-CN.md#工具链路径)。
 
 ## 卸载
 

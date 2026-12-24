@@ -188,7 +188,7 @@ The MCP server then connects to that broker instead of starting its own.
 ## Verifying an installation
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.4.0
+python3 server.py --version     # codex-local-mcp 0.5.0
 python3 server.py status        # "signed_in": true, codex_version 0.167.0+
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
@@ -280,17 +280,20 @@ After a cleanup, an old event cursor or an old operation key gets a clear error 
 
 ## Updating
 
-If your client uses a settings file, use `python3 server.py --config FILE stop` with that same file for the stop step.
+Before updating from `v0.4.0` (released 2026-12-20 at `55498873463dc6eb97123da183c8c443ac9b612a`) to the unreleased `0.5.0` candidate, make a [private backup](#backing-up-and-cleaning-up) and stop the old broker while no task is working. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`.
 
 ```bash
 cd codex-mcp
-python3 server.py stop    # stop the old broker first
+python3 server.py backup  # save a private backup first
+python3 server.py stop    # stop the old broker with its original settings
 git pull                  # or download the new ZIP / "Fetch origin" + "Pull" in GitHub Desktop
 ```
 
-Stop the broker before you replace the files, so that the old broker never loads a file from the new version, and do it when no task is working. `stop` ends the turns that are running, but not necessarily the commands they started; a task that was working keeps its project reserved afterwards until you call `codex_resume` for it (see [Commands that keep running](troubleshooting.md#commands-that-keep-running)).
+Stopping the broker before replacing files prevents the old broker from loading files from the new version. `stop` ends running turns, while commands started by those turns can continue running. A task interrupted by `stop` keeps its project reserved until you call `codex_resume` for it (see [Commands that keep running](troubleshooting.md#commands-that-keep-running)).
 
-Restart your MCP client afterwards. Saved tasks and history are kept. If you skip `stop`, tool calls fail with *"A broker started by a different version or configuration is still running"* until you stop it.
+After updating, restart your MCP client, refresh cached tools, and inspect any uncertain work with `codex_get` and `codex_history` before proceeding. If you skip `stop`, tool calls fail with *"A broker started by a different version or configuration is still running"* until you stop the old broker.
+
+If you are upgrading from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](configuration.md#toolchain-paths) before starting the updated broker.
 
 ## Uninstalling
 

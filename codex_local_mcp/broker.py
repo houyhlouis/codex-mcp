@@ -362,12 +362,7 @@ def response_error(response):
     if (isinstance(data, dict) and data.get("code") == OptionalCapabilityUnavailable.code
             and isinstance(data.get("method"), str)
             and isinstance(data.get("codex_version"), (str, type(None)))):
-        error = OptionalCapabilityUnavailable(data["method"], data.get("codex_version"), {})
-        error.ids.update(data.get("ids", {}))
-        error.retryable = data.get("retryable", error.retryable)
-        error.uncertain = data.get("uncertain", error.uncertain)
-        error.next_steps = data.get("next_steps", error.next_steps)
-        return error
+        return OptionalCapabilityUnavailable.from_dict(data)
     if isinstance(data, dict) and data.get("code") in BridgeError.CODES and {"message", "retryable", "uncertain", "next_steps"} <= data.keys():
         return BridgeError.from_dict(data)
     message = data.get("message", response.get("error")) if isinstance(data, dict) else response.get("error")
