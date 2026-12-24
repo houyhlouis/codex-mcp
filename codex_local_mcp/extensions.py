@@ -333,6 +333,8 @@ class ExtendedControls:
             child = self.lifecycle.recover(child["id"], turn,
                 (result["thread"].get("status") or {}).get("type") == "active", expected_revision=snapshot, adopted=True)
             self.store.event(parent["id"], "bridge/subagent_discovered", {"task_id": child["id"], "thread_id": child["thread_id"], "nickname": child.get("nickname")})
+        if turn and turn.get("status") == "inProgress":
+            self.dependencies.observe(child, "turn/started", {"turn": turn})
         self.schedule_reconciliation(root_id)
         await self.wake()
         return child

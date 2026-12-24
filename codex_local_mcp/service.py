@@ -1,7 +1,6 @@
 """Persistent task lifecycle, explicit approvals, and replayable progress."""
 
 import asyncio
-import hashlib
 import json
 import os
 import stat
@@ -11,9 +10,9 @@ import traceback
 import uuid
 from contextvars import ContextVar
 from contextlib import contextmanager, nullcontext
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
-from . import operations, projects, sessions, native_sessions
+from . import approvals, operations, projects, sessions, native_sessions
 from .operations import WorkspaceBusy
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
 from .contract import (CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, REPLACEABLE_PROGRESS,
@@ -23,19 +22,12 @@ from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
 from .security import BridgeError, project_boundaries, project_path, redact, within, same_path
 from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
 from . import reconciliation, outcomes, authority, decisions, processes, procscan, workspace_processes, native_turns
-from .supervision import save_receipt
 from .managed_worktrees import ManagedWorktrees
 from .operation_context import OperationContext
+from .task_dependencies import Dependencies
 from .execution_plans import Scheduler
 
-REQUEST_KINDS = {
-    "item/commandExecution/requestApproval": "command_approval",
-    "item/fileChange/requestApproval": "file_approval",
-    "item/permissions/requestApproval": "permissions",
-    "item/tool/requestUserInput": "user_input",
-    "mcpServer/elicitation/request": "elicitation",
-    "item/tool/call": "parent_question",
-}
+REQUEST_KINDS = approvals.REQUEST_KINDS
 INSTRUCTIONS = """You are a persistent coding subagent working with a main agent.
 Work only in this task's project. Respect all configured approvals and permissions.
 Use the ask_parent tool when you need context, a decision, or help from the main
@@ -122,6 +114,7 @@ class Service(ExtendedControls):
         self.protocol_quarantine = set()
         self.protocol_epochs = {}
         self.trust = sessions.SessionTrust(self)
+        self.dependencies = Dependencies(self)
         self.backend.on_ingress = self.trust.on_ingress
         self.backend.write_guard = self.trust.write_guard
         self.backend.on_invalid_reply = self.quarantine_reply
@@ -512,20 +505,7 @@ class Service(ExtendedControls):
         return self.store.task_for_thread(thread_id)
 
     def public_request(self, req):
-        result = {k: v for k, v in req.items() if k not in ("rpc_id", "generation", "session_revision")}
-        result.update(authority.review_markers(req))
-        if req.get("kind") in ("file_approval", "command_approval", "permissions"):
-            task = self.task(req["task_id"], allow_deleted=True)
-            params = self.raw_requests.get(req["id"], req.get("params", {}))
-            result["permission_view"] = authority.permission_view(self, req, params, task)
-            if req["kind"] == "command_approval" and (reason := authority.command_approval_limitation(params, req["params"])):
-                # A pre-existing unsupported request must not block the inbox
-                # or offer acceptance in an otherwise ordinary review form.
-                offered = params.get("availableDecisions")
-                choices = [d for d in ("decline", "cancel") if offered is None or isinstance(offered, list) and d in offered]
-                result.update(review_warning=reason, params={**req["params"], "availableDecisions": choices})
-                result["permission_view"]["scope_verified"] = False
-        return decisions.public_request(result)
+        return approvals.public_request(self, req)
 
     def requests(self, task_id=None):
         if task_id:
@@ -2224,8 +2204,8 @@ class Service(ExtendedControls):
         self.lifecycle.interrupting(identity)
         self.schedule_reconciliation(identity.task_id)
 
-    async def interrupt(self, task_id, expected_turn_id):
-        identity = await self.send_interrupt(task_id, expected_turn_id)
+    async def interrupt(self, task_id, expected_turn_id, *, guard=None):
+        identity = await self.send_interrupt(task_id, expected_turn_id, before_send=guard)
         self.observe_interrupt_ack(identity)
         return self.get(task_id)
 
@@ -2318,6 +2298,7 @@ class Service(ExtendedControls):
         self.cancel_budget_timers()
         self.resources.disconnect()
         self.trust.reset()
+        self.dependencies.turns.clear()
         self.deletion_requests.clear()
         self.raw_requests.clear()
         self.file_proposals.clear()
@@ -2410,7 +2391,7 @@ class Service(ExtendedControls):
         if ingress and (self.trust.stale(ingress) or method == "thread/unarchived" and ingress.observation_only):
             # Verification or revocation overtook a queued observation.
             if "id" in msg:
-                await self._handle_native_request(msg, None, method, params, None)
+                await approvals.intake(self, msg, None, method, params, None)
             elif task and not ingress.needs_child_adoption:
                 self.store.event(task["id"], method, self.safe_payload(params))
                 await self.wake()
@@ -2453,7 +2434,7 @@ class Service(ExtendedControls):
                     and self.trust.verified(task) and not self.trust.stale(ingress)
                     and turn_id and turn_id == params.get("turnId") == self.lifecycle.active_turn(task)):
                 if "id" in msg:
-                    await self._handle_native_request(msg, None, method, params, None)
+                    await approvals.intake(self, msg, None, method, params, None)
                 return
             if observed.error:
                 await self.protocol_error(msg, task, observed.error)
@@ -2479,7 +2460,7 @@ class Service(ExtendedControls):
             await self.wake()
             return
         if "id" in msg:
-            return await self._handle_native_request(msg, task, method, params, turn_id if task else None)
+            return await approvals.intake(self, msg, task, method, params, turn_id if task else None)
         # Raw internal reasoning and legacy duplicate event streams are not public progress.
         if method.startswith("codex/event/") or method == "item/reasoning/textDelta":
             return
@@ -2553,6 +2534,8 @@ class Service(ExtendedControls):
             elif method == "thread/tokenUsage/updated":
                 self.resources.tokens(task, params)
                 self.lifecycle.metadata(task["id"], {"usage": safe.get("tokenUsage"), "usage_scope": "cumulative"})
+        if method in ("turn/started", "item/started", "item/completed"):
+            self.dependencies.observe(task, method, params)
         self.schedule_budget_check(task["id"])
         if method in ("turn/completed", "item/completed", "thread/queue/changed", "thread/status/changed",
                       "thread/closed", "thread/settings/updated", "thread/goal/updated", "thread/goal/cleared", "thread/archived", "thread/unarchived", "thread/deleted"):
@@ -2561,94 +2544,14 @@ class Service(ExtendedControls):
                 self.schedule_reconciliation(task["root_task_id"])
         await self.wake()
 
-    async def _handle_native_request(self, msg, task, method, params, turn_id):
-        verified = bool(task and self.trust.verified(task))
-        # An owned request can precede verification. Keep the observation
-        # visible without binding it to this or a future grant. A revoked
-        # session cannot supply new requests until it has been reverified.
-        observation = task and task.get("thread_id") not in self.trust.revisions
-        reason = authority.command_approval_limitation(params) if method == "item/commandExecution/requestApproval" else None
-        if reason or not task or method not in REQUEST_KINDS or not (verified or observation):
-            await self.backend.respond(msg["id"], error={"code": -32601,
-                "message": reason or "Unsupported or unowned request; no permission granted"})
-            rejection = {"method": method}
-            if reason:
-                # Item ids can be shared. Record each refusal independently
-                # without retaining the raw command or native callback id.
-                rejection.update(reason=reason, request_id=str(uuid.uuid4()))
-            with self.store.transaction():
-                self.store.event(task["id"] if task else None, "bridge/request_rejected", rejection)
-            await self.wake()
-            return
-        if method == "item/tool/call" and params.get("tool") != "ask_parent":
-            await self.backend.respond(msg["id"], {"success": False,
-                "contentItems": [{"type": "inputText", "text": "Unknown bridge tool"}]})
-            return
-        if method == "item/fileChange/requestApproval":
-            proposal = self.file_proposals.get(self.proposal_key(params))
-            # Request-supplied patches cannot replace the current native item.
-            params = {**params, "proposedChanges": proposal["changes"] if proposal else []}
-        content, redaction = self.review_content(params)
-        request = {"id": str(uuid.uuid4()), "task_id": task["id"], "method": method,
-                   "kind": REQUEST_KINDS[method], "params": content, **redaction,
-                   "rpc_id": msg["id"], "generation": self.backend.generation,
-                   "session_revision": self.trust.revisions[task["thread_id"]] if verified else None,
-                   "status": "pending", "created_at": time.time()}
-        request["parent_task_id"] = task.get("parent_task_id")
-        request["root_task_id"] = task.get("root_task_id", task["id"])
-        request["requires_human"] = request["kind"] != "parent_question"
-        request["blocking"] = params.get("isBlocking", True)
-        if request["kind"] == "file_approval":
-            request.update(proposal_hash=proposal["hash"] if proposal else None,
-                           proposal_revision=proposal["revision"] if proposal else None)
-        else:
-            request.update(proposal_hash=hashlib.sha256(json.dumps([self.backend.generation, method, params],
-                sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest(), proposal_revision=1)
-        rejected = None
-        with self.store.transaction():
-            if turn_id:
-                task = self.begin_turn(task["id"], turn_id, source="implicit")
-            if request["kind"] == "elicitation":
-                # Keep optional correlation out of native params, hashes and
-                # decision receipts. It only bounds the lifetime of this form.
-                request.update(protocol_scope="thread" if params.get("turnId") is None else "turn",
-                               observed_turn_id=self.lifecycle.active_turn(task))
-            # A request may be the first observation of a new turn. Check its
-            # native identity after begin_turn has resolved late or duplicate IDs.
-            if params.get("turnId") is not None and params["turnId"] != self.lifecycle.active_turn(task):
-                request["status"] = "expired"
-            elif request["kind"] == "parent_question" and "envelope" in params["arguments"]:
-                try:
-                    record = decisions.bind(self, task, params["arguments"]["envelope"], kind="question", request_id=request["id"],
-                        question=params["arguments"]["question"], context=params["arguments"].get("context"))
-                except decisions.DecisionError as exc:
-                    rejected = exc
-                else:
-                    request.update(decision_envelope=record, decision_summary=decisions.summary(record))
-            if request["status"] == "expired":
-                self.store.save("requests", request)
-                self.store.event(task["id"], "bridge/request_rejected", {"method": method,
-                    "reason": "stale_turn", "turnId": params["turnId"], "request_id": request["id"]})
-            elif rejected is not None:
-                self.store.event(task["id"], "bridge/decision_rejected", {"code": rejected.code, "turnId": turn_id})
-            else:
-                request.update(self.request_authority(request, params, task))
-                request = self.store.save("requests", request)
-                self.raw_requests[request["id"]] = params
-                self.store.event(task["id"], "bridge/request", self.public_request(request))
-                self.lifecycle.wait(task["id"], self.lifecycle.request_turn(request), request["blocking"])
-        if rejected is not None:
-            await self.backend.respond(msg["id"], {"success": False, "contentItems": [{"type": "inputText", "text": json.dumps(rejected.as_dict())}]})
-        self.schedule_budget_check(task["id"])
-        await self.wake()
-        return
-
     def complete_turn(self, task_id, turn_id, native):
         task = self.task(task_id, light=True)
         turn = self.lifecycle.turn(task_id, turn_id)
         if turn_id == task.get("turn_id") and turn and turn["status"] not in TERMINAL:
             self.mark_native_intent(task_id, "background", "turn_completion")
         self.lifecycle.complete(task_id, turn_id, native["status"], self.safe_payload(native.get("error")), native=native)
+        if task.get("turn_id") == turn_id:
+            self.dependencies.turns.pop(task_id, None)
         review = self.inline_reviews.get(task_id)
         if review and review["turn_id"] == turn_id:
             self.inline_reviews.pop(task_id, None)
@@ -2657,69 +2560,23 @@ class Service(ExtendedControls):
                 self.file_proposals.pop(key, None)
 
     def proposal_key(self, params):
-        return (self.backend.generation, params.get("threadId"), params.get("turnId"), params.get("itemId"))
+        return approvals.proposal_key(self, params)
 
     def update_proposal(self, task, params, item_id, changes):
-        if not self.trust.verified(task) or task.get("turn_id") != params.get("turnId") or task.get("turn_status") in TERMINAL:
-            return
-        params = {**params, "itemId": item_id}
-        key = self.proposal_key(params)
-        if not all(part is not None for part in key):
-            return
-        self.proposal_revision += 1
-        content = {"generation": key[0], "thread_id": key[1], "turn_id": key[2], "item_id": key[3],
-                   "cwd": task.get("native_cwd"), "changes": changes}
-        digest = hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-        proposal = {"hash": digest, "revision": self.proposal_revision, "changes": changes}
-        self.file_proposals[key] = proposal
-        with self.store.transaction():
-            for _, req in self.store.records("requests", kind="file_approval", generation=key[0], thread_id=key[1], turn_id=key[2], item_id=key[3], statuses=("pending", "answering")):
-                if (req["kind"] == "file_approval" and req["status"] in ("pending", "answering")
-                        and req["generation"] == key[0] and self.proposal_key(req["params"]) == key):
-                    raw = self.raw_requests.get(req["id"])
-                    if raw is not None:
-                        self.raw_requests[req["id"]] = {**raw, "proposedChanges": changes}
-                    content, redaction = self.review_content({**self.raw_requests.get(req["id"], req["params"]), "proposedChanges": changes})
-                    fields = {"proposal_hash": digest, **redaction, "proposal_revision": proposal["revision"], "params": content}
-                    fields.update(self.request_authority({**req, **fields}, self.raw_requests.get(req["id"], content), task))
-                    self.store.update("requests", req["id"], fields)
-
-    def request_authority(self, request, params, task):
-        fields = authority.review_markers(request)
-        if request["kind"] in ("file_approval", "command_approval", "permissions"):
-            view = authority.permission_view(self, request, params, task)
-            fields["permission_summary"] = {"scope": view["scope"], "scope_verified": view["scope_verified"],
-                "sources": len(view["sources"]), "destinations": len(view["destinations"]),
-                "filesystem": len(view["filesystem"]), "network_requested": view["network"]["requested"],
-                "session_grant": False}
-        return fields
+        approvals.update_proposal(self, task, params, item_id, changes)
 
     def review_request(self, request_id):
-        req = self.store.get("requests", request_id)
-        task = self.task(req["task_id"], allow_deleted=True, light=True)
-        if (task.get("deleted") or req["status"] != "pending" or req["generation"] != self.backend.generation
-                or not self.backend.alive or not self.trust.current_request(req, task)):
-            raise BridgeError("Request is resolved, expired, or disconnected; refresh codex_requests", code='stale_request')
-        return req
+        return approvals.review_request(self, request_id)
 
     def validate_proposal(self, req, proposal_hash):
-        current = self.store.get("requests", req["id"])
-        params = self.raw_requests.get(req["id"])
-        task = self.task(req["task_id"])
-        proposal = self.file_proposals.get(self.proposal_key(params)) if params is not None else None
-        if (not proposal or not proposal_hash or proposal_hash != proposal["hash"]
-                or current.get("proposal_hash") != proposal_hash or current["status"] not in ("pending", "answering")
-                or current["generation"] != self.backend.generation or not self.backend.alive
-                or task.get("turn_id") != params.get("turnId") or not self.trust.verified(task)
-                or not self.trust.current_request(current, task)):
-            raise BridgeError("File approval proposal is stale or unknown; refresh codex_review_request and review its proposal_hash", code='stale_proposal')
-        self.validate_file_paths(req, params)
+        approvals.validate_proposal(self, req, proposal_hash)
 
-    async def respond(self, request_id, response, *, human=False, proposal_hash=None, review_source=None):
+    async def respond(self, request_id, response, *, human=False, proposal_hash=None, review_source=None, guard=None):
         if request_id in self.response_tasks:
             raise BridgeError("Request is already being answered; refresh codex_requests", code='stale_request')
         self.review_request(request_id)
-        running = asyncio.create_task(self._respond(request_id, response, human=human, proposal_hash=proposal_hash, review_source=review_source))
+        running = asyncio.create_task(self._respond(request_id, response, human=human,
+            proposal_hash=proposal_hash, review_source=review_source, guard=guard))
         self.response_tasks[request_id] = running
         running.add_done_callback(lambda task: self._finish_task(self.response_tasks, request_id, task))
         try:
@@ -2727,275 +2584,18 @@ class Service(ExtendedControls):
         finally:
             running = None
 
-    async def _respond(self, request_id, response, *, human=False, proposal_hash=None, review_source=None):
-        req = self.review_request(request_id)
-        params = self.raw_requests.get(request_id)
-        if params is None:
-            raise BridgeError("Live request is unavailable; resume and request fresh approval", code='state_conflict')
-        positive_file = req["kind"] == "file_approval" and isinstance(response, dict) and response.get("decision") == "accept"
-        if positive_file:
-            self.validate_proposal(req, proposal_hash)
-        result = self.validate_response(req, params, response)
-        denial = self.is_denial(req["kind"], result)
-        authority.decision_source(self, req, result, human=human, review_source=review_source)
-        with self.store.transaction():
-            claimed = self.store.update("requests", request_id, {"status": "answering"}, expected={"status": "pending"})
-            if claimed is None:
-                raise BridgeError("Request is resolved, expired, or disconnected; refresh codex_requests", code='state_conflict')
-        stale, decision_receipt = False, None
-        def before_send():
-            nonlocal stale, decision_receipt
-            current = self.store.get("requests", request_id)
-            task = self.task(req["task_id"])
-            if (current["status"] != "answering" or current["generation"] != self.backend.generation
-                    or not self.backend.alive or request_id not in self.raw_requests
-                    or self.lifecycle.request_turn(current) != self.lifecycle.active_turn(task)
-                    or (params.get("turnId") is not None and (params["turnId"] != task.get("turn_id")
-                        or task.get("turn_status") in TERMINAL))):
-                raise BridgeError("Request is resolved, expired, or disconnected; refresh codex_requests", code='state_conflict')
-            if positive_file:
-                try:
-                    self.validate_proposal(req, proposal_hash)
-                except BridgeError:
-                    stale = True
-                    raise
-            if not denial:
-                if not self.trust.verified(task) or not self.trust.current_request(current, task):
-                    stale = True
-                    raise BridgeError("Native thread scope is unverified; resume before answering this request", code='state_conflict')
-                if req["kind"] == "permissions":
-                    try:
-                        self.validate_response(req, self.raw_requests[request_id], result)
-                    except BridgeError:
-                        stale = True
-                        raise
-                if req["kind"] == "parent_question":
-                    try:
-                        self.validate_response(current, self.raw_requests[request_id], response)
-                    except BridgeError:
-                        stale = True
-                        raise
-            try:
-                source = authority.decision_source(self, current, result, human=human, review_source=review_source)
-            except BridgeError:
-                stale = True
-                raise
-            decision = "answer" if req["kind"] == "parent_question" else response.get("decision") or response.get("action") or ("deny" if denial else "grant" if req["kind"] == "permissions" else "answer")
-            with self.store.transaction():
-                decision_receipt = save_receipt(self.store, authority.receipt_fields(current, params, source, decision))
-        try:
-            await self.backend.respond(req["rpc_id"], result, before_send=before_send)
-        except Exception as exc:
-            keep_pending = stale or (isinstance(exc, BridgeError) and exc.code == "native_timeout" and not exc.uncertain
-                                     and self.backend.alive and req["generation"] == self.backend.generation)
-            with self.store.transaction():
-                self.store.update("requests", request_id, {"status": "pending" if keep_pending else "expired"}, expected={"status": "answering"})
-                if not keep_pending:
-                    self.raw_requests.pop(request_id, None)
-            await self.wake()
-            raise
-        with self.store.transaction():
-            self.store.update("requests", request_id, {"status": "answered"}, expected={"status": "answering"})
-            # Answers (especially secrets) are not journaled. Codex may persist
-            # them itself as part of its conversation history.
-            decision_receipt = {**decision_receipt, "delivery": "sent"}
-            self.store.db.execute("UPDATE decision_receipts SET data=? WHERE id=?", (json.dumps(decision_receipt), decision_receipt["receipt_id"]))
-            receipt = {"request_id": request_id, "kind": req["kind"], "human_review": human,
-                       "receipt_id": decision_receipt["receipt_id"], "decision_source": decision_receipt["decision_source"], "decision": decision_receipt["decision"],
-                       "decided_at": decision_receipt["decided_at"]}
-            if req["kind"] == "file_approval":
-                receipt.update(generation=req["generation"], thread_id=params.get("threadId"),
-                    turn_id=params.get("turnId"), item_id=params.get("itemId"),
-                    proposal_revision=req.get("proposal_revision"), proposal_hash=req.get("proposal_hash"))
-            self.store.event(req["task_id"], "bridge/response_sent", receipt)
-            self.lifecycle.answered(req["task_id"], self.lifecycle.request_turn(req), self.blocking_requests(req["task_id"]))
-        self.raw_requests.pop(request_id, None)
-        await self.wake()
-        return {"request_id": request_id, "status": "sent", "receipt": decision_receipt, "note": "Codex remains responsible for enforcing its policies"}
+    async def _respond(self, request_id, response, *, human=False, proposal_hash=None, review_source=None, guard=None):
+        return await approvals.deliver(self, request_id, response, human=human,
+            proposal_hash=proposal_hash, review_source=review_source, guard=guard)
 
     def validate_response(self, req, params, response):
-        if not isinstance(response, dict):
-            raise BridgeError("Response must be an object", code='invalid_response')
-        kind = req["kind"]
-        if kind != "parent_question" and isinstance(response.get("decision"), dict):
-            raise BridgeError("Structured decisions are only accepted for ask_parent questions", code="invalid_response")
-        if kind in ("command_approval", "file_approval"):
-            if set(response) != {"decision"} or response["decision"] not in ("accept", "decline", "cancel"):
-                raise BridgeError("Only one-shot accept, decline, or cancel decisions are supported", code='invalid_response')
-            offered = params.get("availableDecisions")
-            if offered is not None and response["decision"] not in offered:
-                raise BridgeError("Decision was not offered by Codex", code='invalid_response')
-            if kind == "command_approval" and response["decision"] == "accept":
-                authority.require_ordinary_command(req, params)
-            if kind == "file_approval" and response["decision"] == "accept":
-                self.validate_file_paths(req, params)
-            return response
-        if kind == "parent_question":
-            return decisions.answer(self, req, response)
-        if kind == "user_input":
-            if any(q.get("isSecret") for q in params["questions"]):
-                raise BridgeError("Secret answers are not accepted by the bridge. Use Codex's native authentication or the provider's browser flow", code='invalid_response')
-            if set(response) != {"answers"} or not isinstance(response["answers"], dict):
-                raise BridgeError("Use answers: {question_id: {answers: [text]}}", code='invalid_response')
-            expected = {q["id"] for q in params["questions"]}
-            if set(response["answers"]) != expected:
-                raise BridgeError("Answer every question id exactly once", code='invalid_response')
-            for answer in response["answers"].values():
-                if (not isinstance(answer, dict) or set(answer) != {"answers"}
-                    or not isinstance(answer["answers"], list) or not answer["answers"]
-                    or any(not isinstance(s, str) for s in answer["answers"])):
-                    raise BridgeError("Each question requires an answers array of strings", code='invalid_response')
-            return response
-        if kind == "permissions":
-            if set(response) - {"permissions", "scope"} or response.get("scope", "turn") != "turn":
-                raise BridgeError("Only turn-scoped permission subsets are supported", code='invalid_response')
-            grants = self.normalize_permissions(response.get("permissions", {}))
-            if not isinstance(grants, dict) or not self.subset(grants, params["permissions"]):
-                raise BridgeError("Grant must be a subset of the requested permissions", code='invalid_response')
-            task = self.task(req["task_id"])
-            fs = grants.get("fileSystem") or {}
-            paths = list(fs.get("read") or []) + list(fs.get("write") or [])
-            for entry in fs.get("entries") or []:
-                if entry["path"].get("type") != "path":
-                    raise BridgeError("Special/glob permission grants are not exposed", code='invalid_response')
-                paths.append(entry["path"]["path"])
-            if grants:
-                project = Path(task["project"]).resolve()
-                cwd = Path(task.get("native_cwd", task["project"])).resolve()
-                if not within(cwd, project) or (params.get("cwd") is not None and not same_path(params["cwd"], cwd)):
-                    raise BridgeError("Permission request has an unverified native working directory", code='invalid_response')
-                for path in paths:
-                    if PureWindowsPath(path).drive and not PureWindowsPath(path).is_absolute():
-                        raise BridgeError("Drive-relative approval paths are not supported", code='invalid_response')
-                    if "\x00" in path or (os.name != "nt" and (PureWindowsPath(path).drive or "\\" in path)):
-                        raise BridgeError("Filesystem grants must stay within this task's project", code='invalid_response')
-                    try:
-                        allowed = within((cwd / path).resolve(), project)
-                    except (OSError, RuntimeError, ValueError) as exc:
-                        raise BridgeError("Permission path cannot be resolved", code='invalid_response') from exc
-                    if not allowed:
-                        raise BridgeError("Filesystem grants must stay within this task's project", code='invalid_response')
-            return {"permissions": grants, "scope": "turn"}
-        if kind == "elicitation":
-            if set(response) - {"action", "content"} or response.get("action") not in ("accept", "decline", "cancel"):
-                raise BridgeError("Elicitation requires accept, decline, or cancel", code='invalid_response')
-            if response["action"] != "accept":
-                return {"action": response["action"], "content": None}
-            if params.get("mode") == "url":
-                return {"action": "accept", "content": None}
-            from .tools import validate
-            validate(response.get("content"), params.get("requestedSchema", {}))
-            return response
-        raise BridgeError("Unsupported response kind", code='invalid_response')
+        return approvals.validate_response(self, req, params, response)
 
     def validate_file_paths(self, req, params):
-        task = self.task(req["task_id"])
-        project = Path(task["project"]).resolve()
-        cwd = Path(task.get("native_cwd", task["project"])).resolve()
-        if not within(cwd, project) or (params.get("cwd") is not None and (
-                not isinstance(params["cwd"], str) or not same_path(params["cwd"], cwd))):
-            raise BridgeError("File approval has an unverified native working directory", code='scope_unverified')
-        changes = params.get("proposedChanges")
-        if not isinstance(changes, list) or not changes:
-            raise BridgeError("File approval lacks a known in-project patch", code='scope_unverified')
-        paths = []
-        for change in changes:
-            if not isinstance(change, dict) or set(change) - {"path", "kind", "diff"}:
-                raise BridgeError("File approval has an unknown change shape", code='scope_unverified')
-            kind = change.get("kind")
-            if (not isinstance(kind, dict) or kind.get("type") not in ("add", "delete", "update")
-                    or set(kind) - {"type", "move_path"} or not isinstance(change.get("diff"), str)):
-                raise BridgeError("File approval has an unknown change kind or shape", code='scope_unverified')
-            paths.append(change.get("path"))
-            if kind.get("move_path") is not None:
-                if kind["type"] != "update":
-                    raise BridgeError("File approval has an unknown rename shape", code='scope_unverified')
-                paths.append(kind["move_path"])
-        if params.get("grantRoot") is not None:
-            paths.append(params["grantRoot"])
-        for value in paths:
-            if not isinstance(value, str) or not value or "\x00" in value:
-                raise BridgeError("File approval has an unknown affected path", code='scope_unverified')
-            if PureWindowsPath(value).drive and not PureWindowsPath(value).is_absolute():
-                raise BridgeError("Drive-relative approval paths are not supported", code='scope_unverified')
-            if os.name != "nt" and (PureWindowsPath(value).drive or "\\" in value):
-                raise BridgeError("File approval path is outside the native project path syntax", code='scope_unverified')
-            try:
-                allowed = within((cwd / value).resolve(), project)
-            except (OSError, RuntimeError, ValueError) as exc:
-                raise BridgeError("File approval affected path cannot be resolved", code='scope_unverified') from exc
-            if not allowed:
-                raise BridgeError("File approval would grant access outside this project", code='scope_unverified')
+        approvals.validate_file_paths(self, req, params)
 
-    @staticmethod
-    def normalize_permissions(grants):
-        if grants is None or grants is False or grants == []:
-            return {}
-        if not isinstance(grants, dict) or set(grants) - {"network", "fileSystem"}:
-            raise BridgeError("Unsupported permission keys or shape", code='invalid_response')
-        result = {}
-        has_grant = False
-        network = grants.get("network")
-        if network is not None and network is not False and network != [] and network != {}:
-            if not isinstance(network, dict) or set(network) - {"enabled"}:
-                raise BridgeError("Unsupported network permission shape", code='invalid_response')
-            enabled = network.get("enabled")
-            if enabled is True:
-                result["network"] = {"enabled": True}
-                has_grant = True
-            elif enabled is not None and enabled is not False:
-                raise BridgeError("Network enabled must be a boolean or null", code='invalid_response')
-        fs = grants.get("fileSystem")
-        if fs is not None and fs is not False and fs != [] and fs != {}:
-            if not isinstance(fs, dict) or set(fs) - {"read", "write", "entries"}:
-                raise BridgeError("Unsupported filesystem permission shape", code='invalid_response')
-            positive = {}
-            for key, value in fs.items():
-                if value is None or value is False or value == [] or value == {}:
-                    continue
-                if not isinstance(value, list):
-                    raise BridgeError("Filesystem permissions require arrays", code='invalid_response')
-                if key in ("read", "write"):
-                    if any(not isinstance(p, str) or not p for p in value):
-                        raise BridgeError("Filesystem permissions require nonempty paths", code='invalid_response')
-                    positive[key] = value
-                    has_grant = True
-                else:
-                    entries = []
-                    for entry in value:
-                        if (not isinstance(entry, dict) or set(entry) != {"path", "access"}
-                                or entry.get("access") not in ("read", "write", "deny")
-                                or not isinstance(entry.get("path"), dict)
-                                or set(entry["path"]) != {"type", "path"}
-                                or entry["path"].get("type") != "path"
-                                or not isinstance(entry["path"].get("path"), str) or not entry["path"]["path"]):
-                            raise BridgeError("Unsupported filesystem entry shape", code='invalid_response')
-                        entries.append(entry)
-                        has_grant |= entry["access"] != "deny"
-                    if entries:
-                        positive[key] = entries
-            if positive:
-                result["fileSystem"] = positive
-        return result if has_grant else {}
-
-    @staticmethod
-    def is_denial(kind, result):
-        """True for a validated response that grants nothing."""
-        if kind in ("command_approval", "file_approval"):
-            return result.get("decision") in ("decline", "cancel")
-        if kind == "permissions":
-            return not Service.normalize_permissions(result.get("permissions", {}))
-        if kind == "elicitation":
-            return result.get("action") in ("decline", "cancel")
-        return False
-
-    @staticmethod
-    def subset(granted, requested):
-        if isinstance(granted, dict):
-            return isinstance(requested, dict) and all(k in requested and Service.subset(v, requested[k]) for k, v in granted.items())
-        if isinstance(granted, list):
-            return isinstance(requested, list) and all(v in requested for v in granted)
-        return granted == requested or (granted is False and requested is True)
+    normalize_permissions = staticmethod(approvals.normalize_permissions)
+    is_denial = staticmethod(approvals.is_denial)
 
     async def close(self):
         self.shutting_down = True

@@ -29,6 +29,10 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`probe_environment.py`](../codex_local_mcp/probe_environment.py) | 为无需账号的 CLI 检查提供临时主目录，只传入允许列表中的环境变量 |
 | [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio 服务器、协议协商、进度通知和表单提示（表单本身由 `mcp_presentation.py` 构建，通用的调用处理逻辑在 `mcp_call.py` 中） |
 | [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py)、[`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | MCP 2026-07-28 的独立适配器，处理每个请求声明的能力、审核表单和 Tasks 扩展 |
+| [`execution_results.py`](../codex_local_mcp/execution_results.py) | 核验操作回执与已确认回合，从不可变的 `turn_results` 证据中读取已完成 MCP Tasks 的有界终态投影 |
+| [`task_dependencies.py`](../codex_local_mcp/task_dependencies.py) | 维护内存中的原生实时依赖（`turn.rootTurnId`、`collabAgentToolCall` 的 `wait` 与 `spawnAgent`），并为 Tasks 句柄上的子代理阻塞项核验 `scope_hash` |
+| [`forms.py`](../codex_local_mcp/forms.py) | 面向原生接收与所有审核路径的统一非凭据表单策略，处理 `user_input` 与 `elicitation`（封闭标量 schema、大小与选项限制、敏感词识别、拒绝 URL 模式正向接受） |
+| [`approvals.py`](../codex_local_mcp/approvals.py) | 从 `service.py` 拆分的原生审批接收、文件提案跟踪与修订号更新、路径和权限校验以及一次性投递 |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | 服务器指令，以及两个 MCP 适配器和 `review` 共用的人工审核提示、表单和 schema |
 | [`profiles.py`](../codex_local_mcp/profiles.py) | 前端静态工具集配置（`full` 和 `core`）。broker 始终提供全部 34 个工具 |
 | [`tools.py`](../codex_local_mcp/tools.py) | 34 个工具的 schema、参数规范化与校验、错误标注和允许分派的工具列表（结果封装和大小限制在 `results.py` 中） |
@@ -133,6 +137,11 @@ sequenceDiagram
 - 大段输出只存一份。对于来自日志的输出，产物只保留对日志事件的引用。只有日志中没有的文件内容才会单独存储。broker 每次运行期间，首次读取已保存的产物时会核对完整大小和 SHA-256，后续页面直接读取内存中已校验的副本（嵌套回合的日志产物除外，每次读取都要重新构建并校验）。每次读取都会检查产物所属的任务和来源事件的身份，实时文件则会逐页重新读取并校验。只要还有产物引用某条日志事件，就不能清理这条事件。
 - 清理绝不会自动执行。`prune` 只能在 broker 停止后运行，应用清理计划前会再次检查计划。移除操作结果时会留下一个小标记，确保同一个操作标识永远无法让工作再执行一次。游标指向已清理的事件时会得到明确的错误。
 - 每次回答请求都会留下决定回执，记录请求、提案的哈希值、决定、时间和答复渠道。渠道由可信适配器（客户端提示框或终端）确定，工具参数不能指定。回执仅供查阅，不能作为日后授权的依据。
+- `approvals.py` 将接收和提案更新与受影响请求的 `revision` 及 `proposal_revision` 同步提交。任何 SQLite 事务都不会跨越 `await`，审批路径也绝不获取受理锁或任务组锁。投递在让出执行前先将状态从 `pending` 声明为 `answering`，随后在原生写入锁内的 `before_send` 和 `check_write` 中复核实时信任、提案哈希、请求修订号、执行绑定、`scope_hash` 以及表单哈希与过期时间，在发送前写入决定回执，发送后提交 `answered` 和日志事件。
+- `execution_results.py` 在核验操作回执与 `acknowledged_turn` 快照时，固定已确认回合在 `turn_results` 中首个非 `inProgress` 修订版本（较旧桥接数据缺失时仅捕获一次）。活跃句柄会保护所绑定回合不被清理，直至按操作者保留策略过期。
+- `protocol_tasks.py` 对执行元数据强制执行 CAS `revision` 校验和终态不可变性（最多 1,024 条记录，每条上限 64 KiB，输入历史最多 128 条，终态保留 24 小时）。仅当终态写入超出 64 KiB 时，才会精简实时输入字段（`item_id`、`form_hash`、`expires_at`、`deny_only`），命名空间维护在单个事务内执行。
+- `task_dependencies.py` 在回合投影提交后同步更新内存中的回合生命周期。每次范围核验都会重建完整实时路径（`task_id`、`thread_id`、`turn_id`、`session_id`、`verified_generation` 和信任修订号）并计算 `scope_hash`。
+- `forms.py` 在收件箱投影、事件日志或 `raw_requests` 保留数据之前省略不受支持或敏感的提示内容。`approvals.py` 仅存储脱敏后的作用域元数据和警告标记。
 - 观察任务无需读取历史记录。每当任务、请求或预留记录发生变化，该任务的计数器都会在同一事务中递增。结果视图通过比较计数器来判断变化。
 - 每个错误都带有稳定的错误代码，统一取自 `security.py` 中的 `BridgeError.CODES` 表。broker 会把错误代码和消息一起发给 MCP 适配器，适配器无需从消息文本推断错误类型。
 

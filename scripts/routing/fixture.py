@@ -129,7 +129,7 @@ class Fixture:
             # one allocation site, while the real fake-native request is outstanding.
             request = REQUESTS.get(case, (None,))[0]
             if request:
-                with patch("codex_local_mcp.service.uuid", SimpleNamespace(uuid4=lambda: request)):
+                with patch("codex_local_mcp.approvals.uuid", SimpleNamespace(uuid4=lambda: request)):
                     await self.start_native()
                     async with self.service.changed:
                         await asyncio.wait_for(self.service.changed.wait_for(lambda: self.store.request_count() == 1), 15)

@@ -130,7 +130,8 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
         event("item/reasoning/textDelta", {**common, "itemId": "reasoning", "contentIndex": 0, "delta": "private reasoning should not be exposed"})
         if prompt == "disconnect":
             os._exit(17)
-        elif prompt in ("native_children", "native_grandchildren", "native_outside"):
+        elif prompt in ("native_children", "native_grandchildren", "native_outside", "native_siblings",
+                        "native_spawn", "native_wait", "native_unrelated", "native_question", "native_patch"):
             child_id = str(uuid.uuid4())
             child = {"id": child_id, "parent_id": tid, "session_id": thread.get("session_id", tid),
                      "options": copy.deepcopy(thread["options"]), "turns": []}
@@ -138,13 +139,38 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
                 child["options"]["cwd"] = str(Path.cwd())
             child_turn = {"id": str(uuid.uuid4()), "rootTurnId": turn.get("rootTurnId") or turn_id,
                           "status": "inProgress", "items": []}
+            if prompt in ("native_spawn", "native_wait"):
+                child_turn["rootTurnId"] = None
+            if prompt == "native_unrelated":
+                child_turn["rootTurnId"] = str(uuid.uuid4())
             child["turns"].append(child_turn)
             threads[child_id] = child
             loaded.add(child_id)
+            if prompt == "native_siblings":
+                # A parallel branch with the same causal root. The parent
+                # only waits on the other agent, whose request arrives last.
+                sibling = copy.deepcopy(child)
+                sibling["id"] = str(uuid.uuid4())
+                sibling["turns"][0]["id"] = str(uuid.uuid4())
+                threads[sibling["id"]] = sibling
+                loaded.add(sibling["id"])
+                jobs[sibling["id"]] = asyncio.create_task(drive(sibling, sibling["turns"][0], "approval"))
+                event("thread/started", {"thread": view(sibling)})
+            if prompt in ("native_siblings", "native_spawn", "native_wait"):
+                # Both pinned App Server schemas use these collab item fields.
+                spawn = prompt == "native_spawn"
+                call = {"id": "child-call", "type": "collabAgentToolCall", "tool": "spawnAgent" if spawn else "wait",
+                        "senderThreadId": tid, "receiverThreadIds": [child_id], "agentsStates": {},
+                        "status": "completed" if spawn else "inProgress"}
+                event("item/completed" if spawn else "item/started", {**common, "item": call})
             persist()
-            jobs[child_id] = asyncio.create_task(drive(child, child_turn, "native_children" if prompt == "native_grandchildren" else "approval"))
+            child_prompt = {"native_grandchildren": "native_children", "native_question": "parent",
+                            "native_patch": "file_approval"}.get(prompt, "approval")
+            jobs[child_id] = asyncio.create_task(drive(child, child_turn, child_prompt))
             event("thread/started", {"thread": view(child)})
             await jobs[child_id]
+            if prompt in ("native_siblings", "native_wait"):
+                event("item/completed", {**common, "item": {**call, "status": "completed"}})
         elif prompt in ("hold", "hold_command", "hold_command_background"):
             if prompt.startswith("hold_command"):
                 item = {"id": "running-command", "type": "commandExecution", "command": "fixture sleep",

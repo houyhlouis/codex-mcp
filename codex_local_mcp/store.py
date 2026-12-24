@@ -8,6 +8,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from . import forms
 from .projects import project_record
 from .security import BridgeError, private_file, private_dir, redact
 from .lifecycle import ACTIVE, STATUSES, TERMINAL
@@ -494,7 +495,7 @@ class Store:
             raise BridgeError("Invalid stored projection; check/rebuild storage projections", code="state_invalid") from exc
         if type(value.get("revision")) is not int or value["revision"] != row["revision"] or row["revision"] < 1:
             raise BridgeError("Indexed record revision is inconsistent; check/rebuild storage projections", code="state_invalid")
-        return public_summary(value) if table == "requests" else value
+        return public_summary(forms.public_summary(value)) if table == "requests" else value
 
     @staticmethod
     def family_query():
@@ -696,7 +697,8 @@ class Store:
             if len(events) == limit or (events and size + len(row["data"]) > 1024 * 1024):
                 more = True
                 break
-            entry = {**dict(row), "data": json.loads(row["data"])}
+            # Filter legacy form events before fragmenting the public copy.
+            entry = {**dict(row), "data": forms.public_event(row["kind"], json.loads(row["data"]))}
             if event_offset or result_size({"events": [entry]}) > 6 * 1024 * 1024:
                 if events:
                     more = True

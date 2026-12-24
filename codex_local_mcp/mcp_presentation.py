@@ -2,7 +2,8 @@
 
 import json
 
-from .security import BridgeError
+from . import forms
+from .authority import command_approval_limitation
 from .tools import RESULT_BUDGET, encoded_size
 
 INSTRUCTIONS = """Use codex_status for broker health and sign-in. Find registered task ids with codex_list.
@@ -58,9 +59,9 @@ def review_notice(req):
 
 def review_form(req):
     """One form policy for legacy UI, modern MRTR and task input."""
-    if any(q.get("isSecret") for q in req["params"].get("questions", [])):
-        return None, None, "Secret answers require Codex's native authentication or the provider's browser flow"
-    schema, convert = review_schema(req)
+    if reason := forms.limitation(req):
+        return None, None, reason
+    schema, convert = _review_schema(req)
     message = review_notice(req) + "\n" + json.dumps(req, ensure_ascii=False)
     if encoded_size({"message": message, "requestedSchema": schema}) > RESULT_BUDGET:
         return None, None, "Complete proposal exceeds the human UI budget; acceptance is disabled. Use the local review command."
@@ -68,6 +69,11 @@ def review_form(req):
 
 
 def review_schema(req):
+    forms.require_supported(req)
+    return _review_schema(req)
+
+
+def _review_schema(req):
     kind, params = req["kind"], req["params"]
     if kind == "user_input":
         properties = {q["id"]: {"type": "string", "title": q.get("header") or q["id"],
@@ -77,12 +83,11 @@ def review_schema(req):
             "answers": {key: {"answers": [value]} for key, value in c.items()}}
     if kind == "parent_question":
         return {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}, lambda c: c
-    if kind == "elicitation" and params.get("mode") in ("form", "openai/form"):
-        schema = params["requestedSchema"]
-        if any(any(word in key.lower() for word in ("password", "secret", "token", "api_key")) for key in schema.get("properties", {})):
-            raise BridgeError("Sensitive form requires direct local review in Codex", code='invalid_response')
-        return schema, lambda c: {"action": "accept", "content": c}
+    if kind == "elicitation":
+        return params["requestedSchema"], lambda c: {"action": "accept", "content": c}
     choices = ["decline", "cancel", "accept"]
+    if kind == "command_approval" and command_approval_limitation(params):
+        choices.remove("accept")
     if kind in ("command_approval", "file_approval") and params.get("availableDecisions") is not None:
         choices = [x for x in choices if x in params["availableDecisions"]]
     schema = {"type": "object", "properties": {"decision": {"type": "string", "enum": choices,
@@ -92,8 +97,6 @@ def review_schema(req):
         decision = content["decision"]
         if kind == "permissions":
             return {"permissions": params["permissions"] if decision == "accept" else {}, "scope": "turn"}
-        if kind == "elicitation":
-            return {"action": decision, "content": None}
         return {"decision": decision}
     return schema, convert
 

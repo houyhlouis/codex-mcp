@@ -948,7 +948,7 @@ Codex could not resume this conversation. Inspect its history before retrying
 
 补丁中的每个路径都必须位于项目内，包括修改的文件、重命名的目标位置和请求的 `grantRoot`。服务器会先解析符号链接。无法识别格式的补丁不能被接受。
 
-**`user_input`。** 每个问题 ID 都要回答。标为机密的问题会被拒绝，请使用 Codex 自己的登录流程提供凭据。
+**`user_input`。** 每个问题 ID 都要回答。不受支持、涉及机密或包含敏感内容的普通问题（包括凭据或支付相关字样以及 `isSecret: true`）会被拒绝。桥接服务可以保留带警告的脱敏待处理占位记录，以便在不保留提示正文的情况下显示阻塞状态。切勿通过桥接服务提交凭据或支付信息。请引导用户使用原生 Codex 或提供方的认证或支付流程。
 
 ```json
 {"request_id": "PENDING_ID", "response": {"answers": {"choice": {"answers": ["Use the current schema."]}}}}
@@ -966,9 +966,9 @@ Codex could not resume this conversation. Inspect its history before retrying
 {"request_id": "PENDING_ID", "response": {"action": "accept", "content": {"choice": "yes"}}}
 ```
 
-`decline` 和 `cancel` 不发送任何内容。对于 URL 模式的请求，只有在用户完成提供方页面上的操作后，才能发送 `accept` 并附上 `content: null`。使用高级 schema 或包含机密字段的表单会被拒绝，必须直接在 Codex 中处理。
+`decline` 和 `cancel` 不发送任何内容（`{"action": "decline", "content": null}` 或 `{"action": "cancel", "content": null}`）。桥接服务仅支持符合限制的封闭标量 `form` 和 `openai/form` schema（最多 128 个字段、256 个不重复选项、256 KiB 以内）。不支持通过桥接服务对 URL 模式请求进行正向接受。不受支持、涉及机密、敏感或发生变更的普通表单（包括凭据或支付字样、含凭据的 URL、嵌套或开放 schema）会被拒绝。桥接服务可以保留带警告的脱敏待处理占位记录及安全的 `decline` 或 `cancel` 路径。切勿通过桥接服务提交凭据或支付信息。请引导用户使用原生 Codex 或提供方的认证或支付流程。
 
-如果对话线程级的 `elicitation` 请求没有原生 `turnId`，同一回合中的进度消息和延迟到达的进度消息都不会影响其待处理状态，直到活动回合发生变化或结束。一旦收到答复、原生端处理完请求、请求过期或连接断开，该请求也会关闭。一次性人工授权、原生请求的原始参数、哈希值和决定回执均保持不变。
+如果对话线程级的 `elicitation` 请求没有原生 `turnId`，同一回合中的进度消息和延迟到达的进度消息都不会影响其待处理状态，直到活动回合发生变化或结束。一旦收到答复、原生端处理完请求、请求过期或连接断开，该请求也会关闭。受支持的请求会保留其原生原始参数、提案哈希、一次性人工授权和决定回执。对于不受支持或敏感的请求，仅暴露脱敏的待处理占位记录，不含可供接受的原始含凭据提示、URL 或提案哈希。
 
 ## MCP 2026-07-28 与 Tasks
 
@@ -976,23 +976,25 @@ Codex could not resume this conversation. Inspect its history before retrying
 
 **无需握手。** 每个请求都要注明协议版本和客户端的能力。服务器回复 `server/discover` 时无需启动 broker 或 Codex。仅支持 stdio 传输。
 
-**审批提示框。** 在新版协议中，仅当提案受支持且客户端具备表单能力时，`codex_review_request` 的提示请求才会返回 `input_required` 并附上表单，否则请求保持 `pending`。继续处理时，必须传回服务器下发的 `requestState` 和输入键，重复提供待处理请求 ID，保持原来的 `mode`（`"prompt"` 或省略），并省略 `offset`，不能改为只读详情。如果继续处理时显式使用 `"prompt"`，当前客户端必须支持表单。表单只能使用一次，不可重放，5 分钟后过期，并与展示的提案、版本和修改内容绑定。仍可通过 `codex_respond` 拒绝。
+**审批提示框。** 在新版协议中，仅当提案受支持且客户端具备表单能力时，`codex_review_request` 的提示请求才会返回 `input_required` 并附上表单，否则请求保持 `pending`。继续处理时，必须传回服务器下发的 `requestState` 和单个输入键，重复提供待处理请求 ID，保持原来的 `mode`（`"prompt"` 或省略，省略 `mode` 的旧表单只能在不传 `mode` 时继续），并省略 `offset`，不能改为只读详情。如果继续处理时显式使用 `"prompt"`，当前客户端必须支持表单。表单只能使用一次，不可重放，5 分钟后过期，并与展示的提案、版本和修改内容绑定。仍可通过 `codex_respond` 拒绝。
 
-**Tasks（可选）。** 如果客户端在启动回合的调用中声明了 Tasks 扩展，结果中会包含一个 MCP 任务及其独立的 `taskId`。支持此功能的调用有 `codex_start`、发送后续指令的 `codex_send`、`codex_review`、`codex_compact`，以及对空闲任务调用的 `codex_delegate`。`taskId` 只代表这一个回合，与 Codex 对话的 `task_id` 不同。
+**Tasks（可选）。** 如果客户端在启动回合的调用中声明了 Tasks 扩展，结果中会包含一个 MCP 任务及其独立的 `taskId`。支持此功能的调用有 `codex_start`、发送后续指令的 `codex_send`、`codex_review`、`codex_compact`，以及对空闲任务调用的 `codex_delegate`。`taskId` 只代表这一个回合，与 Codex 对话的桥接 `id` 和 `task_id` 不同。
 
-| 方法 | 作用 |
-|---|---|
-| `tasks/get` | 返回状态，取值为 `working`、`input_required`、`completed` 或 `cancelled`。Codex 等待审批时还会附上表单 |
-| `tasks/update` | 发送用户对这些表单的答复 |
-| `tasks/cancel` | 像 `codex_interrupt` 一样中断回合。收到确认并不表示回合已经停止。请继续轮询，直到状态为 `cancelled` 或 `completed` |
+| `tasks/get` 状态 | 查看内容 | 下一步操作 |
+|---|---|---|
+| `working` | 有 `statusMessage` 时查看提示 | 继续轮询直到状态变化。若提示需要恢复，调用 `codex_resume` 并检查历史记录 |
+| `input_required` | `inputRequests` 与 `_meta["codex-local-mcp/pendingRequests"]`（合计最多显示 32 条，包含被动条目） | 下发了表单时，与人工审核并使用对应任务专属键调用 `tasks/update`。`parent_question` 请用精确归属任务的 `pending_request_id` 调用 `codex_respond`。被动查看或外部审核请用 `codex_requests`、`codex_review_request` 的 `mode: "details"` 或 `server.py review REQUEST_ID` |
+| `completed`（`result.isError` 为 `false`） | `result.structuredContent.summary`、`native_execution`、`result_id`、`result_revision`、`summary_artifact_id`（保留时）、`artifacts`（最多 32 个）、`evidence_complete`、`evidence_gaps`、`summary_truncated`、`artifacts_truncated` | 从 `result.structuredContent.native_execution.task_id`（或 `id`）取得 `task_id`。有 `summary_artifact_id` 时用 `codex_get` 的 `view: "artifact"` 读取，有 `result.structuredContent.next_steps[0]` 时按其指示用 `codex_get` 的 `view: "result"` 分页读取 |
+| `completed`（`result.isError` 为 `true`） | `result.structuredContent.ok: false`、错误码 `native_rejected` 以及脱敏的 `result.structuredContent.native_error`（上限 4,096 字节） | 如实报告失败，并在所绑定的 `task_id` 和 `turn_id` 上检查历史记录 |
+| `cancelled` | 仅含终态状态（无 `result` 载荷） | 如实报告回合已中断，按需检查对话 |
 
-- 已结束的 MCP 任务会保持结束状态。后续回合会获得新的 `taskId`。
-- 失败的回合会报告为 `completed`，并附带错误结果（`isError: true`、`ok: false`）。
-- 已结束的 MCP 任务的结果包括调用确认信息和回合的相关 ID。仍可照常用 `codex_get` 读取输出。
-- 如果上次请求被拒绝且能确定尚未发出，等任务恢复、Codex 连接正常后，只要原来的对话和回合仍在运行，再次调用 `tasks/cancel` 并指定同一个 `taskId`，仍可将中断请求送到同一回合。这仅适用于上次拒绝时 `uncertain` 为 `false`，且错误为 `state_conflict`、`stale_turn`，或属于可重试的 `transport_unavailable`、`native_timeout` 之一的情况。重复提交已被接受或结果不确定的中断请求时，只会重放已保存的结果，不会再次发送中断请求。仍需轮询至 `cancelled` 或 `completed`。
-- `tasks/cancel` 绝不会自动重试，也不会中断之后的回合。对于常规的 `codex_interrupt` 调用，遭到拒绝的 `operation_id` 会一直绑定到已保存的错误，直至你传入新的 `operation_id`。[预算触发的协作式停止](#任务组用量与预算)则会对未发出的中断请求自行执行次数有限的重试。
-- Codex 向主代理提出的问题（`parent_question`）不会显示为表单。请用 `codex_respond` 回答。
-- 服务器最多保留 1,024 个 MCP 任务，每个任务结束后再保留 24 小时。对应的 Codex 对话不受影响。
+- **结果字段与分页。** `result.structuredContent.summary` 长度有界（脱敏并经 JSON 转义后上限为 16 KiB）。`evidence_complete` 和 `evidence_gaps` 反映采集完整性，`summary_truncated` 和 `artifacts_truncated` 反映展示限制。若 `summary_truncated` 为 `true` 且完整回答已保留，`result.structuredContent.summary_artifact_id` 会指向该已捕获的回答。请在原 `task_id`（取自 `result.structuredContent.native_execution.task_id` 或 `result.structuredContent.id`）上用 `codex_get` 的 `view: "artifact"` 分页获取，先拼接各页解码后的字节，再按 UTF-8 JSON 解码并读取其 `text` 字段。保留了摘要产物或省略了更多产物引用时，`result.structuredContent.next_steps[0]` 会固定 `codex_get` 的 `view: "result"` 及 `task_id`、`turn_id` 和 `result_id` 以便稳定分页。若完整回答未保留，则没有 `summary_artifact_id`，`evidence_complete` 为 `false`，且 `evidence_gaps` 包含 `summary_unavailable`。分页不能重建缺失的数据。其他产物字节请在同一个 `task_id` 上用 `codex_get` 的 `view: "artifact"` 和 `artifact_id` 按字节偏移读取。`codex_delegate` 的结果会保留原回合绑定的委派约定，并在读取时重新计算时间过期状态，不含后续任务状态。
+- **轮询与重试的区别。** 轮询 `tasks/get` 会跨越后续回合和 broker 重启，返回原回合的有界终态结果。在句柄仍保留期间，重试启用 Tasks 的 `tools/call` 会复用原任务句柄。使用相同 `request_id`/`operation_id` 重试普通操作时，返回其已保存的确认信息。请将 MCP `taskId` 与桥接 `id` 和 `task_id` 区分开。
+- **失败与过期。** 已结束的 MCP 任务会保持结束状态。后续回合会获得新的 `taskId`。已完成的 MCP 任务若结果已按操作者的保留策略过期，会返回 `result_expired`。若原回执已不再保留，会返回 `not_found`。
+- **关联子代理阻塞项。** 只有已核验的关联工作才会出现在父任务的 `input_required` 视图中。仅有父子谱系不会授予可见性或权限，子任务保留所有权和权限。先按范围过滤，再应用合计 32 条上限（含被动条目）。客户端缺少表单能力时不会下发任何表单。仅拒绝表单也只在客户端支持表单时展示，外部检查仍可通过 `codex_requests` 或被动审核完成。缺少实时授权的关联工作可被动显示，只有经过核验的当前归属任务才能下发表单。缺少 `turnId` 的对话线程级 `elicitation` 请求保持待处理状态，须走普通的 `codex_review_request` 审核。
+- **混合 `tasks/update` 与部分投递。** 若另有有效活跃键，Tasks 更新可跳过能安全识别的过期键（已消费、已替代、已解决的请求、未知的 32 位十六进制键，或接收时已确定超时的表单键），让有效活跃答复继续送达。提案或修订号发生变更时必须重新轮询。在 `accept` 中传入格式错误的未知键，或整批已无剩余有效键（含仅剩过期键，或发送 `accept` 时已无活跃键），都会失败并返回 `stale_request`。活跃输入仍须通过当前身份、授权、过期与一次性检查。内联 `codex_review_request` 后续响应仍须精确匹配其下发的单个键。若批次在至少派发一条答复后失败，会返回 `uncertain: true` 和 `retryable: false`，并附带 `mcp_task_id` 和 `task_id`。请调用 `tasks/get` 并检查 `codex_requests` 和 `codex_events`，绝不要重发整批答复。
+- **取消。** `tasks/cancel` 会像 `codex_interrupt` 一样中断回合，收到确认并不表示回合已经停止，仍需轮询至 `cancelled` 或 `completed`。如果上次请求被拒绝且能确定尚未发出，等任务恢复、Codex 连接正常后，只要原来的对话和回合仍在运行，再次调用 `tasks/cancel` 并指定同一个 `taskId`，仍可将中断请求送到同一回合。这仅适用于上次拒绝时 `uncertain` 为 `false`，且错误为 `state_conflict`、`stale_turn`，或属于可重试的 `transport_unavailable`、`native_timeout` 之一的情况。重复提交已被接受或结果不确定的中断请求时，只会重放已保存的结果，不会再次发送中断请求。`tasks/cancel` 绝不会自动重试，也不会中断之后的回合。对于常规的 `codex_interrupt` 调用，遭到拒绝的 `operation_id` 会一直绑定到已保存的错误，直至你传入新的 `operation_id`。[预算触发的协作式停止](#任务组用量与预算)则会对未发出的中断请求自行执行次数有限的重试。
+- **保留期限。** 服务器最多保留 1,024 个 MCP 任务（每个任务在 64 KiB 以内最多保留 128 条输入历史记录），每个任务结束后再保留 24 小时。对应的 Codex 对话不受影响。
 
 此版本不支持 HTTP 传输、其他 Tasks 方法、订阅、资源、提示词、采样和 URL 表单。
 

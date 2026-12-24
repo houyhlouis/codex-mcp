@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 
+from . import forms
 from .security import BridgeError, redact, within
 from .supervision import save_receipt
 
@@ -45,8 +46,10 @@ def validate_settings_reviewer(mode):
 def review_markers(request):
     required = request.get("kind") == "file_approval" and bool(request.get("content_redacted"))
     count = request.get("redaction_count", 0)
-    return {"person_review_required": required, "review_warning":
-        f"Values were hidden in this file-change proposal ({count} redacted fields). A person must review it before acceptance." if required else None}
+    warning = request.get("review_warning") if request.get("kind") in (*forms.KINDS, "command_approval") else None
+    if required:
+        warning = f"Values were hidden in this file-change proposal ({count} redacted fields). A person must review it before acceptance."
+    return {"person_review_required": required, "review_warning": warning}
 
 
 def decision_source(service, request, result, *, human, review_source):
@@ -55,6 +58,10 @@ def decision_source(service, request, result, *, human, review_source):
     denial = service.is_denial(request["kind"], result)
     if not denial and request["kind"] == "command_approval":
         require_ordinary_command(request, service.raw_requests[request["id"]])
+    if not denial and request["kind"] in forms.KINDS:
+        # The UI, a human source and an enabled relay cannot establish that
+        # the live proposal or answer is safe. Recheck under the write lock.
+        forms.validate_response(request, service.raw_requests[request["id"]], result)
     if (request["kind"] == "file_approval" and result.get("decision") == "accept"
             and request.get("content_redacted") and not human):
         raise BridgeError("A person must review this redacted file-change proposal through the client prompt or local terminal review; approval_relay cannot accept it",

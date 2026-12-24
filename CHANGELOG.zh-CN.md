@@ -18,6 +18,9 @@
 - Codex 返回格式错误的原生确认消息时按失败处理。
 - 在首次调用和重试时保持 `uncertain` 与 `retryable` 准确一致。确定的派发前拒绝和没有部分生效的明确原生拒绝都会将 `uncertain` 设为 `false`，原样重试时保留已保存的失败结果且不会执行更多工作。发生不确定或部分生效的情况（`uncertain: true`）后，请先检查并核对状态，再决定是否需要使用新的 `operation_id`。
 - 保持原生会话发现为被动模式，并校验已停止根会话的导入，包括已有注册记录。`codex_sessions` 的 `action: "import"` 现支持可选参数 `access`（`read`/`write`）和 `approval_mode`（`inherit`/`ask`/`approve_for_me`），两者均禁止用于 `list`。新导入省略时默认使用 `write` 和 `inherit`，已登记且非活动的匹配导入省略时保留当前偏好，显式传入不匹配的值会被拒绝。已保存的操作键会区分省略与显式传入的值，`codex_settings` 仍拒绝 `inherit`。
+- 在已完成的 MCP 2026-07-28 `tasks/get` 调用中，跨越后续回合和 broker 重启，从不可变的 `turn_results` 证据返回有界终态投影（`id`、`thread_id`、`turn_id`、`status`、`turn_status`、`native_execution`、有界 `summary`、截断回答已保留时的 `summary_artifact_id`、`result_id`、`result_revision`、最多 32 个 `artifacts` 引用、截断标记及证据缺口，完整回答未保留时包含 `summary_unavailable`）。失败回合返回带脱敏有界 `native_error` 的已完成工具错误，中断回合返回 `cancelled`，保留摘要产物或省略更多产物引用时 `next_steps[0]` 会固定带 `task_id`、`turn_id` 和 `result_id` 的 `codex_get` `view: "result"`，`view: "artifact"` 在原 `task_id` 上按字节读取产物（读取 `summary_artifact_id` 时先拼接解码字节再按 UTF-8 JSON 解析），`codex_delegate` 保留原回合的委派约定并在读取时重算过期状态，重试的工具操作保留自身原始确认信息。
+- 将 MCP 2026-07-28 Tasks 的 `input_required` 子代理阻塞项限定为已核验的关联工作（`turn.rootTurnId`、活跃 `collabAgentToolCall` 的 `wait` 目标，以及已完成 `spawnAgent` 调用的首个回合），保持子任务所有权与权限、任务专属表单键、未核验关联请求的被动详情，以及 `parent_question` 使用精确归属任务 `pending_request_id` 的 `codex_respond` 应答路径。若另有有效活跃键，混合 `tasks/update` 批次可忽略能安全识别的过期键（含接收时已确定超时的表单键），提案或修订号变更须重新轮询，格式错误或整批失效的批次会被拒绝，其余活跃输入保留完整的身份、授权与一次性检查。部分投递会报告 `uncertain: true`，须先检查而非盲目重试。新版 `codex_review_request` 后续响应仍单独绑定。
+- 在原生 `user_input` 和 `elicitation` 接收及所有审核路径上统一执行非凭据表单策略（`codex_local_mcp/forms.py`）。在收件箱投影、日志记录或实时缓存之前拒绝并省略不受支持、涉及机密、敏感或发生变更的普通表单（包括 URL 模式的正向接受），保留 `elicitation` 的安全 `decline`/`cancel` 操作，并引导用户前往原生 Codex 或提供方流程。托管的 `humanCommand` 检查点仍保持禁用。
 
 ### 新增功能
 

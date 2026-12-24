@@ -185,3 +185,35 @@ class HumanCheckpointTest(ServiceHarness):
                 await pending
         self.assertEqual(self.replies(), [])
         self.assertFalse(self.store.db.execute("SELECT 1 FROM decision_receipts").fetchone())
+
+    async def test_old_review_cannot_follow_a_reused_callback_across_reconnect(self):
+        self.service.config = replace(self.cfg, approval_relay=True)
+        manager = ProtocolTasks(self.service)
+        task = await self.start_task("hold")
+        await self.callback(task, 790, kind="command", approvalId="initial")
+        old, = self.service.requests(task["id"])
+        issued = await manager.review_begin(old["id"], form=True)
+        key, = issued["inputRequests"]
+        accept = {"decision": "accept"}
+        answer = {key: {"action": "accept", "content": accept}}
+
+        await self.service.backend.close()
+        await self.service.resume(task["id"])
+        self.assertEqual(self.store.get("requests", old["id"])["status"], "expired")
+        task = await self.service.send(task["id"], "hold")
+        await self.callback(task, 790, kind="humanCommand", approvalId="checkpoint")
+        await self.callback(task, 791, kind="humanCommand", approvalId="another")
+        await self.callback(task, 792, kind="command", approvalId="fresh")
+        fresh, = self.service.requests(task["id"])
+        self.assertNotEqual(old["id"], fresh["id"])
+        for request_id in (old["id"], fresh["id"]):
+            with self.assertRaises(BridgeError):
+                await manager.review_answer(issued["requestState"], request_id, answer, form=True)
+        with self.assertRaises(BridgeError):
+            await self.service.respond(old["id"], accept)
+        self.assertEqual([(reply["id"], reply["error"]["code"]) for reply in self.replies()],
+                         [(790, -32601), (791, -32601)])
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM decision_receipts").fetchone())
+        result = await self.service.respond(fresh["id"], {"decision": "cancel"})
+        self.assertEqual(result["receipt"]["decision_source"], "main_agent_denial")
+        self.assertEqual(self.replies()[-1], {"id": 792, "result": {"decision": "cancel"}})

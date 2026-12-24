@@ -119,6 +119,10 @@ NATIVE_SERVER_REQUESTS = dict.fromkeys((
     "item/permissions/requestApproval", "item/tool/requestUserInput", "item/tool/call",
 ), REQUIRED)
 NATIVE_SERVER_REQUESTS["mcpServer/elicitation/request"] = OPTIONAL
+NATIVE_FORM_REQUESTS = {
+    "item/tool/requestUserInput": "user_input",
+    "mcpServer/elicitation/request": "elicitation",
+}
 SERVER_RESPONSE_SCHEMAS = {
     "item/commandExecution/requestApproval": "CommandExecutionRequestApprovalResponse",
     "item/fileChange/requestApproval": "FileChangeRequestApprovalResponse",
@@ -450,6 +454,9 @@ def native_message_error(message):
     method, params = message["method"], message.get("params", {})
     if not isinstance(params, dict):
         return "params must be an object"
+    if method in NATIVE_FORM_REQUESTS and "id" not in message:
+        # A callback without a reply target must not reach the notification journal.
+        return "native form request is missing its request id"
     if "id" in message and type(message["id"]) not in (str, int):
         return "request id must be a string or integer"
     for field in ("threadId", "turnId"):

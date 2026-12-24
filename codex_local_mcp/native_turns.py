@@ -80,6 +80,18 @@ def event_id(params, scope=None):
     return logical_id(params.get("turn"), scope) or params.get("turnId")
 
 
+def final_message(turn, thread_id):
+    """Return the last assistant message scoped to this native turn, when supplied."""
+    items = turn.get("items") if turn else None
+    if isinstance(items, list):
+        for item in reversed(items):
+            if (isinstance(item, dict) and item.get("type") == "agentMessage" and isinstance(item.get("text"), str)
+                    and item.get("turnId", turn.get("id")) == turn.get("id")
+                    and item.get("threadId", thread_id) == thread_id):
+                return item
+    return None
+
+
 def root_view(turn, scope=None):
     """A nested start proves activity, never root completion or root timing."""
     if not nested(turn, scope):

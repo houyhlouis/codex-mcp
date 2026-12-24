@@ -124,20 +124,28 @@ class AuditWorkflowTest(ServiceHarness):
         ), 101):
             with self.subTest(key=key):
                 request = await ask(rpc_id, key, field)
-                if key == "password":
-                    with self.assertRaises(BridgeError) as blocked:
-                        review_form(request)
-                    self.assertEqual(blocked.exception.code, expected[key]["form"])
-                else:
-                    form, _, _ = review_form(request)
+                form, convert, reason = review_form(request)
+                if key == "ordinary":
                     self.assertEqual(form["requestedSchema"]["properties"][key], field)
+                else:
+                    self.assertEqual((form, convert), (None, None))
+                    self.assertIn("native Codex", reason)
+                    self.assertNotIn("requestedSchema", request["params"])
                 response = {"action": "accept", "content": {key: value}}
                 args = {"pending_request_id": request["id"], "response": response}
                 with self.assertRaises(BridgeError) as denied:
                     await dispatch(self.service, "codex_respond", args)
-                self.assertEqual(denied.exception.code, expected["relay_off"])
+                self.assertEqual(denied.exception.code, expected["relay_off"] if key == "ordinary" else "invalid_response")
                 self.assertFalse(any(msg["id"] == rpc_id for msg in self.outbound()))
                 with patch.object(self.service, "config", replace(self.cfg, approval_relay=True)):
+                    if key != "ordinary":
+                        with self.assertRaises(BridgeError) as blocked:
+                            await dispatch(self.service, "codex_respond", args)
+                        self.assertEqual(blocked.exception.code, "invalid_response")
+                        self.assertFalse(any(msg["id"] == rpc_id for msg in self.outbound()))
+                        await self.service.respond(request["id"], {"action": "cancel"})
+                        self.assertEqual(self.outbound()[-1], {"id": rpc_id, "result": {"action": "cancel", "content": None}})
+                        continue
                     result = await dispatch(self.service, "codex_respond", args)
                 self.assertEqual(result["receipt"]["decision_source"], "operator_relay")
                 self.assertEqual(result["receipt"]["decision"], expected[key]["relay"])
@@ -155,6 +163,7 @@ class AuditWorkflowTest(ServiceHarness):
             await self.service.respond(request["id"], {"answers": {"q": {"answers": ["synthetic-only"]}}}, human=True)
         self.assertEqual(secret.exception.code, expected["native_secret"])
         self.assertEqual([m["id"] for m in self.outbound()], [101, 102, 103, 104])
+        self.assertNotIn("synthetic-only", str(self.outbound()))
         self.assertFalse(any("synthetic-only" in statement for statement in self.store.db.iterdump()))
 
     async def test_f10_managed_checkpoint_disabled(self):

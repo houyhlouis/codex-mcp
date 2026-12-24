@@ -10,7 +10,7 @@ import hashlib
 import sys
 import uuid
 
-from . import __version__
+from . import __version__, forms
 from .broker import ensure_broker, rpc
 from .mcp_call import has_form, invoke_tool
 from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
@@ -246,9 +246,8 @@ class MCP:
             if "error" in answer or answer.get("result", {}).get("action") != "accept":
                 return {"status": "pending", "request_id": request_id,
                         "next_step": "Review was declined, dismissed, or unavailable; no Codex decision was sent"}
-            from .tools import validate
             content = answer["result"].get("content")
-            validate(content, form["requestedSchema"])
+            forms.validate_content(content, form["requestedSchema"])
             response = convert(content)
             args = {"request_id": request_id, "response": response, "review_source": "host_elicitation"}
             if req["kind"] == "file_approval" and response.get("decision") == "accept":

@@ -170,11 +170,15 @@ class AuditSessionTest(ServiceHarness):
         native = result["native_execution"]
         self.assertEqual((native["task_id"], native["thread_id"], native["turn_id"]),
                          (final["id"], final["thread_id"], final["turn_id"]))
-        self.assertEqual({
-            "handle": poll["status"], "native": native["status"], "is_error": poll["result"]["isError"],
-            "bridge": [final["status"], final["turn_status"], len(final["summary"])],
-            "structured": [result["status"], result["turn_status"], len(result["summary"])],
-        }, FINDINGS["F04"]["observed"])
+        self.assertEqual((poll["status"], native["status"], result["status"], result["turn_status"]),
+                         ("completed",) * 4)
+        self.assertFalse(poll["result"]["isError"])
+        self.assertEqual(result["summary"], final["summary"])
+        self.assertEqual(json.loads(poll["result"]["content"][0]["text"]), result)
+        evidence = self.store.evidence.result(final["id"], final["turn_id"], result_id=result["result_id"])
+        self.assertEqual((result["result_revision"], result["evidence_complete"], result["evidence_gaps"]),
+                         (evidence["revision"], evidence["evidence_completeness"]["complete"],
+                          evidence["evidence_completeness"]["gaps"]))
 
     async def test_f05_child_approval(self):
         manager, record = await self.execution("native_children")
@@ -186,17 +190,23 @@ class AuditSessionTest(ServiceHarness):
         self.assertTrue(child["native_child"])
         self.assertEqual((child["parent_task_id"], child["status"]), (parent_id, "waiting"))
         self.assertEqual(parent["turn_id"], record["turn_id"])
-        observed = {"pending": parent["pending_requests_total"], "kind": request["kind"]}
+        self.assertEqual((parent["pending_requests_total"], request["kind"]), (1, "command_approval"))
         for form in (False, True):
             poll = await manager.get(record["id"], form=form)
-            observed["with_form" if form else "without_form"] = {
-                "status": poll["status"], "input": poll.get("inputRequests"),
-                "message": poll.get("statusMessage"),
-                "details": poll.get("_meta", {}).get("codex-local-mcp/pendingRequests"),
-            }
-        self.assertEqual(observed, FINDINGS["F05"]["observed"])
+            self.assertEqual(poll["status"], "input_required")
+            self.assertIn("subagent", poll["statusMessage"])
+            detail, = poll["_meta"]["codex-local-mcp/pendingRequests"]
+            self.assertEqual((detail["task_id"], detail["pending_request_id"]), (child["id"], request["id"]))
+            if form:
+                issued = poll["inputRequests"][detail["input_key"]]["params"]
+                self.assertIn(child["thread_id"], issued["message"])
+                self.assertIn("accept", issued["requestedSchema"]["properties"]["decision"]["enum"])
+            else:
+                self.assertEqual(poll["inputRequests"], {})
+                self.assertIn("codex_review_request", poll["statusMessage"])
         # The fake parent awaits its child's job. Declining unblocks both.
-        await self.service.respond(request["id"], {"decision": "decline"})
+        await manager.update(record["id"], {detail["input_key"]: {
+            "action": "accept", "content": {"decision": "decline"}}}, form=True)
         await self.until(parent_id, ("completed",))
 
     async def test_f06_deferred_admission(self):

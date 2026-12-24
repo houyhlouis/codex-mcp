@@ -162,12 +162,26 @@ async def finish(client, probe, handle, key):
     await client.request(UPDATE, update)
     done = await poll(client, handle, "completed")
     assert done.ttl_ms > 0
+    await check_terminal_result(client, task, done)
+    return task, done
+
+
+async def check_terminal_result(client, task, done):
     await client.session.validate_tool_result("codex_start", done.result)
     result = body(done.result)
     assert result["operation_id"] == "sdk-start"
     assert result["native_execution"] == {"status": "completed", "task_id": task["id"],
                                           "thread_id": task["thread_id"], "turn_id": task["turn_id"]}
-    return task, done
+    assert result["status"] == result["turn_status"] == "completed"
+    assert all(result[key] == task[key] for key in ("id", "thread_id", "turn_id"))
+    assert result["summary"] == "Fixture summary: approval" and not result["summary_truncated"]
+    pinned = body(await client.call_tool("codex_get", {"task_id": task["id"], "view": "result",
+        "turn_id": task["turn_id"], "result_id": result["result_id"]}))["result"]
+    assert pinned["status"] == "completed" and pinned["revision"] == result["result_revision"]
+    assert pinned["agent_claims"][-1]["reported"]["text"] == result["summary"]
+    assert pinned["evidence_completeness"]["complete"] == result["evidence_complete"]
+    assert pinned["evidence_completeness"]["gaps"] == result["evidence_gaps"]
+    assert pinned["counts"]["artifacts"] == result["artifact_count"] == len(result["artifacts"])
 
 
 async def inline_review(client, probe, task_id):
@@ -222,6 +236,8 @@ async def failure_and_cancel(client, probe, task_id):
     failed = body(result, failed=True)
     assert failed["native_execution"]["status"] == "failed" and failed["error"]["code"] == "native_rejected"
     assert failed["native_execution"]["task_id"] == task_id and failed["operation_id"] == "sdk-failure"
+    assert failed["status"] == failed["turn_status"] == "failed" and failed["native_error"]["message"] == "Fixture failure"
+    assert failed["summary"] == "Fixture summary: fail" and failed["result_id"]
 
     args = {"task_id": task_id, "prompt": "hold", "operation_id": "sdk-cancel"}
     handle = await client.session.call_tool("codex_send", args, allow_claimed=True)
@@ -231,9 +247,56 @@ async def failure_and_cancel(client, probe, task_id):
     await poll(client, handle, "working")
     await client.request(CANCEL, TaskId(task_id=handle.task_id))
     cancelled = await poll(client, handle, "cancelled")
+    assert cancelled.result is None and cancelled.error is None
     await client.request(CANCEL, TaskId(task_id=handle.task_id))
     interrupted = await wait_status(client, task_id, "interrupted")
     return failure, cancelled, interrupted["turn_id"]
+
+
+async def descendant_inputs():
+    """Check the first Tasks poll after the separate inbox discovers a grandchild."""
+    async with sdk_bridge("2.4.1") as (project, config, server):
+        probe = Probe()
+        async with probe.client(server) as client:
+            await check_lazy_start(client, config)
+            body(await client.call_tool("codex_projects", {"action": "create", "path": str(project)}))
+            args = {"workdir": str(project), "prompt": "native_grandchildren", "operation_id": "sdk-family"}
+            handle = await client.session.call_tool("codex_start", args, allow_claimed=True)
+            assert isinstance(handle, Handle)
+            async with asyncio.timeout(25):
+                while not (rows := body(await client.call_tool("codex_requests", {}))["requests"]):
+                    await asyncio.sleep(0.05)
+            request, = rows
+            assert len({request["task_id"], request["parent_task_id"], request["root_task_id"]}) == 3
+            probe.capabilities = TASKS
+            query = TaskId(task_id=handle.task_id)
+            passive = await client.request(GET, query)
+            assert passive.status == "input_required" and passive.input_requests == {}
+            assert "codex_review_request" in passive.status_message
+            detail, = passive.meta["codex-local-mcp/pendingRequests"]
+            assert detail["task_id"] == request["task_id"] and detail["pending_request_id"] == request["id"]
+            probe.capabilities = TASKS | FORMS
+            pending = await client.request(GET, query)
+            key, = pending.input_requests
+            assert request["id"] in pending.input_requests[key].params.message
+            context = ClientRequestContext(session=client.session, request_id=key)
+            answer = await client.session.dispatch_input_request(context, pending.input_requests[key])
+            assert probe.reviewed == [(key, pending.input_requests[key].params.message)]
+            update = TaskUpdate(task_id=handle.task_id, input_responses={key: answer,
+                "0" * 32: types.ElicitResult(action="accept", content={"decision": "accept"})})
+            await client.request(UPDATE, update)
+            await protocol_error(client.request(UPDATE, update), -32602, "stale_request")
+            done = body((await poll(client, handle, "completed")).result)
+            assert done["native_execution"]["task_id"] == request["root_task_id"]
+            owner = body(await client.call_tool("codex_get", {"task_id": request["task_id"], "view": "permissions"}))
+            receipt, = owner["decision_receipts"]
+            assert receipt["pending_request_id"] == request["id"] and receipt["decision"] == "decline"
+            assert receipt["one_shot"] and receipt["decision_source"] == "host_elicitation"
+            assert (await stop_test_broker(config))["stopped"]
+        history = read_fake_history(config.state_dir)
+        assert len(history) == 3 and all(len(thread["turns"]) == 1 for thread in history.values())
+        child_turn, = history[receipt["thread_id"]]["turns"]
+        assert child_turn["id"] == receipt["turn_id"] and child_turn["fixture_response"] == {"decision": "decline"}
 
 
 async def main():
@@ -261,6 +324,8 @@ async def main():
             for previous in (done, failed, cancelled):
                 recovered = await client.request(GET, TaskId(task_id=previous.task_id))
                 assert recovered == previous
+                if previous is done:
+                    await check_terminal_result(client, task, recovered)
             await check_errors(client, "core")
             body(await client.call_tool("codex_list", {"limit": 1}))
             assert (await stop_test_broker(config))["stopped"]
@@ -274,9 +339,11 @@ async def main():
             (task["turn_id"], "completed"), (inline_turn, "completed"),
             (failed_turn, "failed"), (interrupted_turn, "interrupted")]
         assert [turn["fixture_response"] for turn in turns[:2]] == [{"decision": "accept"}, {"decision": "decline"}]
+    await descendant_inputs()
     print(f"Official MCP SDK {version('mcp')}, MCP {PROTOCOL} with test Tasks extension passed "
           "pre-install discovery, lazy startup, direct calls, both profiles, errors, capability changes, "
-          "forms, completion, failure, cancellation, shared broker reconnect and restart with four native turns")
+          "forms, completion, failure, cancellation, shared broker reconnect and restart with four native turns, "
+          "plus grandchild review and mixed input responses with three separate native turns")
 
 
 if __name__ == "__main__":

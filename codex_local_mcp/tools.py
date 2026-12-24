@@ -4,6 +4,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Literal
 
+from . import forms
 from .security import BridgeError, redact
 from .authority import review_markers, validate_settings_reviewer
 from .resources import LIMITS as BUDGET_LIMITS
@@ -14,6 +15,7 @@ IDENTITY_FIELDS = ("task_id", "project_id", "thread_id", "turn_id", "expected_tu
 
 
 def request_summary(request):
+    request = forms.public(request)
     request = {**request, **review_markers(request)}
     request.pop("session_revision", None)
     text = json_text(request)
@@ -34,8 +36,10 @@ def request_summary(request):
 
 def pending_review(request):
     """A frontend without a human form can only leave the proposal pending."""
-    return {"status": "pending", "request": request_summary(request),
-            "next_step": "Client has no form elicitation. Run the local review command, or relay a denial with codex_respond."}
+    summary = request_summary(request)
+    reason = summary.get("review_warning") if summary.get("kind") in forms.KINDS else None
+    return {"status": "pending", "request": summary,
+            "next_step": reason or "Client has no form elicitation. Run the local review command, or relay a denial with codex_respond."}
 
 
 def request_detail(request, offset=None, limit=DETAIL_CHARS):
@@ -632,14 +636,14 @@ def _check_selectors(name, args):
             raise BridgeError("Provide a nonempty list of unique ordered_ids", code="invalid_arguments")
 
 
-async def dispatch(service, name, values, *, human=False):
+async def dispatch(service, name, values, *, human=False, guard=None):
     review_source = None
     if human and name == "codex_respond" and "review_source" in values:
         values = dict(values)
         review_source = values.pop("review_source")
     args = arguments(name, values)
     try:
-        result = await _dispatch(service, name, args, human=human, review_source=review_source)
+        result = await _dispatch(service, name, args, human=human, review_source=review_source, guard=guard)
     except BridgeError as exc:
         exc.retryable = _annotate_tool_error(name, args, exc.ids, exc.code, exc.retryable)
         raise
@@ -655,7 +659,7 @@ async def dispatch(service, name, values, *, human=False):
     return bounded_result(result)
 
 
-async def _dispatch(service, name, values, *, human=False, review_source=None):
+async def _dispatch(service, name, values, *, human=False, review_source=None, guard=None):
     args = dict(values)
     mutations = {"codex_start", "codex_send", "codex_resume", "codex_interrupt", "codex_delegate", "codex_fork",
                  "codex_rename", "codex_archive", "codex_delete", "codex_compact", "codex_revert"}
@@ -686,7 +690,8 @@ async def _dispatch(service, name, values, *, human=False, review_source=None):
     if name == "codex_requests":
         return service.request_page(**args)
     if name == "codex_respond":
-        return await service.respond(**args, human=human, review_source=review_source)
+        # An in-process check for issued forms. No tool argument can supply it.
+        return await service.respond(**args, human=human, review_source=review_source, **({"guard": guard} if guard else {}))
     if name == "codex_review_request":
         request = service.public_request(service.review_request(args["request_id"]))
         # MCP frontends handle prompts. Direct calls have no form capability.
@@ -700,6 +705,9 @@ async def _dispatch(service, name, values, *, human=False, review_source=None):
             call_args.pop("request_id")
         if name == "codex_queue":
             call_args["operation_id"] = key
+        if name == "codex_interrupt" and guard is not None:
+            # A Tasks write guard stays outside the public arguments and fingerprint.
+            call_args["guard"] = guard
         # Only existing keys may use the old fingerprint with unused defaults.
         legacy_args = legacy_operation_arguments(name, args)
         return await service.operation(key, name, args, lambda: method(**call_args), legacy_args=legacy_args)

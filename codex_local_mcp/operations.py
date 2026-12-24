@@ -10,7 +10,7 @@ import hashlib
 import json
 import time
 
-from . import decisions, processes, reconciliation, workspace_processes
+from . import decisions, forms, processes, reconciliation, workspace_processes
 from .backend import OptionalCapabilityUnavailable, RpcError
 from .operation_context import Delivery, OperationContext
 from .security import BridgeError, exception_code, redact
@@ -61,7 +61,7 @@ def _stored_error(data):
 
 
 def _previous_error(row):
-    previous = json.loads(row["result"]) if row["result"] else {}
+    previous = json.loads(row["result"], object_hook=forms.public_receipt_object) if row["result"] else {}
     data = previous.get("error_data")
     if data and data.get("code") == OptionalCapabilityUnavailable.code:
         return _stored_error(data)
@@ -160,7 +160,7 @@ async def submit(service, key, name, args, function, *, legacy_args=None):
             if row["fingerprint"] not in (digest, legacy):
                 raise BridgeError("request_id was already used with different arguments", code="operation_conflict")
             if row["state"] == "done":
-                result = json.loads(row["result"])
+                result = json.loads(row["result"], object_hook=forms.public_receipt_object)
                 if result.get("operation_rejected") is True or result.get("operation_refused") is True:
                     raise _stored_error(result["error_data"])
                 return decisions.task_view(result)

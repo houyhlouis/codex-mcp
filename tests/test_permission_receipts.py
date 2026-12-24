@@ -239,7 +239,7 @@ class PermissionReceiptTest(ServiceHarness):
     async def test_receipt_write_failure_prevents_native_decision(self):
         task = await self.start_task("hold")
         req = await self.proposal(task, redacted=False)
-        with patch("codex_local_mcp.service.save_receipt", side_effect=OSError("Injected full disk")), \
+        with patch("codex_local_mcp.approvals.save_receipt", side_effect=OSError("Injected full disk")), \
                 patch.object(self.service.backend.process.stdin, "write", wraps=self.service.backend.process.stdin.write) as written:
             with self.assertRaises(OSError):
                 await self.service.respond(req["id"], {"decision": "accept"}, human=True, proposal_hash=req["proposal_hash"])

@@ -287,7 +287,7 @@
           },
           "content": [
             {
-              "text": "{\"status\": \"pending\", \"request\": {\"id\": \"00000000-0000-4000-8000-000000000002\", \"task_id\": \"00000000-0000-4000-8000-000000000003\", \"method\": \"item/commandExecution/requestApproval\", \"kind\": \"command_approval\", \"params\": {\"threadId\": \"00000000-0000-4000-8000-000000000004\", \"turnId\": \"00000000-0000-4000-8000-000000000005\", \"itemId\": \"c1\", \"command\": \"printf fixture\", \"cwd\": \"/fixture/projects/wire\", \"availableDecisions\": [\"accept\", \"decline\", \"cancel\"], \"startedAtMs\": 0}, \"content_redacted\": false, \"redaction_count\": 0, \"rpc_id\": 1001, \"generation\": 1, \"status\": \"pending\", \"created_at\": 1, \"parent_task_id\": null, \"root_task_id\": \"00000000-0000-4000-8000-000000000003\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"0000000000000000000000000000000000000000000000000000000000000006\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null, \"permission_summary\": {\"scope\": \"request\", \"scope_verified\": true, \"sources\": 0, \"destinations\": 0, \"filesystem\": 0, \"network_requested\": false, \"session_grant\": false}, \"revision\": 1, \"content_bytes\": 1034, \"proposal_bytes\": 2, \"preview\": \"{\\\"availableDecisions\\\": [\\\"accept\\\", \\\"decline\\\", \\\"cancel\\\"], \\\"command\\\": \\\"printf fixture\\\", \\\"cwd\\\": \\\"/fixture/projects/wire\\\", \\\"itemId\\\": \\\"c1\\\", \\\"startedAtMs\\\": 0, \\\"threadId\\\": \\\"00000000-0000-4000-8000-000000000004\\\", \\\"turnId\\\": \\\"00000000-0000-4000-8000-000000000005\\\"}\", \"preview_truncated\": false, \"details_truncated\": false, \"detail_tool\": \"codex_review_request\", \"pending_request_id\": \"00000000-0000-4000-8000-000000000002\", \"request_id_kind\": \"pending_request\"}, \"next_step\": \"Client has no form elicitation. Run the local review command, or relay a denial with codex_respond.\", \"pending_request_id\": \"00000000-0000-4000-8000-000000000002\", \"request_id_kind\": \"pending_request\", \"result_version\": 1, \"ok\": true}",
+              "text": "{\"status\": \"pending\", \"request\": {\"id\": \"00000000-0000-4000-8000-000000000002\", \"task_id\": \"00000000-0000-4000-8000-000000000003\", \"method\": \"item/commandExecution/requestApproval\", \"kind\": \"command_approval\", \"params\": {\"threadId\": \"00000000-0000-4000-8000-000000000004\", \"turnId\": \"00000000-0000-4000-8000-000000000005\", \"itemId\": \"c1\", \"command\": \"printf fixture\", \"cwd\": \"/fixture/projects/wire\", \"availableDecisions\": [\"accept\", \"decline\", \"cancel\"], \"startedAtMs\": 0}, \"content_redacted\": false, \"redaction_count\": 0, \"status\": \"pending\", \"created_at\": 1, \"parent_task_id\": null, \"root_task_id\": \"00000000-0000-4000-8000-000000000003\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"0000000000000000000000000000000000000000000000000000000000000006\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null, \"permission_summary\": {\"scope\": \"request\", \"scope_verified\": true, \"sources\": 0, \"destinations\": 0, \"filesystem\": 0, \"network_requested\": false, \"session_grant\": false}, \"revision\": 1, \"permission_view\": {\"format_version\": 1, \"kind\": \"command_approval\", \"cwd\": \"/fixture/projects/wire\", \"requested_cwd\": \"/fixture/projects/wire\", \"project\": \"/fixture/projects/wire\", \"sources\": [], \"destinations\": [], \"filesystem\": [], \"grant_root\": null, \"network\": {\"requested\": false, \"host\": null, \"requested_host\": null, \"protocol\": null, \"scope\": \"none\"}, \"scope\": \"request\", \"session_grant\": false, \"scope_verified\": true, \"unknown\": [], \"settings\": {\"format_version\": 1, \"requested\": {\"model\": null, \"effort\": null, \"access\": \"write\", \"approval_mode\": \"inherit\", \"collaboration_mode\": \"default\", \"service_tier\": null}, \"current_turn_overrides\": {}, \"effective\": {\"access\": \"write\", \"approval_mode\": \"ask\", \"model\": \"test-model\", \"effort\": \"medium\", \"collaboration_mode\": \"default\", \"service_tier\": null, \"approvals_reviewer\": \"user\", \"permission_profile\": \"local_mcp_write_fixture\", \"approval_policy\": \"on-request\", \"cwd\": \"/fixture/projects/wire\", \"verified\": true}, \"inherited\": {\"model\": \"test-model\", \"effort\": \"medium\", \"approval_mode\": \"ask\", \"service_tier\": null}, \"requested_source\": \"recorded_input\", \"inherited_from_task_id\": null, \"configured_boundary\": {\"project\": \"/fixture/projects/wire\", \"read_roots\": [\"/fixture/projects/wire\"], \"write_roots\": [\"/fixture/projects/wire\"], \"system_reads\": \"minimal\", \"network\": \"requires native approval\", \"permission_grants\": \"turn only\"}}}, \"content_bytes\": 2399, \"proposal_bytes\": 2, \"preview\": \"{\\\"availableDecisions\\\": [\\\"accept\\\", \\\"decline\\\", \\\"cancel\\\"], \\\"command\\\": \\\"printf fixture\\\", \\\"cwd\\\": \\\"/fixture/projects/wire\\\", \\\"itemId\\\": \\\"c1\\\", \\\"startedAtMs\\\": 0, \\\"threadId\\\": \\\"00000000-0000-4000-8000-000000000004\\\", \\\"turnId\\\": \\\"00000000-0000-4000-8000-000000000005\\\"}\", \"preview_truncated\": false, \"details_truncated\": false, \"detail_tool\": \"codex_review_request\", \"pending_request_id\": \"00000000-0000-4000-8000-000000000002\", \"request_id_kind\": \"pending_request\"}, \"next_step\": \"Client has no form elicitation. Run the local review command, or relay a denial with codex_respond.\", \"pending_request_id\": \"00000000-0000-4000-8000-000000000002\", \"request_id_kind\": \"pending_request\", \"result_version\": 1, \"ok\": true}",
               "type": "text"
             }
           ],
@@ -299,12 +299,11 @@
             "pending_request_id": "00000000-0000-4000-8000-000000000002",
             "request": {
               "blocking": true,
-              "content_bytes": 1034,
+              "content_bytes": 2399,
               "content_redacted": false,
               "created_at": 1,
               "detail_tool": "codex_review_request",
               "details_truncated": false,
-              "generation": 1,
               "id": "00000000-0000-4000-8000-000000000002",
               "kind": "command_approval",
               "method": "item/commandExecution/requestApproval",
@@ -332,6 +331,73 @@
                 "session_grant": false,
                 "sources": 0
               },
+              "permission_view": {
+                "cwd": "/fixture/projects/wire",
+                "destinations": [],
+                "filesystem": [],
+                "format_version": 1,
+                "grant_root": null,
+                "kind": "command_approval",
+                "network": {
+                  "host": null,
+                  "protocol": null,
+                  "requested": false,
+                  "requested_host": null,
+                  "scope": "none"
+                },
+                "project": "/fixture/projects/wire",
+                "requested_cwd": "/fixture/projects/wire",
+                "scope": "request",
+                "scope_verified": true,
+                "session_grant": false,
+                "settings": {
+                  "configured_boundary": {
+                    "network": "requires native approval",
+                    "permission_grants": "turn only",
+                    "project": "/fixture/projects/wire",
+                    "read_roots": [
+                      "/fixture/projects/wire"
+                    ],
+                    "system_reads": "minimal",
+                    "write_roots": [
+                      "/fixture/projects/wire"
+                    ]
+                  },
+                  "current_turn_overrides": {},
+                  "effective": {
+                    "access": "write",
+                    "approval_mode": "ask",
+                    "approval_policy": "on-request",
+                    "approvals_reviewer": "user",
+                    "collaboration_mode": "default",
+                    "cwd": "/fixture/projects/wire",
+                    "effort": "medium",
+                    "model": "test-model",
+                    "permission_profile": "local_mcp_write_fixture",
+                    "service_tier": null,
+                    "verified": true
+                  },
+                  "format_version": 1,
+                  "inherited": {
+                    "approval_mode": "ask",
+                    "effort": "medium",
+                    "model": "test-model",
+                    "service_tier": null
+                  },
+                  "inherited_from_task_id": null,
+                  "requested": {
+                    "access": "write",
+                    "approval_mode": "inherit",
+                    "collaboration_mode": "default",
+                    "effort": null,
+                    "model": null,
+                    "service_tier": null
+                  },
+                  "requested_source": "recorded_input"
+                },
+                "sources": [],
+                "unknown": []
+              },
               "person_review_required": false,
               "preview": "{\"availableDecisions\": [\"accept\", \"decline\", \"cancel\"], \"command\": \"printf fixture\", \"cwd\": \"/fixture/projects/wire\", \"itemId\": \"c1\", \"startedAtMs\": 0, \"threadId\": \"00000000-0000-4000-8000-000000000004\", \"turnId\": \"00000000-0000-4000-8000-000000000005\"}",
               "preview_truncated": false,
@@ -344,7 +410,6 @@
               "review_warning": null,
               "revision": 1,
               "root_task_id": "00000000-0000-4000-8000-000000000003",
-              "rpc_id": 1001,
               "status": "pending",
               "task_id": "00000000-0000-4000-8000-000000000003"
             },
@@ -432,12 +497,11 @@
             "codex-local-mcp/pendingRequests": [
               {
                 "blocking": true,
-                "content_bytes": 1083,
+                "content_bytes": 2448,
                 "content_redacted": false,
                 "created_at": 1,
                 "detail_tool": "codex_review_request",
                 "details_truncated": false,
-                "generation": 1,
                 "id": "00000000-0000-4000-8000-000000000002",
                 "input_key": "00000000000000000000000000000007",
                 "kind": "command_approval",
@@ -466,6 +530,73 @@
                   "session_grant": false,
                   "sources": 0
                 },
+                "permission_view": {
+                  "cwd": "/fixture/projects/wire",
+                  "destinations": [],
+                  "filesystem": [],
+                  "format_version": 1,
+                  "grant_root": null,
+                  "kind": "command_approval",
+                  "network": {
+                    "host": null,
+                    "protocol": null,
+                    "requested": false,
+                    "requested_host": null,
+                    "scope": "none"
+                  },
+                  "project": "/fixture/projects/wire",
+                  "requested_cwd": "/fixture/projects/wire",
+                  "scope": "request",
+                  "scope_verified": true,
+                  "session_grant": false,
+                  "settings": {
+                    "configured_boundary": {
+                      "network": "requires native approval",
+                      "permission_grants": "turn only",
+                      "project": "/fixture/projects/wire",
+                      "read_roots": [
+                        "/fixture/projects/wire"
+                      ],
+                      "system_reads": "minimal",
+                      "write_roots": [
+                        "/fixture/projects/wire"
+                      ]
+                    },
+                    "current_turn_overrides": {},
+                    "effective": {
+                      "access": "write",
+                      "approval_mode": "ask",
+                      "approval_policy": "on-request",
+                      "approvals_reviewer": "user",
+                      "collaboration_mode": "default",
+                      "cwd": "/fixture/projects/wire",
+                      "effort": "medium",
+                      "model": "test-model",
+                      "permission_profile": "local_mcp_write_fixture",
+                      "service_tier": null,
+                      "verified": true
+                    },
+                    "format_version": 1,
+                    "inherited": {
+                      "approval_mode": "ask",
+                      "effort": "medium",
+                      "model": "test-model",
+                      "service_tier": null
+                    },
+                    "inherited_from_task_id": null,
+                    "requested": {
+                      "access": "write",
+                      "approval_mode": "inherit",
+                      "collaboration_mode": "default",
+                      "effort": null,
+                      "model": null,
+                      "service_tier": null
+                    },
+                    "requested_source": "recorded_input"
+                  },
+                  "sources": [],
+                  "unknown": []
+                },
                 "person_review_required": false,
                 "preview": "{\"availableDecisions\": [\"accept\", \"decline\", \"cancel\"], \"command\": \"printf fixture\", \"cwd\": \"/fixture/projects/wire\", \"itemId\": \"c1\", \"startedAtMs\": 0, \"threadId\": \"00000000-0000-4000-8000-000000000004\", \"turnId\": \"00000000-0000-4000-8000-000000000005\"}",
                 "preview_truncated": false,
@@ -478,7 +609,6 @@
                 "review_warning": null,
                 "revision": 1,
                 "root_task_id": "00000000-0000-4000-8000-000000000003",
-                "rpc_id": 1001,
                 "status": "pending",
                 "task_id": "00000000-0000-4000-8000-000000000003"
               }
@@ -519,7 +649,7 @@
           "pollIntervalMs": 1000,
           "resultType": "complete",
           "status": "input_required",
-          "statusMessage": "Review the issued human form, or use codex_review_request/local review; parent questions use codex_respond",
+          "statusMessage": "Waiting for input on this turn. Review each issued form with a person.",
           "taskId": "00000000000000000000000000000001",
           "ttlMs": null
         }
@@ -611,193 +741,39 @@
           "result": {
             "content": [
               {
-                "text": "{\"id\": \"00000000-0000-4000-8000-000000000003\", \"thread_id\": \"00000000-0000-4000-8000-000000000004\", \"project_id\": \"00000000-0000-4000-8000-000000000008\", \"project\": \"/fixture/projects/wire\", \"model\": \"test-model\", \"effort\": \"medium\", \"access\": \"write\", \"status\": \"waiting\", \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"created_at\": 1, \"updated_at\": 1, \"summary\": \"\", \"files\": [], \"commands\": [], \"plan\": [{\"step\": \"Run fixture\", \"status\": \"inProgress\"}], \"usage\": null, \"approval_mode\": \"ask\", \"collaboration_mode\": \"default\", \"service_tier\": null, \"name\": null, \"archived\": false, \"requested_settings\": {\"model\": null, \"effort\": null, \"access\": \"write\", \"approval_mode\": \"inherit\", \"collaboration_mode\": \"default\", \"service_tier\": null}, \"projection_turn_id\": \"00000000-0000-4000-8000-000000000005\", \"turn_status\": \"inProgress\", \"evidence_complete\": true, \"evidence_gaps\": [], \"native_cwd\": \"/fixture/projects/wire\", \"verified_generation\": 1, \"native_permission_profile\": \"local_mcp_write_fixture\", \"native_approval_policy\": \"on-request\", \"approvals_reviewer\": \"user\", \"can_accept_direct_input\": true, \"native_status\": {\"type\": \"idle\"}, \"session_id\": \"00000000-0000-4000-8000-000000000004\", \"turn_start\": null, \"diff\": \"\", \"error\": null, \"active_settings\": {}, \"last_automatic_review\": null, \"recovered_turn_status\": null, \"projection_sources\": {}, \"diff_turn_id\": \"00000000-0000-4000-8000-000000000005\", \"queue_reservation\": null, \"queue_uncertain\": false, \"usage_scope\": \"cumulative\", \"workspace_execution_project\": \"/fixture/projects/wire\", \"revision\": 1, \"process_state\": {\"os_process_check\": {\"available\": false, \"reason\": \"disabled\", \"processes_total\": null, \"pids\": [], \"truncated\": false, \"checked_at\": 1}}, \"family_usage\": {\"active_seconds\": 1, \"turns\": 1, \"native_turns\": 0, \"tokens\": null, \"output_bytes\": {\"journal\": 1, \"artifacts\": 0, \"total\": 1}, \"complete\": false, \"gaps\": [\"tokens_not_reported\"], \"reserved_turns\": 0, \"children\": 0, \"reserved_children\": 0, \"native_limit_violations\": [], \"native_goal_budgets\": [], \"native_goal_budgets_truncated\": false, \"token_budget_preference\": \"family_soft_limit\"}, \"budget\": {}, \"budget_stop\": null, \"pending_requests\": [{\"id\": \"00000000-0000-4000-8000-000000000002\", \"task_id\": \"00000000-0000-4000-8000-000000000003\", \"method\": \"item/commandExecution/requestApproval\", \"kind\": \"command_approval\", \"params\": {\"threadId\": \"00000000-0000-4000-8000-000000000004\", \"turnId\": \"00000000-0000-4000-8000-000000000005\", \"itemId\": \"c1\", \"command\": \"printf fixture\", \"cwd\": \"/fixture/projects/wire\", \"availableDecisions\": [\"accept\", \"decline\", \"cancel\"], \"startedAtMs\": 0}, \"content_redacted\": false, \"redaction_count\": 0, \"status\": \"pending\", \"created_at\": 1, \"parent_task_id\": null, \"root_task_id\": \"00000000-0000-4000-8000-000000000003\", \"requires_human\": true, \"blocking\": true, \"proposal_hash\": \"0000000000000000000000000000000000000000000000000000000000000006\", \"proposal_revision\": 1, \"person_review_required\": false, \"review_warning\": null, \"permission_summary\": {\"scope\": \"request\", \"scope_verified\": true, \"sources\": 0, \"destinations\": 0, \"filesystem\": 0, \"network_requested\": false, \"session_grant\": false}, \"revision\": 1, \"content_bytes\": 1001, \"proposal_bytes\": 2, \"preview\": \"{\\\"availableDecisions\\\": [\\\"accept\\\", \\\"decline\\\", \\\"cancel\\\"], \\\"command\\\": \\\"printf fixture\\\", \\\"cwd\\\": \\\"/fixture/projects/wire\\\", \\\"itemId\\\": \\\"c1\\\", \\\"startedAtMs\\\": 0, \\\"threadId\\\": \\\"00000000-0000-4000-8000-000000000004\\\", \\\"turnId\\\": \\\"00000000-0000-4000-8000-000000000005\\\"}\", \"preview_truncated\": false, \"details_truncated\": false, \"detail_tool\": \"codex_review_request\", \"pending_request_id\": \"00000000-0000-4000-8000-000000000002\", \"request_id_kind\": \"pending_request\"}], \"pending_requests_next_cursor\": null, \"pending_requests_has_more\": false, \"pending_requests_total\": 1, \"view\": \"default\", \"family_status\": \"active\", \"subagents\": [], \"subagents_next_offset\": null, \"workspace_claims\": [{\"task_id\": \"00000000-0000-4000-8000-000000000003\", \"kind\": \"turn\", \"family_id\": \"00000000-0000-4000-8000-000000000003\", \"project\": \"/fixture/projects/wire\", \"state\": \"active\", \"data\": {\"turn_id\": \"00000000-0000-4000-8000-000000000005\"}, \"revision\": 1}], \"workspace_claims_next_offset\": null, \"workspace_claims_total\": 1, \"workspace_reserved\": true, \"event_cursor\": 1, \"native_execution\": {\"task_id\": \"00000000-0000-4000-8000-000000000003\", \"thread_id\": \"00000000-0000-4000-8000-000000000004\", \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"status\": \"completed\"}, \"operation_id\": \"wire-modern-start\", \"request_id_kind\": \"operation\", \"result_version\": 1, \"ok\": true}",
+                "text": "{\"id\": \"00000000-0000-4000-8000-000000000003\", \"thread_id\": \"00000000-0000-4000-8000-000000000004\", \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"status\": \"completed\", \"turn_status\": \"completed\", \"native_execution\": {\"task_id\": \"00000000-0000-4000-8000-000000000003\", \"thread_id\": \"00000000-0000-4000-8000-000000000004\", \"turn_id\": \"00000000-0000-4000-8000-000000000005\", \"status\": \"completed\"}, \"summary\": \"Fixture summary: approval\", \"summary_truncated\": false, \"evidence_complete\": false, \"evidence_gaps\": [\"file_bytes_unavailable\"], \"result_id\": \"00000000-0000-4000-8000-000000000008\", \"result_revision\": 1, \"artifacts\": [], \"artifact_count\": 0, \"artifacts_truncated\": false, \"operation_id\": \"wire-modern-start\", \"request_id_kind\": \"operation\", \"result_version\": 1, \"ok\": true}",
                 "type": "text"
               }
             ],
             "isError": false,
             "resultType": "complete",
             "structuredContent": {
-              "access": "write",
-              "active_settings": {},
-              "approval_mode": "ask",
-              "approvals_reviewer": "user",
-              "archived": false,
-              "budget": {},
-              "budget_stop": null,
-              "can_accept_direct_input": true,
-              "collaboration_mode": "default",
-              "commands": [],
-              "created_at": 1,
-              "diff": "",
-              "diff_turn_id": "00000000-0000-4000-8000-000000000005",
-              "effort": "medium",
-              "error": null,
-              "event_cursor": 1,
-              "evidence_complete": true,
-              "evidence_gaps": [],
-              "family_status": "active",
-              "family_usage": {
-                "active_seconds": 1,
-                "children": 0,
-                "complete": false,
-                "gaps": [
-                  "tokens_not_reported"
-                ],
-                "native_goal_budgets": [],
-                "native_goal_budgets_truncated": false,
-                "native_limit_violations": [],
-                "native_turns": 0,
-                "output_bytes": {
-                  "artifacts": 0,
-                  "journal": 1,
-                  "total": 1
-                },
-                "reserved_children": 0,
-                "reserved_turns": 0,
-                "token_budget_preference": "family_soft_limit",
-                "tokens": null,
-                "turns": 1
-              },
-              "files": [],
+              "artifact_count": 0,
+              "artifacts": [],
+              "artifacts_truncated": false,
+              "evidence_complete": false,
+              "evidence_gaps": [
+                "file_bytes_unavailable"
+              ],
               "id": "00000000-0000-4000-8000-000000000003",
-              "last_automatic_review": null,
-              "model": "test-model",
-              "name": null,
-              "native_approval_policy": "on-request",
-              "native_cwd": "/fixture/projects/wire",
               "native_execution": {
                 "status": "completed",
                 "task_id": "00000000-0000-4000-8000-000000000003",
                 "thread_id": "00000000-0000-4000-8000-000000000004",
                 "turn_id": "00000000-0000-4000-8000-000000000005"
               },
-              "native_permission_profile": "local_mcp_write_fixture",
-              "native_status": {
-                "type": "idle"
-              },
               "ok": true,
               "operation_id": "wire-modern-start",
-              "pending_requests": [
-                {
-                  "blocking": true,
-                  "content_bytes": 1001,
-                  "content_redacted": false,
-                  "created_at": 1,
-                  "detail_tool": "codex_review_request",
-                  "details_truncated": false,
-                  "id": "00000000-0000-4000-8000-000000000002",
-                  "kind": "command_approval",
-                  "method": "item/commandExecution/requestApproval",
-                  "params": {
-                    "availableDecisions": [
-                      "accept",
-                      "decline",
-                      "cancel"
-                    ],
-                    "command": "printf fixture",
-                    "cwd": "/fixture/projects/wire",
-                    "itemId": "c1",
-                    "startedAtMs": 0,
-                    "threadId": "00000000-0000-4000-8000-000000000004",
-                    "turnId": "00000000-0000-4000-8000-000000000005"
-                  },
-                  "parent_task_id": null,
-                  "pending_request_id": "00000000-0000-4000-8000-000000000002",
-                  "permission_summary": {
-                    "destinations": 0,
-                    "filesystem": 0,
-                    "network_requested": false,
-                    "scope": "request",
-                    "scope_verified": true,
-                    "session_grant": false,
-                    "sources": 0
-                  },
-                  "person_review_required": false,
-                  "preview": "{\"availableDecisions\": [\"accept\", \"decline\", \"cancel\"], \"command\": \"printf fixture\", \"cwd\": \"/fixture/projects/wire\", \"itemId\": \"c1\", \"startedAtMs\": 0, \"threadId\": \"00000000-0000-4000-8000-000000000004\", \"turnId\": \"00000000-0000-4000-8000-000000000005\"}",
-                  "preview_truncated": false,
-                  "proposal_bytes": 2,
-                  "proposal_hash": "0000000000000000000000000000000000000000000000000000000000000006",
-                  "proposal_revision": 1,
-                  "redaction_count": 0,
-                  "request_id_kind": "pending_request",
-                  "requires_human": true,
-                  "review_warning": null,
-                  "revision": 1,
-                  "root_task_id": "00000000-0000-4000-8000-000000000003",
-                  "status": "pending",
-                  "task_id": "00000000-0000-4000-8000-000000000003"
-                }
-              ],
-              "pending_requests_has_more": false,
-              "pending_requests_next_cursor": null,
-              "pending_requests_total": 1,
-              "plan": [
-                {
-                  "status": "inProgress",
-                  "step": "Run fixture"
-                }
-              ],
-              "process_state": {
-                "os_process_check": {
-                  "available": false,
-                  "checked_at": 1,
-                  "pids": [],
-                  "processes_total": null,
-                  "reason": "disabled",
-                  "truncated": false
-                }
-              },
-              "project": "/fixture/projects/wire",
-              "project_id": "00000000-0000-4000-8000-000000000008",
-              "projection_sources": {},
-              "projection_turn_id": "00000000-0000-4000-8000-000000000005",
-              "queue_reservation": null,
-              "queue_uncertain": false,
-              "recovered_turn_status": null,
               "request_id_kind": "operation",
-              "requested_settings": {
-                "access": "write",
-                "approval_mode": "inherit",
-                "collaboration_mode": "default",
-                "effort": null,
-                "model": null,
-                "service_tier": null
-              },
+              "result_id": "00000000-0000-4000-8000-000000000008",
+              "result_revision": 1,
               "result_version": 1,
-              "revision": 1,
-              "service_tier": null,
-              "session_id": "00000000-0000-4000-8000-000000000004",
-              "status": "waiting",
-              "subagents": [],
-              "subagents_next_offset": null,
-              "summary": "",
+              "status": "completed",
+              "summary": "Fixture summary: approval",
+              "summary_truncated": false,
               "thread_id": "00000000-0000-4000-8000-000000000004",
               "turn_id": "00000000-0000-4000-8000-000000000005",
-              "turn_start": null,
-              "turn_status": "inProgress",
-              "updated_at": 1,
-              "usage": null,
-              "usage_scope": "cumulative",
-              "verified_generation": 1,
-              "view": "default",
-              "workspace_claims": [
-                {
-                  "data": {
-                    "turn_id": "00000000-0000-4000-8000-000000000005"
-                  },
-                  "family_id": "00000000-0000-4000-8000-000000000003",
-                  "kind": "turn",
-                  "project": "/fixture/projects/wire",
-                  "revision": 1,
-                  "state": "active",
-                  "task_id": "00000000-0000-4000-8000-000000000003"
-                }
-              ],
-              "workspace_claims_next_offset": null,
-              "workspace_claims_total": 1,
-              "workspace_execution_project": "/fixture/projects/wire",
-              "workspace_reserved": true
+              "turn_status": "completed"
             }
           },
           "resultType": "complete",

@@ -271,7 +271,13 @@ class Lifecycle:
                 self.store.resources.complete(task_id, turn_id, native)
             self.store.db.execute("UPDATE turns SET status=?,error=?,revision=revision+1 WHERE task_id=? AND turn_id=?",
                                   (status, json.dumps(error), task_id, turn_id))
+            message = native_turns.final_message(native, turn["thread_id"])
             if task.get("turn_id") != turn_id:
+                # A completion can arrive after the next turn has begun. Its
+                # evidence is still owned by the old turn, never the new head.
+                if not self.store.db.execute("SELECT 1 FROM result_expirations WHERE task_id=? AND turn_id=?",
+                                             (task_id, turn_id)).fetchone():
+                    self.store.evidence.capture(task_id, turn_id, terminal_message=message)
                 return task
             for claim in self.store.claims(task_id=task_id):
                 if claim["kind"] == "turn" and claim["data"].get("turn_id") == turn_id:
@@ -280,7 +286,9 @@ class Lifecycle:
             if not task.get("archived") and not task.get("deleted"):
                 fields["status"] = "queued" if (task.get("queue_reservation") or {}).get("after_turn_id") == turn_id else status
             task = self._write(task_id, fields)
-            self.store.evidence.capture(task_id, turn_id)
+            if not message and task.get("projection_turn_id") == turn_id and task.get("summary"):
+                message = {"type": "agentMessage", "text": task["summary"]}
+            self.store.evidence.capture(task_id, turn_id, terminal_message=message)
             return task
 
     def project(self, task_id: str, turn_id: str | None, fields: dict) -> dict:
@@ -380,6 +388,8 @@ class Lifecycle:
                 if task.get("turn_status") in TERMINAL and turn.get("status") == "inProgress":
                     return self.gap(task_id, "history_mismatch")
                 if turn.get("status") in TERMINAL:
+                    if task.get("turn_status") not in TERMINAL:
+                        self.gap(task_id, "recovery")
                     task = self.complete(task_id, turn["id"], turn["status"], turn.get("error"), native=turn)
             # History was read after the resume ACK; its turn facts take
             # precedence over that older thread-activity snapshot.

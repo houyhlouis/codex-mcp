@@ -96,6 +96,8 @@ python3 server.py review PENDING_ID
 
 **含有隐藏内容的文件修改必须由你本人决定。** 如果补丁中有看起来像凭据的内容，服务器会在供审查的副本中把它隐藏起来，并给这个请求加上警告。这样的补丁只能由人来接受：在客户端的提示框里，或者在终端里。即使启用了 `approval_relay`，主代理也不能接受，因为除了你，没有人能审查被隐藏的内容。
 
+**不受支持或敏感的表单。** 带有凭据或支付提示、使用不受支持的 schema 或请求 URL 模式接受的普通 `user_input` 和 `elicitation` 表单会被拒绝。桥接服务可以保留带警告的脱敏待处理占位记录，`elicitation` 仍可使用安全的 `decline`/`cancel`（审批和权限请求仍可拒绝）。切勿通过桥接服务提交凭据或支付信息。详见[工具参考](tools.zh-CN.md#codex_respond-的回答格式)。
+
 **每个决定都会留下一条记录**，说明是谁做的决定、针对的是哪个补丁。见[请求涉及哪些权限、谁做了决定](tools.zh-CN.md#请求涉及哪些权限谁做了决定)。
 
 **列表会缩短大型请求的内容。** 较大的补丁只显示摘要和预览。调用 `codex_review_request` 并将 `mode` 设为 `"details"`，即可分页读取完整内容，不会弹出提示框（省略 `offset` 时从 `0` 开始）。也可以沿用旧版调用方式，省略 `mode` 并将 `offset` 设为 `0`。见[大型请求](tools.zh-CN.md#大型请求)。
@@ -135,6 +137,7 @@ python3 server.py review PENDING_ID
 - 如果子代理标有 `can_accept_direct_input: false`，请通过父任务用 `codex_delegate` 向它发送指令。
 - 对于需要明确交付的工作，可以给 `codex_delegate` 加上 `contract`：目标、要交付什么、如何检查。反过来，Codex 也可以给问题附上选项，由主代理选择其中一个来回答。见[结构化问题与委派约定](tools.zh-CN.md#结构化问题与委派约定)。
 - 如果取消子代理的审批后父任务一直在等待，请中断父任务的这一轮，等待 `interrupted`，再发送一条说明下一步做法的后续指令。
+- 使用 MCP 2026-07-28 Tasks 时，由父任务轮询 `tasks/get`，各子任务保留所有权和权限。完成后的轮询在 `result.structuredContent.summary` 返回有界终态输出，重试原启动调用仍返回其自身原始确认信息。`tasks/update` 发生部分失败后，请先调用 `tasks/get` 并检查 `codex_requests` 和 `codex_events` 再采取行动。详见 [MCP 2026-07-28 与 Tasks](tools.zh-CN.md#mcp-2026-07-28-与-tasks)。
 
 ## 设置：模型、计划模式、审核方式、访问权限
 

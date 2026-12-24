@@ -96,6 +96,8 @@ Silence never means approval. Requests expire when the turn ends, when the Codex
 
 **File changes with hidden values need you.** If a patch contains something that looks like a credential, the server hides it in the copy shown for review and marks the request with a warning. Only a person can accept such a patch, in the client's prompt or the terminal. The main agent cannot, even with `approval_relay` enabled, because nobody can review what is hidden except you.
 
+**Unsupported or sensitive forms.** Ordinary `user_input` and `elicitation` forms with credential or payment cues, unsupported schemas, or URL-mode acceptance are refused. The bridge can keep a sanitized pending placeholder with a warning, and safe `decline`/`cancel` stays available for `elicitation` (and denial for approvals and permissions). Never submit credentials or payment details through the bridge. See [tools](tools.md#response-formats-for-codex_respond).
+
 **Every decision leaves a receipt** that records who decided and for which patch. See [tools](tools.md#what-a-request-would-allow-and-who-decided).
 
 **Large requests are shortened in lists.** A big patch appears as a summary with a preview. Call `codex_review_request` with `mode` set to `"details"` to read the full content in pages without prompting (omitting `offset` starts at `0`), or use a legacy call with `mode` omitted and `offset` set to `0`. See [Large requests](tools.md#large-requests).
@@ -135,6 +137,7 @@ For a parent that is currently running, also pass `expected_turn_id`.
 - If a child has `can_accept_direct_input: false`, send instructions through the parent with `codex_delegate`.
 - For work with a clear hand-over, add a `contract` to `codex_delegate`: the goal, what to deliver and how it will be checked. Codex can in turn attach options to a question, and the main agent answers by choosing one. See [structured questions and delegation contracts](tools.md#structured-questions-and-delegation-contracts).
 - If cancelling a child's approval leaves the parent waiting, interrupt the parent's turn, wait for `interrupted`, then send a follow-up that explains what to do instead.
+- On MCP 2026-07-28 Tasks, the parent polls `tasks/get` while each child keeps ownership and authority. Completed polls return bounded terminal output at `result.structuredContent.summary`, and retries of the initiating call return their own original acknowledgement. After a partial `tasks/update` failure, call `tasks/get` and inspect `codex_requests` and `codex_events` before acting. See [MCP 2026-07-28 and Tasks](tools.md#mcp-2026-07-28-and-tasks).
 
 ## Settings: model, plan mode, reviewer, access
 

@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import __version__
+from . import __version__, forms
 from .broker import ensure_broker, rpc, run_broker, stop_broker
 from .config import load_config
 from .mcp import MCP, fetch_review_request
@@ -17,18 +17,13 @@ async def review(config, request_id):
     if not sys.stdin.isatty():
         raise BridgeError("Human review requires an interactive terminal; use the explicitly configured relay for automation")
     request = await fetch_review_request(config, request_id, exchange=rpc)
+    schema, convert = review_schema(request)
     print(json.dumps(request, indent=2, ensure_ascii=False))
+    content = {}
     if request["kind"] == "user_input":
-        if any(q.get("isSecret") for q in request["params"]["questions"]):
-            raise BridgeError("Secret answers are not accepted by the bridge; use native Codex authentication or the provider's browser flow")
-        response = {"answers": {}}
         for question in request["params"]["questions"]:
-            prompt = question["question"] + "\n> "
-            value = input(prompt)
-            response["answers"][question["id"]] = {"answers": [value]}
+            content[question["id"]] = input(question["question"] + "\n> ")
     else:
-        schema, convert = review_schema(request)
-        content = {}
         for key, prop in schema.get("properties", {}).items():
             if prop.get("type") == "string":
                 value = input(f"{key} {prop.get('enum', '')} (blank leaves pending): ")
@@ -39,9 +34,8 @@ async def review(config, request_id):
             if value == "":
                 return {"status": "pending", "request_id": request_id}
             content[key] = value
-        from .tools import validate
-        validate(content, schema)
-        response = convert(content)
+    forms.validate_content(content, schema)
+    response = convert(content)
     args = {"request_id": request_id, "response": response, "review_source": "local_terminal"}
     if request["kind"] == "file_approval" and response.get("decision") == "accept":
         args["proposal_hash"] = request.get("proposal_hash")
