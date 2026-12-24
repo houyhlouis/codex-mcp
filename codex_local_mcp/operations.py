@@ -9,12 +9,40 @@ import asyncio
 import hashlib
 import json
 import time
+from collections import Counter
+from contextlib import asynccontextmanager
 
 from . import decisions, forms, processes, reconciliation, workspace_processes
 from .backend import OptionalCapabilityUnavailable, RpcError
 from .operation_context import Delivery, OperationContext
 from .security import BridgeError, exception_code, redact
 from .supervision import request_description, touch
+
+
+class FamilyLocks(dict):
+    """One lock per live family on the broker's event loop."""
+
+    def __init__(self):
+        super().__init__()
+        self._users = Counter()
+
+    @asynccontextmanager
+    async def hold(self, family):
+        lock = self.get(family)
+        if lock is None:
+            lock = self[family] = asyncio.Lock()
+        # Include waiters before the first suspension. Lock.locked() can be
+        # false during the handoff from a holder to its first queued waiter.
+        self._users[lock] += 1
+        try:
+            async with lock:
+                yield
+        finally:
+            self._users[lock] -= 1
+            if not self._users[lock]:
+                del self._users[lock]
+                if self.get(family) is lock:
+                    del self[family]
 
 
 class WorkspaceBusy(BridgeError):
@@ -203,10 +231,10 @@ async def _control(service, context, name, family, function, admission):
             await service.prepare_deletion(args["task_id"], args["confirm_thread_id"])
             context.delete_preflight = args["task_id"]
             family = service.store.task_head(args["task_id"]).get("root_task_id", args["task_id"])
-    if name in ("codex_interrupt", "codex_worktrees"):
+    if family is None or name in ("codex_interrupt", "codex_worktrees"):
         context.phase = "control"
         return await function()
-    async with service.family_locks.setdefault(family, asyncio.Lock()):
+    async with service.family_locks.hold(family):
         context.phase = "control"
         return await function()
 

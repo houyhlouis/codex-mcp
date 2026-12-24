@@ -53,6 +53,50 @@ CI 使用 `python3 scripts/run_tests.py` 运行同一套测试，结果相同。
 
 在受限沙箱中运行 IPC 测试时，必须允许使用本地 Unix 套接字和启动子进程。
 
+### 2026-12-24 证据索引与分页合成探测对比
+
+以下测量数据来自 `2026-12-24` 在隔离 Linux 环境运行的合成探测，不使用模型推理，也不构成生产环境延迟承诺。对比对象为已发布的 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和尚未发布的 `0.5.0` 候选版本（尚无确切新提交 SHA）。共享宿主机上的耗时仅供参考。请将这些数据与早期基线对比、外部 Glama 记录以及模型评估分开看待。
+
+数据库结构版本保持为 `11`。对于大于 `16 KiB`（`PAGE_BYTES = 16 * 1024`）且不可变的 `turn_results` 修订记录，`codex_local_mcp/evidence_pages.py` 会按需创建可丢弃的 `evidence_offsets`（`WITHOUT ROWID`）表，存储带摘要校验的稀疏 UTF-8 字节偏移量、一条头部记录以及一条 `terminal` 前缀指针。索引读取使用 SQLite 增量 Blob I/O（`blobopen`），仅校验和解码所需片段。原始的 `turn_results` JSON、规范化哈希、数组顺序、结果 ID、保留规则和过期机制仍是权威依据。`INSERT`、`DELETE` 和 `UPDATE` 触发器会清理受影响的范围和终止指针，即使回滚到不识别该索引的旧版 broker 也会自动失效。索引缺失或损坏时会执行一次经过校验的完整重建（包括历史上未建索引的旧行）。在 Python `3.11.18` 上，重建会读取完整源修订记录，跟踪到的 Python 分配峰值约为 `3.4 MB`。两次 `v0.4.0` 备份重开检查以及回滚写入与清理探测均已通过。
+
+在项目根目录使用可信的已解压 `v0.4.0` 目录运行以下命令（脚本会通过 `sys.path` 导入并执行所选目录中的代码）。
+
+```bash
+PYTHONHASHSEED=0 python scripts/benchmark_evidence.py --source /path/to/trusted-v0.4.0
+PYTHONHASHSEED=0 python scripts/benchmark_evidence.py --rollback-source /path/to/trusted-v0.4.0
+PYTHONHASHSEED=0 python scripts/benchmark_pages.py --source /path/to/trusted-v0.4.0
+PYTHONHASHSEED=0 python scripts/benchmark_pages.py
+python scripts/benchmark_frontend.py
+```
+
+**1,000 条命令的固定 1 条记录分页（`101` 个样本，相同 SHA-256 和 `1,766` B 响应）**
+
+| 指标 | `v0.4.0`（Python `3.11.18`） | 候选版本（Python `3.11.18`） | `v0.4.0`（Python `3.14.4`） | 候选版本（Python `3.14.4`） |
+|---|---:|---:|---:|---:|
+| 最大单次 JSON 解码（含重开后首次） | `517,681` B | `16,022` B（减少 `96.9%`） | `517,681` B | `16,022` B（减少 `96.9%`） |
+| Python 分配峰值（`tracemalloc`） | `1,990,842` B | `82,309` B | `1,908,674` B | `78,669` B |
+| SQL 语句数 | `21` | `21` | `21` | `21` |
+| SQLite VM 步数 | `362` | `411` | `383` | `432` |
+| 热态 p50 / p95 耗时（观测值） | `10.777` / `15.914` ms | `0.865` / `1.441` ms | `3.999` / `7.660` ms | `1.276` / `2.357` ms |
+
+**任务续查与已缓存子代理分页（`25` 个样本，Python `3.11.18`，返回 ID 相同）**
+
+| 探测项 | 指标 | `v0.4.0` | 候选版本 |
+|---|---|---:|---:|
+| `codex_list`（`10,000` 任务、`1,024` 句柄中于位置 `9,500` 续取 `5` 条，不含前置遍历） | SQLite VM 指令数 | `76,079` | `93` |
+| 全局 `codex_events` `view: "outcome"`（`10,000` 任务中于位置 `9,500` 续取 `5` 条，不含前置遍历） | SQLite VM 指令数 | `119,441` | `1,585` |
+| `codex_subagents`（`106` 个后代中读取 `50` 个已缓存子代理，`refresh: false`，含最终父任务快照和目录守卫） | SQLite VM 指令数 / SQL 语句数 | `528,782` / `22,553` | `14,122` / `15` |
+
+**输出阻塞下的前端流控（`scripts/benchmark_frontend.py`，仅候选版本，本地合成 Linux 指标，不构成线路或生产环境延迟保证）**
+
+| 场景 | 指标 | Python `3.11.18` | Python `3.14.4` |
+|---|---|---:|---:|
+| 输出阻塞下 `12` 个活跃请求（总投递 `100,616,214` B，最大单帧 `8,384,687` B） | 序列化队列峰值（含在途写入，低于 `64 MiB`） | `5` 帧 / `41,923,426` B | `5` 帧 / `41,923,426` B |
+| 输出阻塞下 `12` 个活跃请求 | 跟踪到的 Python 总内存峰值（含已解码载荷和测试驱动） | `109,091,710` B | `109,090,078` B |
+| 输出阻塞下 `8` 个并发长轮询（`101` 个样本，从调度控制请求到模拟 RPC 分派） | p50 / p95 耗时（观测值） | `136.5` / `341.4` µs | `126.6` / `204.9` µs |
+
+`64 MiB` 的序列化队列上限只约束排队的输出字节数，不是进程总内存上限。
+
 ### 第 3 阶段的合成探测对比
 
 以下是使用合成测试数据，在隔离的 Linux 环境中对比 `v0.3.0` 与第 3 阶段实现时测得的操作次数。这些数据不构成对生产环境延迟的承诺。第 3 阶段本身没有更改工具描述符，也无需迁移数据库结构。
@@ -122,6 +166,24 @@ python3 scripts/routing_eval.py \
 6. 构建并验证源码压缩包。
 
 原生协议检查作业使用 Python 3.14 和 `jsonschema`，各自安装目标版本的 Codex CLI，并在隔离主目录中运行，不使用账号，也不进行推理。Schema 检查器和 `tests.session_probe` 不启动回合，`tests.mcp_client_probe` 仅在 `0.180.0` 上运行两个临时的合成回合，独立的最新稳定版金丝雀测试仅运行 `--stdio-smoke`。
+
+**Windows 原生协议记录检查（`windows-wire`）。** 该必过作业在 `windows-latest` 上使用 Python `3.11` 和 `3.14` 运行（`fail-fast: false`，`timeout-minutes: 60`），在 `schedule` 触发或 `inputs.pinned_only` 为真时跳过。每个解释器连续执行 50 次离线捕获，失败时不会自动重试，交替运行 25 次 `event-first` 和 25 次 `ack-first`。每次捕获都会计算规范化后的 SHA-256，并与基于磁盘测试数据 `tests/fixtures/native-wire.json` 生成的预期记录比对（在 Windows 上，每个起始流程在重编出站 RPC ID 前会额外插入 `config/read`，参数为 `{"includeLayers": false}`）。
+
+```bash
+python -m scripts.stress_native_wire --report native-wire-stress.json
+python -m scripts.stress_native_wire --report native-wire-stress.json --verify
+```
+
+`--verify` 会核验 `native-wire-stress.json` 不含 `failure` 字段、`completed == 50`、`platform` 和 `python` 匹配、序号 `number` 连续、`order` 交替出现，以及每次捕获的 `sha256` 均与固定值一致。CI 会通过 `if: always()` 和 `if-no-files-found: error` 上传名为 `native-wire-<python>-<sha>-<run_id>-<run_attempt>` 的产物，其中包含 `native-wire-stress.json`。每次捕获设有 60 秒的 `asyncio.wait_for` 超时（`tests/native_wire.py` 中的 `CAPTURE_TIMEOUT = 60`），并配有独立的守护线程 `threading.Timer` 看门狗，时限为 75 秒（`CAPTURE_TIMEOUT + 15`）。如果事件循环阻塞，看门狗会保存最新的不可变快照（`kind: "wall-clock watchdog"`），输出到 stderr，然后通过 `os._exit(1)` 终止该独立进程。
+
+诊断记录（`tests/native_wire.py` 中的 `CaptureTrace`）省略消息负载，也不在事件循环线程之外读取 SQLite。非整数字符串标识（任务、线程、回合、`rootTurnId`、RPC ID 及延迟审批键）会被替换为仅在当前会话有效的 `ref-N` 标签，未识别的方法替换为 `"unrecognized"`，未知任务状态替换为 `"unknown"`，未知回合状态替换为 `null`。每份快照记录 `order`、`phase`、`flow`、`generation`、`alive`、`elapsed_ms`、`slowest_callback_ms`、`event_seq`、`queue`、`dispatching`、`outstanding`、`server_requests`、`pending_ids`、最多 8 条轻量级 `tasks` 记录以及最近 24 条 `recent` 轨迹事件。在 `finally` 中关闭后端前，测试工具会先解除 `trace.report` 绑定，防止清理过程覆盖失败快照。每次成功的捕获会记录 `number`、`order`、`sha256`、`elapsed_ms` 和 `slowest_callback_ms`。
+
+以下两次早先的同提交 CI 失败仍作为历史证据保留。
+
+- 在 `v0.4.0` 提交 `55498873463dc6eb97123da183c8c443ac9b612a` 上，Windows Python `3.11` 在[作业 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) 中于 `native_wire.py:332` 的 `test_independent_captures_and_bridge_version_changes_are_byte_stable` 等待原生审查时超时。
+- 在提交 `8570a965b7b6f6d931467475db8ff12b055b9f5f` 上，Windows Python `3.14` 在[作业 159490074700](https://github.com/houyhlouis/codex-mcp/actions/runs/51601185527/job/159490074700) 中于第 2 次捕获的 `turn/start` 阶段超时，此前记录到一次 `5.474s` 的分派器停顿。
+
+`8570a965b7b6f6d931467475db8ff12b055b9f5f` 在相同 SHA 重跑后通过了全部七项必需作业。仅凭相同 SHA 重跑无法证明问题已经修复，根本原因仍未确认。此处不声明新的 `windows-wire` 检查已在托管 CI 上通过。
 
 ```bash
 python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE

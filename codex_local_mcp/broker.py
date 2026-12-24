@@ -74,6 +74,24 @@ async def _close_writer(writer, timeout=None):
         writer = None
 
 
+async def _unix_event_poll(service, args, reader):
+    """Release this read-only wait when its private, single-request peer leaves."""
+    poll = asyncio.create_task(dispatch(service, "codex_events", args))
+    peer = asyncio.create_task(reader.read(1))
+    try:
+        await asyncio.wait((poll, peer), return_when=asyncio.FIRST_COMPLETED)
+        if poll.done():
+            return poll.result()
+        # EOF, a connection error or additional input on a one-request socket.
+        # No other client ever reads from this StreamReader.
+        raise asyncio.CancelledError
+    finally:
+        peer.cancel()
+        poll.cancel()
+        await asyncio.gather(peer, poll, return_exceptions=True)
+        peer = poll = reader = None
+
+
 async def run_broker(config):
     os.umask(0o077)
     private_dir(config.state_dir)
@@ -99,17 +117,17 @@ async def run_broker(config):
     recovery = asyncio.create_task(service.reconcile_startup())
 
     def tracked(handler):
-        async def run(*args):
+        async def run(*args, **kwargs):
             current = asyncio.current_task()
             clients.add(current)
             try:
-                return await handler(*args)
+                return await handler(*args, **kwargs)
             finally:
                 clients.discard(current)
-                current = args = None  # A cancelled Task can retain its traceback.
+                current = args = kwargs = None  # A cancelled Task can retain its traceback.
         return run
 
-    async def handle_payload(raw):
+    async def handle_payload(raw, *, reader=None, cancel_on_disconnect=None):
         request = {}
         try:
             request = json.loads(raw)
@@ -135,7 +153,14 @@ async def run_broker(config):
                 # same OS account, which already controls all of these processes.
                 result = await dispatch(service, "codex_respond", request["args"], human=True)
             elif method == "tool":
-                result = await dispatch(service, request["name"], request.get("args", {}))
+                name, args = request["name"], request.get("args", {})
+                polling = name == "codex_events" and isinstance(args, dict) and args.get("wait_seconds")
+                if polling and cancel_on_disconnect is not None:
+                    cancel_on_disconnect.set()
+                if polling and reader is not None:
+                    result = await _unix_event_poll(service, args, reader)
+                else:
+                    result = await dispatch(service, name, args)
             else:
                 raise BridgeError("Unknown broker operation")
             response = {"result": redact(result)}
@@ -167,7 +192,7 @@ async def run_broker(config):
             if stopping.is_set():
                 return
             raw = await asyncio.wait_for(reader.readline(), 10)
-            result = await handle_payload(raw)
+            result = await handle_payload(raw, reader=reader)
             async with asyncio.timeout(UNIX_WRITE_TIMEOUT):
                 writer.write(result + b"\n")
                 await writer.drain()
@@ -191,6 +216,7 @@ async def run_broker(config):
         if IS_WINDOWS:
             from .windows import PipeServer
             server = PipeServer(config.endpoint, tracked(handle_payload), MAX_FRAME)
+            server.pass_disconnect_event = True
             server.start()
         else:
             if config.socket.exists() or config.socket.is_symlink():

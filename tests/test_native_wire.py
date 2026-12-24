@@ -1,17 +1,20 @@
 import copy
 import json
 import asyncio
+import io
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 from codex_local_mcp.contract import (CODEX_TESTED_VERSIONS, NATIVE_METHODS, NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS,
     NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, REQUIRED, REVIEWED_FIELD_LIMITS, THREAD_SAFETY_FIELDS,
     native_message_error, native_reply_error)
 from tests.native_samples import native_samples
 from tests.native_wire import capture_native_wire, normalise_frames
-from tests.helpers import normalise_bridge_version, temp_root
+from tests.helpers import ControlledService, normalise_bridge_version, temp_root
 
 try:
     import jsonschema
@@ -63,7 +66,6 @@ class CaptureStdioTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalise_frames(reordered, Path("/not-a-fixture-path")), normalised)
 
     async def test_independent_captures_and_bridge_version_changes_are_byte_stable(self):
-        from unittest.mock import patch
         from tests.mcp_wire import capture_mcp_wire
         from codex_local_mcp.contract import MCP_VERSIONS
         first = await capture_native_wire()
@@ -87,6 +89,59 @@ class CaptureStdioTest(unittest.IsolatedAsyncioTestCase):
                 refresh_fixtures(second, subset, updates, Path(directory), output=output.append)
                 self.assertEqual(len(output), len(MCP_VERSIONS) + 6)
                 self.assertTrue(all(line.startswith("UNCHANGED ") for line in output), output)
+
+    async def test_ack_first_matches_pinned_events_review_and_cancellation(self):
+        from scripts.stress_native_wire import expected_wire
+        report = {}
+        wire = await capture_native_wire(order="ack-first", diagnostics=report)
+        self.assertEqual(wire, expected_wire(windows=sys.platform == "win32"))
+        self.assertFalse(report["outstanding"])
+        self.assertFalse(report["server_requests"])
+        self.assertFalse(report["pending_ids"])
+        self.assertEqual(report["queue"]["dropped_events"], 0)
+        self.assertTrue(all(t["review"] is None for t in report["tasks"]))
+
+    async def test_failure_reports_binding_backlog_and_unanswered_ids_without_payloads(self):
+        original = ControlledService.review
+        async def stopped(service, task_id):
+            await original(service, task_id)
+            trace = service.backend.trace
+            trace.event("out", {"id": 9001, "method": "thread/read",
+                                "params": {"threadId": "private-thread", "turnId": "private-turn"}})
+            trace.event("in", {"id": 9002, "method": "private-method",
+                               "params": {"instructions": "private-input"}})
+            raise TimeoutError("private-exception")
+
+        diagnostics, output = {}, io.StringIO()
+        with (patch.object(ControlledService, "review", stopped), redirect_stderr(output),
+              self.assertRaises(TimeoutError)):
+            await capture_native_wire(order="ack-first", diagnostics=diagnostics)
+        self.assertIn("Native wire failure", output.getvalue())
+        for private in ("private-", "not-exposed", "Run offline checks", "Fixture summary", "reasoning should"):
+            self.assertNotIn(private, output.getvalue())
+            self.assertNotIn(private, json.dumps(diagnostics))
+        self.assertEqual(diagnostics["failure"], "TimeoutError")
+        self.assertEqual(diagnostics["phase"], "review/start")
+        self.assertEqual(diagnostics["outstanding"], {9001: "thread/read"})
+        self.assertEqual(diagnostics["server_requests"], {9002: "unrecognized"})
+        self.assertGreater(diagnostics["event_seq"], 0)
+        self.assertIn("events", diagnostics["queue"])
+        self.assertLessEqual(len(diagnostics["recent"]), 24)
+        task, = [t for t in diagnostics["tasks"] if t["review"]]
+        self.assertEqual((task["status"], task["turn_status"]), ("running", "inProgress"))
+        self.assertEqual(task["review"]["turn"], task["turn"])
+        self.assertTrue(task["review"]["sent"])
+
+    async def test_watchdog_reports_the_last_phase_before_cleanup(self):
+        async def stalled(*args, **kwargs):
+            await asyncio.Future()
+
+        diagnostics = {}
+        with (patch.object(ControlledService, "start", stalled), patch("tests.native_wire.CAPTURE_TIMEOUT", 0.1),
+              redirect_stderr(io.StringIO()), self.assertRaises(TimeoutError)):
+            await capture_native_wire(diagnostics=diagnostics)
+        self.assertEqual((diagnostics["phase"], diagnostics["failure"]), ("turn/start", "TimeoutError"))
+        self.assertEqual(diagnostics["queue"]["events"], 0)
 
     def test_version_normalisation_preserves_non_bridge_versions(self):
         value = {"clientInfo": {"name": "other-client", "version": "1.2.3"},

@@ -10,13 +10,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_local_mcp import mcp, tools, worktrees
+from codex_local_mcp import children, mcp, tools, worktrees
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from tests.helpers import ControlledService, install_fake_codex
 
-from .protocol import VERSION, compact
+from .protocol import ARMS, VERSION, compact
 
 WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
@@ -308,6 +308,35 @@ class Fixture:
             END;
         """)
 
+    async def released_subagents(self, task_id, cursor=None, limit=50, refresh=True, archived=False, offset=0):
+        """Keep the two independent pages measured by the frozen RT-15 arms.
+
+        Only this archived protocol presents local snapshots during discovery.
+        Native RPCs, verified adoption, task reads and their observed effects
+        still run against the trial broker and its real SQLite store.
+        """
+        parent = self.service.task(task_id)
+        native = None
+        if refresh:
+            await self.service.ensure_backend()
+            native = await children.discover(self.service, parent, cursor, limit, archived)
+        heads = [t for _, t in self.store.records("tasks", family_id=task_id, exclude_id=task_id,
+                 archived=archived, sort_ids=True, offset=offset, limit=limit + 1, light=True)]
+        records = [self.service.get(t["id"]) for t in heads[:limit]]
+        while len(records) > 1 and tools.result_size({"subagents": records}) > children.PAGE_BUDGET:
+            records.pop()
+        after = offset + len(records) if len(records) < len(heads) else None
+        steps = []
+        if refresh or after is not None:
+            args = {"task_id": task_id, "limit": limit, "archived": archived}
+            if native is not None:
+                args.update(refresh=True, cursor=native, offset=offset)
+            else:
+                args.update(refresh=False, offset=0 if refresh else after)
+            steps.append({"tool": "codex_subagents", "arguments": args})
+        return {"subagents": records, "next_offset": after, "nextCursor": native, "next_steps": steps,
+                "note": "With refresh=true, subagents is a local snapshot of verified descendants and can repeat children across discovery pages. Parent events include child requests."}
+
     async def execute(self, arm, name, arguments):
         host = mcp.MCP(self.config, "core" if arm.name == "C" else "full")
         host.version, host.ready, host.capabilities = VERSION, True, {"elicitation": {"form": {}}}
@@ -334,10 +363,20 @@ class Fixture:
                 return await self.worktree_plan(bound)
             if name == "codex_plans" and args.get("action") in ("submit", "cancel"):
                 raise BridgeError("The evaluation plan is read-only", code="invalid_arguments")
-            return await tools.dispatch(self.service, name, bound)
+            if arm.name in ARMS and name == "codex_subagents":
+                with patch.object(self.service, "subagents", self.released_subagents):
+                    return await tools.dispatch(self.service, name, bound)
+            result = await tools.dispatch(self.service, name, bound)
+            if arm.name in ARMS and name in ("codex_list", "codex_events"):
+                result.pop("next_cursor" if name == "codex_list" else "tasks_next_cursor", None)
+            return result
 
         host.write = write
         params = {"name": name, "arguments": arguments}
+        if arm.name in ARMS and ((name == "codex_list" and "cursor" in arguments)
+                                 or (name == "codex_events" and "tasks_cursor" in arguments)):
+            exc = BridgeError("Unknown scan cursor on frozen surface", code="invalid_arguments")
+            await host.error(1, -32602, str(exc), tools.error_envelope(exc))
         if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
             # The frozen surface predates mode. Its script uses legacy selectors.
             exc = BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")

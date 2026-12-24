@@ -20,6 +20,10 @@ if "--version" in sys.argv:
     raise SystemExit(0)
 
 DATA = Path.cwd() / "fake-history.json"
+# The wire harness selects a pipe order out of band, so all recorded frames
+# remain ordinary native messages, including on a fresh connection.
+ORDER_FILE = DATA.with_name("wire-order")
+WIRE_ORDER = ORDER_FILE.read_text(encoding="ascii") if ORDER_FILE.exists() else None
 threads = json.loads(DATA.read_text(encoding="utf-8")) if DATA.exists() else {}
 loaded = set()
 for thread in threads.values():
@@ -117,7 +121,6 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
             item = {"id": "review-entry", "type": "enteredReviewMode", "review": "fixture review"}
             event("item/started", {**common, "item": item})
             event("item/completed", {**common, "item": item})
-        # Deliberately emit events before the turn/start response.
         event("turn/started", {"threadId": tid, "turn": started_turn} if started_turn else {**common, "turn": turn})
         if started is not None:
             started.set()
@@ -207,7 +210,10 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
                     {"path": "source.txt", "kind": {"type": "update", "move_path": "destination.txt"},
                      "diff": thread.get("fixture_patch", "+ fixture")}]}})
             turn["fixture_response"] = await ask(methods[prompt], {**common, **extras[prompt]})
-        await asyncio.sleep(0.025)
+        if not WIRE_ORDER:
+            # Simulated work for ordinary interactive fixtures. Wire captures
+            # synchronize at the start, completion and reply boundaries.
+            await asyncio.sleep(0.025)
         item = {"id": str(uuid.uuid4()), "type": "commandExecution", "command": "python -m unittest",
                 "cwd": thread["options"]["cwd"], "status": "completed", "exitCode": 0, "durationMs": 1, "commandActions": []}
         event("item/completed", {**common, "item": item})
@@ -458,26 +464,33 @@ async def main():
                         turn["rootTurnId"] = thread["turns"][-2]["rootTurnId"]
                         started_turn["rootTurnId"] = turn["rootTurnId"]
                     prompt = "hold" if instructions == "hold" else "review"
-                    if instructions in ("review_before_ack", "review_early_start"):
+                    if instructions in ("review_before_ack", "review_early_start") or WIRE_ORDER == "event-first":
                         started = asyncio.Event()
+                result = {"turn": copy.deepcopy(turn), "reviewThreadId": thread["id"]} if method == "review/start" else {}
                 jobs[thread["id"]] = asyncio.create_task(drive(thread, turn, prompt, started_turn=started_turn, started=started,
                     start_first=method == "review/start" and instructions == "review_early_start"))
                 if started is not None:
                     await started.wait()
-                result = {"turn": turn, "reviewThreadId": thread["id"]} if method == "review/start" else {}
                 persist()
             elif method == "turn/start":
                 thread = threads[p["threadId"]]
                 turn = {"id": str(uuid.uuid4()), "status": "inProgress", "items": []}
                 thread["turns"].append(turn)
                 persist()
-                job = asyncio.create_task(drive(thread, turn, p["input"][0]["text"]))
+                started = None if WIRE_ORDER == "ack-first" else asyncio.Event()
+                job = asyncio.create_task(drive(thread, turn, p["input"][0]["text"], started=started))
                 jobs[p["threadId"]] = job
-                await asyncio.sleep(0.005)
+                if started is not None:
+                    await started.wait()
                 result = {"turn": {"id": turn["id"], "status": "inProgress", "items": []}}
             elif method == "turn/interrupt":
-                jobs[p["threadId"]].cancel()
-                await asyncio.sleep(0)
+                job = jobs[p["threadId"]]
+                job.cancel()
+                if WIRE_ORDER != "ack-first":
+                    try:
+                        await job
+                    except asyncio.CancelledError:
+                        pass  # The job had not started.
             elif method == "turn/steer":
                 turn = threads[p["threadId"]]["turns"][-1]
                 assert p["expectedTurnId"] == turn["id"]

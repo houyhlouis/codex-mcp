@@ -22,6 +22,25 @@ def release_tools(test, descriptors):
     for tool in restored:
         name, schema = tool["name"], tool["inputSchema"]
         props = schema["properties"]
+        if name == "codex_list":
+            test.assertEqual(tool["description"],
+                "Find bridge task ids newest first (cursor or offset/limit). Inspect via codex_get.")
+            tool["description"] = "Find bridge task ids newest first (offset/limit). Inspect via codex_get. See truncated_fields."
+        if name == "codex_subagents":
+            test.assertEqual(tool["description"], "Discover native descendants (refresh=true) or cached (refresh=false). "
+                "Use cursor=nextCursor until null. For can_accept_direct_input=false use codex_delegate on parent.")
+            tool["description"] = ("Discover native descendants (refresh=true, cursor=nextCursor until null). "
+                "Page locally (refresh=false, offset=0 then next_offset until null). "
+                "For can_accept_direct_input=false use codex_delegate on parent.")
+        if name in ("codex_list", "codex_events"):
+            listing = name == "codex_list"
+            test.assertEqual(props.pop("cursor" if listing else "tasks_cursor"), {
+                "type": "string", "description": "next_cursor" if listing else "Global tasks_next_cursor",
+                "minLength": 1, "maxLength": 2048})
+            if "outputSchema" in tool:
+                success = tool["outputSchema"]["anyOf"][0]["properties"]
+                test.assertEqual(success.pop("next_cursor" if listing else "tasks_next_cursor"),
+                    {"anyOf": [{"type": "string"}, {"type": "null"}]})
         if name == "codex_sessions":
             test.assertEqual(schema.pop("anyOf"), [
                 {"required": ["action"], "properties": {"action": {"const": "import"}}},

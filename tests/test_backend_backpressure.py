@@ -4,7 +4,8 @@ import sqlite3
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp.backend import AppServer, EventBuffer, EventBudgetExceeded, EVENT_GAP_METHOD
+from codex_local_mcp.backend import (AppServer, EventBuffer, EventBudgetExceeded, EVENT_GAP_METHOD,
+                                     EVENT_DISPATCH_BATCH, EVENT_DISPATCH_SECONDS)
 from codex_local_mcp.security import BridgeError
 from tests.helpers import FaultGate
 from tests.native_wire import wait_for
@@ -161,6 +162,34 @@ class ReaderBackpressureTest(unittest.IsolatedAsyncioTestCase):
     def assert_budget(self, backend):
         self.assertLessEqual(backend.backlog["events"], backend.event_max_count)
         self.assertLessEqual(backend.backlog["bytes"], backend.event_max_bytes)
+
+    async def test_ready_callbacks_yield_to_response_reader_by_time_or_count(self):
+        # Neither a buffered event nor an uncontended SQLite transaction has
+        # to suspend. Inject an RPC reply during the first such callback.
+        total = 2 * EVENT_DISPATCH_BATCH
+        for cost, limit in ((EVENT_DISPATCH_SECONDS * 2, 1), (0, EVENT_DISPATCH_BATCH)):
+            with self.subTest(cost=cost), patch("codex_local_mcp.backend.time") as clock:
+                clock.monotonic.return_value = 0.0
+                seen, finish = [], asyncio.Event()
+                async def callback(message):
+                    if not seen:
+                        backend.process.stdout.feed_data(encoded({"id": request["id"], "result": THREAD_RESULT}))
+                    seen.append((message["params"]["index"], reply.done()))
+                    clock.monotonic.return_value += cost
+                    if len(seen) == total:
+                        finish.set()
+                backend, _, _ = self.backend(callback, count=total, size=1024 * 1024)
+                call = asyncio.create_task(backend.call("thread/read", {"threadId": "thread"}))
+                request = await asyncio.wait_for(backend.process.stdin.requests.get(), 3)
+                reply = backend.pending[request["id"]]
+                for index in range(total):
+                    backend.events.put_nowait(progress(index))
+                self.assertEqual(await asyncio.wait_for(call, 3), THREAD_RESULT)
+                await asyncio.wait_for(finish.wait(), 3)
+                self.assertEqual([index for index, _ in seen], list(range(total)))
+                self.assertEqual([done for _, done in seen], [False] * limit + [True] * (total - limit))
+                self.assertEqual(backend.backlog["dropped_events"], 0)
+                await backend.close()
 
     async def test_5000_progress_events_keep_rpc_responses_and_controls_ordered(self):
         gate, finished = self.gate("callback"), asyncio.Event()

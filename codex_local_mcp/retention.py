@@ -447,6 +447,8 @@ class Retention:
                 self.db.execute("DELETE FROM operations WHERE id=?", (key,))
                 self.db.execute("DELETE FROM operation_details WHERE id=?", (key,))
             expired_turns = set()
+            if selected["turn_results"]:
+                self.store.evidence.pages.ensure(install=False)
             for key in selected["turn_results"]:
                 row = self.db.execute("SELECT task_id,turn_id FROM turn_results WHERE id=?", (key,)).fetchone()
                 expired_turns.add(tuple(row))

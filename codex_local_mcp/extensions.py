@@ -199,7 +199,7 @@ class ExtendedControls:
         if execution and operation:
             operation.pending_execution = True
 
-    async def adopt_message_thread(self, params):
+    async def adopt_message_thread(self, params, *, ancestor_id=None):
         if not self.backend.alive:
             return None
         thread_id = params.get("threadId") or params.get("thread", {}).get("id")
@@ -210,13 +210,13 @@ class ExtendedControls:
                 if not isinstance(thread, dict) or thread.get("id") != thread_id:
                     raise BridgeError("Unexpected thread identity during child discovery", code="scope_unverified")
                 self.trust.check(checkpoint, thread_id)
-                return await self.adopt_thread(thread, set())
+                return await self.adopt_thread(thread, set(), ancestor_id=ancestor_id)
             except (BridgeError, OSError, KeyError) as exc:
                 with self.store.transaction():
                     self.store.event(None, "bridge/child_not_adopted", {"thread_id": thread_id, "reason": str(exc)})
                 return None
 
-    async def adopt_thread(self, thread, visited):
+    async def adopt_thread(self, thread, visited, *, ancestor_id=None):
         checkpoint = self.trust.snapshot()
         existing = self.task_for_thread(thread["id"])
         protocol_epoch = self.protocol_epochs.get(existing["id"], 0) if existing else 0
@@ -244,11 +244,14 @@ class ExtendedControls:
             ancestor = await self.backend.call("thread/read", {"threadId": parent_id, "includeTurns": False})
             if ancestor["thread"].get("id") != parent_id:
                 raise BridgeError("Unexpected ancestor identity", code="scope_unverified")
-            parent = await self.adopt_thread(ancestor["thread"], visited)
+            parent = await self.adopt_thread(ancestor["thread"], visited, ancestor_id=ancestor_id)
         if not parent or parent.get("deleted") or parent.get("archived"):
             return None
         if parent["id"] in self.protocol_quarantine:
             return None
+        if (ancestor_id and parent["id"] != ancestor_id
+                and not self.store.has_ancestor(parent["id"], ancestor_id)):
+            return None  # A scoped native list may never attach a different branch.
         if existing and existing.get("parent_task_id") != parent["id"]:
             raise BridgeError("Native child's parent differs from its recorded ownership", code='scope_unverified')
         snapshot = existing["revision"] if existing else None
@@ -338,35 +341,6 @@ class ExtendedControls:
         self.schedule_reconciliation(root_id)
         await self.wake()
         return child
-
-    async def subagents(self, task_id, cursor=None, limit=50, refresh=True, archived=False, offset=0):
-        parent = self.task(task_id)
-        next_cursor = None
-        if refresh:
-            await self.ensure_backend()
-            result = await self.backend.call("thread/list", {"ancestorThreadId": parent["thread_id"], "cursor": cursor,
-                "limit": limit, "archived": archived, "sourceKinds": ["subAgent", "subAgentThreadSpawn", "subAgentReview", "subAgentCompact", "subAgentOther"]})
-            next_cursor = result.get("nextCursor")
-            for thread in result["data"]:
-                known = self.task_for_thread(thread["id"])
-                if not archived and (not known or known["id"] not in self.loaded):
-                    await self.adopt_message_thread({"thread": thread})
-        children = [t for _, t in self.store.records("tasks", family_id=task_id, exclude_id=task_id, archived=archived,
-                    sort_ids=True, offset=offset, limit=limit + 1, light=True)]
-        records = [self.get(t["id"]) for t in children[:limit]]
-        while len(records) > 1 and result_size({"subagents": records}) > 6 * 1024 * 1024:
-            records.pop()
-        next_offset = offset + len(records) if len(records) < len(children) else None
-        next_steps = []
-        if refresh or next_offset is not None:
-            arguments = {"task_id": task_id, "limit": limit, "archived": archived}
-            if next_cursor is not None:
-                arguments.update(refresh=True, cursor=next_cursor, offset=offset)
-            else:
-                arguments.update(refresh=False, offset=0 if refresh else next_offset)
-            next_steps.append({"tool": "codex_subagents", "arguments": arguments})
-        return {"subagents": records, "next_offset": next_offset, "nextCursor": next_cursor, "next_steps": next_steps,
-                "note": "With refresh=true, subagents is a local snapshot of verified descendants and can repeat children across discovery pages. Parent events include child requests."}
 
     async def delegate(self, task_id, prompt, expected_turn_id=None, contract=None):
         task = self.task(task_id)

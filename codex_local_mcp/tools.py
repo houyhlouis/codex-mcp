@@ -188,8 +188,9 @@ TOOLS = [
           "collaboration_mode": string(enum=["default", "plan"], default="default"),
           "service_tier": string(), "name": string(maxLength=200), **INPUTS},
          ["prompt", "request_id"]),
-    tool("codex_list", "Find bridge task ids newest first (offset/limit). Inspect via codex_get. See truncated_fields.",
-         {"offset": integer(0, maximum=1000000), "limit": integer(50, 1, 200)}, read_only=True),
+    tool("codex_list", "Find bridge task ids newest first (cursor or offset/limit). Inspect via codex_get.",
+         {"offset": integer(0, maximum=1000000), "cursor": string("next_cursor", maxLength=2048),
+          "limit": integer(50, 1, 200)}, read_only=True),
     tool("codex_get", "Read task state, usage and workspace claims (view=compact) or turn evidence (view=result). See truncated_fields. "
          "Poll codex_events.",
          {"task_id": TASK, **REQUEST_PAGING, "subagents_offset": integer(0, maximum=1000000),
@@ -246,9 +247,8 @@ TOOLS = [
           "approval_mode": string(enum=["ask", "approve_for_me"]),
           "collaboration_mode": string(enum=["default", "plan"]), "service_tier": string(),
           "access": string(enum=["read", "write"]), "budget": BUDGET, "request_id": KEY}, ["task_id"]),
-    tool("codex_subagents", "Discover native descendants (refresh=true, cursor=nextCursor until null). "
-         "Page locally (refresh=false, offset=0 then next_offset until null). "
-         "For can_accept_direct_input=false use codex_delegate on parent.",
+    tool("codex_subagents", "Discover native descendants (refresh=true) or cached (refresh=false). "
+         "Use cursor=nextCursor until null. For can_accept_direct_input=false use codex_delegate on parent.",
          {"task_id": TASK, "cursor": CURSOR, "limit": integer(50, 1, 200),
           "refresh": {"type": "boolean", "default": True}, "archived": {"type": "boolean", "default": False},
           "offset": integer(0, maximum=1000000)}, ["task_id"], True),
@@ -363,6 +363,7 @@ for descriptor in TOOLS:
         schema["properties"].update({"task_ids": {"type": "array", "items": TASK, "minItems": 1, "maxItems": 50},
             "cursors": {"type": "object", "additionalProperties": string(maxLength=2048),
                         "description": "Reuse opaque outcome tokens unchanged per task and scope."},
+            "tasks_cursor": string("Global tasks_next_cursor", maxLength=2048),
             "tasks_offset": integer(0, maximum=1000000)})
         schema["properties"]["view"]["description"] = "Journal, compact headers or coalesced state for task_ids (view=outcome)."
 
@@ -387,8 +388,10 @@ SUCCESS_SCHEMAS = {
     "codex_worktrees": object_schema({"action": TEXT}, ("action",)),
     "codex_status": object_schema({"codex_version": TEXT, "state_schema_version": NUMBER, "pending_requests": ARRAY, "os_process_check": OBJECT}, ("codex_version", "state_schema_version", "pending_requests", "os_process_check")),
     "codex_projects": {"anyOf": [object_schema({"projects": ARRAY}, ("projects",)), object_schema({"id": TEXT, "path": TEXT}, ("id", "path"))]},
-    "codex_list": object_schema({"tasks": ARRAY, "next_offset": NULLABLE_NUMBER}, ("tasks", "next_offset")),
-    "codex_events": object_schema({"events": ARRAY, "cursor": NUMBER, "has_more": FLAG, "pending_requests": ARRAY}, ("events", "cursor", "has_more", "pending_requests")),
+    "codex_list": object_schema({"tasks": ARRAY, "next_offset": NULLABLE_NUMBER,
+        "next_cursor": NULLABLE_TEXT}, ("tasks", "next_offset")),
+    "codex_events": object_schema({"events": ARRAY, "cursor": NUMBER, "has_more": FLAG, "pending_requests": ARRAY,
+        "tasks_next_cursor": NULLABLE_TEXT}, ("events", "cursor", "has_more", "pending_requests")),
     "codex_requests": object_schema({"requests": ARRAY, "has_more": FLAG, "total": NUMBER, "next_cursor": NULLABLE_TEXT}, ("requests", "next_cursor", "has_more", "total")),
     "codex_respond": object_schema({"request_id": TEXT, "status": TEXT}, ("request_id", "status")),
     "codex_review_request": {"anyOf": [object_schema({"id": TEXT, "kind": TEXT, "task_id": TEXT}, ("id", "kind", "task_id")),
@@ -536,9 +539,11 @@ def arguments(name, values):
                 raise BridgeError(f"codex_worktrees action={action}: supply exactly one {choices[0]} or {choices[1]}", code="invalid_arguments")
     if name == "codex_events" and result.get("view") == "compact" and (result.get("event_offset") or result.get("event_seq")):
         raise BridgeError("codex_events view=compact does not accept event_offset or event_seq", code="invalid_arguments")
+    if name in ("codex_list", "codex_subagents") and result.get("cursor") and result.get("offset"):
+        raise BridgeError(f"{name}: use cursor or offset separately", code="invalid_arguments")
     if name == "codex_events":
         outcome = result.get("view") == "outcome"
-        for field in ("task_ids", "cursors", "tasks_offset"):
+        for field in ("task_ids", "cursors", "tasks_offset", "tasks_cursor"):
             if field in result and not outcome:
                 if field == "tasks_offset" and result[field] == 0:
                     result.pop(field)
@@ -546,6 +551,8 @@ def arguments(name, values):
                     raise BridgeError(f"codex_events view={result.get('view', 'default')}: argument {field} does not apply", code="invalid_arguments")
         if outcome and any(result.get(k) for k in ("after", "event_offset", "event_seq")):
             raise BridgeError("codex_events view=outcome uses cursors; after, event_offset and event_seq must be zero", code="invalid_arguments")
+        if result.get("tasks_cursor") and result.get("tasks_offset"):
+            raise BridgeError("Use tasks_cursor or tasks_offset separately", code="invalid_arguments")
     if name == "codex_get":
         view = result.get("view", "default")
         for field in ("turn_id", "artifact_id", "result_id", "offset", "limit"):
@@ -652,7 +659,9 @@ async def dispatch(service, name, values, *, human=False, guard=None):
         pending = name in ("codex_respond", "codex_review_request")
         identity = {"pending_request_id" if pending else "operation_id": args["request_id"], "request_id_kind": "pending_request" if pending else "operation"}
     result = result_envelope(result, **identity)
-    if name in ("codex_events", "codex_requests", "codex_review_request"):
+    # These owners have already committed a position to the returned rows.
+    # Never truncate an opaque token or remove a row after that decision.
+    if name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request"):
         if result_size(result) > RESULT_BUDGET:
             raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
         return result

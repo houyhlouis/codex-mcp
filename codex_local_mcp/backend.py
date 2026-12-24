@@ -19,6 +19,8 @@ MAX_FRAME = 16 * 1024 * 1024
 NATIVE_RPC_TIMEOUT = 30
 EVENT_MAX_COUNT = 1024
 EVENT_MAX_BYTES = 4 * 1024 * 1024
+EVENT_DISPATCH_BATCH = 16
+EVENT_DISPATCH_SECONDS = 0.010
 EVENT_GAP_METHOD = "bridge/event_gap"
 
 
@@ -548,13 +550,25 @@ class AppServer:
     async def _dispatch_events(self):
         # Ordered callbacks can query child metadata without deadlocking the
         # RPC response reader. Failure closes the backend, never grants access.
+        count = 0
         try:
             while (message := await self.events.get()) is not None:
+                if not count:
+                    deadline = time.monotonic() + EVENT_DISPATCH_SECONDS
                 self._event_in_flight = True
                 try:
                     await self.on_message(message)
                 finally:
                     self._event_in_flight = False
+                # A ready buffer and a callback committing SQLite state can
+                # both return without suspending. Let the reader deliver RPC
+                # replies between callbacks, even under a continuous backlog.
+                count += 1
+                if not self.events.qsize():
+                    count = 0
+                elif count >= EVENT_DISPATCH_BATCH or time.monotonic() >= deadline:
+                    count = 0
+                    await asyncio.sleep(0)
         except Exception as exc:
             self.closed = True
             self.event_failure = redact(str(exc)) if isinstance(exc, NativeCompatibilityError) else "Codex event processing failed; event_gap_possible"

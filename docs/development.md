@@ -53,6 +53,50 @@ The suite covers, among other things:
 
 Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC tests.
 
+### 2026-12-24 synthetic evidence-index and paging probe comparison
+
+These measurements come from isolated synthetic Linux probes on `2026-12-24` with no model inference and no production latency claim. They compare released `v0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`) with the unreleased `0.5.0` candidate (no exact new commit SHA yet). Shared-host timings are observational. Keep these figures separate from earlier baseline comparisons, external Glama records, and model evaluations.
+
+Storage layout stays at `11`. For immutable `turn_results` revisions larger than `16 KiB` (`PAGE_BYTES = 16 * 1024`), `codex_local_mcp/evidence_pages.py` lazily creates a disposable `evidence_offsets` (`WITHOUT ROWID`) table storing sparse, digest-verified UTF-8 byte offsets plus a header row and a `terminal` prefix pointer. Indexed reads use SQLite incremental blob I/O (`blobopen`) to verify and decode only the needed slice. The original `turn_results` JSON, canonical hash, array order, result ID, retention rules, and expiry stay authoritative. Triggers on `INSERT`, `DELETE`, and `UPDATE` clear affected ranges and terminal pointers even if a rollback runs a broker unaware of the index. A missing or damaged index triggers one full verified rebuild, including historical unindexed rows. On Python `3.11.18`, that rebuild reads the full source revision and reached about `3.4 MB` traced Python allocation peak. Both `v0.4.0` backup reopen checks and the rollback write-and-prune probe passed.
+
+Run these commands from the project root with a trusted extracted `v0.4.0` checkout (each script imports and executes code from the selected checkout via `sys.path`):
+
+```bash
+PYTHONHASHSEED=0 python scripts/benchmark_evidence.py --source /path/to/trusted-v0.4.0
+PYTHONHASHSEED=0 python scripts/benchmark_evidence.py --rollback-source /path/to/trusted-v0.4.0
+PYTHONHASHSEED=0 python scripts/benchmark_pages.py --source /path/to/trusted-v0.4.0
+PYTHONHASHSEED=0 python scripts/benchmark_pages.py
+python scripts/benchmark_frontend.py
+```
+
+**1,000-command pinned 1-record page (`101` samples, identical SHA-256 and `1,766` B reply):**
+
+| Metric | `v0.4.0` (Python `3.11.18`) | Candidate (Python `3.11.18`) | `v0.4.0` (Python `3.14.4`) | Candidate (Python `3.14.4`) |
+|---|---:|---:|---:|---:|
+| Largest JSON decode (incl. first after reopen) | `517,681` B | `16,022` B (`96.9%` smaller) | `517,681` B | `16,022` B (`96.9%` smaller) |
+| Python allocation peak (`tracemalloc`) | `1,990,842` B | `82,309` B | `1,908,674` B | `78,669` B |
+| SQL statements | `21` | `21` | `21` | `21` |
+| SQLite VM steps | `362` | `411` | `383` | `432` |
+| Warm p50 / p95 latency (observational) | `10.777` / `15.914` ms | `0.865` / `1.441` ms | `3.999` / `7.660` ms | `1.276` / `2.357` ms |
+
+**Task continuations and cached descendants (`25` samples, Python `3.11.18`, identical returned IDs):**
+
+| Probe | Metric | `v0.4.0` | Candidate |
+|---|---|---:|---:|
+| `codex_list` (`5` items at `9,500` of `10,000` tasks, `1,024` handles, earlier traversal excluded) | SQLite VM instructions | `76,079` | `93` |
+| Global `codex_events` `view: "outcome"` (`5` items at `9,500` of `10,000` tasks, earlier traversal excluded) | SQLite VM instructions | `119,441` | `1,585` |
+| `codex_subagents` (`50` cached children among `106` descendants, `refresh: false`, after final parent snapshot and directory guard) | SQLite VM instructions / SQL statements | `528,782` / `22,553` | `14,122` / `15` |
+
+**Frontend flow control under blocked output (`scripts/benchmark_frontend.py`, candidate only, local synthetic Linux metrics with no wire or production latency guarantee):**
+
+| Scenario | Metric | Python `3.11.18` | Python `3.14.4` |
+|---|---|---:|---:|
+| `12` active requests with blocked output (`100,616,214` B total delivered, largest frame `8,384,687` B) | Serialized queue peak (incl. in-flight writer, below `64 MiB`) | `5` frames / `41,923,426` B | `5` frames / `41,923,426` B |
+| `12` active requests with blocked output | Total traced Python peak (includes decoded payloads and test driver) | `109,091,710` B | `109,090,078` B |
+| `8` competing long polls with blocked output (`101` samples, scheduled control request to mock RPC dispatch) | p50 / p95 latency (observational) | `136.5` / `341.4` µs | `126.6` / `204.9` µs |
+
+The `64 MiB` serialized queue bound limits queued output bytes only and is not a process memory cap.
+
 ### Stage 3 synthetic probe comparison
 
 These operation counts come from isolated Linux synthetic fixtures comparing `v0.3.0` and Stage 3, and are not production latency promises. Stage 3 itself did not change tool descriptors or require a schema migration.
@@ -122,6 +166,24 @@ Keep arm `A` (`v0.2.4`) distinct from the historical `v0.3.0` baseline and the f
 6. build and verify the source archive.
 
 The native protocol jobs use Python 3.14 and `jsonschema`. Each installs its target Codex CLI and runs in an isolated home with no account or inference. The schema checker and `tests.session_probe` start no turns, `tests.mcp_client_probe` runs two ephemeral synthetic turns on `0.180.0` only, and the independent latest-stable canary runs `--stdio-smoke` only.
+
+**Windows native wire gate (`windows-wire`).** This required job runs on `windows-latest` with Python `3.11` and `3.14` (`fail-fast: false`, `timeout-minutes: 60`), and is skipped on `schedule` and when `inputs.pinned_only` is true. Each interpreter executes 50 consecutive offline captures with no automated retry of a failing capture, alternating 25 `event-first` and 25 `ack-first` runs. Every capture is compared by SHA-256 against the canonicalized transcript built from the disk-backed fixture `tests/fixtures/native-wire.json` (on Windows, adding the extra `config/read` with `{"includeLayers": false}` per starting flow before renumbering outbound RPC IDs).
+
+```bash
+python -m scripts.stress_native_wire --report native-wire-stress.json
+python -m scripts.stress_native_wire --report native-wire-stress.json --verify
+```
+
+`--verify` checks that `native-wire-stress.json` has no `failure` entry, `completed == 50`, matching `platform` and `python`, sequential `number`, alternating `order`, and the pinned `sha256` on every capture. In CI, the artifact `native-wire-<python>-<sha>-<run_id>-<run_attempt>` uploads `native-wire-stress.json` with `if: always()` and `if-no-files-found: error`. Each capture has a 60-second `asyncio.wait_for` timeout (`CAPTURE_TIMEOUT = 60` in `tests/native_wire.py`) and an independent daemon `threading.Timer` watchdog at 75 seconds (`CAPTURE_TIMEOUT + 15`). If the event loop stalls, the watchdog persists the latest immutable snapshot with `kind: "wall-clock watchdog"`, writes it to stderr, and terminates the standalone process via `os._exit(1)`.
+
+The diagnostic record (`CaptureTrace` in `tests/native_wire.py`) omits message payloads and avoids off-thread SQLite reads. It replaces non-integer string identifiers (task, thread, turn, `rootTurnId`, RPC IDs, and deferred review keys) with session-local `ref-N` labels, unrecognized methods with `"unrecognized"`, unknown task statuses with `"unknown"`, and unknown turn statuses with `null`. Each snapshot stores `order`, `phase`, `flow`, `generation`, `alive`, `elapsed_ms`, `slowest_callback_ms`, `event_seq`, `queue`, `dispatching`, `outstanding`, `server_requests`, `pending_ids`, up to 8 lightweight `tasks` entries, and the last 24 `recent` trace events. Before backend shutdown runs in `finally`, the harness detaches `trace.report` so teardown cannot overwrite a failure snapshot. Successful captures append `number`, `order`, `sha256`, `elapsed_ms`, and `slowest_callback_ms`.
+
+Two earlier same-commit CI failures remain preserved as historical evidence:
+
+- On `v0.4.0` commit `55498873463dc6eb97123da183c8c443ac9b612a`, Windows Python `3.11` in [job 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) timed out in `test_independent_captures_and_bridge_version_changes_are_byte_stable` at `native_wire.py:332` waiting for a native review.
+- On commit `8570a965b7b6f6d931467475db8ff12b055b9f5f`, Windows Python `3.14` in [job 159490074700](https://github.com/houyhlouis/codex-mcp/actions/runs/51601185527/job/159490074700) timed out on the 2nd capture during `turn/start` after a recorded `5.474s` dispatcher stall.
+
+All seven required jobs on `8570a965b7b6f6d931467475db8ff12b055b9f5f` passed after an identical-SHA rerun. An identical-SHA rerun alone does not prove the issue fixed, and the underlying cause remains unconfirmed. No hosted CI pass is claimed here for the new `windows-wire` gate.
 
 ```bash
 python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE

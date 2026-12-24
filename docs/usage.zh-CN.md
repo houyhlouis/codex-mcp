@@ -130,7 +130,7 @@ python3 server.py review PENDING_ID
 
 如果父任务正在运行，还要传入 `expected_turn_id`。
 
-- `codex_subagents` 列出经过验证的子代理，每个子代理都有自己的 `task_id`。请按结果中的 `next_steps` 继续调用，直到它变为 `[]`，这样才能完成发现阶段并列出全部已验证的子代理。
+- `codex_subagents` 列出已验证的子代理，每个子代理都有自己的 `task_id`。请将 `nextCursor` 作为 `cursor` 传回（也可原样跟随 `next_steps`），直至 `nextCursor` 为 `null`（`next_steps` 为 `[]`）。翻页时保持 `task_id`、`refresh` 和 `archived` 不变，切勿将非零 `offset` 与 `cursor` 混用。使用 `refresh: true`（默认）时，原生同步阶段的页面可能为空（`discovery_complete: false`），期间会核验并接管或恢复子代理，完成后自动切换为返回已缓存摘要（`discovery_complete: true`）。使用 `refresh: false` 时直接读取已缓存摘要。如需查看子代理详情，请调用 `codex_get`。
 - 轮询父任务的事件时会包含子代理的事件和请求（`include_descendants` 默认为 true）。
 - 只有 `codex_events` 接受 `include_descendants`。将其设为 `false` 并传入 `task_id`，默认视图、精简视图和结果视图就只返回该任务的事件和待处理请求。单独调用 `codex_requests` 时没有 `include_descendants` 参数，查询范围仍是整个任务组。即使只观察一个任务，结果视图仍可能报告任务组的占用情况或用量变化。如果 `requests_cursor` 与当前范围不兼容，请省略该游标并重新开始。
 - 只要还有子代理在工作，`family_status` 就保持 `active`。父任务这一轮结束并不代表所有子代理都已完成。
@@ -240,7 +240,7 @@ python3 server.py review PENDING_ID
 
 它保存返回的 `cursor`，并在下一次调用中作为 `after` 传入。
 
-如果同时运行着多个任务，一次调用就可以同时观察它们，见[同时观察多个任务](tools.zh-CN.md#同时观察多个任务)。
+如果同时运行着多个任务，一次调用就可以同时观察它们，见[同时观察多个任务](tools.zh-CN.md#同时观察多个任务)。使用 `codex_list` 时，请将 `next_cursor` 作为 `cursor` 传入。使用全局 `codex_events` `view: "outcome"` 时，请将 `tasks_next_cursor` 作为 `tasks_cursor` 传入，与单任务 `cursors`、`requests_cursor` 和 `after` 相互独立。旧版数字偏移量请勿与游标混用。进行大规模重复巡检时，请先用 `codex_list` 的 `view: "compact"`（`limit` 不超过 `50`）枚举任务并跳过空页（切勿发送 `task_ids: []`），再按批传入显式 `task_ids` 和本地映射中仅与本批对应的已存 `cursors`（切勿通过 stdio 发送庞大的游标映射，不要混用 `tasks_cursor` 和显式 `task_ids`，仅合并已投递的游标，跨窗口对待处理请求 ID 去重以处理祖先和后代的重叠，并为每个新批次重置 `requests_cursor`）。
 
 **3. Codex 向主代理提问。** 某一页列出了一个 `"kind": "parent_question"` 的待处理请求。主代理知道答案，自己回答：
 

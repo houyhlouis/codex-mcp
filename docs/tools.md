@@ -92,6 +92,7 @@ Some errors add fields, for example `native_code` when Codex itself refused the 
 | `mcp_capability_required` | A request needs a capability the client did not declare, such as Tasks or forms (MCP 2026-07-28 only) | Declare the capability on that request, or use the ordinary tools |
 | `unsupported_task_operation` | A Tasks method other than get, update and cancel | Use one of the three |
 | `result_too_large` | The requested page does not fit in one result | Ask for a smaller page |
+| `frontend_overloaded` | The MCP frontend refused the request before dispatch (JSON-RPC `-32050`, `retryable: true`, `uncertain: false`) because connection limits or the output queue were full | Read pending replies or cancel excess polls, then repeat the identical keyed call if applicable. See [Frontend flow control](#frontend-flow-control) |
 | `artifact_not_found` | Unknown artifact, or it belongs to another task | Read the references again with `view: "result"` |
 | `artifact_too_large` | The content is larger than 32 MiB and was not captured | Nothing to retry; the record says so |
 
@@ -183,6 +184,18 @@ For human review through an MCP form (`codex_review_request` with `mode` set to 
 
 Pre-dispatch startup or connect timeouts set `uncertain: false` and `retryable: true` (or `retryable: false` on broker access errors) and can be retried after reconnecting. Dispatched uncertain writes and answers are not safely replayable without checking state first. A lost `codex_review_request` or `codex_respond` `tools/call` reply includes `pending_request_id` so callers can check whether that prompt remains pending. A lost `tasks/update` reply instead carries `mcp_task_id`.
 
+#### Frontend flow control
+
+Each stdio connection enforces fixed admission and output bounds so queued polls or slow client reads cannot block urgent input, cancellation, interruption, or recovery:
+
+- **Active requests per connection:** `12` in-flight total. At most `8` can be ordinary requests, and ordinary plus review or list requests (`codex_review_request` without `inputResponses`, `codex_requests`) are capped at `10`, leaving `2` slots reserved for urgent actions (`tasks/update`, `tasks/cancel`, `codex_respond`, `codex_interrupt`, `codex_resume`, `codex_review_request` with `inputResponses`, and `codex_plans` with `action: "cancel"`).
+- **Pre-dispatch overload (`frontend_overloaded`):** When admission limits are reached or ordinary requests hit a full output queue, the frontend refuses the request before dispatching it with JSON-RPC `-32050` (`MCP frontend is busy. This request was not dispatched.`), `retryable: true`, and `uncertain: false`. Read pending replies or cancel excess polls (`notifications/cancelled`), then repeat the identical keyed call if applicable.
+- **Post-dispatch disconnect:** Losing the stdio connection after dispatch is different from `frontend_overloaded`. Inspect task state and events (`codex_get`, `codex_events`, `codex_history`) and the original operation before deciding next steps. Never start a new execution solely because a connection closed.
+- **Ordered writer and output bounds:** One blocking writer thread (`mcp-stdout`), isolated from the event loop, writes response frames in FIFO order. The response queue holds up to `12` frames and `64 MiB` serialized bytes, including the frame currently being written. A separate reserve holds up to `256` small protocol or error frames (`2 MiB` combined). Exhausting that rejection reserve closes the session.
+- **Stall and EOF timers:** Output that makes no write progress for `5` seconds aborts the session, and closing allows a `1`-second EOF drain grace period. Neither timer is a per-call deadline or a delivery assurance.
+
+To avoid saturation, keep client stdout drained, cancel superseded polls, avoid holding many concurrent ordinary calls or waiting human-review forms on one connection, and prefer `view: "compact"` or `view: "outcome"` when monitoring multiple tasks.
+
 #### Conflicting arguments refused early
 
 The bridge refuses these conflicting or incomplete argument combinations before admission, new native work or recording new receipts, while still checking existing operation keys first for `codex_review`.
@@ -196,6 +209,8 @@ The bridge refuses these conflicting or incomplete argument combinations before 
 | `codex_events` `view: "outcome"` with both `task_id` and `task_ids` | `invalid_arguments` | `Use task_id or between 1 and 50 task_ids for outcome observation` |
 | `codex_events` `view: "outcome"` with `task_id`/`task_ids` and a non-zero `tasks_offset` | `invalid_arguments` | `tasks_offset applies only to outcome observation without task_id or task_ids` |
 | `codex_events` `view: "outcome"` with `cursors` for a task that is not selected | `invalid_arguments` | `Outcome cursors must name only the selected task_ids` |
+| `codex_list` or `codex_subagents` with `cursor` and a nonzero `offset` | `invalid_arguments` | `codex_list: use cursor or offset separately` / `codex_subagents: use cursor or offset separately` |
+| `codex_events` with `tasks_cursor` and a nonzero `tasks_offset` | `invalid_arguments` | `Use tasks_cursor or tasks_offset separately` |
 | `codex_get` `view: "result"` with `limit` above 200 | `invalid_arguments` | `codex_get view=result limit must be between 1 and 200` |
 | `codex_get` `view: "permissions"` with `limit` above 200 | `invalid_arguments` | `Permission receipt limit must be between 1 and 200` |
 | `codex_review` target `baseBranch`, `commit` or `custom` without `branch`, `commit` or `instructions` | `invalid_arguments` | `Base branch is required` / `Commit is required` / `Review instructions are required` |
@@ -234,11 +249,11 @@ The server never substitutes another tool. A tool name that is unknown in `full`
 
 | MCP revision | `full` compact `{"tools":[...]}` | `core` compact `{"tools":[...]}` | `full` `tools/list` result | `core` `tools/list` result |
 |---|---:|---:|---:|---:|
-| `2024-11-05, 2025-03-26` | 34,396 | 17,253 | 37,074 | 18,580 |
-| `2025-06-18, 2025-11-25` | 48,958 | 25,143 | 53,140 | 27,283 |
-| `2026-07-28` | 48,958 | 25,143 | 53,301 | 27,444 |
+| `2024-11-05, 2025-03-26` | 34,537 | 17,394 | 37,233 | 18,739 |
+| `2025-06-18, 2025-11-25` | 49,225 | 25,410 | 53,437 | 27,580 |
+| `2026-07-28` | 49,225 | 25,410 | 53,598 | 27,741 |
 
-Compact `core` lists about 49% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately at 3,246 bytes for `full` and 1,864 bytes for `core`. Fewer bytes alone do not show that a model picks the right tool more often. Only a paired evaluation with a real model can measure tool-selection quality.
+Compact `core` lists about 48% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately at 3,246 bytes for `full` and 1,864 bytes for `core`. Fewer bytes alone do not show that a model picks the right tool more often. Only a paired evaluation with a real model can measure tool-selection quality.
 
 ## Projects, status and models
 
@@ -286,10 +301,12 @@ The protocol checker report adds `checks.optional_fields_missing`, `checks.optio
 | `codex_send` | `task_id`, `prompt`, `request_id` | `mode` (`follow_up`), `expected_turn_id`, `model`, `effort`, [rich input](#rich-input) | With `mode: "follow_up"` (default), starts another turn. With `mode: "steer"`, adds input to the running turn (needs `expected_turn_id`; refuses `model`, `effort` and a non-empty `output_schema`) |
 | `codex_interrupt` | `task_id`, `expected_turn_id`, `request_id` | none | Asks Codex to stop the turn. Poll until the status is `interrupted` |
 | `codex_resume` | `task_id`, `request_id` | none | Reloads a saved conversation after a restart. Never replays a prompt |
-| `codex_list` | none | `offset` (0), `limit` (50), `view` (`default`) | Tasks, newest first |
+| `codex_list` | none | `cursor`, `offset` (0), `limit` (50), `view` (`default`) | Tasks, newest first, returning `tasks`, `next_cursor`, and `next_offset` |
 | `codex_get` | `task_id` | `view` (`default`, `compact`, `result`, `artifact`, `reconciliation` or `permissions`), `turn_id`, `result_id`, `artifact_id`, `offset`, `limit`, `requests_cursor`, `requests_limit` (50), `subagents_offset` (0), `subagents_limit` (50), `claims_offset` (0), `claims_limit` (100) | Status, latest summary, changed files, last 100 commands with exit codes, plan, usage, pending requests, subagents, and what still reserves the project |
 
 `summary` is the latest agent message written by Codex and can be an interim message while work is running. After a disconnect, `codex_resume` sets `summary` to the latest agent message of the turn in the order of Codex's saved history (using the server's journal copy when it holds richer text for that same message). Reading Codex's history during recovery stays within the existing 5-second limit: the first 100 items of the turn in order, plus up to two pages of 100 items from the newest end for longer turns. A command's exit code 0 does not by itself prove that all requested tests passed; read the output and the final report.
+
+**`codex_list` paging.** Pass `next_cursor` back as `cursor` (up to 2,048 characters) until it is `null`. Legacy numeric `offset` remains supported to enter a scan without `cursor`, and combining `cursor` with a nonzero `offset` fails with `invalid_arguments`. Each signed `page:` token binds to the database identity, retention epoch, `rowid-desc` order, and `view`. Changing `view`, advancing the retention epoch during maintenance (`VACUUM`), or sending an invalid token fails with `cursor_expired` (`Restart codex_list without cursor or offset`). New tasks inserted above the watermark do not shift active pages, deletions leave tombstones so positions remain stable, and project and protected-path access is rechecked on every page.
 
 **Steering (`codex_send` with `mode: "steer"`).** Pass the running turn's ID as `expected_turn_id`. Without it, the call fails with `stale_turn` (`Steering requires the current active expected_turn_id`). `model`, `effort` and a non-empty `output_schema` are refused when steering (`state_conflict`: `Change model/effort on a follow-up turn, not during steering`). An empty `{}` schema is ignored.
 
@@ -387,7 +404,7 @@ Read it this way:
 
 | Tool | Required | Optional (default) | Returns |
 |---|---|---|---|
-| `codex_events` | none | `task_id`, `after` (0), `limit` (100), `wait_seconds` (0, max 25), `view` (`default`, `compact` or `outcome`), `task_ids`, `cursors`, `tasks_offset`, `include_descendants` (true), `requests_cursor`, `requests_limit` (50), `event_seq`, `event_offset` | Journal events after the cursor, the next `cursor`, `has_more`, and the current pending requests |
+| `codex_events` | none | `task_id`, `after` (0), `limit` (100), `wait_seconds` (0, max 25), `view` (`default`, `compact` or `outcome`), `task_ids`, `cursors`, `tasks_cursor`, `tasks_offset`, `include_descendants` (true), `requests_cursor`, `requests_limit` (50), `event_seq`, `event_offset` | Journal events after the cursor, the next `cursor`, `has_more`, and the current pending requests |
 | `codex_history` | `task_id` | `kind` (`turns` or `items`, default `turns`), `cursor`, `limit` (50), `turn_id` | Codex's own persisted history, for recovery after an outage. `kind: "turns"` lists turn summaries; `kind: "items"` lists the items of one turn, chosen with `turn_id` set to a row's `id` from a `turns` page |
 | `codex_diff` | `task_id` | none | The diff and file list that Codex reported for the current turn, with `diff_turn_id` (not an independent Git diff). A diff from an earlier turn is never shown as the current one |
 
@@ -434,7 +451,8 @@ The result returns a coalesced state for `task_ids` in `outcomes` (status, turn,
 ```
 
 - Start without `cursors`. The first result describes the current state.
-- Without `task_id` and `task_ids`, accessible tasks are reported newest first, up to 50 per page (pages can be shorter than the limit). Loop with `tasks_offset` set to `tasks_next_offset` until `null`, keeping returned per-task `cursors` for subsequent pages and accumulating those tokens by task ID across all pages for the next sweep (the final page alone omits earlier tasks). Continue pending requests independently with `requests_cursor` set to `pending_requests_next_cursor`. Only global discovery filters inaccessible projects, while explicit `task_id` or `task_ids` calls still fail. Exact outcomes (`include_descendants: false`) may still report changes to family claims or usage.
+- Without `task_id` and `task_ids`, accessible tasks are reported newest first, up to 50 per page (pages can be shorter than the limit or size-bounded under 2 MiB). Continue global windows by passing `tasks_next_cursor` as `tasks_cursor` (up to 2,048 characters) until `null`, keeping it separate from per-task `cursors`, pending-request continuation (`requests_cursor` set to `pending_requests_next_cursor`), and detailed journal or fragment replay (`after`, `event_seq`, `event_offset`). Legacy numeric `tasks_offset` (`tasks_next_offset`) remains accepted to enter a global scan without `tasks_cursor`, and combining `tasks_cursor` with a nonzero `tasks_offset` fails with `invalid_arguments`. Accumulate returned per-task `cursors` by task ID across all pages for the next sweep (the final page alone omits earlier tasks). Normally later windows echo saved cursors forward without acknowledging changes. When a global scan receives more than `512` cursor entries, a key longer than `2,048` characters, or a reply that would exceed the `2 MiB` budget, it sets `cursors_partial: true` with `cursor_guidance` and returns only the cursors for tasks delivered on that page. Global `tasks_cursor` is a signed `page:` token bound to the database identity, retention epoch, `rowid-desc` order, and `include_descendants` scope. Passing it with explicit `task_id`/`task_ids`, changing scope, or advancing the retention epoch during maintenance fails with `cursor_expired` (`Restart global codex_events view=outcome without tasks_cursor, tasks_offset or cursors`). Inserts newer than the watermark do not shift active global pages, deletions leave tombstones, and project and protected-path access is rechecked on every page for both tasks and pending requests. Only global discovery filters inaccessible projects, while explicit `task_id` or `task_ids` calls still fail. In outcome mode, `pending_requests_next_cursor` is likewise bound to database identity, retention epoch, request epoch, task scope, and `include_descendants`. Exact outcomes (`include_descendants: false`) may still report changes to family claims or usage.
+- **Large repeated sweeps (1 MiB stdio frame limit).** At scales such as `10,000` tasks, never submit one huge `cursors` map over stdio. Keep a local by-task cursor map and merge only delivered cursors by task ID, leaving previously saved entries untouched even when a response returns empty `outcomes`. For repeatable sweeps, enumerate `codex_list` with `view: "compact"` and `limit` at most `50`, advancing `next_cursor` as `cursor`, and skip empty `codex_list` pages (never send `task_ids: []`). For each non-empty window, call `codex_events` with `view: "outcome"`, explicit `task_ids`, and only the applicable saved `cursors` for those IDs (never pass a global `tasks_cursor` with explicit `task_ids`). Within each batch, advance `requests_cursor` whenever `pending_requests_has_more` is `true`, retain the last non-null `pending_requests_next_cursor` while draining additional changes, deduplicate pending requests by ID within and across windows (ancestor and descendant tasks can overlap), end the batch when `has_more` is `false` even if pending requests remain unresolved, and reset `requests_cursor` for each new batch.
 - `result_ref` in an entry is the ready-made `codex_get` call that returns the [turn result](#turn-results-and-artifacts).
 - `suggested_wait_seconds` tells you how long to wait before the next call: 0 while a request is pending, 1 while a task is running, otherwise 5.
 - Streamed text and command output do not count as a change. They are still available through the normal event replay, which keeps its own numeric `after` cursor. In this view, `after`, `event_seq` and `event_offset` are not used.
@@ -515,17 +533,16 @@ The human prompt and the terminal review always load and verify the complete req
 |---|---|---|---|
 | `codex_settings` | `task_id`; `request_id` for changes | `scope` (`get`, `next`, `current`), `expected_turn_id`, `model`, `effort`, `approval_mode` (`ask`/`approve_for_me`), `collaboration_mode` (`default`/`plan`), `service_tier`, `access` (`read`/`write`), `budget` | Reads or changes settings (`model`, `effort` and `service_tier` come from `codex_models`). `current` applies to the running turn only (needs `expected_turn_id`) and cannot change access, collaboration mode or budget; `next` applies to future turns. Existing pending approvals keep their reviewer. `budget` sets the [family budget](#family-usage-and-budgets) (root task, `scope: "next"`) and applies at once |
 | `codex_delegate` | `task_id`, `prompt`, `request_id` | `expected_turn_id` (required if the parent is `running` or `waiting`; refused with `stale_turn` if that turn has ended), `contract` | Asks the parent to spawn or control its native subagents; the parent decides whether to use them, and children are found with `codex_subagents`. `contract` is described under [structured questions and delegation contracts](#structured-questions-and-delegation-contracts) |
-| `codex_subagents` | `task_id` | `refresh` (true), `archived` (false), `limit` (50, 1–200), `offset` (0), `cursor` (leave out on the first call) | Discovers and lists verified native descendants of the parent task. Returns `subagents`, `nextCursor`, `next_offset`, `note` and `next_steps` |
+| `codex_subagents` | `task_id` | `cursor` (leave out on the first call), `limit` (50, 1–200), `refresh` (true), `archived` (false), `offset` (0) | Discovers and lists verified native descendants of the parent task. Returns `subagents`, `nextCursor`, `next_offset`, `next_steps`, `refresh`, `discovery_complete`, and `note` |
 
-**Paging `codex_subagents`** has two steps:
+**Paging `codex_subagents`** uses one opaque cursor until `nextCursor` is `null` (or follow `next_steps` unchanged until it is `[]`). Keep `task_id`, `refresh`, and `archived` identical across continuation calls.
 
-1. **Discovery (`refresh: true`, the default).** Call without `cursor`, then call again with `cursor` set to the returned `nextCursor` until `nextCursor` is `null`. These calls find and verify new native children. Their `subagents` list is only a snapshot of the local list and can repeat the same children from page to page; `note` says so.
-2. **Listing (`refresh: false`).** Call with `refresh: false` and `offset: 0`, then with `offset` set to `next_offset` until `next_offset` is `null`. This returns every verified child once, including children that are known locally but not listed by Codex.
-
-- **Follow `next_steps`.** It holds the exact next call, for example `[{"tool": "codex_subagents", "arguments": {"task_id": "...", "limit": 50, "archived": false, "refresh": false, "offset": 0}}]`, or `[]` when the list is complete. It switches from discovery to listing by itself.
-- **Short pages.** A page is kept under about 6 MiB, so it can return fewer than `limit` children when their records are large. `next_offset` then continues after the last child returned.
-- **Changing lists.** Offsets can shift if children are added or archived while you are listing. Start again from `offset: 0` if you need an exact result.
-- **Archived children.** `archived: true` lists previously verified archived children. Archived native threads that were never verified are not loaded.
+- **Single continuation flow.** Start without `cursor`, then pass each returned `nextCursor` back as `cursor` until `null`. Legacy numeric `offset` stays available only to enter a listing without `cursor`, and combining `cursor` with a nonzero `offset` fails with `invalid_arguments`.
+- **Native sync (`refresh: true`, default).** Each call fetches at most one native `thread/list` page. When `archived` is `false`, unverified or unloaded children on that page are verified and can be joined or resumed under the adoption lock. While native discovery pages remain, `discovery_complete` is `false` and `subagents` can be empty with a non-null `nextCursor`. Once native discovery finishes, the bridge records a local watermark and switches automatically to delivering cached summaries (`discovery_complete: true`) under the same cursor flow.
+- **Cached reads (`refresh: false`).** Skips native `thread/list` discovery and pages cached verified descendants directly with `discovery_complete: true`.
+- **Scope, restart, and cycle rules.** Each signed `page:` token binds to the database identity, retention epoch, `id-asc` order, parent scope (`id`, `thread_id`, `session_id`, `parent_task_id`, `root_task_id`, `project_id`, `project`, `archived`), `refresh`, and `archived`. During native discovery, it also binds the live Codex connection and backend generation and detects repeated native cursors. Changing scope, restarting Codex, hitting a native cursor cycle, or advancing the retention epoch fails with `cursor_expired` (`Restart codex_subagents on the available parent without cursor or offset`).
+- **Short pages and size limits.** Delivery pages stay under about 6 MiB, so a page can return fewer than `limit` children when records are large. If a single child's metadata exceeds the page budget, the call fails with `result_too_large`.
+- **Archived children and capability gaps.** `archived: true` lists previously verified archived children without adopting unverified archived native threads. If the installed Codex lacks native subagent listing (`optional_native_capability_unavailable`), `next_steps` suggests restarting with `refresh=false` and no cursor for cached descendants only.
 
 Each child has `can_accept_direct_input`. When it is `false`, use `codex_delegate` on that child's parent (`parent_task_id`). Parent `codex_events` and `codex_requests` also show the children's requests. `codex_get` pages child summaries separately with `subagents_offset`, `subagents_limit` and `subagents_next_offset`.
 
@@ -1016,6 +1033,9 @@ This support follows the published specification and pinned schemas. Official MC
 | Pending request shown in full | Up to 4 KiB. Larger requests appear as a summary with a 512-character preview |
 | Request detail page | 65,536 characters by default, 262,144 at most |
 | MCP input frame | 1 MiB |
+| Frontend active requests per connection | 12 total (at most 8 ordinary, at most 10 ordinary plus prompt/list, 2 reserved for urgent) |
+| Frontend stdio output queue | 12 response frames / 64 MiB serialized bytes (incl. active write), separate 256 error frames / 2 MiB reserve |
+| Frontend stalled output / EOF drain grace | 5 seconds without progress / 1 second grace (neither is a per-call deadline or delivery assurance) |
 | Codex frame / broker response | 16 MiB / 32 MiB |
 | Concurrent independent task families | `max_tasks` (default 4) |
 

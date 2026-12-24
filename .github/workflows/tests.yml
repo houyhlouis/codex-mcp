@@ -72,6 +72,33 @@ jobs:
       - name: Verify source ZIP
         run: python scripts/build_source_zip.py --verify
 
+  windows-wire:
+    if: github.event_name != 'schedule' && !inputs.pinned_only
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Capture 50 consecutive native wire transcripts
+        run: python -m scripts.stress_native_wire --report native-wire-stress.json
+      - name: Verify all 50 pinned captures
+        run: python -m scripts.stress_native_wire --report native-wire-stress.json --verify
+      - name: Preserve per-attempt timings and redacted failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-wire-${{ matrix.python }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: native-wire-stress.json
+          if-no-files-found: error
+
   protocol:
     if: github.event_name != 'schedule' || inputs.pinned_only
     strategy:

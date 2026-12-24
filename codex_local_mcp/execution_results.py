@@ -69,28 +69,19 @@ def _snapshot(store, identity, status):
     task, turn = identity["task_id"], identity["turn_id"]
     if store.db.execute("SELECT 1 FROM result_expirations WHERE task_id=? AND turn_id=?", (task, turn)).fetchone():
         raise BridgeError("Turn result expired under the operator retention policy", code="result_expired", ids=identity)
-    row = store.db.execute("""SELECT id,revision,
-            json_extract(data,'$.task_id','$.thread_id','$.turn_id','$.status',
-                         '$.evidence_completeness','$.terminal_preview','$.agent_claims[#-1]') AS projection,
-            json_array_length(data,'$.artifacts') AS artifact_count
-        FROM turn_results WHERE task_id=? AND turn_id=? AND json_extract(data,'$.status') IS NOT 'inProgress'
-        ORDER BY revision LIMIT 1""", (task, turn)).fetchone()
-    if not row:
+    with store.transaction():
+        snapshot = store.evidence.pages.terminal(task, turn, ARTIFACT_LIMIT)
+        if snapshot:
+            row, value, counts = snapshot
+            if value["status"] != status or any(value.get(k) != v for k, v in identity.items()):
+                raise _invalid()
+            return {**value, "result_id": row["id"], "revision": row["revision"], "artifact_count": counts["artifacts"]}
         # Older bridges sometimes observed completion after a newer turn
         # started. Capture only this turn's retained evidence, once.
-        with store.transaction():
-            value = store.evidence.capture(task, turn, hydrate=True)
+        value = store.evidence.capture(task, turn, hydrate=True)
         if value["status"] != status or any(value.get(k) != v for k, v in identity.items()):
             raise _invalid()
         return value
-    owner, thread, native_turn, observed, completeness, summary, claim = json.loads(row["projection"])
-    if (owner, thread, native_turn, observed) != (task, identity["thread_id"], turn, status):
-        raise _invalid()
-    artifacts = [json.loads(r[0]) for r in store.db.execute("""SELECT item.value FROM turn_results r,
-        json_each(r.data,'$.artifacts') item WHERE r.id=? LIMIT ?""", (row["id"], ARTIFACT_LIMIT))]
-    return {"result_id": row["id"], "revision": row["revision"], "evidence_completeness": completeness,
-            "terminal_preview": summary, "agent_claims": [claim] if claim else [],
-            "artifact_count": row["artifact_count"], "artifacts": artifacts}
 
 
 def _output(store, identity, snapshot):

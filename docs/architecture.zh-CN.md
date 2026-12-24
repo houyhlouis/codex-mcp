@@ -28,6 +28,7 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`diagnostics.py`](../codex_local_mcp/diagnostics.py) | 检查安装情况，包括 CLI 版本和运行中 broker 的健康状况。只有 `doctor --start-broker` 会请求启动 broker |
 | [`probe_environment.py`](../codex_local_mcp/probe_environment.py) | 为无需账号的 CLI 检查提供临时主目录，只传入允许列表中的环境变量 |
 | [`mcp.py`](../codex_local_mcp/mcp.py) | MCP stdio 服务器、协议协商、进度通知和表单提示（表单本身由 `mcp_presentation.py` 构建，通用的调用处理逻辑在 `mcp_call.py` 中） |
+| [`mcp_output.py`](../codex_local_mcp/mcp_output.py) | 有界 FIFO stdio 输出写入器（`StdioOutput`），使用单个阻塞写入线程（`mcp-stdout`）、响应帧与错误帧独立保留区、停顿看门狗以及 EOF 排空宽限期 |
 | [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py)、[`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | MCP 2026-07-28 的独立适配器，处理每个请求声明的能力、审核表单和 Tasks 扩展 |
 | [`execution_results.py`](../codex_local_mcp/execution_results.py) | 核验操作回执与已确认回合，从不可变的 `turn_results` 证据中读取已完成 MCP Tasks 的有界终态投影 |
 | [`task_dependencies.py`](../codex_local_mcp/task_dependencies.py) | 维护内存中的原生实时依赖（`turn.rootTurnId`、`collabAgentToolCall` 的 `wait` 与 `spawnAgent`），并为 Tasks 句柄上的子代理阻塞项核验 `scope_hash` |
@@ -38,7 +39,8 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`tools.py`](../codex_local_mcp/tools.py) | 34 个工具的 schema、参数规范化与校验、错误标注和允许分派的工具列表（结果封装和大小限制在 `results.py` 中） |
 | [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断以及响应和帧的大小限制 |
 | [`broker.py`](../codex_local_mcp/broker.py) | 启动、查找和停止 broker，提供私有的进程间通信通道 |
-| [`service.py`](../codex_local_mcp/service.py) | 任务操作、审批请求的转发、事件重放和恢复 |
+| [`service.py`](../codex_local_mcp/service.py) | 后台 broker 门面模块，持有实时状态映射和后台任务，并在各拆分模块间协调任务与控制操作 |
+| [`event_processor.py`](../codex_local_mcp/event_processor.py) | 在 broker 事件循环上有序处理入站原生消息和断开连接（格式错误处理、逻辑回合投影、进度缺口和断连清理），独立于 `queries.py` 中的只读查询与日志重放 |
 | [`sessions.py`](../codex_local_mcp/sessions.py) | 单个 Codex 连接上的原生线程与会话身份校验、`Scope` 匹配、按线程隔离的 `SessionTrust` 失效屏障以及审核方模式映射 |
 | [`native_sessions.py`](../codex_local_mcp/native_sessions.py) | 被动的原生会话发现（调用 `thread/list`，不登记项目也不启动工作），以及已停止根会话的显式导入校验与登记 |
 | [`operations.py`](../codex_local_mcp/operations.py) | 持久化的操作受理、执行、重放、失败结算、清理以及 `WorkspaceBusy` 错误 |
@@ -52,8 +54,12 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`authority.py`](../codex_local_mcp/authority.py) | 说明接受请求会授予哪些权限，统一规定谁可以接受请求 |
 | [`decisions.py`](../codex_local_mcp/decisions.py)、[`guidance_retention.py`](../codex_local_mcp/guidance_retention.py) | 结构化问题、委派约定及其记录的保留期限 |
 | [`reconciliation.py`](../codex_local_mcp/reconciliation.py) | 在工作中断后生成核对报告，说明请求了什么、实际发生了什么、还有哪些情况未知 |
-| [`outcomes.py`](../codex_local_mcp/outcomes.py)、[`supervision.py`](../codex_local_mcp/supervision.py) | 用于同时观察多个任务的结果视图，以及支持该视图和决定回执的带索引的小型数据表 |
+| [`outcomes.py`](../codex_local_mcp/outcomes.py)、[`supervision.py`](../codex_local_mcp/supervision.py) | 用于同时观察多个任务的结果视图（含全局 `tasks_cursor` 键集分页、单任务结果游标、前向保留游标及按范围绑定的待处理请求续查游标），以及支持该视图和决定回执的带索引的小型数据表 |
+| [`pagination.py`](../codex_local_mcp/pagination.py) | 绑定数据库身份、保留纪元、排序方向和查询范围的无状态 HMAC 签名 `page:` 续查令牌（`Continuation`、`TaskScan`），以及共用的 `outcome:` 令牌签名与校验 |
+| [`queries.py`](../codex_local_mcp/queries.py) | 同步任务列表查询（`list_tasks`，单页项目描述符与路径身份校验缓存上限为 200 个项目）、待处理请求分页（`request_page`）以及事件日志等待（`events`） |
+| [`children.py`](../codex_local_mcp/children.py) | 单游标 `codex_subagents` 同步逻辑（`discover`、`page`、`summaries`），每次调用最多读取一页原生 `thread/list`，原生 I/O 期间不持有事务或任务组锁，在发现阶段检测环路，完成后按水位线分页返回已缓存子代理 |
 | [`evidence.py`](../codex_local_mcp/evidence.py) | 汇总回合结果，包括 Codex 在该回合报告的内容、各项信息的来源和存放大段内容的产物 |
+| [`evidence_pages.py`](../codex_local_mcp/evidence_pages.py) | 面向大型不可变 `turn_results` JSON 的可丢弃结构版本 11 `evidence_offsets` 索引，存储带摘要校验的稀疏 UTF-8 字节偏移量和终止前缀指针 |
 | [`artifact_cache.py`](../codex_local_mcp/artifact_cache.py) | 为 `evidence.py` 提供进程内的 LRU 缓存，存放已通过完整校验的产物字节（最多 128 个产物，总计不超过 64 MiB） |
 | [`incidents.py`](../codex_local_mcp/incidents.py) | 实现 `incident-export`，仅导出任务结构，省略任务内容 |
 | [`retention.py`](../codex_local_mcp/retention.py) | 实现供操作者使用的 `backup` 和 `prune` 命令，负责制定计划、保护数据和清理 |
@@ -117,19 +123,21 @@ sequenceDiagram
 - 客户端重新连接后，从保存的游标继续重放事件就不会遗漏任何内容。
 - broker 或 Codex 重启后，活动任务会变为 `needs_resume`，待处理请求会过期。`codex_resume` 会重新加载对话，并根据 Codex 的历史记录核对最近一个回合。Codex 以流式方式发出但 broker 从未收到的事件无法重建。可以用 `codex_history` 分页读取 Codex 保存的历史记录。
 - 读取 Codex 输出和处理事件由两个独立的任务负责。因此，处理子代理事件时可以查询 Codex，不会阻塞响应。
+- `pagination.py` 签发无状态的签名 `page:` 游标，绑定数据库身份、保留纪元（维护 `VACUUM` 前递增）、排序顺序与精确查询范围。删除操作保留墓碑记录，高于水位线的新增条目不会移动当前扫描位置，每页都会重新核验项目和路径访问权限。旧版数字偏移量仅可在不带游标时作为扫描入口。
 - 所有任务变更都经过 `lifecycle.py`，只更新最新记录中的相应字段。即使对 Codex 的调用耗时很长，旧的任务副本也绝不会覆盖较新的事件。文件差异等结果都带有所属回合的 ID。
 - 项目是否被占用取决于数据库中的*工作区占用记录*，仅看任务状态无法判断。因此，在两个回合之间以及重启后，排队中的指令或活动目标仍会占用项目。回合结束时，broker 会主动向 Codex 核查。每当 Codex 确认一项工作已结束，broker 就会解除相应的工作区占用。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
 - `operation_context.py` 独立于错误代码和重试策略，跟踪五种投递证据（`before_write`、`native_refusal`、`acknowledged`、`unknown`、`partial_effect`），并在操作被拒绝后阻止子任务写入。如果不支持向队列添加指令，或因预算限制在发送前拒绝操作，只有相关记录仍未变更时才会恢复原有的预留和占用记录。原生端返回错误响应会记录为 `native_refusal`（消息已发出，不可盲目重发）。结果未知或部分生效时保留预留记录。收到确认后会先记录操作已被接受，再刷新状态。即使预留记录已恢复，操作回执仍可能是 `uncertain`。
 - `sessions.py` 通过 `SessionTrust` 维护实时信任，仅在 `start`、`resume` 或 `fork` 通过核验后才会建立。消息进入时，读取器会在 broker 事件循环上同步触发失效屏障，早于有序事件工作器等待子代理发现，且绝不获取任务组锁、写入锁或等待其他原生消息。收到 `thread/settings/updated`（设置缺失或未通过 `Scope.matches` 校验，包括缺少 `environments`）、`thread/closed`，以及状态为 `notLoaded` 或格式无效的 `thread/status/changed` 时，只会推进该线程的修订号并使其失效。失效会清除实时 `Scope`、将任务移出已加载集合、递增 `protocol_epochs`、清理该线程缓存的 `native_observations` 和 `file_proposals`，按需隔离任务，并使受影响的实时审批过期。`incoming` 只记录不可丢弃的条目，受事件队列预算限制，断开连接时 `reset()` 会清空 `live`、`revisions`、`incoming` 和已加载任务集合。`write_guard` 在按线程作用域的变更写入前拍摄 `(generation, sequence)` 快照，后续恢复绝不会让旧修订号下的写入重新生效。
 - `native_sessions.py` 每次调用仅针对一个已授权的项目目录，发现阶段始终传入 `register=False`。只有 `_register` 会在单个 SQLite 事务中写入项目和任务登记记录，最终归属复核与登记之间不包含任何 `await`。
-- `operations.py` 仅在简短的预留和清理事务中持有 `admission_lock`，绝不跨越原生 I/O 或任务组锁。`submit` 在单个事务中检查 `operation_tombstones`、已存 `operations` 行、关停状态和 `admissions` 后再预留新键，释放锁与登记工作任务之间没有挂起点。控制操作在各自的任务组锁下运行（`codex_interrupt` 和 `codex_worktrees` 除外），`_acknowledge` 和 `_failure` 会在单个事务中一并提交回执和 `resources.finish`。`finally` 阶段会重新获取 `admission_lock`，除非 `managed_worktrees.retained(key)` 仍需保留，否则删除 `admissions` 行并移除 `project_operations[key]`。
+- `operations.py` 仅在简短的预留和清理事务中持有 `admission_lock`，绝不跨越原生 I/O 或任务组锁。`submit` 在单个事务中检查 `operation_tombstones`、已存 `operations` 行、关停状态和 `admissions` 后再预留新键，释放锁与登记工作任务之间没有挂起点。控制操作在各自的任务组锁下运行（`codex_interrupt` 和 `codex_worktrees` 除外），`_acknowledge` 和 `_failure` 会在单个事务中一并提交回执和 `resources.finish`。`finally` 阶段会重新获取 `admission_lock`，除非 `managed_worktrees.retained(key)` 仍需保留，否则删除 `admissions` 行并移除 `project_operations[key]`。`FamilyLocks` 在挂起等待 `asyncio.Lock` 之前，会先在 `Counter`（`_users`）中登记活跃持有者和排队等待者，因为锁从持有者移交给首个等待者期间 `Lock.locked()` 可能为 `False`。在正常退出、异常或取消时，`finally` 块都会递减 `_users[lock]`，仅当计数归零且字典中的条目仍为同一把锁时才删除该锁，避免按操作或空闲任务组持续累积登记项。
 - `lifecycle.py` 将观测到的回合标识和已知进度分开处理，避免重复解码任务。核对占用记录时，先将观测结果保存为不可变的 `ClaimObservation` 快照，再由 `reconciliation.py` 中的纯函数进行分类。只有修订号仍然匹配时才会同步应用更新。
 - `tools.py` 统一了选择代码审查目标和项目的规则，保留了现有别名。注册项目仍无需操作标识，工具描述符也保持不变。
 - 启动工作时只会短暂持有全局锁，用于检查各项限制并记录操作标识。随后调用 Codex 时，每个任务组各用一把锁。中断和回答无需等待这把锁，因此一个项目中耗时较长的调用不会耽误停止另一个项目的工作。
 - 在 macOS 和 Linux 上，前端通过 Unix 套接字向 broker 发出请求时，建立连接、发送请求和等待回复共用一个时限（工具调用为 90 秒，内部 `ping` 为 2 秒），关闭连接最多等待 1 秒。broker 读取请求限时 10 秒，发送回复限时 5 秒，关闭连接限时 1 秒。因此，即使客户端卡住，也无法阻塞 `stop` 或关停流程。
+- `mcp.py` 和 `mcp_output.py` 将每个 stdio 连接限制为最多 `12` 个在途请求（普通最多 `8` 个，普通加审核/列表最多 `10` 个，预留 `2` 个槽位给紧急输入、取消、中断和恢复）。单个与事件循环隔离的有序阻塞写入线程（`mcp-stdout`）最多缓冲 `12` 帧响应和 `64 MiB` 序列化字节（含正在写入的帧），并另设 `256` 个小型协议或错误帧、合计最多 `2 MiB` 的独立保留区（耗尽该保留区会关闭会话）。输出无进展 `5` 秒会中止会话，关闭时提供 `1` 秒 EOF 排空宽限期（两者均非单次调用超时或送达保证）。派发前过载会返回 `frontend_overloaded`（JSON-RPC `-32050`，`retryable: true`，`uncertain: false`）。派发后断连则须检查任务、事件和原始操作，不可直接发起新工作。
 - 发往 Codex 的消息有 30 秒的总时限，涵盖等待发送、发送以及等待回复（仅限请求）。如果在写入任何内容之前就已超时，可以重试。写入期间超时则会关闭与 Codex 的共享连接并触发恢复流程，避免一次卡住的写入阻塞其他任务组。
 - 预算达到软限制后会触发协作式停止。如果在向 Codex 发出中断之前就失败了，只要任务、回合、Codex 连接和当前生效的停止请求均未改变，broker 就会依次间隔 1、2 和 4 秒重试（总计最多尝试 4 次）。结果不确定的中断会在 `budget_stop.interrupt` 中报告，绝不会自动重发。
-- 来自 Codex 的事件会在有容量上限的队列中等待处理（最多 1,024 个事件或 4 MiB）。队列满时，只会丢弃流式进度增量，并在日志中写入 `bridge/event_gap` 标记。如果仅受保护的事件就会超出上限，broker 会断开与 Codex 的连接，活动任务会变为 `needs_resume`。
+- 来自 Codex 的事件会在有容量上限的队列中等待处理（最多 1,024 个事件或 4 MiB）。队列满时，只会丢弃流式进度增量，并在日志中写入 `bridge/event_gap` 标记。如果仅受保护的事件就会超出上限，broker 会断开与 Codex 的连接，活动任务会变为 `needs_resume`。当队列中仍有待处理事件时，`AppServer._dispatch_events` 会在连续处理 `16` 个事件（`EVENT_DISPATCH_BATCH`）或达到 `10 ms`（`EVENT_DISPATCH_SECONDS`）后执行 `await asyncio.sleep(0)` 让出事件循环，使读取任务在持续积压就绪回调的情况下仍能投递 RPC 响应。
 - 如果当前版本无法识别 Codex 发来的某条消息，只要安全可行，就会把影响限制在该消息所属的任务内。格式错误的请求会被拒绝，不会授予任何权限。
 - 每个工具返回的结果都小于 8 MiB。长列表会分页，大型请求会显示摘要，可按需获取完整内容。
 - 数据库带有结构版本号。备份后，升级会在一个事务中完成。如果升级失败，原有状态会保留。
@@ -138,7 +146,9 @@ sequenceDiagram
 - 清理绝不会自动执行。`prune` 只能在 broker 停止后运行，应用清理计划前会再次检查计划。移除操作结果时会留下一个小标记，确保同一个操作标识永远无法让工作再执行一次。游标指向已清理的事件时会得到明确的错误。
 - 每次回答请求都会留下决定回执，记录请求、提案的哈希值、决定、时间和答复渠道。渠道由可信适配器（客户端提示框或终端）确定，工具参数不能指定。回执仅供查阅，不能作为日后授权的依据。
 - `approvals.py` 将接收和提案更新与受影响请求的 `revision` 及 `proposal_revision` 同步提交。任何 SQLite 事务都不会跨越 `await`，审批路径也绝不获取受理锁或任务组锁。投递在让出执行前先将状态从 `pending` 声明为 `answering`，随后在原生写入锁内的 `before_send` 和 `check_write` 中复核实时信任、提案哈希、请求修订号、执行绑定、`scope_hash` 以及表单哈希与过期时间，在发送前写入决定回执，发送后提交 `answered` 和日志事件。
+- `event_processor.py` 在 broker 事件循环上有序应用入站原生消息和断开连接，独立于 `queries.py` 的只读任务列表、请求分页和日志重放。`backend.py`（`AppServer`）负责读取器、事件队列和工作协程，`sessions.py`（`SessionTrust`）在入口处执行屏障校验并撤销权限，`approvals.py` 负责请求接收与提案绑定，`lifecycle.py` 负责回合修订号、占用记录和请求过期，`resources.py` 负责用量统计，`service.py` 作为门面持有实时映射和后台任务。事件分派在使用请求或提案前检查捕获的代次与会话修订号，在子代理发现后重新核验归属（接管逻辑持有自身锁），且不获取受理锁或任务组锁，因此事件可以先于或晚于控制操作的确认到达。子代理发现、队列读取和删除扫描在 SQLite 事务之外执行，每条通知则在单个事务中一并提交逻辑回合、日志条目和投影。回合完成同时处理迟到的确认，并仅清理匹配的审核和提案状态。进度缺口会将证据标为不完整，协议错误会撤销并隔离受影响任务的会话，断连则会先清空会话与实时状态并使 `pending` 和 `answering` 请求过期，再唤醒观察者。
 - `execution_results.py` 在核验操作回执与 `acknowledged_turn` 快照时，固定已确认回合在 `turn_results` 中首个非 `inProgress` 修订版本（较旧桥接数据缺失时仅捕获一次）。活跃句柄会保护所绑定回合不被清理，直至按操作者保留策略过期。
+- `evidence_pages.py` 在可丢弃的 `evidence_offsets` 表中为大于 16 KiB 的不可变 `turn_results` 记录存储带摘要校验的稀疏 UTF-8 字节偏移量（数据库结构版本仍为 11），读取时通过 SQLite 增量 Blob I/O 获取所需片段。原始 JSON、规范化哈希、数组顺序、结果 ID、保留规则和过期机制仍是权威依据。数据库触发器会在 `INSERT`、`DELETE` 和 `UPDATE` 时使受影响条目失效（包括回滚到 `v0.4.0` 后），索引缺失或损坏时会触发一次经校验的完整重建（含历史未建索引旧行）。
 - `protocol_tasks.py` 对执行元数据强制执行 CAS `revision` 校验和终态不可变性（最多 1,024 条记录，每条上限 64 KiB，输入历史最多 128 条，终态保留 24 小时）。仅当终态写入超出 64 KiB 时，才会精简实时输入字段（`item_id`、`form_hash`、`expires_at`、`deny_only`），命名空间维护在单个事务内执行。
 - `task_dependencies.py` 在回合投影提交后同步更新内存中的回合生命周期。每次范围核验都会重建完整实时路径（`task_id`、`thread_id`、`turn_id`、`session_id`、`verified_generation` 和信任修订号）并计算 `scope_hash`。
 - `forms.py` 在收件箱投影、事件日志或 `raw_requests` 保留数据之前省略不受支持或敏感的提示内容。`approvals.py` 仅存储脱敏后的作用域元数据和警告标记。

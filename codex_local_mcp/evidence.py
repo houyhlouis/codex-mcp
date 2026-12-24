@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 
 from .artifact_cache import ArtifactCache
+from .evidence_pages import CATEGORIES, IDENTITY, RevisionPages, canonical, select
 from .security import BridgeError, read_project_file, redact
 from .lifecycle import TERMINAL
 from . import native_turns
@@ -17,11 +18,6 @@ INLINE_BYTES = 16 * 1024
 ARTIFACT_BYTES = 32 * 1024 * 1024
 READ_BYTES = 64 * 1024
 MAX_READ_BYTES = 256 * 1024
-CATEGORIES = ("agent_claims", "observed_commands", "reported_changes", "artifacts", "limitations")
-
-
-def canonical(value):
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def preview(text, limit=INLINE_BYTES):
@@ -204,6 +200,7 @@ class Evidence:
     def __init__(self, store):
         self.store, self.db = store, store.db
         self._cache = ArtifactCache()
+        self.pages = RevisionPages(self.db)
 
     def hydrate_history(self, task_id, turn_id, fallback_status):
         status, seen = fallback_status, False
@@ -270,8 +267,9 @@ class Evidence:
             if not history:
                 raise BridgeError("No observed result for this task and turn", code="not_found")
             turn = {"thread_id": head.get("thread_id"), "status": history["status"]}
-        previous = self.db.execute("SELECT * FROM turn_results WHERE task_id=? AND turn_id=? ORDER BY revision DESC LIMIT 1", (task_id, turn_id)).fetchone()
-        old = json.loads(previous["data"]) if previous else {}
+        previous = self.db.execute(f"SELECT {IDENTITY} FROM turn_results WHERE task_id=? AND turn_id=? ORDER BY revision DESC LIMIT 1",
+                                   (task_id, turn_id)).fetchone()
+        old = self.pages.read(previous)[0] if previous else {}
         current = head.get("turn_id") == turn_id
         gaps = list(head.get("evidence_gaps", [])) if current else old.get("evidence_completeness", {}).get("gaps", ["historical_evidence"])
         if historical and "historical_evidence" not in gaps:
@@ -318,7 +316,9 @@ class Evidence:
             return {**value, "result_id": previous["id"], "revision": previous["revision"], "sha256": digest}
         revision = previous["revision"] + 1 if previous else 1
         result_id = str(uuid.uuid4())
-        self.db.execute("INSERT INTO turn_results VALUES (?,?,?,?,?,?,?)", (result_id, task_id, turn_id, revision, time.time(), digest, json.dumps(value)))
+        row = {"id": result_id, "task_id": task_id, "turn_id": turn_id, "revision": revision,
+               "created_at": time.time(), "sha256": digest}
+        self.pages.insert(row, value, previous, old.get("status"))
         return {**value, "result_id": result_id, "revision": revision, "sha256": digest}
 
     def result(self, task_id, turn_id, offset=0, limit=50, result_id=None):
@@ -328,25 +328,43 @@ class Evidence:
             raise BridgeError("codex_get view=result limit must be between 1 and 200", code="invalid_arguments")
         with self.store.transaction():
             if result_id is None:
-                value = self.capture(task_id, turn_id, hydrate=True)
+                snapshot = self.capture(task_id, turn_id, hydrate=True)
+                counts = {k: len(snapshot[k]) for k in CATEGORIES}
+                value = select(snapshot, counts, lambda key, start, count: snapshot[key][start:start + count], offset, limit)
             else:
-                row = self.db.execute("SELECT * FROM turn_results WHERE id=? AND task_id=?", (result_id, task_id)).fetchone()
+                row = self.db.execute(f"SELECT {IDENTITY} FROM turn_results WHERE id=? AND task_id=?", (result_id, task_id)).fetchone()
                 if not row or (turn_id and row["turn_id"] != turn_id):
                     raise BridgeError("Result version is not retained for this task and turn", code="not_found")
-                value = {**json.loads(row["data"]), "result_id": row["id"], "revision": row["revision"], "sha256": row["sha256"]}
+                if self.db.execute("SELECT 1 FROM result_expirations WHERE task_id=? AND turn_id=?", (task_id, row["turn_id"])).fetchone():
+                    raise BridgeError("Turn result has expired under the operator retention policy", code="result_expired",
+                                      ids={"task_id": task_id, "turn_id": row["turn_id"]})
+                value, counts = self.pages.read(row, offset, limit)
+                value.update(result_id=row["id"], revision=row["revision"], sha256=row["sha256"])
         # One position pages the combined categories; nothing is silently lost.
-        entries = [(key, entry) for key in CATEGORIES for entry in value[key]]
-        page = entries[offset:offset + limit]
+        sizes = {key: len(value[key]) for key in CATEGORIES}
+        size = sum(sizes.values())
+        total = sum(counts.values())
         from .results import result_size
-        while True:
-            result = {**value, **{key: [v for k, v in page if k == key] for key in CATEGORIES},
-                      "counts": {key: len(value[key]) for key in CATEGORIES},
-                      "next_offset": offset + len(page) if offset + len(page) < len(entries) else None}
-            if result_size({"result": result}) <= 2 * 1024 * 1024:
-                return result
-            if len(page) <= 1:
-                raise BridgeError("Result entry exceeds the response budget", code="result_too_large")
-            page.pop()
+
+        def fit(n):
+            page = value if n == size else select(value, sizes, lambda k, start, count: value[k][:count], limit=n)
+            result = {**page, "counts": counts, "next_offset": offset + n if offset + n < total else None}
+            return result if result_size({"result": result}) <= 2 * 1024 * 1024 else None
+
+        # Keep the longest fitting prefix without repeatedly encoding almost
+        # the entire oversized page for each entry removed.
+        if result := fit(size):
+            return result
+        low, high, best = 1, size - 1, None
+        while low <= high:
+            n = (low + high) // 2
+            if result := fit(n):
+                best, low = result, n + 1
+            else:
+                high = n - 1
+        if best is None:
+            raise BridgeError("Result entry exceeds the response budget", code="result_too_large")
+        return best
 
     def read(self, task, artifact_id, offset=0, limit=READ_BYTES):
         if type(offset) is not int or offset < 0:

@@ -2,8 +2,6 @@
 
 import asyncio
 import json
-import os
-import stat
 import sys
 import time
 import traceback
@@ -12,16 +10,15 @@ from contextvars import ContextVar
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import approvals, operations, projects, sessions, native_sessions
+from . import approvals, event_processor, operations, projects, sessions, native_sessions
 from .operations import WorkspaceBusy
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
-from .contract import (CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, REPLACEABLE_PROGRESS,
-                       native_message_error, native_reply_error)
+from .contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, native_reply_error
 from .extensions import ExtendedControls
 from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
-from .security import BridgeError, project_boundaries, project_path, redact, within, same_path
-from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
-from . import reconciliation, outcomes, authority, decisions, processes, procscan, workspace_processes, native_turns
+from .security import BridgeError, project_path, redact, within, same_path
+from .results import bounded_result
+from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns
 from .managed_worktrees import ManagedWorktrees
 from .operation_context import OperationContext
 from .task_dependencies import Dependencies
@@ -71,7 +68,7 @@ class Service(ExtendedControls):
         # family lock. Final acknowledgement/admission cleanup follows its release.
         self.admission_lock = asyncio.Lock()
         self.mutation_lock = self.admission_lock
-        self.family_locks = {}
+        self.family_locks = operations.FamilyLocks()
         self.project_operations = {}
         self.managed_worktrees = ManagedWorktrees(self)
         self.operation_tasks = {}
@@ -477,6 +474,9 @@ class Service(ExtendedControls):
             raise BridgeError("This native conversation was deleted; its audit journal remains available", code='state_conflict')
         if projects is not None:
             if task["project_id"] not in projects:
+                # Implicit scans can skip any number of inaccessible projects.
+                if discovery and len(projects) >= 200:
+                    del projects[next(iter(projects))]
                 projects[task["project_id"]] = self.store.get("projects", task["project_id"])
             descriptor = projects[task["project_id"]]
         else:
@@ -516,48 +516,7 @@ class Service(ExtendedControls):
         return any(r.get("blocking", True) for _, r in self.store.records("requests", statuses=("pending",), family_id=task_id, light=True))
 
     def request_page(self, task_id=None, cursor=None, limit=50, *, include_descendants=True):
-        if task_id:
-            self.task(task_id, allow_deleted=True, light=True)
-        exact = task_id is not None and not include_descendants
-        scope = {"task_id": task_id} if exact else {"family_id": task_id}
-        # Keep the family prefix (including pre-retention cursors) for all
-        # standalone readers. A family position cannot resume an exact page.
-        prefix = f"exact_requests:{task_id}:" if exact else f"requests:{task_id or '*'}:"
-        epoch = self.store.db.execute("SELECT request_epoch FROM retention_state WHERE id=1").fetchone()[0]
-        try:
-            if cursor is not None and not cursor.startswith(prefix):
-                if cursor.startswith(("requests:", "exact_requests:", "outcome_requests:")):
-                    raise BridgeError("Pending-request scope changed; restart without a cursor", code="cursor_expired",
-                                      next_steps=["Restart codex_events without requests_cursor or codex_requests without cursor"],
-                                      details={"resume_cursor": None, "cursor_kind": "requests"})
-                raise ValueError
-            parts = cursor[len(prefix):].split(":") if cursor is not None else ["0"]
-            if len(parts) not in (1, 2):
-                raise ValueError
-            cursor_epoch, after = (0, int(parts[0])) if len(parts) == 1 else (int(parts[0]), int(parts[1]))
-            if min(cursor_epoch, after) < 0:
-                raise ValueError
-        except (TypeError, ValueError) as exc:
-            raise BridgeError("Invalid pending-request cursor", code='invalid_arguments') from exc
-        if cursor is not None and cursor_epoch != epoch:
-            raise BridgeError("Pending-request cursor has expired; restart without a cursor", code="cursor_expired",
-                              next_steps=["Restart codex_requests or the embedded requests page without its cursor"],
-                              details={"resume_cursor": None, "cursor_kind": "requests"})
-        if epoch:
-            prefix += f"{epoch}:"
-        if after > self.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
-            raise BridgeError("Pending-request cursor is ahead of this request list; restart without a cursor", code='invalid_arguments')
-        pending = list(self.store.records("requests", statuses=("pending",), **scope, light=True, after=after, limit=limit + 1))
-        summaries, last = [], after
-        for seq, request in pending[:limit]:
-            summary = request
-            if summaries and result_size({"requests": [*summaries, summary]}) > REQUEST_PAGE_BUDGET:
-                break
-            summaries.append(summary)
-            last = seq
-        more = any(seq > last for seq, _ in pending)
-        return {"requests": summaries, "next_cursor": prefix + str(last) if more else None,
-                "has_more": more, "total": self.store.request_count(**scope)}
+        return queries.request_page(self, task_id, cursor, limit, include_descendants=include_descendants)
 
     @staticmethod
     def pending_fields(page):
@@ -614,81 +573,11 @@ class Service(ExtendedControls):
                 "workspace_claims_total": claims_total, "workspace_reserved": bool(claims_total),
                 "event_cursor": self.store.highwater()}
 
-    @staticmethod
-    def _listing_identity(parts):
-        identity = []
-        for part in parts:
-            try:
-                info = os.lstat(part)
-            except FileNotFoundError:
-                identity.append(None)
-                continue
-            # A protected link can stay unchanged while its target moves.
-            linked = stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            identity.append((info.st_dev, info.st_ino, info.st_mode, Path(part).resolve() if linked else None))
-        return identity
+    def list_tasks(self, offset=0, limit=50, view="default", cursor=None):
+        return queries.list_tasks(self, offset, limit, view, cursor)
 
-    def _listed_project(self, task, projects, verified):
-        key, path = task["project_id"], task["project"]
-        if key not in projects:
-            # Keep at most one maximum page of descriptors, even when a deep
-            # offset traverses a different project for every historical task.
-            if len(projects) == 200:
-                oldest = next(iter(projects))
-                del projects[oldest]
-                verified.pop(oldest, None)
-            projects[key] = self.store.get("projects", key)
-        descriptor = projects[key]
-        # Aliases and potentially missing worktrees need the ordinary checks.
-        if path != descriptor["path"] or descriptor.get("worktree"):
-            self.checked_task(task, allow_deleted=True, projects=projects)
-            return descriptor
-        if key in verified and verified[key][0] == Path.home():
-            home, parts, previous = verified[key]
-        else:
-            directory = Path(path)
-            if not directory.is_absolute() or ".." in directory.parts or directory.drive.startswith("\\\\"):
-                return None
-            home, private_dirs, protected_files = project_boundaries(self.config)
-            paths = (directory, home, *private_dirs, *protected_files)
-            parts = tuple(dict.fromkeys(str(p) for end in paths for p in (*reversed(end.parents), end)))
-            previous = None
-        # Either the project or a protected path can change independently.
-        # Bind the full check to the same chains on both sides.
-        identity = self._listing_identity(parts)
-        if identity != previous:
-            self.checked_task(task, allow_deleted=True, projects=projects)
-            if home != Path.home() or identity != self._listing_identity(parts):
-                return None
-            verified[key] = home, parts, identity
-        return descriptor
-
-    def list_tasks(self, offset=0, limit=50, view="default"):
-        records, projects, verified = [], {}, {}
-        visible = 0
-        for _, task in self.store.records("tasks", light=True, visible=True, reverse=True):
-            try:
-                project = self._listed_project(task, projects, verified)
-            except (BridgeError, OSError):
-                continue
-            if project is None:
-                continue
-            visible += 1
-            if visible <= offset:
-                continue
-            if len(records) == limit:
-                break
-            if view == "compact":
-                task = {k: v for k, v in task.items() if k not in ("process_scan", "workspace_execution_project")}
-            else:
-                task = self.lifecycle.view(self.store.get("tasks", task["id"]))
-            if project.get("removed"):
-                task["project_removed"] = True
-            records.append(bounded_result(decisions.task_view(task), 128 * 1024))
-        while len(records) > 1 and result_size({"tasks": records}) > 6 * 1024 * 1024:
-            records.pop()
-        return {"tasks": records, "view": view,
-                "next_offset": offset + len(records) if offset + len(records) < visible else None}
+    async def subagents(self, task_id, cursor=None, limit=50, refresh=True, archived=False, offset=0):
+        return await children.page(self, task_id, cursor, limit, refresh, archived, offset)
 
     def register_project(self, path):
         key = projects.project_id(path)
@@ -1575,7 +1464,9 @@ class Service(ExtendedControls):
                 self.task(known["id"], light=True)
                 return known.get("root_task_id", known["id"])
         else:
-            return key
+            # Exact retries already share the worker registered by operation
+            # key. An unscoped operation has no task family to serialize.
+            return None
         begins = name in ("codex_start", "codex_resume", "codex_review", "codex_compact", "codex_delegate") or (
             name == "codex_send" and args.get("mode", "follow_up") == "follow_up") or (
             name == "codex_queue" and args.get("action") in ("add", "start")) or (
@@ -1807,30 +1698,10 @@ class Service(ExtendedControls):
         return self.trust.verify(task, result, checkpoint, **options)
 
     def begin_turn(self, task_id, turn_id, source="event", *, review_entry=False):
-        current = self.store.task_head(task_id)
-        if turn_id and current.get("turn_id") != turn_id and native_turns.recorded_root(self.store, current, known=(turn_id,)) == turn_id:
-            # A later root event can resolve an otherwise unknown native start.
-            self.resources.merge_nested(task_id, current["turn_id"], turn_id)
-        review = self.inline_reviews.get(task_id)
-        if turn_id and not (review and review["sent"] and review["turn_id"] is None and source == "implicit" and not review_entry):
-            self.scheduler.observed_turn(task_id, turn_id)
-        reservation = self.store.task_head(task_id).get("queue_reservation") or {}
-        task = self.lifecycle.begin(task_id, turn_id, source=source)
-        if (turn_id and task.get("turn_id") == turn_id and reservation.get("outcome") == "accepted"
-                and turn_id != reservation.get("after_turn_id")):
-            self.record_execution(task_id, self.backend.generation)
-        return task
+        return event_processor.begin_turn(self, task_id, turn_id, source, review_entry=review_entry)
 
     def _apply_observed_turn(self, task, observed, method, params):
-        """Called inside the notification transaction, before journaling and evidence."""
-        if not observed.turn_id or not method.startswith(("item/", "turn/")):
-            return task
-        entry = (params.get("item", {}).get("type") == "enteredReviewMode"
-                 or method == "turn/completed" and not observed.nested)
-        if method in REPLACEABLE_PROGRESS and self.lifecycle.tracked_progress(task, observed.turn_id):
-            return task
-        source = "event" if method == "turn/started" else "implicit"
-        return self.begin_turn(task["id"], observed.turn_id, source=source, review_entry=entry)
+        return event_processor.apply_observed_turn(self, task, observed, method, params)
 
     def reserve_turn(self, task_id, fields=None):
         task = self.task(task_id)
@@ -2263,301 +2134,34 @@ class Service(ExtendedControls):
 
     async def events(self, after=0, limit=100, wait_seconds=0, task_id=None, include_descendants=True,
                      requests_cursor=None, requests_limit=50, event_offset=0, event_seq=0, view="default",
-                     task_ids=None, cursors=None, tasks_offset=0):
-        if view == "outcome":
-            return await outcomes.wait(self, task_ids=task_ids, task_id=task_id, cursors=cursors,
-                include_descendants=include_descendants, wait_seconds=wait_seconds, tasks_offset=tasks_offset,
-                limit=limit, requests_cursor=requests_cursor, requests_limit=requests_limit)
-        if task_id:
-            self.task(task_id, allow_deleted=True, light=True)
-        family_root = task_id if task_id and include_descendants else None
-        clock = asyncio.get_running_loop().time
-        deadline = clock() + min(wait_seconds, 25)
-        async with self.changed:
-            while True:
-                result = self.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-                page = self.request_page(task_id, requests_cursor, requests_limit, include_descendants=include_descendants)
-                remaining = deadline - clock()
-                if result["events"] or page["total"] or remaining <= 0:
-                    break
-                try:
-                    await asyncio.wait_for(self.changed.wait(), remaining)
-                except TimeoutError:
-                    break
-        result.update(self.pending_fields(page))
-        result["view"] = view
-        if task_id:
-            task = self.task(task_id, allow_deleted=True, light=True)
-            result.update(task_status=task["status"], turn_id=task.get("turn_id"))
-            if view == "compact":
-                result.update(counts=task["counts"], evidence_complete=task.get("evidence_complete"),
-                              workspace_reserved=bool(self.store.claim_count(task.get("root_task_id", task_id))))
-        return result
+                     task_ids=None, cursors=None, tasks_offset=0, tasks_cursor=None):
+        return await queries.events(self, after, limit, wait_seconds, task_id, include_descendants,
+            requests_cursor, requests_limit, event_offset, event_seq, view, task_ids, cursors, tasks_offset, tasks_cursor)
 
     async def on_exit(self, reason):
-        self.cancel_budget_timers()
-        self.resources.disconnect()
-        self.trust.reset()
-        self.dependencies.turns.clear()
-        self.deletion_requests.clear()
-        self.raw_requests.clear()
-        self.file_proposals.clear()
-        with self.store.transaction():
-            for _, task in self.store.records("tasks", light=True, recovery=True):
-                processes.capture(self, task)
-                if processes.pending(self.store.task_head(task["id"])):
-                    processes.hold(self, task["id"])
-                elif self.store.claims(task_id=task["id"]) and task["id"] not in self.protocol_quarantine:
-                    self.store.claim(task["id"], "uncertain", "uncertain", {"reason": "backend_disconnected"})
-                if task["status"] in ACTIVE:
-                    self.lifecycle.gap(task["id"], "backend_disconnected", disconnected=True)
-                    self.store.event(task["id"], "bridge/disconnected", {"reason": reason,
-                        "event_gap_possible": True, "recovery": "Resume, then page through codex_history"})
-            for _, req in self.store.records("requests", statuses=("pending", "answering"), light=True):
-                if req["status"] in ("pending", "answering"):
-                    self.store.update("requests", req["id"], {"status": "expired"})
-        await self.wake()
+        await event_processor.on_exit(self, reason)
 
     async def on_message(self, msg):
-        ingress = self.trust.receive(msg) if isinstance(msg, dict) else None
-        task = self.protocol_task(msg)
-        error = native_message_error(msg)
-        if error:
-            await self.protocol_error(msg, task, error)
-            return
-        if task and task["id"] in self.protocol_quarantine and msg["method"] != "thread/deleted":
-            if "id" in msg:
-                await self.protocol_error(msg, task, "task requires verified resume after a protocol error", new_error=False)
-            else:
-                with self.store.transaction():
-                    self.store.event(task["id"], msg["method"], self.safe_payload(msg.get("params", {})))
-                await self.wake()
-            return
-        if "id" in msg:
-            duplicates = [req for _, req in self.store.records("requests", rpc_id=msg["id"], generation=self.backend.generation, statuses=("pending", "answering"))]
-            if duplicates:
-                for task_id in {req["task_id"] for req in duplicates} - ({task["id"]} if task else set()):
-                    await self.protocol_error({"method": msg["method"]}, self.task(task_id), "duplicate active native request id")
-                await self.protocol_error(msg, task, "duplicate active native request id")
-                return
-        try:
-            await self._on_message(msg, task, ingress)
-        except OptionalCapabilityUnavailable as exc:
-            await self.protocol_error(msg, task, str(exc))
-        except (KeyError, TypeError, ValueError, AttributeError) as exc:
-            await self.protocol_error(msg, task, f"invalid native fields ({type(exc).__name__})")
-        except BridgeError as exc:
-            raise NativeCompatibilityError(msg["method"], self.backend.version, str(exc)) from exc
+        await event_processor.on_message(self, msg)
 
     def protocol_task(self, msg):
-        params = msg.get("params") if isinstance(msg, dict) else None
-        if not isinstance(params, dict):
-            return None
-        thread = params.get("thread")
-        nested_id = thread.get("id") if isinstance(thread, dict) else None
-        thread_id = params.get("threadId")
-        if thread_id and nested_id and thread_id != nested_id:
-            return None
-        identity = thread_id or nested_id
-        return self.task_for_thread(identity) if isinstance(identity, str) and identity else None
+        return event_processor.protocol_task(self, msg)
 
     def quarantine_reply(self, method, thread_id, reason):
         task = self.task_for_thread(thread_id)
         self._record_protocol_error(method, task, reason, request=False, new_error=True)
 
     def _record_protocol_error(self, method, task, reason, *, request, new_error):
-        data = {"code": NativeCompatibilityError.code, "method": method, "codex_version": self.backend.version,
-                "reason": reason, "scope": "task" if task else ("request" if request else "backend"),
-                "event_gap_possible": True, "recovery": "Resume, then page through codex_history"}
-        with self.store.transaction():
-            if task and new_error:
-                self.trust.invalidate(task["thread_id"], "native_protocol_error", quarantine=True)
-            self.store.event(task["id"] if task else None, "bridge/protocol_error", data)
+        event_processor.record_protocol_error(self, method, task, reason, request=request, new_error=new_error)
 
     async def protocol_error(self, msg, task, reason, *, new_error=True):
-        request = isinstance(msg, dict) and "id" in msg
-        method = msg.get("method") if isinstance(msg, dict) and isinstance(msg.get("method"), str) else ""
-        self._record_protocol_error(method, task, reason, request=request, new_error=new_error)
-        if request:
-            request_id = msg["id"] if type(msg["id"]) in (str, int) else None
-            await self.backend.respond(request_id, error={"code": -32602,
-                "message": "Malformed native request; no permission granted. " + reason})
-        await self.wake()
-        if not task and not request:
-            raise NativeCompatibilityError(method, self.backend.version, reason)
+        await event_processor.protocol_error(self, msg, task, reason, new_error=new_error)
 
     async def _on_message(self, msg, task, ingress):
-        method, params = msg.get("method", ""), msg.get("params") or {}
-        if ingress and (self.trust.stale(ingress) or method == "thread/unarchived" and ingress.observation_only):
-            # Verification or revocation overtook a queued observation.
-            if "id" in msg:
-                await approvals.intake(self, msg, None, method, params, None)
-            elif task and not ingress.needs_child_adoption:
-                self.store.event(task["id"], method, self.safe_payload(params))
-                await self.wake()
-            return
-        if task and task.get("deleted") and method != "thread/deleted":
-            if "id" in msg:
-                await self.backend.respond(msg["id"], error={"code": -32601, "message": "Unsupported or unowned request; no permission granted"})
-                with self.store.transaction():
-                    self.store.event(task["id"], "bridge/request_rejected", {"method": method, "reason": "deleted_conversation"})
-            elif not method.startswith("codex/event/") and method != "item/reasoning/textDelta":
-                with self.store.transaction():
-                    self.store.event(task["id"], method, self.safe_payload(params))
-            await self.wake()
-            return
-        if (not (ingress and ingress.observation_only)
-                and (not task or task.get("native_child") and task["id"] not in self.loaded)
-                and (params.get("threadId") or method == "thread/started")
-                and method not in ("thread/deleted", "thread/archived", "thread/unarchived", "thread/closed", "thread/settings/updated")
-                and not (method == "thread/status/changed" and params.get("status", {}).get("type") == "notLoaded")):
-            task = await self.adopt_message_thread(params)
-        if task and method == "thread/queue/changed":
-            self.mark_native_intent(task["id"], "queue", "native_queue_changed")
-            self.schedule_reconciliation(task["id"])
-            await self.sync_queue(task["id"])
-            task = self.task(task["id"])
-        if task:
-            # Adoption and queue reconciliation may await native I/O.
-            stream = "id" not in msg and method.startswith("item/") and method in REPLACEABLE_PROGRESS
-            task = self.store.task_head(task["id"]) if stream else self.store.get("tasks", task["id"])
-            review = self.inline_reviews.get(task["id"])
-            if review and (not review["sent"] or review["generation"] != self.backend.generation):
-                review = None
-            observed = self.lifecycle.observe_turn(task, method, params, review)
-            turn_id = observed.turn_id
-            # A root may have been imported while discovery waited for I/O.
-            # Only hand off an unowned request or proposal to a verified child
-            # whose active turn was established independently of this message.
-            if ingress and ingress.needs_child_adoption and not (
-                    task.get("native_child") and task.get("thread_id") == ingress.thread_id
-                    and self.trust.verified(task) and not self.trust.stale(ingress)
-                    and turn_id and turn_id == params.get("turnId") == self.lifecycle.active_turn(task)):
-                if "id" in msg:
-                    await approvals.intake(self, msg, None, method, params, None)
-                return
-            if observed.error:
-                await self.protocol_error(msg, task, observed.error)
-                return
-            if observed.deferred_root:
-                if review:
-                    review["deferred"][turn_id] = observed.deferred_root
-                with self.store.transaction():
-                    self.mark_native_intent(task["id"], "turn", "unresolved_turn_identity")
-                    self.store.event(task["id"], method, self.safe_payload(params))
-                self.schedule_reconciliation(task["id"])
-                await self.wake()
-                return
-        if method == "bridge/event_gap" and "id" not in msg:
-            with self.store.transaction():
-                if task:
-                    if params.get("turnId"):
-                        self.begin_turn(task["id"], params["turnId"], source="implicit")
-                    self.lifecycle.gap(task["id"], "event_ingress_budget")
-                self.store.event(task["id"] if task else None, "bridge/event_gap", self.safe_payload(params))
-            if task:
-                self.schedule_budget_check(task["id"])
-            await self.wake()
-            return
-        if "id" in msg:
-            return await approvals.intake(self, msg, task, method, params, turn_id if task else None)
-        # Raw internal reasoning and legacy duplicate event streams are not public progress.
-        if method.startswith("codex/event/") or method == "item/reasoning/textDelta":
-            return
-        if not task:
-            if method in ("warning", "configWarning", "error", "deprecationNotice"):
-                with self.store.transaction():
-                    self.store.event(None, method, self.safe_payload(params))
-                await self.wake()
-            return
-        deletion_check = None
-        deleting = (task["id"],)
-        if method == "thread/deleted":
-            request = self.deletion_requests.get(task["id"])
-            if request and request[0] == self.backend.generation:
-                deleting = tuple(key for key, value in self.deletion_requests.items() if value == request)
-            for _ in range(3):
-                deletion_check, _ = await self.prepare_release_scan(task["id"], deleting=deleting)
-                if deletion_check is not False:
-                    break
-        with self.store.transaction():
-            task = self._apply_observed_turn(task, observed, method, params)
-            if (method in ("turn/started", "turn/completed") or method in ("item/started", "item/completed")
-                    and params.get("item", {}).get("type") == "commandExecution" or method == "thread/status/changed"):
-                self.invalidate_process_check(task["project"])
-            if method == "item/started" and params.get("item", {}).get("type") == "fileChange":
-                self.update_proposal(task, params, params["item"].get("id"), params["item"].get("changes"))
-            elif method == "item/started" and params.get("item", {}).get("type") == "commandExecution":
-                if turn_id == task.get("turn_id") and not any(command.get("id") == params["item"].get("id") for command in task.get("commands", [])):
-                    self.mark_native_intent(task["id"], "background", "native_activity")
-            elif method == "item/fileChange/patchUpdated":
-                self.update_proposal(task, params, params.get("itemId"), params.get("changes"))
-            safe = self.safe_payload(params)
-            self.store.event(task["id"], method, safe, content_redacted=safe != params)
-            if method.startswith(("item/autoApprovalReview/", "autoApprovalReview/")) and method.endswith("/completed"):
-                # A late decision still belongs in the audit trail of its turn.
-                authority.native_receipt(self, task, params)
-            if turn_id and method.startswith(("item/", "turn/")) and turn_id != task.get("turn_id") and method != "turn/completed":
-                pass
-            elif method == "turn/started":
-                pass  # begin_turn also handles duplicate notifications after completion.
-            elif method == "thread/archived":
-                self.lifecycle.archive(task["id"], "archive")
-            elif method == "thread/unarchived":
-                self.mark_native_intent(task["id"], "background", "unarchive")
-                self.lifecycle.archive(task["id"], "unarchive")
-            elif method == "thread/deleted":
-                requested = self.deletion_requests.get(task["id"], (None,))[0] == self.backend.generation
-                self.record_deletion(task["id"], requested=requested, native_conversation="deleted", process_check=deletion_check, deleting=deleting)
-            elif method == "thread/status/changed":
-                self.lifecycle.metadata(task["id"], {"native_status": params.get("status")})
-                if params.get("status", {}).get("type") == "active":
-                    self.mark_native_intent(task["id"], "background", "native_activity")
-            elif method in ("thread/goal/updated", "thread/goal/cleared"):
-                self.mark_native_intent(task["id"], "goal", "native_goal_changed")
-            elif method == "turn/diff/updated":
-                self.lifecycle.project(task["id"], turn_id, {"diff": safe.get("diff", ""), "diff_turn_id": turn_id})
-            elif method.startswith("item/autoApprovalReview/") or method.startswith("autoApprovalReview/"):
-                self.lifecycle.project(task["id"], turn_id or task.get("turn_id"), {"last_automatic_review": {"method": method, "data": safe}})
-            elif method == "turn/completed" and not observed.nested:
-                self.complete_turn(task["id"], turn_id, params["turn"])
-            elif method == "serverRequest/resolved":
-                for _, req in self.store.records("requests", task_id=task["id"], rpc_id=params.get("requestId"), statuses=("pending", "answering")):
-                    if req["task_id"] == task["id"] and req["rpc_id"] == params.get("requestId") and req["status"] in ("pending", "answering"):
-                        self.store.update("requests", req["id"], {"status": "resolved"})
-                        self.raw_requests.pop(req["id"], None)
-                self.lifecycle.answered(task["id"], task.get("turn_id"), self.blocking_requests(task["id"]))
-            elif method == "item/completed":
-                self.lifecycle.item(task["id"], turn_id or task.get("turn_id"), safe["item"])
-            elif method == "turn/plan/updated":
-                self.lifecycle.project(task["id"], turn_id, {"plan": safe.get("plan", [])})
-            elif method == "thread/tokenUsage/updated":
-                self.resources.tokens(task, params)
-                self.lifecycle.metadata(task["id"], {"usage": safe.get("tokenUsage"), "usage_scope": "cumulative"})
-        if method in ("turn/started", "item/started", "item/completed"):
-            self.dependencies.observe(task, method, params)
-        self.schedule_budget_check(task["id"])
-        if method in ("turn/completed", "item/completed", "thread/queue/changed", "thread/status/changed",
-                      "thread/closed", "thread/settings/updated", "thread/goal/updated", "thread/goal/cleared", "thread/archived", "thread/unarchived", "thread/deleted"):
-            self.schedule_reconciliation(task["id"])
-            if task.get("root_task_id"):
-                self.schedule_reconciliation(task["root_task_id"])
-        await self.wake()
+        return await event_processor.dispatch(self, msg, task, ingress)
 
     def complete_turn(self, task_id, turn_id, native):
-        task = self.task(task_id, light=True)
-        turn = self.lifecycle.turn(task_id, turn_id)
-        if turn_id == task.get("turn_id") and turn and turn["status"] not in TERMINAL:
-            self.mark_native_intent(task_id, "background", "turn_completion")
-        self.lifecycle.complete(task_id, turn_id, native["status"], self.safe_payload(native.get("error")), native=native)
-        if task.get("turn_id") == turn_id:
-            self.dependencies.turns.pop(task_id, None)
-        review = self.inline_reviews.get(task_id)
-        if review and review["turn_id"] == turn_id:
-            self.inline_reviews.pop(task_id, None)
-        for key in list(self.file_proposals):
-            if key[1:3] == (task["thread_id"], turn_id):
-                self.file_proposals.pop(key, None)
+        event_processor.complete_turn(self, task_id, turn_id, native)
 
     def proposal_key(self, params):
         return approvals.proposal_key(self, params)

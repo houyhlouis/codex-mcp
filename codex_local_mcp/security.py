@@ -20,6 +20,7 @@ class BridgeError(Exception):
         "unsupported_task_operation": ("MCP task operation is not supported", False, False, ("Use tasks/get, tasks/update or tasks/cancel for a returned execution id",)),
         "mcp_capability_required": ("Required per-request MCP capability is absent", False, False, ("Declare the required capability on this request or use ordinary tools",)),
         "mcp_version_unsupported": ("Per-request MCP version is unsupported", False, False, ("Select a supported version from server/discover",)),
+        "frontend_overloaded": ("MCP frontend refused this request before dispatch", True, False, ("Read pending replies or cancel excess polls, then retry the same request with the same operation_id if applicable",)),
         "tool_not_in_profile": ("Tool is unavailable in the selected frontend profile", False, False, (FULL_PROFILE_RESTART,)),
         "incident_preview_mismatch": ("Incident changed or preview confirmation is missing", False, False, ("Preview the incident again and confirm its exact preview_id",)),
         "internal_error": ("Unexpected internal failure; side effects cannot be ruled out", False, True, ("Inspect codex_status, codex_get and codex_events before repeating a mutation",)),

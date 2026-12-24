@@ -73,13 +73,16 @@ class AuditFrontendTest(unittest.IsolatedAsyncioTestCase):
     async def test_f21_inflight_requests(self):
         server = mcp.MCP(None)
         started, all_started, hold = set(), asyncio.Event(), asyncio.Event()
-        active = []
+        active, rejected = [], []
 
         async def handle(message):
             started.add(message["id"])
-            if len(started) == 64:
+            if len(started) == mcp.ORDINARY_REQUESTS:
                 all_started.set()
             await hold.wait()
+
+        async def write(message):
+            rejected.append(message)
 
         async def lines(stream):
             for i in range(64):
@@ -88,10 +91,18 @@ class AuditFrontendTest(unittest.IsolatedAsyncioTestCase):
             active.extend(server.requests.values())
             # EOF exercises the router's own cancellation and cleanup.
 
-        with patch.object(mcp, "stdio_lines", lines), patch.object(server, "handle", handle):
+        with (patch.object(mcp, "stdio_lines", lines), patch.object(server, "handle", handle),
+              patch.object(server, "write", write)):
             await asyncio.wait_for(server.run(), 5)
         observed = FINDINGS["F21"]["observed"]
-        self.assertEqual(len(active), observed["active"])
+        self.assertEqual(len(active), mcp.ORDINARY_REQUESTS)
+        self.assertLess(len(active), observed["active"])
+        self.assertEqual(started, set(range(mcp.ORDINARY_REQUESTS)))
+        self.assertEqual([message["id"] for message in rejected], list(range(mcp.ORDINARY_REQUESTS, 64)))
+        for message in rejected:
+            error = message["error"]["data"]["error"]
+            self.assertEqual((error["code"], error["retryable"], error["uncertain"]),
+                             ("frontend_overloaded", True, False))
         self.assertTrue(all(task.cancelled() for task in active))
         self.assertEqual(len(server.requests), observed["after_eof"])
 
@@ -190,13 +201,16 @@ class AuditWorkflowTest(ServiceHarness):
         step = {"tool": "codex_subagents", "arguments": {"task_id": parent["id"], "limit": 1}}
         refresh, delivered = [], []
         with patch.object(self.service, "get", wraps=self.service.get) as get:
-            for _ in range(4):
+            for _ in range(3):
                 self.assertEqual(step["tool"], "codex_subagents")
                 refresh.append(step["arguments"].get("refresh", True))
                 page = await dispatch(self.service, step["tool"], step["arguments"])
-                child, = page["subagents"]
-                delivered.append(child["id"])
+                self.assertEqual(len(page["subagents"]), int(page["discovery_complete"]))
+                delivered.extend(child["id"] for child in page["subagents"])
                 step = page["next_steps"][0] if page["next_steps"] else None
+                if step:
+                    self.assertEqual(step["arguments"]["cursor"], page["nextCursor"])
+                    self.assertNotIn("offset", step["arguments"])
         self.assertIsNone(step)
         resumes = self.outbound("thread/resume")
         self.assertCountEqual([m["params"]["threadId"] for m in resumes], [c["thread_id"] for c in children])
@@ -204,12 +218,11 @@ class AuditWorkflowTest(ServiceHarness):
             "readOnlyHint": BY_NAME["codex_subagents"]["annotations"]["readOnlyHint"],
             "loaded_before": loaded_before, "thread_resume_calls": len(resumes), "loaded_after": len(self.service.loaded),
         }, FINDINGS["F11"]["observed"])
-        self.assertEqual(get.call_count, FINDINGS["F19"]["observed"]["full_gets_for_four_child_pages"])
-        self.assertEqual([call.args[0] for call in get.call_args_list], delivered)
-        self.assertEqual({
-            "native_cursors": [m["params"]["cursor"] for m in self.outbound("thread/list")],
-            "local_ordinals": [ids.index(child) for child in delivered], "refresh": refresh,
-        }, FINDINGS["F22"]["observed"])
+        get.assert_not_called()
+        self.assertEqual([m["params"]["cursor"] for m in self.outbound("thread/list")],
+                         FINDINGS["F22"]["observed"]["native_cursors"])
+        self.assertEqual(delivered, ids)
+        self.assertEqual(refresh, [True, True, True])
 
     async def test_f13_schema_runtime_matrix(self):
         expected = FINDINGS["F13"]["observed"]
@@ -257,8 +270,15 @@ class AuditWorkflowTest(ServiceHarness):
         raw = json.dumps(matrix, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), expected["matrix_sha256"])
         self.assertEqual(len(matrix), expected["schema_acceptances"])
-        live_raw = json.dumps(live, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
-        self.assertEqual(hashlib.sha256(live_raw).hexdigest(),
+        # Verify the additive field separately, then reconstruct the exact
+        # previous working matrix without changing a frozen schema or case.
+        previous = json.loads(json.dumps(live))
+        for _, _, name, _, schema in previous:
+            if name == "codex_events":
+                self.assertEqual(schema["properties"].pop("tasks_cursor"), {
+                    "type": "string", "minLength": 1, "maxLength": 2048, "description": "Global tasks_next_cursor"})
+        previous_raw = json.dumps(previous, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        self.assertEqual(hashlib.sha256(previous_raw).hexdigest(),
                          "ef78d96ba33413e0200783f47f53e7057701bfc758bc193bb3ed827f09ad47cd")
         self.assertEqual(len(live), expected["schema_acceptances"])
         self.assertEqual(rejected, expected["bridge_rejections"])
@@ -296,35 +316,46 @@ class AuditWorkflowTest(ServiceHarness):
         for identity in ("1", "2", "3"):
             self.add_task(identity)
         expected = FINDINGS["F18"]["observed"]
-        tools = (("codex_list", "tasks", "offset", "next_offset", {}),
-                 ("codex_events", "outcomes", "tasks_offset", "tasks_next_offset", {"view": "outcome"}))
+        tools = (("codex_list", "tasks", "offset", "next_offset", "cursor", "next_cursor", {}),
+                 ("codex_events", "outcomes", "tasks_offset", "tasks_next_offset",
+                  "tasks_cursor", "tasks_next_cursor", {"view": "outcome"}))
         first = {}
-        for tool, field, offset, continuation, options in tools:
+        for tool, field, offset, continuation, cursor, token, options in tools:
             page = first[tool] = await dispatch(self.service, tool, {**options, "limit": 2})
             self.assertEqual([t["id"] for t in page[field]], expected["first"])
             self.assertEqual(page[continuation], expected["offset"])
             static = await dispatch(self.service, tool, {**options, "limit": 2, offset: page[continuation]})
             self.assertEqual([t["id"] for t in static[field]], expected["unchanged_second"])
             self.assertIsNone(static[continuation])
+            self.assertIsNone(static[token])
+            self.assertIsInstance(page[token], str)
 
         # Interleave a committed mutation between reads without relying on a race.
         if change == "insert":
             self.add_task("4")
         else:
             self.service.lifecycle.archive("3", "delete")
-        for tool, field, offset, continuation, options in tools:
+        for tool, field, offset, continuation, cursor, token, options in tools:
             fresh = await dispatch(self.service, tool, {**options, "limit": 4})
             visible = ["4", "3", "2", "1"] if change == "insert" else ["2", "1"]
             self.assertEqual([t["id"] for t in fresh[field]], visible)
-            args = {**options, "limit": 2, offset: first[tool][continuation]}
-            second = await dispatch(self.service, tool, args)
+            legacy = {**options, "limit": 2, offset: first[tool][continuation]}
+            moved = await dispatch(self.service, tool, legacy)
             key = "list" if tool == "codex_list" else "outcome"
-            self.assertEqual([t["id"] for t in second[field]], expected[change][key])
+            self.assertEqual([t["id"] for t in moved[field]], expected[change][key])
+            self.assertIsNone(moved[continuation])
+            args = {**options, "limit": 2, cursor: first[tool][token]}
+            second = await dispatch(self.service, tool, args)
+            self.assertEqual([t["id"] for t in second[field]], expected["unchanged_second"])
             self.assertIsNone(second[continuation])
+            self.assertIsNone(second[token])
             if tool == "codex_events":
+                old = await dispatch(self.service, tool, {**legacy, "cursors": first[tool]["cursors"]})
+                self.assertEqual([t["id"] for t in old[field]], expected[change]["outcome_with_cursors"])
                 changed = await dispatch(self.service, tool, {**args, "cursors": first[tool]["cursors"]})
-                self.assertEqual([t["id"] for t in changed[field]], expected[change]["outcome_with_cursors"])
+                self.assertEqual([t["id"] for t in changed[field]], expected["unchanged_second"])
                 self.assertIsNone(changed[continuation])
+                self.assertIsNone(changed[token])
 
     async def test_f18_insert_between_pages(self):
         await self.check_task_pages("insert")
@@ -370,7 +401,7 @@ class AuditWorkflowTest(ServiceHarness):
         self.assertEqual(result["observed_commands"][0]["reported"]["id"], "cmd-0")
         self.assertEqual(encoded_size(reply), expected["response_bytes"])
         self.assertEqual(fixture["largest_decode_target_bytes"], expected["largest_decode_bytes"] // 10)
-        self.assertEqual(max(sizes), expected["largest_decode_bytes"])
+        self.assertLessEqual(max(sizes), fixture["largest_decode_target_bytes"])
 
     async def test_f20_idle_family_locks(self):
         keys = {f"reject-{i}" for i in range(40)}
@@ -385,10 +416,10 @@ class AuditWorkflowTest(ServiceHarness):
                     if json.loads(row["result"]).get("operation_rejected") is True}
         self.assertEqual(rejected, keys)
         locks = self.service.family_locks
-        self.assertEqual(set(locks), keys)
+        self.assertFalse(locks)
         self.assertEqual({
             "rejections": len(rejected), "locks": len(locks), "locked": sum(lock.locked() for lock in locks.values()),
             "operation_tasks": len(self.service.operation_tasks),
             "plans": self.store.db.execute("SELECT COUNT(*) FROM plans").fetchone()[0],
-        }, FINDINGS["F20"]["observed"])
+        }, {**FINDINGS["F20"]["observed"], "locks": 0})
         self.assertFalse(self.service.backend.frames)

@@ -1,7 +1,9 @@
 """Small cross-platform process, locking and stdio primitives."""
 import asyncio
+import io
 import os
 import platform
+import stat
 import subprocess
 import sys
 import threading
@@ -221,6 +223,99 @@ def codex_environment(binary):
     return env
 
 
+def _stdio_pipe(stream):
+    raw = getattr(stream, "raw", stream)
+    if isinstance(raw, io.FileIO):
+        mode = os.fstat(raw.fileno()).st_mode
+        if stat.S_ISFIFO(mode) or not IS_WINDOWS and stat.S_ISSOCK(mode):
+            return raw.fileno()
+    return None
+
+
+def _pipe_ready(fd, writing, stopping):
+    if IS_WINDOWS:
+        return not stopping.is_set()  # CancelSynchronousIo interrupts the worker on shutdown.
+    import select
+    poll = select.poll()
+    poll.register(fd, select.POLLOUT if writing else select.POLLIN)
+    while not stopping.is_set():
+        if poll.poll(50):
+            return True
+    return False
+
+
+class _PipeInput(io.RawIOBase):
+    """Read into a private buffer. Never leave sys.stdin's lock held at exit."""
+
+    def __init__(self, fd, stopping):
+        self.fd, self.stopping = fd, stopping
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        if not _pipe_ready(self.fd, False, self.stopping):
+            return 0
+        data = os.read(self.fd, len(buf))
+        buf[:len(data)] = data
+        return len(data)
+
+
+def write_stdio_frame(stream, frame, stopping, progress):
+    """Blocking worker only. Complete a frame even after a short write."""
+    fd = _stdio_pipe(stream)
+    # POSIX clients may connect stdio via socketpair(). Never enter a
+    # process-global buffered lock that the interpreter needs at shutdown.
+    restore = fd is not None and not IS_WINDOWS and os.get_blocking(fd)
+    if restore:
+        os.set_blocking(fd, False)
+    try:
+        remaining = memoryview(frame)
+        while remaining:
+            if stopping.is_set():
+                return
+            if fd is None:
+                count = stream.write(remaining)
+            else:
+                if not _pipe_ready(fd, True, stopping):
+                    return
+                try:
+                    # Windows synchronous I/O needs small chunks so a slow
+                    # reader can continue to demonstrate progress.
+                    count = os.write(fd, remaining[:4096] if IS_WINDOWS else remaining)
+                except BlockingIOError:
+                    continue
+            if not count or count < 0 or count > len(remaining):
+                raise BrokenPipeError("Incomplete MCP output frame")
+            remaining = remaining[count:]
+            progress()
+        if fd is None:
+            stream.flush()
+    finally:
+        if restore:
+            os.set_blocking(fd, True)
+
+
+async def finish_stdio_worker(thread):
+    """Stop a pipe worker even when the peer keeps its end open."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 0.5
+    while thread.is_alive() and loop.time() < deadline:
+        if IS_WINDOWS:
+            # Recheck in case shutdown raced the worker entering Read/WriteFile.
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.OpenThread.restype = wintypes.HANDLE
+            handle = kernel.OpenThread(0x0001, False, thread.native_id)  # THREAD_TERMINATE
+            if handle:
+                try:
+                    kernel.CancelSynchronousIo(wintypes.HANDLE(handle))
+                finally:
+                    kernel.CloseHandle(wintypes.HANDLE(handle))
+        await asyncio.sleep(0.01)
+
+
 async def stdio_lines(stream, limit=1024 * 1024):
     """UTF-8 framing over ordinary stdin works with Windows pipes and consoles.
 
@@ -233,8 +328,12 @@ async def stdio_lines(stream, limit=1024 * 1024):
 
     def pump():
         try:
+            fd = _stdio_pipe(stream)
+            source = io.BufferedReader(_PipeInput(fd, stopping)) if fd is not None else stream
             while not stopping.is_set():
-                line = stream.readline(limit + 1)
+                line = source.readline(limit + 1)
+                if stopping.is_set():
+                    break
                 if isinstance(line, str):
                     line = line.encode("utf-8")
                 item = ValueError("Input frame exceeds size limit") if len(line) > limit else line
@@ -255,7 +354,8 @@ async def stdio_lines(stream, limit=1024 * 1024):
         finally:
             future = None  # A failed queue submission can retain this frame.
 
-    threading.Thread(target=pump, daemon=True, name="mcp-stdin").start()
+    thread = threading.Thread(target=pump, daemon=True, name="mcp-stdin")
+    thread.start()
     try:
         while True:
             item = await queue.get()
@@ -267,3 +367,4 @@ async def stdio_lines(stream, limit=1024 * 1024):
     finally:
         item = None  # A raised frame error must not own its generator frame.
         stopping.set()
+        await finish_stdio_worker(thread)

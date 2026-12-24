@@ -130,7 +130,7 @@ Ask the parent task to delegate with `codex_delegate`. Codex spawns its own suba
 
 For a parent that is currently running, also pass `expected_turn_id`.
 
-- `codex_subagents` lists the verified children. Each child gets its own `task_id`. Follow `next_steps` in its result until it is `[]` so that discovery finishes and every verified child is listed.
+- `codex_subagents` lists verified children, each with its own `task_id`. Pass `nextCursor` back as `cursor` (or follow `next_steps` unchanged) until `nextCursor` is `null` (`next_steps` is `[]`), keeping `task_id`, `refresh`, and `archived` stable across pages and never mixing a nonzero `offset` with `cursor`. With `refresh: true` (default), pages during native sync can be empty (`discovery_complete: false`) while children are verified and joined or resumed, then transition to cached summaries (`discovery_complete: true`). With `refresh: false`, cached summaries are read directly. Inspect a child via `codex_get`.
 - Polling the parent's events includes the children's events and requests (`include_descendants` defaults to true).
 - Only `codex_events` accepts `include_descendants` (`false` with `task_id` scopes default, compact or outcome events and pending requests to that task). Standalone `codex_requests` has no `include_descendants` parameter and keeps family scope. Exact outcomes may still report changes to family claims or usage, and an incompatible `requests_cursor` requires restarting without it.
 - `family_status` stays `active` while any child is still working. A finished parent turn does not mean every child is done.
@@ -240,7 +240,7 @@ This example follows one task from start to hand-over, including a question, an 
 
 It saves the returned `cursor` and passes it as `after` in the next call.
 
-With several tasks running at once, one call can watch them all; see [watching several tasks](tools.md#watching-several-tasks).
+With several tasks running at once, one call can watch them all; see [watching several tasks](tools.md#watching-several-tasks). For `codex_list`, pass `next_cursor` as `cursor`. For global `codex_events` with `view: "outcome"`, pass `tasks_next_cursor` as `tasks_cursor` separately from per-task `cursors`, `requests_cursor`, and `after`. Keep legacy numeric offsets separate from cursors. For large repeated sweeps, enumerate `codex_list` with `view: "compact"` and `limit` at most `50`, skip empty `codex_list` pages (never send `task_ids: []`), then poll explicit `task_ids` batches with only the matching saved `cursors` from a local map (never send a huge map over stdio, do not pass `tasks_cursor` with explicit `task_ids`, merge only delivered cursors, deduplicate pending request IDs across windows because ancestors and descendants can overlap, and reset `requests_cursor` for each batch).
 
 **3. Codex asks the main agent a question.** A page lists a pending request with `"kind": "parent_question"`. The main agent knows the answer and replies itself:
 

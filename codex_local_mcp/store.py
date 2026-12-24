@@ -99,14 +99,19 @@ TASK_HEAD = frozenset("id thread_id parent_task_id root_task_id project_id proje
     "diff_turn_id active_settings_turn_id turn_start queue_reservation usage_scope delegation_contract_summary process_state background_observation process_scan workspace_execution_project".split())
 
 
+def task_indexes(value):
+    fields = [value.get(k) for k in TASK_COLUMNS]
+    fields[2] = value.get("root_task_id") or value["id"]
+    fields[-2:] = [int(bool(value.get(k))) for k in ("archived", "deleted")]
+    return fields
+
+
 def indexed_values(table, value, revision):
     if table == "tasks":
         identity = value.get("thread_id")
         if identity is not None and (not isinstance(identity, str) or not identity):
             raise BridgeError("Invalid task native thread identity", code='state_invalid')
-        fields = [value.get(k) for k in TASK_COLUMNS]
-        fields[2] = value.get("root_task_id") or value["id"]
-        fields[-2:] = [int(bool(value.get(k))) for k in ("archived", "deleted")]
+        fields = task_indexes(value)
         head = {k: v for k, v in value.items() if k in TASK_HEAD}
         if head.get("process_state"):
             head["process_state"] = {k: v for k, v in head["process_state"].items() if k not in ("commands_preview", "commands_truncated")}
@@ -325,23 +330,25 @@ class Store:
         self._savepoint += 1
         name = f"state_{self._savepoint}"
         before = self.db.total_changes
-        # sqlite3.total_changes includes writes rolled back to a savepoint.
-        # An inner release is provisional until the outer transaction commits.
-        committed_before = before - self._rolled_back_changes
+        # sqlite3.total_changes includes writes rolled back to a savepoint
+        # and disposable evidence index rebuilds. Neither is operation delivery.
+        pages = self.evidence.pages
+        committed_before = before - self._rolled_back_changes - pages.changes
         self.db.execute(f"SAVEPOINT {name}")
         try:
             yield
         except BaseException:
             self.db.execute(f"ROLLBACK TO {name}")
             self.db.execute(f"RELEASE {name}")
-            self._rolled_back_changes = self.db.total_changes - committed_before
+            pages.schema_version = None  # Rolled-back DDL can reuse its schema version.
+            self._rolled_back_changes = self.db.total_changes - pages.changes - committed_before
             raise
         else:
             self.db.execute(f"RELEASE {name}")
         finally:
             callback = getattr(self, "on_write", None)
             if callback is not None and not self.db.in_transaction and self.db.total_changes != before:
-                callback(committed=self.db.total_changes - self._rolled_back_changes != committed_before)
+                callback(committed=self.db.total_changes - self._rolled_back_changes - pages.changes != committed_before)
 
     @staticmethod
     def _record(table, value, key=None):
@@ -504,14 +511,84 @@ class Store:
     def family_ids(self, task_id):
         return {r[0] for r in self.db.execute(self.family_query() + "SELECT DISTINCT id FROM family", (task_id,))}
 
+    def scan_identity(self):
+        return tuple(self.db.execute("SELECT identity,retention_epoch FROM supervision_state WHERE id=1").fetchone())
+
+    def task_watermark(self):
+        return self.db.execute("SELECT COALESCE(MAX(rowid),0) FROM tasks").fetchone()[0]
+
+    def has_ancestor(self, task_id, ancestor_id):
+        return self.db.execute("""WITH RECURSIVE chain(id) AS (
+            SELECT ? UNION SELECT t.parent_task_id FROM tasks t JOIN chain c ON t.id=c.id
+            WHERE t.deleted=0 AND t.parent_task_id IS NOT NULL)
+            SELECT 1 FROM chain WHERE id=?""", (task_id, ancestor_id)).fetchone() is not None
+
+    def child_parent(self, key):
+        """Never scope a native read or a cached branch with unverified ownership."""
+        # Fetch only the stored ownership fields into Python. Session identity
+        # has no separate index and roots may omit their own root_task_id.
+        fields = ("id", *TASK_COLUMNS, "session_id")
+        paths = ",".join(f"'$.{name}'" for name in fields)
+        row = self.db.execute(f"""SELECT id,revision,projection,{','.join(TASK_COLUMNS)},
+            CASE WHEN json_valid(data) THEN json_extract(data,{paths}) END AS owner
+            FROM tasks WHERE id=?""", (key,)).fetchone()
+        if row is None:
+            raise BridgeError("Unknown task id", code="not_found")
+        head = self._projection("tasks", row)
+        if (not row["owner"] or json.loads(row["owner"]) != [head.get(name) for name in fields]
+                or task_indexes(head) != [row[name] for name in TASK_COLUMNS]):
+            raise BridgeError("Parent ownership projection is inconsistent; check/rebuild storage projections",
+                              code="state_invalid")
+        return head
+
+    def child_heads(self, parent, archived, watermark, last, offset, limit):
+        """Follow verified ownership edges, including nested descendants, in legacy ID order."""
+        family = parent.get("root_task_id") or parent["id"]
+        # The selective key is parent_task_id. Without this index SQLite may
+        # choose tasks_visible and scan all projects for every descendant.
+        rows = self.db.execute("""WITH RECURSIVE branch(id) AS (
+            SELECT ? UNION SELECT t.id FROM branch b JOIN tasks t INDEXED BY tasks_parent ON t.parent_task_id=b.id
+            WHERE t.root_task_id=? AND t.project_id=? AND t.project=? AND t.deleted=0 AND t.rowid<=?)
+            SELECT id,revision,projection,thread_id,parent_task_id,root_task_id,project_id,project
+            FROM tasks WHERE id IN (SELECT id FROM branch)
+            AND id!=? AND archived=? AND id>? ORDER BY id LIMIT ? OFFSET ?""",
+            (parent["id"], family, parent["project_id"], parent["project"], watermark,
+             parent["id"], int(archived), last, limit, offset))
+        heads = []
+        for row in rows:
+            head = self._projection("tasks", row)
+            if (head.get("deleted") or bool(head.get("archived")) != archived or any(head.get(key) != row[key]
+                    for key in ("thread_id", "parent_task_id", "root_task_id", "project_id", "project"))):
+                raise BridgeError("Child ownership projection is inconsistent; check/rebuild storage projections",
+                                  code="state_invalid")
+            heads.append(head)
+        return heads
+
+    def child_stats(self, parent, task_ids):
+        """One inbox/status aggregation for all returned subtrees, without request bodies."""
+        rows = self.db.execute("""WITH RECURSIVE branch(owner,id) AS (
+            SELECT value,value FROM json_each(?) UNION
+            SELECT b.owner,t.id FROM branch b JOIN tasks t INDEXED BY tasks_parent ON t.parent_task_id=b.id
+            WHERE t.deleted=0 AND t.root_task_id=? AND t.project_id=? AND t.project=?)
+            SELECT b.owner,COUNT(r.id),MAX(t.status IN (""" + ",".join("?" for _ in ACTIVE) + """))
+            FROM branch b JOIN tasks t ON t.id=b.id
+            LEFT JOIN requests r ON r.task_id=t.id AND r.status='pending' GROUP BY b.owner""",
+            (json.dumps(task_ids), parent.get("root_task_id") or parent["id"],
+             parent["project_id"], parent["project"], *sorted(ACTIVE)))
+        return {owner: (count, "active" if active else "idle") for owner, count, active in rows}
+
     def records(self, table, *, statuses=None, task_id=None, family_id=None, kind=None, generation=None,
                 rpc_id=None, thread_id=None, turn_id=None, item_id=None, light=False, after=None, reverse=False,
-                limit=None, offset=0, visible=False, recovery=False, exclude_id=None, archived=None, sort_ids=False):
+                limit=None, offset=0, visible=False, recovery=False, exclude_id=None, archived=None, sort_ids=False,
+                through=None):
         assert table in ("tasks", "requests", "projects")
         where, args = ["1=1"], []
         if after is not None:
             where.append("r.rowid>?")
             args.append(after)
+        if through is not None:
+            where.append("r.rowid<=?")
+            args.append(through)
         prefix = ""
         if family_id is not None:
             prefix = self.family_query()

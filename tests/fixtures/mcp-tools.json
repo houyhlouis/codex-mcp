@@ -725,10 +725,16 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Find bridge task ids newest first (offset/limit). Inspect via codex_get. See truncated_fields.",
+      "description": "Find bridge task ids newest first (cursor or offset/limit). Inspect via codex_get.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "cursor": {
+            "description": "next_cursor",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
           "limit": {
             "default": 50,
             "maximum": 200,
@@ -759,6 +765,16 @@
         "anyOf": [
           {
             "properties": {
+              "next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "next_offset": {
                 "anyOf": [
                   {
@@ -1061,6 +1077,12 @@
             "minItems": 1,
             "type": "array"
           },
+          "tasks_cursor": {
+            "description": "Global tasks_next_cursor",
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
           "tasks_offset": {
             "default": 0,
             "maximum": 1000000,
@@ -1106,6 +1128,16 @@
               },
               "pending_requests": {
                 "type": "array"
+              },
+              "tasks_next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -2231,7 +2263,7 @@
         "openWorldHint": true,
         "readOnlyHint": true
       },
-      "description": "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on parent.",
+      "description": "Discover native descendants (refresh=true) or cached (refresh=false). Use cursor=nextCursor until null. For can_accept_direct_input=false use codex_delegate on parent.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
