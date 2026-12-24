@@ -23,7 +23,18 @@ model = "offline"
 model_providers.offline = {name="offline",base_url="http://127.0.0.1:1",wire_api="responses",requires_openai_auth=false}
 analytics.enabled = false
 feedback.enabled = false
+# The disposable project has no instructions. Avoid a sandboxed AGENTS.md
+# search when testing session metadata on an unprovisioned Windows runner.
+project_doc_max_bytes = 0
 """
+
+
+async def ensure_isolated_backend(service, project):
+    await service.ensure_backend()
+    effective = await service.backend.call("config/read", {"cwd": project["path"], "includeLayers": False})
+    limit = effective["config"].get("project_doc_max_bytes")
+    if type(limit) is not int or limit != 0:
+        raise AssertionError("Project instruction discovery must be disabled in the temporary probe home")
 
 
 async def probe(service, project, access):
@@ -37,13 +48,15 @@ async def probe(service, project, access):
         await receive(message)
 
     with patch.object(backend, "on_message", observe):
-        await service.ensure_backend()
+        await ensure_isolated_backend(service, project)
         task = {"id": "source", "access": access, "project": project["path"], "project_id": project["id"],
                 "model": "offline", "effort": "medium", "approval_mode": "inherit"}
         options = await service.thread_options(task)
         before = service.trust.snapshot()
         result = await backend.call("thread/start", {**options, "ephemeral": False, "historyMode": "paginated"})
         fields = service.verify_thread(task, result, before, create=True)
+        if result.get("instructionSources", []) != []:
+            raise AssertionError("Unexpected project instructions in a disposable session")
         source = {**task, **fields, "thread_id": result["thread"]["id"], "requested_settings": {"approval_mode": "inherit"}}
         # A fresh empty thread has no rollout to resume. Seed only this probe's
         # disposable local history, without talking to an inference provider.
@@ -64,7 +77,7 @@ async def probe(service, project, access):
         verified = service.verify_thread(source, reply, before, fork=source)
         fork = {**source, **verified, "thread_id": reply["thread"]["id"]}
         await backend.close()
-        await service.ensure_backend()
+        await ensure_isolated_backend(service, project)
         read = await backend.call("thread/read", {"threadId": fork["thread_id"], "includeTurns": False})
         service.trust.validate_owned(fork, read["thread"])
         if read["thread"]["status"]["type"] != "notLoaded":

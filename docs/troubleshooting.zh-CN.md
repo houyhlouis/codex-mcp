@@ -132,6 +132,7 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `State directory must be owned by this user with mode 0700` | 对状态文件夹执行 `chmod 700`，或选择新的 `state_dir`。 |
 | `state_dir is too long for a Unix socket path` | 选择更短的 `state_dir`。 |
 | `The legacy unelevated Windows sandbox cannot enforce denied reads` | 启动时因沙箱不兼容而被拒绝，会返回 `native_protocol_incompatible` 和 `uncertain: false`。请在 Codex 中选择能正常运行的[原生 MXC/elevated 沙箱](installation.zh-CN.md#windows-说明)。如果启动时确实断开了连接，错误码为 `transport_unavailable`。 |
+| `unelevated restricted-token sandbox cannot enforce split filesystem read restrictions` | 在未设置沙箱选择的 Windows 主机上，原生 Codex 可能会选择旧版非提权模式。在启动会话或加载项目指令时出现此错误，说明 Codex 拒绝了其无法强制执行的权限范围。显式选择旧版模式同样可能被桥接服务拒绝。请按原生 Codex 要求配置受支持且可正常工作的 MXC 或由管理员配置的提权沙箱（见 [Windows 沙箱文档](https://learn.chatgpt.com/docs/windows/windows-sandbox)），保持原有各项限制不变，并使用原来的桥接设置重启 broker。 |
 | Codex 提示找不到某个工具，或 `doctor` 报告 `toolchain_unreadable` | 确认工具存在且可读。只在 [`toolchain_paths`](configuration.zh-CN.md#工具链路径) 中授权读取工具的实际文件或专用目录。修改配置后请停止 broker 并重启客户端。 |
 | `Model is not in the visible Codex catalog` / `Unsupported reasoning effort` | 调用 `codex_models`，使用其中列出的组合。 |
 | `Previous operation with this request_id is uncertain` | 这个键已经用过，且那次操作失败或被打断。检查任务后，换一个新的 `request_id`。 |

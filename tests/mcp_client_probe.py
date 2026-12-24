@@ -26,6 +26,8 @@ model_provider = "offline"
 model = "offline"
 model_providers.offline = {{name="offline", base_url="{url}/v1", wire_api="responses", requires_openai_auth=false}}
 feedback.enabled = false
+# This synthetic MCP conversation has no repository instructions.
+project_doc_max_bytes = 0
 features.mcp_2026_07_28 = true
 features.hooks = false
 features.shell_tool = false
@@ -51,6 +53,8 @@ def check(condition, message):
 
 def verify_config(config, url):
     """Check the effective config before allowing thread startup to load tools."""
+    limit = config.get("project_doc_max_bytes")
+    check(type(limit) is int and limit == 0, "Project instruction discovery must be disabled in the temporary probe home")
     provider = config["model_providers"]["offline"]
     servers = config["mcp_servers"]
     check(config["model_provider"] == config["model"] == "offline" and provider["base_url"] == url + "/v1"
@@ -215,6 +219,7 @@ class Client:
         check(result["thread"]["ephemeral"] and result["modelProvider"] == result["model"] == "offline"
               and result["sandbox"]["type"] == "readOnly" and result["sandbox"]["networkAccess"] is False,
               "Unexpected native scope or provider")
+        check(result.get("instructionSources", []) == [], "Unexpected project instructions in a disposable session")
         self.thread = result["thread"]["id"]
 
     async def turn(self, job):

@@ -188,7 +188,7 @@ python -m tests.session_probe --codex /absolute/path/to/codex
 
 检查失败时，脚本会一边等待子进程返回退出状态，一边读完标准输出。这两项清理操作合计最多再用 3 秒。即使子进程提前关闭了管道，只要清理成功，脚本仍会保留原始错误（如 `invalid_result`）。如果清理失败或超时，脚本会报告 `cleanup_failed`。
 
-**隔离措施**为每次原生协议探测提供全新的工作目录、空的 `HOME`/`USERPROFILE` 和 `CODEX_HOME`，并为 `TMPDIR`、`TEMP` 和 `TMP` 分配私有的临时路径。环境变量允许列表中保留了 `PATH`，供启动器使用。在 Windows 上还会保留已有的 `PATHEXT`、`SYSTEMROOT` 和 `COMSPEC`，并将 `APPDATA` 和 `LOCALAPPDATA` 重定向到临时主目录内。所有原生探测均不使用账号，也不进行推理。`check_protocol.py` 和 `tests.session_probe` 不启动回合，`tests.mcp_client_probe` 仅在 `0.180.0` 上启动两个临时的合成回合。`doctor` 在检查版本和 Schema 以及调用子进程校验协议消息时，也采用相同的隔离措施。broker 在正常运行时启动的 Codex 进程仍使用已配置的主目录和原有登录状态。
+**隔离措施**为每次原生协议探测提供全新的工作目录、空的 `HOME`/`USERPROFILE` 和 `CODEX_HOME`，并为 `TMPDIR`、`TEMP` 和 `TMP` 分配私有的临时路径。环境变量允许列表中保留了 `PATH`，供启动器使用。在 Windows 上还会保留已有的 `PATHEXT`、`SYSTEMROOT` 和 `COMSPEC`，并将 `APPDATA` 和 `LOCALAPPDATA` 重定向到临时主目录内。所有原生探测均不使用账号，也不进行推理。`check_protocol.py` 和 `tests.session_probe` 不启动回合，`tests.mcp_client_probe` 仅在 `0.180.0` 上启动两个临时的合成回合。可选且无需账号的 `tests.session_probe` 和 `tests.mcp_client_probe` 还会在私有的临时 `CODEX_HOME` 中写入 `project_doc_max_bytes = 0`，在 `config/read` 阶段校验该值以排除空的合成工作区中的环境 `AGENTS.md` 查找，并要求 `thread/start` 返回空的 `instructionSources`。具名的 `read` 和 `write` 配置、文件系统根目录和网络限制仍会得到校验。这两项探测均不证明 Windows 上的实际 shell 强制隔离，也不会更改生产环境或常规主目录的设置。`doctor` 在检查版本和 Schema 以及调用子进程校验协议消息时，也采用相同的隔离措施。broker 在正常运行时启动的 Codex 进程仍使用已配置的主目录和原有登录状态。
 
 **输出和 JSON 报告。** 摘要会依次打印 `Codex version`、`Compatibility` 及其原因、`Schema SHA-256`、`Stdio smoke` 和 `Drift class`，随后列出所有适用的 `FAILED` 和 `Next step` 行。用 `--report FILE` 可生成 UTF-8 编码的 JSON 报告。未测量的值可能为 `null`。常规检查包含以下字段。
 
@@ -235,7 +235,7 @@ stdio_smoke
 python3 -m tests.session_probe --codex /absolute/path/to/codex
 ```
 
-此可选检查使用私有临时主目录、无需认证的离线提供方和合成的本地历史，不启动任何模型回合。2026-12-24 在 Linux Python 3.14.4 上，Codex `0.167.0` 和 `0.180.0` 均在该提供方下对 `read` 和 `write` 返回 `user`，将 `guardian_subagent` 规范化为 `auto_review`，并在重启后恢复了未附着的分叉身份。只有 `0.180.0` 的 `thread/settings/updated` 通知包含 `environments`。请勿将这些离线提供方的结果推广到受管或符合自动审核条件的账户。执行该探测时，`0.167.0` 归类为 `pinned`，`0.180.0` 归类为 `compatible`。尚未发布的 `0.5.0` 候选版本以 `0.167.0` 和 `0.180.0` 作为已审核版本对。
+此可选检查使用私有临时主目录（设置并在 `config/read` 阶段校验 `project_doc_max_bytes = 0`）、无需认证的离线提供方和合成的本地历史，不启动任何模型回合。2026-12-24 在 Linux Python 3.14.4 上，Codex `0.167.0` 和 `0.180.0` 均在该提供方下对 `read` 和 `write` 返回 `user`，将 `guardian_subagent` 规范化为 `auto_review`，并在重启后恢复了未附着的分叉身份。只有 `0.180.0` 的 `thread/settings/updated` 通知包含 `environments`。请勿将这些离线提供方的结果推广到受管或符合自动审核条件的账户。执行该探测时，`0.167.0` 归类为 `pinned`，`0.180.0` 归类为 `compatible`。尚未发布的 `0.5.0` 候选版本以 `0.167.0` 和 `0.180.0` 作为已审核版本对。
 
 ### 可选的 Codex MCP 客户端探测
 
@@ -245,7 +245,7 @@ python3 -m tests.session_probe --codex /absolute/path/to/codex
 python -m tests.mcp_client_probe --codex /absolute/path/to/0.180.0/codex
 ```
 
-该探测仅在临时主目录中启用 `features.mcp_2026_07_28`，运行两个临时的原生回合，每个回合包含一次工具调用和进度更新，覆盖读取请求（`tasks/get`）遇到一次 HTTP `503` 后的恢复、一次不含敏感信息的表单更新（`tasks/update`）以及一次取消操作（`tasks/cancel`）。探测不使用真实模型、界面、账号或真实外部工具。该探测已在 Linux Python `3.11` 和 `3.14` 上通过。
+该探测仅在临时主目录中启用 `features.mcp_2026_07_28` 并设置 `project_doc_max_bytes = 0`（在 `config/read` 阶段校验），运行两个临时的原生回合，每个回合包含一次工具调用和进度更新，覆盖读取请求（`tasks/get`）遇到一次 HTTP `503` 后的恢复、一次不含敏感信息的表单更新（`tasks/update`）以及一次取消操作（`tasks/cancel`）。探测不使用真实模型、界面、账号或真实外部工具。该探测已在 Linux Python `3.11` 和 `3.14` 上通过。
 
 ### 固定版本的测试数据
 
