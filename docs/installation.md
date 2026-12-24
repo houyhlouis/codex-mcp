@@ -102,6 +102,8 @@ A client works if it can start a **stdio** server and speaks one of the MCP vers
 
 **Approval prompts** appear inside the client only if it supports *form elicitation* (MCP 2025-06-18 or newer). With any other client, approve requests in a terminal with `python3 server.py review REQUEST_ID`. Everything else works the same.
 
+The bridge does not advertise experimental `requiredHumanApproval`. For [managed `humanCommand` checkpoints](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints), use a supporting native client. See [approvals](security.md#approvals).
+
 **What has been tested** is listed under [What has been verified](#what-has-been-verified).
 
 ### Tool profiles
@@ -177,13 +179,13 @@ The WSL setups follow from how the server works. They have not been tried by the
 
 ## Running the broker yourself
 
-Some MCP hosts kill every child process when they exit, which also kills the background broker. If tasks stop whenever you close the client, start the broker from a normal terminal first:
+Some MCP hosts (such as the Windows Python SDK v2 client) use subprocess supervision that can kill every child process, including the background broker, when a frontend exits. If tasks stop whenever you close the client, start a durable shared broker independently outside the client with the same Codex home and settings before connecting:
 
 ```bash
-python3 server.py start
+python server.py --config FILE start
 ```
 
-The MCP server then connects to that broker instead of starting its own.
+Omit `--config FILE` if you use default settings. The MCP server then connects to that shared broker instead of starting its own, without requiring any insecure process workarounds.
 
 ## Verifying an installation
 
@@ -197,7 +199,7 @@ None of these runs a model. To run the offline test suite, which needs no Codex 
 
 To check the installation without starting a broker, run `python3 server.py doctor`. It may query a running broker for health and sign-in status. See [troubleshooting](troubleshooting.md#run-the-doctor-first).
 
-The `compatibility` field in `status` identifies the tested version (`0.167.0`). A newer version or a prerelease in a supported release family stays `untested` even if it passes the [protocol checks](development.md#optional-compatibility-checks).
+The `compatibility` field in `status` identifies the tested versions (`0.167.0` and `0.180.0`). Intermediate unlisted versions, newer versions and eligible prereleases stay `untested` at runtime even if they pass the [protocol checks](development.md#optional-compatibility-checks).
 
 ## What has been verified
 
@@ -212,9 +214,10 @@ The `compatibility` field in `status` identifies the tested version (`0.167.0`).
 
 | Combination | Checked at level | Notes |
 |---|---|---|
-| MCP 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | Protocol | Tested over stdio. The official MCP Python SDK 1.26.0 also runs against the server in CI |
-| MCP 2026-07-28 with Tasks | Protocol | Checked against the published specification and schema only. No SDK and no real client yet |
-| Codex CLI 0.167.0 | Protocol, Live | The server's messages are validated against the schema that Codex generates. Older versions are refused; newer ones are reported as `untested` |
+| MCP 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | Protocol | Tested over stdio. Isolated `mcp==1.26.0` (`scripts/sdk_check.py`) exercises `2025-11-25` handshake, calls and forms on both `full` and `core` profiles with fake Codex on Linux Python 3.11.18 and 3.14.4. `scripts/check_mcp_schemas.py` checks 13 legacy recorded frames against pinned upstream schemas |
+| MCP 2026-07-28 with Tasks | Protocol | `scripts/check_mcp_schemas.py` validates 32 modern core/Tasks recorded frames against 3 commit- and hash-pinned official JSON Schemas. Isolated `mcp==2.4.1` (`scripts/sdk_check_v2.py` with test-only `scripts/sdk_tasks.py`) exercises both `full` and `core` profiles with fake Codex on Linux Python 3.11.18 and 3.14.4. Separately, [`tests.mcp_client_probe`](development.md#optional-codex-mcp-client-probe) exercised Codex `0.180.0` as a client of a synthetic loopback MCP server (not this bridge) on Linux Python `3.11` and `3.14`. No real client UI or live provider test yet |
+| Codex CLI 0.167.0 | Protocol, Live | Historical live checks ran on 0.167.0. Messages are validated against generated Codex schemas. Older versions are refused. Unlisted intermediate versions, newer ones and eligible prereleases are reported as `untested` |
+| Codex CLI 0.180.0 | Protocol | Isolated real startup, configuration, profile, fork and reviewer checks with no real account. No live provider testing has been run for 0.180.0 |
 | Linux, Python 3.11 and 3.14 | Platform, Live | Live tests used a ChatGPT sign-in |
 | Windows and macOS, Python 3.11 and 3.14 | Platform | Run by CI on every push. 0.2.3 passed on both |
 | Claude Code on Linux | Client | Used with v0.1.1 for long sessions: starting tasks, follow-ups, answering Codex's questions, *Approve for me*, resuming after a restart. Its approval prompt has not been used |

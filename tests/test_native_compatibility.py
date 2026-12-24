@@ -70,7 +70,7 @@ class NativeCompatibilityTest(ProtocolGateFixture, unittest.TestCase):
         for label in ("live", "recorded"):
             self.assertEqual(checks[label]["optional_absent"], skipped + [
                 "outbound:request:thread/queue/add", "outbound:request:thread/queue/list"])
-            self.assertEqual(checks[label]["messages"], {"outbound": 1, "inbound": 0})
+            self.assertEqual(checks[label]["messages"], {"outbound": 1, "inbound": 1})
 
     def test_optional_server_request_and_notification_are_distinct_from_no_offline_flow(self):
         method = "mcpServer/elicitation/request"

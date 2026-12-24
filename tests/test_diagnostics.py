@@ -381,6 +381,7 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("CODEX_PROFILE", kwargs["env"])
             directory = Path(args[args.index("--out") + 1])
             for name, methods in (("ClientRequest", NATIVE_METHODS), ("ServerRequest", NATIVE_SERVER_REQUESTS),
+                                  ("ClientNotification", ["initialized"]),
                                   ("ServerNotification", NATIVE_NOTIFICATIONS)):
                 (directory / (name + ".json")).write_text(json.dumps({"oneOf": [
                     {"properties": {"method": {"enum": [method]}}} for method in methods]}))
@@ -420,11 +421,15 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
                 seen.append("schema")
                 output = Path(args[args.index("--out") + 1])
                 for name, methods in (("ClientRequest", NATIVE_METHODS), ("ServerRequest", NATIVE_SERVER_REQUESTS),
+                                  ("ClientNotification", ["initialized"]),
                                       ("ServerNotification", NATIVE_NOTIFICATIONS)):
                     document = {"oneOf": [{"properties": {"method": {"enum": list(methods)}}}]}
                     (output / (name + ".json")).write_text(json.dumps(document))
             else:
                 self.assertEqual(args[-2:], ("--codex", str(self.binary)))
+                report = Path(args[args.index("--report") + 1])
+                report.write_text(json.dumps({"drift_class": "pinned", "checks": {
+                    "optional_fields_missing": ["thread/list.currentAccountOnly", sentinel]}}), encoding="utf-8")
                 seen.append("checker")
             return SimpleNamespace(wait=AsyncMock(return_value=0), returncode=0,
                                    communicate=AsyncMock(return_value=(b"codex-cli 0.167.0", b"")))
@@ -437,6 +442,9 @@ class DoctorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("the message format (--schema)", render(report).splitlines()[1])
         self.assertTrue(all(not path.exists() for path in roots))
         self.assertIn("schema_wire_ok", self.codes(report))
+        self.assertEqual(report["facts"]["schema"]["optional_fields_missing"], ["thread/list.currentAccountOnly"])
+        self.assertIn("account filtering", report["facts"]["schema"]["optional_field_guidance"]["thread/list.currentAccountOnly"])
+        self.assertNotIn(sentinel, json.dumps(report))
         self.assertNotIn(sentinel, json.dumps(report))
         self.start_mock.assert_not_awaited()
         self.status_mock.assert_not_awaited()

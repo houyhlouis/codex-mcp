@@ -22,7 +22,7 @@ EXPECTED_STEPS = {
     "bridge_version": "Nothing to do.",
     "python_version": "Install Python 3.11 or newer and start the server with it.",
     "codex_tested": "Nothing to do.",
-    "codex_untested": "This Codex version is newer than the ones tested. It normally works. If something behaves oddly, try a tested version.",
+    "codex_untested": "Run doctor --schema to check this build, or use a listed tested version of Codex.",
     "codex_unsupported": "Update Codex (codex update) to a supported version before starting tasks.",
     "codex_version_unchecked": "Run the Codex program with --version in this terminal to see why it does not answer.",
     "binary_resolved": "Nothing to do.",

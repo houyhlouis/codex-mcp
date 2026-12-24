@@ -17,6 +17,8 @@ class BackendContractTest(ServiceHarness):
 
     async def test_start_records_exact_tested_and_untested_versions(self):
         for version, status in (("codex-cli 0.167.0", "tested"),
+                                ("codex-cli 0.180.0", "tested"),
+                                ("codex-cli 0.180.0-beta.1", "untested"),
                                 ("codex-cli 0.167.0-alpha.4", "untested"),
                                 ("codex-cli 0.168.0", "untested")):
             backend = RecordingAppServer(self.cfg, AsyncMock(), AsyncMock())
@@ -161,6 +163,31 @@ class BackendContractTest(ServiceHarness):
             self.assertIs(type(caught.exception), RpcError)
             self.assertNotIn(method, self.backend.unavailable_methods)
 
+    async def test_field_refusal_reports_only_that_option_and_reconnect_clears_observations(self):
+        self.backend.reported_version = "codex-cli 0.180.0"
+        task = await self.start_task()
+        await completed(self.service, task["id"])
+        name = "thread/turns/list"
+        params = {"threadId": task["thread_id"], "itemsView": "summary"}
+        self.backend.method_errors[name] = {"code": -32602, "message": "unsupported request field itemsView"}
+        with self.assertRaises(OptionalCapabilityUnavailable) as refused:
+            await self.backend.call(name, params)
+        data = refused.exception.as_dict()
+        self.assertEqual((data["method"], data["field"]), (name, "itemsView"))
+        self.assertIn("doctor --schema", data["next_step"])
+        self.assertEqual(OptionalCapabilityUnavailable.from_dict(data).as_dict(), data)
+        self.assertNotIn(name, self.backend.unavailable_methods)
+        del self.backend.method_errors[name]
+        self.assertIn("data", await self.backend.call(name, {"threadId": task["thread_id"]}))
+        for result in (await self.service.status(), await self.service.capabilities(task["id"])):
+            compatibility = result["compatibility"]
+            self.assertEqual(compatibility["optional_fields_missing"], [])
+            self.assertEqual(compatibility["unavailable_optional_fields"], [f"{name}.itemsView"])
+            self.assertEqual(compatibility["optional_field_guidance"][f"{name}.itemsView"], data["next_step"])
+        await self.backend.close()
+        await self.service.ensure_backend()
+        self.assertNotIn("unavailable_optional_fields", self.backend.compatibility)
+
     async def check_missing_safety(self, field):
         self.backend.reported_version = "codex-cli 0.168.0"
         self.backend.omit_safety_fields.add(field)
@@ -172,6 +199,9 @@ class BackendContractTest(ServiceHarness):
 
     async def test_missing_permission_profile_blocks_execution(self):
         await self.check_missing_safety("activePermissionProfile")
+
+    async def test_missing_sandbox_blocks_execution(self):
+        await self.check_missing_safety("sandbox")
 
     async def test_missing_cwd_blocks_execution(self):
         await self.check_missing_safety("cwd")

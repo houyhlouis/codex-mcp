@@ -4,7 +4,8 @@ import re
 from dataclasses import dataclass
 
 CODEX_MIN_VERSION = "0.167.0"
-CODEX_TESTED_VERSIONS = ("0.167.0",)
+CODEX_TESTED_VERSIONS = ("0.167.0", "0.180.0")
+NATIVE_HUMAN_APPROVAL = "disabled"
 MCP_LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 MCP_MODERN_VERSION = "2026-07-28"
 MCP_VERSIONS = (*MCP_LEGACY_VERSIONS, MCP_MODERN_VERSION)
@@ -39,15 +40,64 @@ NATIVE_OBSERVATIONS = frozenset({
     "thread/goal/get", "thread/queue/list", "thread/backgroundTerminals/list",
 })
 
+# A rejected field does not establish that the method is absent. These
+# limitations are reported without retrying a broader read or a write.
+_HISTORY_GUIDANCE = "Use a smaller history page or upgrade Codex and restart the broker"
+_SCOPE_GUIDANCE = "Keep the requested scope and upgrade Codex before restarting the broker"
+OPTIONAL_NATIVE_PARAMETERS = {
+    "thread/list": {
+        "currentAccountOnly": ("boolean", "Upgrade to Codex 0.180.0 for account filtering and restart the broker"),
+        "includedThreadIds": ("array", "Upgrade to Codex 0.180.0 for filtered session verification and restart the broker"),
+        "ancestorThreadId": ("string", _SCOPE_GUIDANCE),
+        "sourceKinds": ("array", _SCOPE_GUIDANCE),
+        "archived": ("boolean", _SCOPE_GUIDANCE),
+    },
+    "thread/items/list": {"deferImages": ("boolean", _HISTORY_GUIDANCE),
+                          "deferOutput": ("object", _HISTORY_GUIDANCE)},
+    "thread/turns/list": {"deferImages": ("boolean", _HISTORY_GUIDANCE),
+                          "itemsView": ("string", "Upgrade Codex for turn summaries and restart the broker")},
+    "skills/list": {"forceReload": ("boolean", "Use a tested Codex build with skill discovery and restart the broker")},
+    "review/start": {"delivery": ("string", "Upgrade Codex for inline review and restart the broker")},
+}
+
+# Discovery only. Schema support never authorizes sending a capability or
+# trusting a particular settings snapshot.
+OPTIONAL_NATIVE_FIELDS = {
+    **{f"outbound:request:{method}": fields for method, fields in OPTIONAL_NATIVE_PARAMETERS.items()},
+    "outbound:request:initialize": {
+        "capabilities.requiredHumanApproval": ("boolean", "Keep human-only checkpoints disabled and use an interactive Codex client"),
+        "capabilities.optOutNotificationMethods": ("array", "Keep filtering redundant streams locally"),
+    },
+    "inbound:notification:thread/settings/updated": {
+        "threadSettings.environments": ("array", "Resume to reverify scope after a partial settings update")},
+    "inbound:response:thread/items/list": {
+        "data.*.outputDeferred": ("boolean", "Use smaller history pages and check the original output")},
+}
+OPTIONAL_FIELD_GUIDANCE = {f"{key.split(':')[2]}.{field}": advice
+                           for key, fields in OPTIONAL_NATIVE_FIELDS.items()
+                           for field, (_, advice) in fields.items()}
+
+# Informational only. The checker compares these lists with the generated
+# declarations on every pinned run. Observed field refusals are separate.
+REVIEWED_FIELD_LIMITS = {
+    "0.167.0": ("thread/items/list.data.*.outputDeferred", "thread/items/list.deferImages",
+                "thread/items/list.deferOutput", "thread/list.currentAccountOnly", "thread/list.includedThreadIds",
+                "thread/settings/updated.threadSettings.environments", "thread/turns/list.deferImages"),
+    "0.180.0": (),
+}
+
+
 NATIVE_NOTIFICATIONS = dict.fromkeys((
     "initialized", "thread/started", "turn/started", "turn/completed",
+    "thread/status/changed", "thread/closed", "thread/settings/updated",
     "item/started", "item/completed", "item/fileChange/patchUpdated", "serverRequest/resolved", "error",
 ), REQUIRED)
 NATIVE_NOTIFICATIONS.update(dict.fromkeys((
-    "thread/status/changed", "thread/closed", "thread/settings/updated",
     "thread/archived", "thread/unarchived", "thread/deleted",
-    "thread/queue/changed", "thread/tokenUsage/updated", "turn/diff/updated",
+    "thread/queue/changed", "thread/goal/updated", "thread/goal/cleared",
+    "thread/tokenUsage/updated", "turn/diff/updated",
     "turn/plan/updated", "item/agentMessage/delta", "item/reasoning/textDelta",
+    "item/commandExecution/outputDelta", "item/reasoning/summaryTextDelta",
     "item/autoApprovalReview/started", "item/autoApprovalReview/completed",
     "autoApprovalReview/strictReviewRequired", "warning", "configWarning",
     "deprecationNotice",
@@ -99,22 +149,53 @@ NATIVE_RESPONSE_SCHEMAS = {
     "thread/goal/set": "ThreadGoalSetResponse", "thread/goal/get": "ThreadGoalGetResponse", "thread/goal/clear": "ThreadGoalClearResponse",
 }
 
+def _nested_fields(prefix, fields):
+    return {("?" if name.startswith("?") else "") + prefix + "." + name.lstrip("?"): kinds
+            for name, kinds in fields.items()}
+
+
+_THREAD_FIELDS = {
+    "id": "string", "sessionId": "string", "cwd": "string", "status.type": "string", "ephemeral": "boolean",
+    "source": "string|object", "?source.custom": "string", "?source.subAgent": "string|object",
+    "?source.subAgent.thread_spawn.parent_thread_id": "string", "?parentThreadId": "string|null",
+    "?forkedFromId": "string|null", "?canAcceptDirectInput": "boolean|null", "?name": "string|null",
+    "?environments": "array|null", "?environments.*.environmentId": "string", "?environments.*.cwd": "string",
+    "?environments.*.runtimeWorkspaceRoots": "array", "?environments.*.runtimeWorkspaceRoots.*": "string",
+}
+_PERMISSION_FIELDS = {
+    "?network": "object|null", "?network.enabled": "boolean|null", "?fileSystem": "object|null",
+    "?fileSystem.read": "array|null", "?fileSystem.write": "array|null", "?fileSystem.entries": "array|null",
+    "?fileSystem.read.*": "string", "?fileSystem.write.*": "string", "?fileSystem.entries.*": "object",
+    "?fileSystem.entries.*.access": "string", "?fileSystem.entries.*.path.type": "string",
+    "?fileSystem.entries.*.path.path": "string",
+}
+
+
 # Canonical native fields read by the event/request handlers. A '?' prefix
 # means the handler accepts an absent value. Generic fallback aliases and
 # bridge-derived fields (for example proposedChanges) are not native inputs.
 INBOUND_FIELDS = {
-    "thread/started": {"thread.id": "string", "thread.cwd": "string", "thread.source": "string|object",
-                       "thread.sessionId": "string", "thread.status": "object", "thread.status.type": "string",
-                       "?thread.parentThreadId": "string|null", "?thread.canAcceptDirectInput": "boolean|null",
-                       "?thread.name": "string|null", "?thread.agentNickname": "string|null", "?thread.agentRole": "string|null"},
-    "thread/status/changed": {"threadId": "string", "status": "object"},
+    "thread/started": {**_nested_fields("thread", _THREAD_FIELDS), "thread.status": "object",
+                       "?thread.agentNickname": "string|null", "?thread.agentRole": "string|null"},
+    "thread/status/changed": {"threadId": "string", "status.type": "string"},
     "thread/closed": {"threadId": "string"},
-    "thread/settings/updated": {"threadId": "string", "threadSettings": "object"},
+    "thread/settings/updated": {"threadId": "string", "threadSettings": "object",
+        "threadSettings.cwd": "string", "threadSettings.approvalPolicy": "string|object",
+        "threadSettings.approvalsReviewer": "string", "?threadSettings.activePermissionProfile": "object|null",
+        "?threadSettings.activePermissionProfile.id": "string", "?threadSettings.activePermissionProfile.extends": "string|null",
+        "threadSettings.sandboxPolicy.type": "string", "?threadSettings.sandboxPolicy.networkAccess": "boolean|string",
+        "?threadSettings.sandboxPolicy.writableRoots": "array", "?threadSettings.sandboxPolicy.writableRoots.*": "string",
+        "?threadSettings.sandboxPolicy.excludeTmpdirEnvVar": "boolean", "?threadSettings.sandboxPolicy.excludeSlashTmp": "boolean",
+        "threadSettings.model": "string", "threadSettings.modelProvider": "string",
+        "threadSettings.collaborationMode.mode": "string", "threadSettings.collaborationMode.settings": "object"},
     "thread/archived": {"threadId": "string"},
     "thread/unarchived": {"threadId": "string"},
     "thread/deleted": {"threadId": "string"},
     "thread/queue/changed": {"threadId": "string"},
-    "thread/tokenUsage/updated": {"threadId": "string", "tokenUsage": "object"},
+    "thread/goal/updated": {"threadId": "string", "?turnId": "string|null", "goal.threadId": "string"},
+    "thread/goal/cleared": {"threadId": "string"},
+    "thread/tokenUsage/updated": {"threadId": "string", "?turnId": "string", "tokenUsage": "object",
+                                  "?tokenUsage.total.totalTokens": "integer"},
     "turn/started": {"threadId": "string", "turn.id": "string", "?turn.rootTurnId": "string|null"},
     "turn/completed": {"threadId": "string", "turn.id": "string", "?turn.rootTurnId": "string|null", "turn.status": "string", "?turn.error": "object|null"},
     "turn/plan/updated": {"threadId": "string", "turnId": "string", "plan": "array",
@@ -122,21 +203,39 @@ INBOUND_FIELDS = {
     "turn/diff/updated": {"threadId": "string", "turnId": "string", "diff": "string"},
     "item/started": {"threadId": "string", "turnId": "string", "item.id": "string", "item.type": "string"},
     "item/completed": {"threadId": "string", "turnId": "string", "item.id": "string", "item.type": "string"},
-    "item/fileChange/patchUpdated": {"threadId": "string", "turnId": "string", "itemId": "string", "changes": "array"},
+    "item/fileChange/patchUpdated": {"threadId": "string", "turnId": "string", "itemId": "string", "changes": "array",
+        "changes.*.path": "string", "changes.*.kind.type": "string", "?changes.*.kind.move_path": "string|null",
+        "changes.*.diff": "string"},
     "item/agentMessage/delta": {"threadId": "string", "turnId": "string", "itemId": "string", "delta": "string"},
     "item/reasoning/textDelta": {"threadId": "string", "turnId": "string"},
+    "item/commandExecution/outputDelta": {"threadId": "string", "turnId": "string", "itemId": "string", "delta": "string"},
+    "item/reasoning/summaryTextDelta": {"threadId": "string", "turnId": "string", "itemId": "string", "delta": "string"},
+    "item/autoApprovalReview/started": {"threadId": "string", "turnId": "string", "reviewId": "string",
+        "action.type": "string", "review.status": "string", "?targetItemId": "string|null"},
+    "item/autoApprovalReview/completed": {"threadId": "string", "turnId": "string", "reviewId": "string",
+        "action.type": "string", "review.status": "string", "?targetItemId": "string|null", "decisionSource": "string"},
+    "autoApprovalReview/strictReviewRequired": {"threadId": "string", "turnId": "string"},
+    "warning": {"?threadId": "string|null", "message": "string"},
+    "configWarning": {"summary": "string", "?details": "string|null"},
+    "deprecationNotice": {"summary": "string", "?details": "string|null"},
     "serverRequest/resolved": {"threadId": "string", "requestId": "string|integer"},
     "item/commandExecution/requestApproval": {"threadId": "string", "turnId": "string", "itemId": "string",
+        "?kind": "string", "?approvalId": "string|null", "?environmentId": "string|null",
+        "?networkApprovalContext": "object|null", "?networkApprovalContext.host": "string",
+        "?networkApprovalContext.protocol": "string", "?additionalPermissions": "object|null",
+        **_nested_fields("additionalPermissions", _PERMISSION_FIELDS),
         "?command": "string|null", "?cwd": "string|null", "?availableDecisions": "array|null"},
     "item/fileChange/requestApproval": {"threadId": "string", "turnId": "string", "itemId": "string", "?grantRoot": "string|null"},
-    "item/permissions/requestApproval": {"threadId": "string", "turnId": "string", "permissions": "object"},
+    "item/permissions/requestApproval": {"threadId": "string", "turnId": "string", "?itemId": "string",
+        "?cwd": "string", "?environmentId": "string|null", "permissions": "object",
+        **_nested_fields("permissions", _PERMISSION_FIELDS)},
     "item/tool/requestUserInput": {"threadId": "string", "turnId": "string", "itemId": "string", "isBlocking": "boolean",
         "questions": "array", "questions.*.id": "string", "questions.*.header": "string",
         "questions.*.question": "string", "?questions.*.options": "array|null", "?questions.*.isSecret": "boolean"},
     "item/tool/call": {"threadId": "string", "turnId": "string", "callId": "string", "tool": "string", "arguments": "object"},
     "mcpServer/elicitation/request": {"threadId": "string", "serverName": "string", "?mode": "string",
         "?requestedSchema": "object", "?message": "string"},
-    "error": {"threadId": "string", "turnId": "string", "error": "object"},
+    "error": {"threadId": "string", "turnId": "string", "error.message": "string", "willRetry": "boolean"},
 }
 INBOUND_ITEM_FIELDS = {
     "agentMessage": {"text": "string"},
@@ -180,9 +279,6 @@ def _fields_error(value, fields, prefix="params"):
 # interpret the result. Additional native metadata is forward-compatible.
 _TURN_FIELDS = {"id": "string", "status": "string", "items": "array", "items.*": "object",
                 "?rootTurnId": "string|null", "?error": "object|null"}
-_THREAD_FIELDS = {"id": "string", "sessionId": "string", "cwd": "string", "status.type": "string",
-                  "source": "string|object", "?parentThreadId": "string|null", "?forkedFromId": "string|null",
-                  "?canAcceptDirectInput": "boolean|null", "?name": "string|null", "?environments": "array|null"}
 _QUEUE_FIELDS = {"id": "string", "clientUserMessageId": "string", "input": "array", "input.*": "object"}
 _PAGE_FIELDS = {
     "model/list": {"id": "string", "model": "string", "isDefault": "boolean",
@@ -205,6 +301,41 @@ _RESULT_FIELDS = {
     "thread/queue/delete": {"deleted": "boolean"},
     "thread/backgroundTerminals/terminate": {"terminated": "boolean"},
     "thread/goal/clear": {"cleared": "boolean"},
+}
+_SESSION_FIELDS = {
+    "cwd": "string", "runtimeWorkspaceRoots": "array", "runtimeWorkspaceRoots.*": "string",
+    "activePermissionProfile.id": "string", "?activePermissionProfile.extends": "string|null",
+    "approvalPolicy": "string|object", "approvalsReviewer": "string",
+    "model": "string", "modelProvider": "string", "?reasoningEffort": "string|null",
+    "sandbox.type": "string", "sandbox.networkAccess": "boolean", "?sandbox.writableRoots": "array",
+    "?sandbox.writableRoots.*": "string", "?sandbox.excludeTmpdirEnvVar": "boolean", "?sandbox.excludeSlashTmp": "boolean",
+    "thread.environments": "array", "thread.environments.*.environmentId": "string",
+    "thread.environments.*.cwd": "string", "thread.environments.*.runtimeWorkspaceRoots": "array",
+    "thread.environments.*.runtimeWorkspaceRoots.*": "string",
+}
+
+
+# The schema gate checks the same paths used at runtime, including paths in
+# empty pages. Explicit empty acknowledgements have no fields to inspect.
+NATIVE_RESPONSE_FIELDS = {
+    **_RESULT_FIELDS,
+    **dict.fromkeys(("thread/archive", "thread/delete", "thread/name/set", "thread/settings/update",
+                     "thread/queue/reorder", "thread/compact/start", "thread/backgroundTerminals/clean",
+                     "turn/interrupt"), {}),
+    **{method: {"data": "array", "data.*": "string" if method == "thread/loaded/list" else "object",
+                **({} if method in ("collaborationMode/list", "skills/list") else {"?nextCursor": "string|null"}),
+                **_nested_fields("data.*", fields)}
+       for method, fields in {**_PAGE_FIELDS, "thread/list": _THREAD_FIELDS, "thread/turns/list": _TURN_FIELDS,
+                              "thread/queue/list": _QUEUE_FIELDS, "thread/loaded/list": {},
+                              "collaborationMode/list": {}, "permissionProfile/list": {}}.items()},
+    **{method: {**_nested_fields("thread", _THREAD_FIELDS),
+                **(_SESSION_FIELDS if method in ("thread/start", "thread/resume", "thread/fork") else {})}
+       for method in ("thread/start", "thread/resume", "thread/fork", "thread/read", "thread/unarchive", "thread/revert")},
+    **dict.fromkeys(("thread/queue/add", "thread/queue/update"), _nested_fields("queuedSubmission", _QUEUE_FIELDS)),
+    **dict.fromkeys(("turn/start", "thread/queue/start"), _nested_fields("turn", _TURN_FIELDS)),
+    "review/start": {"reviewThreadId": "string", **_nested_fields("turn", _TURN_FIELDS)},
+    "thread/goal/get": {"?goal": "object|null", "?goal.threadId": "string", "?goal.status": "string"},
+    "thread/goal/set": {"goal.threadId": "string", "goal.status": "string"},
 }
 
 
@@ -281,9 +412,7 @@ def native_reply_error(method, params, message):
         if method not in ("thread/start", "thread/fork") and result["thread"]["id"] != params.get("threadId"):
             return "response identifies another thread"
         if method in ("thread/start", "thread/resume", "thread/fork"):
-            return _fields_error(result, {"cwd": "string", "runtimeWorkspaceRoots": "array",
-                "runtimeWorkspaceRoots.*": "string", "activePermissionProfile.id": "string",
-                "approvalPolicy": "string|object", "approvalsReviewer": "string"}, "result")
+            return _fields_error(result, _SESSION_FIELDS, "result")
     elif method in ("turn/start", "review/start", "thread/queue/start") or (
             method == "thread/compact/start" and "turn" in result):
         if method == "review/start" and (not _identity(result.get("reviewThreadId"))
@@ -356,15 +485,10 @@ def native_message_error(message):
             "?" + field: expected for field, expected in INBOUND_OPTIONAL_EXTENSIONS.get(method, {}).items()}})
         if error:
             return error
-        if method == "item/permissions/requestApproval":
-            error = _fields_error(params, {
-                "?permissions.network": "object|null", "?permissions.network.enabled": "boolean|null",
-                "?permissions.fileSystem": "object|null", "?permissions.fileSystem.read": "array|null",
-                "?permissions.fileSystem.write": "array|null", "?permissions.fileSystem.entries": "array|null",
-                "?permissions.fileSystem.read.*": "string", "?permissions.fileSystem.write.*": "string",
-                "?permissions.fileSystem.entries.*": "object"})
-            if error:
-                return error
+        if method == "item/commandExecution/requestApproval" and params.get("networkApprovalContext") is not None:
+            context = params["networkApprovalContext"]
+            if not _identity(context.get("host")) or context.get("protocol") not in ("http", "https", "socks5Tcp", "socks5Udp"):
+                return "invalid network approval context"
         if method == "mcpServer/elicitation/request" and params.get("mode") in ("form", "openai/form"):
             error = _fields_error(params, {"requestedSchema": "object"})
             if error:
@@ -380,15 +504,16 @@ def native_message_error(message):
             error = _fields_error(item, item_fields, "params.item")
             if error:
                 return error
-    if method == "item/fileChange/patchUpdated":
-        return _fields_error(params, {"changes.*.path": "string", "changes.*.kind": "object", "changes.*.kind.type": "string",
-                                     "changes.*.diff": "string"})
+    if method == "thread/status/changed" and params["status"]["type"] not in ("notLoaded", "idle", "active", "systemError"):
+        return "unknown thread status"
+    if method == "thread/goal/updated" and params["goal"]["threadId"] != params["threadId"]:
+        return "goal identifies another thread"
     if "id" in message and method == "item/tool/call" and params.get("tool") == "ask_parent":
         return _fields_error(params["arguments"], {"question": "string"}, "params.arguments")
     return None
 
 # These acknowledgements are stricter than the generated schema's required list.
-THREAD_SAFETY_FIELDS = ("activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy")
+THREAD_SAFETY_FIELDS = ("activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy", "approvalsReviewer", "sandbox")
 VERSION_REQUIRED = "Codex 0.167.0 or newer is required for the verified permission-profile protocol"
 _VERSION = re.compile(
     r"(?:codex-cli[ \t]+)?(?P<version>"
@@ -432,7 +557,13 @@ def codex_compatibility(value):
         status, reason = "untested", "Prerelease; required thread safety acknowledgements must still pass"
     else:
         status, reason = "untested", "Version is outside the tested Codex set; required thread safety acknowledgements must still pass"
-    return {"version": value, "status": status, "reason": reason}
+    result = {"version": value, "status": status, "reason": reason,
+              "required_human_approval": NATIVE_HUMAN_APPROVAL}
+    if status == "tested":
+        missing = REVIEWED_FIELD_LIMITS[version.version]
+        result["optional_fields_missing"] = list(missing)
+        result["optional_field_guidance"] = {field: OPTIONAL_FIELD_GUIDANCE[field] for field in missing}
+    return result
 
 
 def method_unavailable(error):
@@ -449,3 +580,24 @@ def method_unavailable(error):
     return bool(re.search(r"\b(?:unsupported|unknown|unrecognised|unrecognized) (?:method|request)\b|"
                           r"\b(?:method|request|capability)(?: is)? (?:unsupported|not supported|unavailable|not available)\b",
                           message))
+
+
+def unavailable_parameter(method, params, error):
+    """Recognize only a named, supplied option in an explicit field refusal."""
+    if not isinstance(error, dict) or error.get("code") not in (-32602, -32000):
+        return None
+    message = error.get("message")
+    if not isinstance(message, str) or not isinstance(params, dict):
+        return None
+    # Match a complete top-level key, including Rust's quoted "unknown
+    # field" spelling. A dotted/indexed subfield is not a refusal of its parent.
+    key = r"""(?:[`'"](\w+)[`'"]|(\w+))(?=$|[,;:\s]|\.$)"""
+    for pattern in (r"\b(?:unsupported|unknown|unrecognised|unrecognized) (?:request )?"
+                    r"(?:field|parameter|argument)\s*[:=]?\s*" + key,
+                    r"\b(?:field|parameter|argument)\s+" + key + r"\s+(?:is )?(?:unsupported|not supported)\b"):
+        match = re.search(pattern, message.strip(), re.I)
+        if match:
+            field = match.group(1) or match.group(2)
+            if field in params and field in OPTIONAL_NATIVE_PARAMETERS.get(method, {}):
+                return field
+    return None

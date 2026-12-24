@@ -102,6 +102,8 @@ Windows 上请使用以下配置。
 
 只有支持*表单交互*（form elicitation，MCP 2025-06-18 或更新版本）的客户端才能显示**审批提示框**。使用其他客户端时，请在终端运行 `python3 server.py review REQUEST_ID` 来批准请求，其余功能不受影响。
 
+桥接服务不会通告实验性的 `requiredHumanApproval`。对于[托管的 `humanCommand` 检查点](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints)，请使用支持该功能的原生客户端。详见[审批](security.zh-CN.md#审批)。
+
 **已测试的范围**见[已验证的范围](#已验证的范围)。
 
 ### 工具集配置
@@ -177,13 +179,13 @@ Codex MCP 要么完全运行在 Windows 上，要么完全运行在 WSL 内。�
 
 ## 手动运行 broker
 
-有些 MCP 宿主程序退出时会结束所有子进程，后台 broker 也会随之被结束。如果每次关闭客户端任务都会停止，请先在普通终端中启动 broker：
+有些 MCP 宿主程序（例如 Windows 上的 Python SDK v2 客户端）采用的子进程监管机制会在前端退出时终止所有子进程，后台 broker 也会随之被结束。如果每次关闭客户端任务都会停止，请先在客户端外部使用相同的 Codex 主目录和配置独立启动一个持久的共享 broker，然后再连接客户端。
 
 ```bash
-python3 server.py start
+python server.py --config FILE start
 ```
 
-之后 MCP 服务器会连接这个 broker，而不是自己启动一个。
+如果使用默认设置，可省略 `--config FILE`。之后 MCP 服务器会连接到这个共享 broker，无需采用任何不安全的进程绕过方案。
 
 ## 验证安装
 
@@ -197,7 +199,7 @@ python3 server.py call codex_models --args '{"limit": 3}'
 
 要在不启动 broker 的情况下检查安装，请运行 `python3 server.py doctor`。它可能会向已在运行的 broker 查询健康状况和登录状态。见[故障排除](troubleshooting.zh-CN.md#先运行-doctor)。
 
-`status` 输出中的 `compatibility` 字段会标明经过测试的版本（`0.167.0`）。受支持版本系列中的更新版本或预发布版本，即使通过了[协议检查](development.zh-CN.md#可选的兼容性检查)，仍会标为 `untested`。
+`status` 输出中的 `compatibility` 字段会标明经过测试的版本（`0.167.0` 和 `0.180.0`）。未列出的中间版本、更新版本和符合条件的预发布版本，即使通过了[协议检查](development.zh-CN.md#可选的兼容性检查)，在运行时仍会标为 `untested`。
 
 ## 已验证的范围
 
@@ -212,9 +214,10 @@ python3 server.py call codex_models --args '{"limit": 3}'
 
 | 组合 | 验证级别 | 说明 |
 |---|---|---|
-| MCP 2024-11-05、2025-03-26、2025-06-18、2025-11-25 | 协议 | 通过 stdio 测试。CI 还会用官方 MCP Python SDK 1.26.0 对服务器进行测试 |
-| MCP 2026-07-28（含 Tasks） | 协议 | 只对照已发布的规范和 schema 检查过，尚未用 SDK 或真实客户端验证 |
-| Codex CLI 0.167.0 | 协议、真实运行 | 服务器的消息会对照 Codex 生成的 schema 进行验证。更旧的版本会被拒绝，更新的版本会标记为 `untested` |
+| MCP 2024-11-05、2025-03-26、2025-06-18、2025-11-25 | 协议 | 通过 stdio 测试。隔离的 `mcp==1.26.0`（`scripts/sdk_check.py`）已在 Linux Python 3.11.18 和 3.14.4 上使用模拟 Codex 覆盖 `full` 和 `core` 配置的 `2025-11-25` 握手、调用和表单。`scripts/check_mcp_schemas.py` 对照固定的上游 Schema 检查了 13 条旧版记录帧 |
+| MCP 2026-07-28（含 Tasks） | 协议 | `scripts/check_mcp_schemas.py` 对照 3 份按提交和哈希固定的官方 JSON Schema 校验了 32 条新版核心与 Tasks 记录帧。隔离的 `mcp==2.4.1`（`scripts/sdk_check_v2.py` 配合仅用于测试的 `scripts/sdk_tasks.py`）已在 Linux Python 3.11.18 和 3.14.4 上使用模拟 Codex 覆盖 `full` 和 `core` 配置。另外，[`tests.mcp_client_probe`](development.zh-CN.md#可选的-codex-mcp-客户端探测) 已在 Linux Python `3.11` 和 `3.14` 上将 Codex `0.180.0` 作为合成回环 MCP 服务器（非本桥接服务）的客户端进行了测试。尚未用真实客户端界面或真实模型提供方验证 |
+| Codex CLI 0.167.0 | 协议、真实运行 | 保留了 0.167.0 的历史真实运行记录。服务器消息会对照 Codex 生成的 schema 验证。更旧的版本会被拒绝，未列出的中间版本、更新版本和符合条件的预发布版本会标记为 `untested` |
+| Codex CLI 0.180.0 | 协议 | 已在无真实账号的隔离环境中完成真实启动、配置、权限配置、分叉和审核方检查。尚未针对 0.180.0 运行真实模型提供方测试 |
 | Linux，Python 3.11 和 3.14 | 平台、真实运行 | 真实运行测试使用 ChatGPT 登录 |
 | Windows 和 macOS，Python 3.11 和 3.14 | 平台 | 每次推送后由 CI 运行。0.2.3 在两个系统上都通过了 |
 | Linux 上的 Claude Code | 客户端 | 曾配合 v0.1.1 长时间使用：启动任务、后续指令、回答 Codex 的问题、*Approve for me*、重启后恢复。它的审批提示框没有使用过 |

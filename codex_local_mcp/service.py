@@ -513,10 +513,18 @@ class Service(ExtendedControls):
 
     def public_request(self, req):
         result = {k: v for k, v in req.items() if k not in ("rpc_id", "generation", "session_revision")}
+        result.update(authority.review_markers(req))
         if req.get("kind") in ("file_approval", "command_approval", "permissions"):
             task = self.task(req["task_id"], allow_deleted=True)
-            result["permission_view"] = authority.permission_view(self, req, self.raw_requests.get(req["id"], req.get("params", {})), task)
-        result.update(authority.review_markers(req))
+            params = self.raw_requests.get(req["id"], req.get("params", {}))
+            result["permission_view"] = authority.permission_view(self, req, params, task)
+            if req["kind"] == "command_approval" and (reason := authority.command_approval_limitation(params, req["params"])):
+                # A pre-existing unsupported request must not block the inbox
+                # or offer acceptance in an otherwise ordinary review form.
+                offered = params.get("availableDecisions")
+                choices = [d for d in ("decline", "cancel") if offered is None or isinstance(offered, list) and d in offered]
+                result.update(review_warning=reason, params={**req["params"], "availableDecisions": choices})
+                result["permission_view"]["scope_verified"] = False
         return decisions.public_request(result)
 
     def requests(self, task_id=None):
@@ -2559,11 +2567,17 @@ class Service(ExtendedControls):
         # visible without binding it to this or a future grant. A revoked
         # session cannot supply new requests until it has been reverified.
         observation = task and task.get("thread_id") not in self.trust.revisions
-        if not task or method not in REQUEST_KINDS or not (verified or observation):
+        reason = authority.command_approval_limitation(params) if method == "item/commandExecution/requestApproval" else None
+        if reason or not task or method not in REQUEST_KINDS or not (verified or observation):
             await self.backend.respond(msg["id"], error={"code": -32601,
-                "message": "Unsupported or unowned request; no permission granted"})
+                "message": reason or "Unsupported or unowned request; no permission granted"})
+            rejection = {"method": method}
+            if reason:
+                # Item ids can be shared. Record each refusal independently
+                # without retaining the raw command or native callback id.
+                rejection.update(reason=reason, request_id=str(uuid.uuid4()))
             with self.store.transaction():
-                self.store.event(task["id"] if task else None, "bridge/request_rejected", {"method": method})
+                self.store.event(task["id"] if task else None, "bridge/request_rejected", rejection)
             await self.wake()
             return
         if method == "item/tool/call" and params.get("tool") != "ask_parent":
@@ -2811,6 +2825,8 @@ class Service(ExtendedControls):
             offered = params.get("availableDecisions")
             if offered is not None and response["decision"] not in offered:
                 raise BridgeError("Decision was not offered by Codex", code='invalid_response')
+            if kind == "command_approval" and response["decision"] == "accept":
+                authority.require_ordinary_command(req, params)
             if kind == "file_approval" and response["decision"] == "accept":
                 self.validate_file_paths(req, params)
             return response

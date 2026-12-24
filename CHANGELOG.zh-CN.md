@@ -12,11 +12,18 @@
 
 ### 问题修复
 
+- 将已审核的原生 CLI 版本对更新为 Codex `0.167.0` 和 `0.180.0`（最低版本仍为 `0.167.0`，未列出的中间版本、更新版本和符合条件的预发布版本在运行时仍为 `untested`），覆盖 11 个必需和 29 个可选客户端方法，配合独立的 Schema 子集（`native-schema.json` 和 `native-schema-0.180.0.json`）、`native-schema-hashes.json` 中的分版本已审核摘要和共享的合成 `native-wire.json`。`compatibility.required_human_approval` 报告为 `"disabled"`，桥接服务未启用托管的 `humanCommand` 检查点，需由支持该功能的原生客户端处理。此处不声明托管 CI 通过、已发布或已针对 `0.180.0` 完成真实账户验证。
 - 在信任会话之前，核验原生线程身份、项目范围和审核方。
 - 在线程卸载或配置漂移后清除该线程的缓存信任。桥接服务在继续写入前要求重新核验（可以自动重新打开，`codex_resume` 是显式恢复路径）。已过期的审批不能重发。
 - Codex 返回格式错误的原生确认消息时按失败处理。
 - 在首次调用和重试时保持 `uncertain` 与 `retryable` 准确一致。确定的派发前拒绝和没有部分生效的明确原生拒绝都会将 `uncertain` 设为 `false`，原样重试时保留已保存的失败结果且不会执行更多工作。发生不确定或部分生效的情况（`uncertain: true`）后，请先检查并核对状态，再决定是否需要使用新的 `operation_id`。
 - 保持原生会话发现为被动模式，并校验已停止根会话的导入，包括已有注册记录。`codex_sessions` 的 `action: "import"` 现支持可选参数 `access`（`read`/`write`）和 `approval_mode`（`inherit`/`ask`/`approve_for_me`），两者均禁止用于 `list`。新导入省略时默认使用 `write` 和 `inherit`，已登记且非活动的匹配导入省略时保留当前偏好，显式传入不匹配的值会被拒绝。已保存的操作键会区分省略与显式传入的值，`codex_settings` 仍拒绝 `inherit`。
+
+### 新增功能
+
+- 新增仅用于测试的 MCP SDK v2 和固定上游 Schema 校验脚本（不属于运行时依赖）。在 Linux Python `3.11.18` 和 `3.14.4` 上，隔离的 `mcp==1.26.0`（`scripts/sdk_check.py`，MCP `2025-11-25` 握手、调用和表单）和 `mcp==2.4.1`（`scripts/sdk_check_v2.py`，MCP `2026-07-28`，配合仅用于测试的类型化 Tasks 扩展 `scripts/sdk_tasks.py`）使用模拟 Codex 在无模型提供方推理条件下覆盖了 `full` 和 `core` 两种工具集配置。v2 检查覆盖能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重连、重复取消、broker 重启后的持久结果检索，以及四个合成原生回合。`scripts/check_mcp_schemas.py` 支持通过 `--download` 或离线 `--directory SCHEMA_DIR`（含 `2025-11-25.json`、`2026-07-28.json` 和 `tasks.json`），对照 3 份按提交和哈希固定的官方 JSON Schema 校验 13 条旧版帧和 32 条新版核心与 Tasks 记录帧（含扩展工具目录和负向对照）。此处不声明真实模型提供方测试、托管 CI 通过或已发布。
+- 新增 `tests.mcp_client_probe`（独立于不启动回合的 `tests.session_probe`），仅在临时主目录中启用 `features.mcp_2026_07_28`，将 Codex `0.180.0` 作为 MCP `2026-07-28` 客户端连接到合成回环提供方和合成回环 MCP 服务器（非本桥接服务）。已在 Linux Python `3.11` 和 `3.14` 上通过，不使用真实模型、界面、账号或真实外部工具。
+- 更新协议检查器和 CI 文档，涵盖 `tests/fixtures/native-schema-hashes.json` 中已预先记录且不会被 `--update-fixtures` 覆盖的独立已审核摘要、新增报告字段（`checks.optional_fields_missing`、`checks.optional_field_guidance`、`checks.response_contracts`、`checks.unexercised_shapes`）、使用临时前缀和 `--ignore-scripts` 的金丝雀安装、SDK v1/v2 独立 CI 虚拟环境，以及在 Windows Python SDK v2 等会监管子进程的宿主外部启动持久共享 broker 的说明。
 
 ## 0.4.0
 

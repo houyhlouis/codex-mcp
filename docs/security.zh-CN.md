@@ -64,11 +64,12 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 2. 由本人使用终端命令 `server.py review REQUEST_ID` 作答。
 3. 操作者设置了 `approval_relay = true`，授权主代理代为决定。
 
-主代理始终可以拒绝请求，也始终可以回答 `ask_parent` 提出的问题。这些回答只提供上下文，不授予权限。将 `approval_mode` 设为 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核（`auto_review` 或旧版 `guardian_subagent`）。不要将 `inherit` 视为确定由人工审核。进行需要人工监督的检查时，请显式将 `access` 设为 `read`，并将 `approval_mode` 设为 `ask`。*Approve for me*（`approve_for_me`）使用 Codex 自带的自动审核器，绝不会伪造批准决定。
+主代理始终可以拒绝请求，也始终可以回答 `ask_parent` 提出的问题。这些回答只提供上下文，不授予权限。将 `approval_mode` 设为 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核（`auto_review` 或旧版 `guardian_subagent`）。在 Codex `0.180.0` 上，继承的审核方式可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。进行敏感或需要人工监督的检查时，请显式将 `access` 设为 `read`，并将 `approval_mode` 设为 `ask`。*Approve for me*（`approve_for_me`）使用 Codex 自带的自动审核器，绝不会伪造批准决定。
 
 审批还受以下限制。
 
 - 只支持一次性批准。不支持在整个会话期间有效的批准、更改规则或设置持久生效的网络规则。
+- 桥接服务不会通告实验性的 `requiredHumanApproval`。[托管的 `humanCommand` 检查点](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints)需要具备能力且受信任的原生客户端，并为每次回调提供新的人工决定。自动审核、`approval_relay`、已保存的授权和普通表单审批都不能替代。省略了 `kind` 字段的旧式普通回调即使带有有效回调 ID，仍按普通回调处理。用户必须使用支持该功能的原生客户端完成这一步。
 - 文件审批涉及的每一条路径都必须位于项目内，包括修改的文件、重命名后的目标路径和请求指定的任何根目录。检查前会先解析符号链接。无法识别格式的补丁不能获批。
 - 文件审批通过哈希值与审核时展示的那份补丁精确绑定。如果 Codex 在答复发出前更改了补丁，服务器会拒收答复，让请求保持待处理状态，等待重新审核。向 Codex 写入答复的那一刻还会再次检查。
 - 如果服务器在文件改动中隐藏了疑似凭据的值，只有本人可以通过客户端提示框或终端审核接受这项改动。这两个界面都会显示警告。即使启用了 `approval_relay`，主代理也不能代为接受。审核时看不到被隐藏的内容，只有本人才能判断这种情况是否可以接受。

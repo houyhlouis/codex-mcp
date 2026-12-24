@@ -181,11 +181,11 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 
 | 模式 | 由谁决定 |
 |---|---|
-| `inherit`（默认） | 由原生 Codex 根据你的配置选择审核方，符合条件时可能使用自动审核。不要将 `inherit` 视为确定由人工审核。 |
+| `inherit`（默认） | 由原生 Codex 根据你的配置选择审核方，符合条件时可能使用自动审核。在 Codex `0.180.0` 上，它可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。 |
 | `ask` | 你本人。请求会以提示框形式出现在 MCP 客户端中，或在终端中审核。 |
 | `approve_for_me` | Codex 内置的自动审核器。它可以批准或拒绝，沙箱始终有效。 |
 
-执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。
+执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。桥接服务不会通告实验性的 `requiredHumanApproval`。对于[托管的 `humanCommand` 检查点](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints)，请使用支持该功能的原生客户端。详见[审批](docs/security.zh-CN.md#审批)。
 
 要查看或处理已有的待审批请求，请调用 `codex_review_request` 并传入该请求的 `pending_request_id`。另一个工具 `codex_review` 用于发起新的代码审查。将 `mode` 设为 `"details"` 可从 `offset` 为 `0` 的位置开始分页读取请求，不会弹出提示框。需要人工决定时，将 `mode` 设为 `"prompt"`，并省略 `offset`（即使是 `0` 也不能传）。省略 `mode` 时沿用旧版行为，传入 `offset` 就只读取内容，省略 `offset` 则请求客户端显示表单。
 

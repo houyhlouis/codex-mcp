@@ -9,6 +9,32 @@ from .security import BridgeError, redact, within
 from .supervision import save_receipt
 
 HUMAN_SOURCES = frozenset({"host_elicitation", "local_terminal"})
+COMMAND_REVIEW_STEP = "Use an interactive Codex client that supports this approval"
+
+
+def command_approval_limitation(params, recorded=None):
+    """Only ordinary command and stdin callbacks may enter bridge review."""
+    # Both native pins default an omitted kind to command. Retries and
+    # subcommands can have their own approvalId without being checkpoints.
+    for proposal in (params,) if recorded is None else (params, recorded):
+        kind, callback = proposal.get("kind", "command"), proposal.get("approvalId")
+        if kind == "humanCommand" or "requiredHumanApproval" in proposal:
+            return f"Mandatory human command checkpoints (requiredHumanApproval) are disabled. {COMMAND_REVIEW_STEP}"
+        if (kind not in ("command", "writeStdin") or (kind == "writeStdin" and callback is None)
+                or (callback is not None and (not isinstance(callback, str) or not callback.strip()))):
+            return f"Unsupported command approval kind or callback identifier. {COMMAND_REVIEW_STEP}"
+    if recorded is not None and (params.get("kind", "command") != recorded.get("kind", "command")
+                                 or params.get("approvalId") != recorded.get("approvalId")):
+        return f"The native command approval callback changed. {COMMAND_REVIEW_STEP}"
+    return None
+
+
+def require_ordinary_command(request, params):
+    # Recheck both the recorded proposal and the live callback. A trusted
+    # review source or an enabled relay cannot satisfy a managed checkpoint.
+    reason = command_approval_limitation(params, request.get("params"))
+    if reason:
+        raise BridgeError(reason, code="invalid_response", next_steps=[COMMAND_REVIEW_STEP])
 
 
 def validate_settings_reviewer(mode):
@@ -27,6 +53,8 @@ def decision_source(service, request, result, *, human, review_source):
     if review_source is not None and (not human or not isinstance(review_source, str) or review_source not in HUMAN_SOURCES):
         raise BridgeError("review_source is private to a trusted human review route", code="invalid_arguments")
     denial = service.is_denial(request["kind"], result)
+    if not denial and request["kind"] == "command_approval":
+        require_ordinary_command(request, service.raw_requests[request["id"]])
     if (request["kind"] == "file_approval" and result.get("decision") == "accept"
             and request.get("content_redacted") and not human):
         raise BridgeError("A person must review this redacted file-change proposal through the client prompt or local terminal review; approval_relay cannot accept it",

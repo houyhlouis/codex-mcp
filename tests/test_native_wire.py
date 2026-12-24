@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from codex_local_mcp.contract import (NATIVE_METHODS, NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS,
-    REQUIRED, THREAD_SAFETY_FIELDS)
+from codex_local_mcp.contract import (CODEX_TESTED_VERSIONS, NATIVE_METHODS, NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS,
+    NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, REQUIRED, REVIEWED_FIELD_LIMITS, THREAD_SAFETY_FIELDS,
+    native_message_error, native_reply_error)
+from tests.native_samples import native_samples
 from tests.native_wire import capture_native_wire, normalise_frames
 from tests.helpers import normalise_bridge_version, temp_root
 
@@ -26,10 +28,12 @@ class WireInventoryTest(unittest.TestCase):
         self.assertLessEqual({method for method, level in NATIVE_METHODS.items() if level == REQUIRED}, used)
         incoming = {frame["message"].get("method") for frame in fixture["messages"] if frame["direction"] == "inbound"}
         missing = {method for method, level in NATIVE_NOTIFICATIONS.items() if level == REQUIRED} - (used | incoming)
-        self.assertEqual(missing, {"error", "item/fileChange/patchUpdated"})
+        self.assertEqual(missing, {"error", "item/fileChange/patchUpdated", "thread/status/changed",
+                                   "thread/closed", "thread/settings/updated"})
         self.assertLessEqual({method for method, level in NATIVE_SERVER_REQUESTS.items() if level == REQUIRED}, incoming)
         self.assertEqual(fixture["codex_version"], "codex-cli 0.167.0")
-        self.assertEqual(THREAD_SAFETY_FIELDS, ("activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy"))
+        self.assertEqual(THREAD_SAFETY_FIELDS, ("activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy",
+                                                "approvalsReviewer", "sandbox"))
 
 
 class CaptureStdioTest(unittest.IsolatedAsyncioTestCase):
@@ -135,6 +139,92 @@ class NativeSchemaFixtureTest(unittest.IsolatedAsyncioTestCase):
         self.fixture = json.loads((FIXTURES / "native-wire.json").read_text(encoding="utf-8"))
         self.schema_for = lambda key: pinned_schema(self.schema, key)
         self.validate_wire, self.wire_shapes = validate_wire, wire_shapes
+
+    def test_every_contracted_shape_has_evidence_in_both_reviewed_subsets(self):
+        from scripts.check_protocol import (HASH_FIXTURE, SETTINGS_ENVIRONMENTS, field_schema_types, method_inventories,
+                                            pinned_schema, schema_fixture)
+        manifest = json.loads((FIXTURES / HASH_FIXTURE).read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest), set(CODEX_TESTED_VERSIONS))
+        self.assertEqual(len(set(manifest.values())), len(CODEX_TESTED_VERSIONS))
+        contracted = {f"{prefix}:{method}" for _, prefix, methods in method_inventories() for method in methods}
+        contracted.update(f"inbound:response:{method}" for method in NATIVE_RESPONSE_FIELDS)
+        for pin in CODEX_TESTED_VERSIONS:
+            with self.subTest(pin=pin):
+                self.assertRegex(manifest[pin], r"^[a-f0-9]{64}$")
+                schema = json.loads((FIXTURES / schema_fixture(pin)).read_text(encoding="utf-8"))
+                self.assertEqual(schema["codex_version"], "codex-cli " + pin)
+                def lookup(key):
+                    return pinned_schema(schema, key)
+                captured = self.validate_wire(self.fixture, lookup, "captured", output=lambda _: None, version=pin)
+                self.assertFalse(captured["failures"], captured["failures"])
+                self.assertEqual(len(captured["unchecked"]), 1)
+                self.assertIn("future/unknownApproval", captured["unchecked"][0])
+                self.assertTrue(any("availableDecisions" in field for field in captured["fake_extensions"]))
+                missing = []
+                for key, options in OPTIONAL_NATIVE_FIELDS.items():
+                    root = "result" if key.startswith("inbound:response:") else "params"
+                    for option, (kind, _) in options.items():
+                        native = field_schema_types(lookup(key), [root, *option.split(".")])
+                        if native:
+                            self.assertIn(kind, native, (key, option))
+                        else:
+                            missing.append(key.split(":")[2] + "." + option)
+                self.assertEqual(sorted(missing), list(REVIEWED_FIELD_LIMITS[pin]))
+                fixture = native_samples(settings_environments=SETTINGS_ENVIRONMENTS not in missing)
+                extra = self.validate_wire(fixture, lookup, "supplemental", output=lambda _: None, version=pin)
+                self.assertFalse(extra["failures"] or extra["unchecked"], extra)
+                for key, msg in self.wire_shapes(fixture):
+                    if key.startswith("inbound:"):
+                        self.assertIsNone(native_message_error(msg), key)
+                shapes = set().union(*captured["shapes"].values(), *extra["shapes"].values())
+                self.assertTrue(contracted <= shapes, contracted - shapes)
+                self.assertEqual(shapes, set(schema["schemas"]))
+
+    def test_missing_scope_is_rejected_even_when_draft_7_does_not_require_it(self):
+        from scripts.check_protocol import SchemaProblem, check_response_contract, pinned_schema, schema_fixture
+        for pin in CODEX_TESTED_VERSIONS:
+            schema = json.loads((FIXTURES / schema_fixture(pin)).read_text(encoding="utf-8"))
+            for method in ("thread/start", "thread/resume", "thread/fork"):
+                key = "inbound:response:" + method
+                original = next(msg for shape, msg in self.wire_shapes(self.fixture) if shape == key)
+                wire = pinned_schema(schema, key)
+                params = {"threadId": original["result"]["thread"]["id"]}
+                for field in (*THREAD_SAFETY_FIELDS, "sandbox.networkAccess", "thread.environments", "thread.sessionId", "thread.ephemeral"):
+                    with self.subTest(pin=pin, method=method, field=field):
+                        frame = copy.deepcopy(original)
+                        data = frame["result"]
+                        if "." in field:
+                            data = data[field.split(".")[0]]
+                        del data[field.split(".")[-1]]
+                        if field in ("activePermissionProfile", "runtimeWorkspaceRoots", "sandbox.networkAccess", "thread.environments"):
+                            self.assertTrue(jsonschema.Draft7Validator(wire).is_valid(frame))
+                        self.assertIsNotNone(native_reply_error(method, params, frame))
+                        with self.assertRaises(SchemaProblem):
+                            check_response_contract(key, frame, wire)
+
+    def test_open_schema_cannot_hide_deleted_safety_fields(self):
+        from scripts.check_protocol import SchemaProblem, check_response_contract
+        key = "inbound:response:thread/start"
+        frame = next(msg for shape, msg in self.wire_shapes(self.fixture) if shape == key)
+        wire = copy.deepcopy(self.schema_for(key))
+        del wire["allOf"][0]["properties"]["result"]["properties"]["runtimeWorkspaceRoots"]
+        self.assertTrue(jsonschema.Draft7Validator(wire).is_valid(frame))
+        with self.assertRaisesRegex(SchemaProblem, "result.runtimeWorkspaceRoots"):
+            check_response_contract(key, frame, wire)
+
+    def test_malformed_supplemental_notifications_fail_before_use(self):
+        frames = {msg["method"]: msg for key, msg in self.wire_shapes(native_samples(settings_environments=True))
+                  if key.startswith("inbound:notification:")}
+        for method, fault in (("error", {"error": {}}), ("error", {"willRetry": 0}),
+                              ("thread/status/changed", {"status": {"type": "unknown"}}),
+                              ("thread/settings/updated", {"threadSettings": {}}),
+                              ("thread/goal/updated", {"goal": {"threadId": "other"}}),
+                              ("item/fileChange/patchUpdated", {"changes": [{"path": "changed"}]}),
+                              ("item/autoApprovalReview/completed", {"review": {}})):
+            with self.subTest(method=method, fault=fault):
+                frame = copy.deepcopy(frames[method])
+                frame["params"].update(fault)
+                self.assertIsNotNone(native_message_error(frame))
 
     def test_generated_subset_checks_raw_frames_without_padded_metadata(self):
         result = self.validate_wire(self.fixture, self.schema_for, "pinned", output=lambda _: None)

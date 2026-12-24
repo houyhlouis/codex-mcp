@@ -74,7 +74,9 @@ def _profile(value, expected):
 
 
 def _sandbox(value, access, project):
-    if not isinstance(value, dict) or value.get("networkAccess", False) is not False:
+    # Both reviewed CLIs echo this explicitly for both local profiles.
+    # A schema default is not an acknowledgement of the effective policy.
+    if not isinstance(value, dict) or value.get("networkAccess") is not False:
         return False
     if access == "read":
         return value.get("type") == "readOnly" and not value.get("writableRoots")

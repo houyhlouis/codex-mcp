@@ -224,7 +224,7 @@ class NativeDeadlineTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(backend.pending[other_id].done())
                 # The reader must consume the late frame before the other reply.
                 current = {"thread": {"id": "current", "sessionId": "session", "cwd": "/project",
-                                      "source": "appServer", "status": {"type": "idle"}}}
+                                      "source": "appServer", "ephemeral": False, "status": {"type": "idle"}}}
                 process.stdout.feed_data(encoded({"id": expired_id, "result": {"turn": "late"}})
                                          + encoded({"id": other_id, "result": current}))
                 self.assertEqual(await asyncio.wait_for(other, 5), current)

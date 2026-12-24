@@ -63,6 +63,28 @@ class ProtocolCheckerTest(unittest.TestCase):
             self.assertEqual(len(output), len(expected))
             self.assertTrue(all(line.startswith("UNCHANGED ") for line in output))
 
+    def test_refreshing_either_pin_never_replaces_the_other_subset(self):
+        from scripts.check_protocol import HASH_FIXTURE, refresh_fixtures, schema_fixture
+        from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = Path(__file__).with_name("fixtures")
+            for pin in CODEX_TESTED_VERSIONS:
+                name = schema_fixture(pin)
+                subset = json.loads((fixtures / name).read_text(encoding="utf-8"))
+                refresh_fixtures(self.fixture, subset, {}, root, output=lambda _: None)
+                self.assertEqual((root / name).read_bytes(), (fixtures / name).read_bytes())
+            for pin in reversed(CODEX_TESTED_VERSIONS):
+                name = schema_fixture(pin)
+                subset = json.loads((fixtures / name).read_text(encoding="utf-8"))
+                lines = []
+                refresh_fixtures(self.fixture, subset, {}, root, output=lines.append)
+                self.assertTrue(all(line.startswith("UNCHANGED ") for line in lines), lines)
+            self.assertFalse((root / HASH_FIXTURE).exists())
+            for bad in ("0.180.0-rc.1", "0.180.0+build.2", "0.179.0", "0.181.0"):
+                with self.assertRaises(ValueError):
+                    schema_fixture(bad)
+
     def test_unknown_non_probe_shape_is_reported_and_fails(self):
         fixture = {"messages": [{"direction": "outbound", "message": {
             "id": 1, "method": "future/newMethod", "params": {}}}]}
@@ -104,6 +126,48 @@ class ProtocolCheckerTest(unittest.TestCase):
         schema["definitions"]["Turn"]["properties"]["id"] = {"type": "integer"}
         with self.assertRaisesRegex(ValueError, "incompatible native schema type"):
             check_inbound_contract(key, original, schema)
+
+    def test_sandbox_variants_cannot_borrow_a_safety_field_from_a_sibling(self):
+        from scripts.check_protocol import SchemaProblem, check_safety_variants
+        keys = ["inbound:notification:thread/settings/updated",
+                *("inbound:response:thread/" + method for method in ("start", "resume", "fork"))]
+        for key in keys:
+            for variant in ("readOnly", "workspaceWrite"):
+                wire = copy.deepcopy(self.schema_for(key))
+                branches = wire["definitions"]["SandboxPolicy"]["oneOf"]
+                match = next(b for b in branches if variant in b["properties"]["type"]["enum"])
+                del match["properties"]["networkAccess"]
+                with self.subTest(key=key, variant=variant), self.assertRaisesRegex(SchemaProblem, variant + ".*networkAccess"):
+                    check_safety_variants(key, wire, "0.167.0")
+
+    def test_thread_and_permission_schema_omissions_fail_with_no_observed_value(self):
+        from scripts.check_protocol import SchemaProblem, check_response_contract, check_safety_variants
+        for method in ("thread/read", "thread/list"):
+            key = "inbound:response:" + method
+            frame = next(msg for name, msg in self.wire_shapes(self.fixture) if name == key)
+            for name, field in (("Thread", "ephemeral"), ("ThreadEnvironment", "runtimeWorkspaceRoots")):
+                wire = copy.deepcopy(self.schema_for(key))
+                definition = wire["definitions"][name]
+                definition["required"].remove(field)
+                del definition["properties"][field]
+                with self.subTest(key=key, field=field), self.assertRaisesRegex(SchemaProblem, field):
+                    check_response_contract(key, frame, wire)
+            wire = self.schema_for(key)
+            check_safety_variants(key, wire, "0.167.0")
+            with self.assertRaisesRegex(SchemaProblem, "attachedToThreadId"):
+                check_safety_variants(key, wire, "0.181.0")
+        for method, definition, field in (
+                ("item/commandExecution/requestApproval", "CommandExecutionRequestApprovalParams", "networkApprovalContext"),
+                ("item/commandExecution/requestApproval", "NetworkApprovalContext", "host"),
+                ("item/commandExecution/requestApproval", "NetworkApprovalContext", "protocol"),
+                ("item/permissions/requestApproval", "AdditionalNetworkPermissions", "enabled"),
+                ("item/permissions/requestApproval", "AdditionalFileSystemPermissions", "entries"),
+                ("item/permissions/requestApproval", "FileSystemSandboxEntry", "access")):
+            key = "inbound:request:" + method
+            wire = copy.deepcopy(self.schema_for(key))
+            del wire["definitions"][definition]["properties"][field]
+            with self.subTest(key=key, field=field), self.assertRaisesRegex(SchemaProblem, field):
+                check_safety_variants(key, wire, "0.181.0")
 
     def test_boolean_true_schema_and_guarded_fake_extension_are_explicit(self):
         from scripts.check_protocol import check_inbound_contract, field_schema_types
@@ -171,18 +235,28 @@ class ProtocolGateFixture:
         self.commands = []
         self.native_run = self.enterContext(patch.object(subprocess, "run", side_effect=self.fake_codex))
 
-        params = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
+        params = {"type": "object", "properties": {"value": {"type": "string"}, "capabilities": {
+            "type": "object", "properties": {"requiredHumanApproval": {"type": "boolean"},
+                                            "optOutNotificationMethods": {"type": "array"}}}}, "required": ["value"]}
         self.write_schema("SampleParams", params)
         self.write_schema("ClientRequest", {"oneOf": [{"properties": {
             "method": {"enum": ["initialize"]}, "params": params}}]})
         notifications = ("error", "item/fileChange/patchUpdated")
-        self.write_schema("ServerNotification", {"oneOf": [{"properties": {
-            "method": {"type": "string", "enum": [method]},
-            "params": {"type": "object", "properties": {
-                "threadId": {"type": "string"}, "turnId": {"type": "string"}, "error": {"type": "object"},
-                "itemId": {"type": "string"}, "changes": {"type": "array"}}}}} for method in notifications]})
-        self.live = {"messages": [{"direction": "outbound", "message": {
-            "id": 1, "method": "initialize", "params": {"value": "sample"}}}]}
+        supplemental = checker.native_samples(settings_environments=False)
+        subset = json.loads((checker.FIXTURES / "native-schema.json").read_text(encoding="utf-8"))
+        self.write_schema("ServerNotification", {"definitions": subset["definitions"], "oneOf": [
+            subset["schemas"]["inbound:notification:" + method]["allOf"][1] for method in notifications]})
+        extras = {"messages": [frame for frame in supplemental["messages"]
+                               if frame["message"].get("method") in notifications]}
+        self.enterContext(patch.object(checker, "native_samples", return_value=extras))
+        self.write_schema("RequestId", {"type": "integer"})
+        init = {"codexHome": "/fixture", "userAgent": "codex", "platformFamily": "unix", "platformOs": "linux"}
+        self.write_schema("InitializeResponse", {"type": "object", "properties": {
+            name: {"type": "string"} for name in init}, "required": list(init)})
+        self.live = {"messages": [
+            {"direction": "outbound", "message": {"id": 1, "method": "initialize", "params": {"value": "sample"}}},
+            {"direction": "inbound", "reply_to": "initialize", "message": {"id": 1, "result": init}},
+        ]}
         self.capture = self.enterContext(patch.object(checker, "capture_native_wire", AsyncMock(return_value=self.live)))
         self.enterContext(patch.object(checker, "FIXTURES", self.root))
         self.enterContext(patch.object(checker, "NATIVE_METHODS", {"initialize": "required"}))
@@ -190,6 +264,9 @@ class ProtocolGateFixture:
         self.enterContext(patch.object(checker, "NATIVE_SERVER_REQUESTS", {}))
         self.enterContext(patch.object(checker, "representative_samples", return_value={"SampleParams": {"value": "sample"}}))
         (self.root / "native-wire.json").write_text(json.dumps(self.live), encoding="utf-8")
+        keys = {key for source in (self.live, extras) for key, _ in checker.wire_shapes(source)}
+        schema = checker.schema_subset(checker.SchemaIndex(self.bundle), keys, "codex-cli 0.167.0")
+        (self.root / "native-schema.json").write_text(json.dumps(schema), encoding="utf-8")
         self.pinned = checker.schema_bundle_sha256(self.bundle)
         (self.root / checker.HASH_FIXTURE).write_text(json.dumps({"0.167.0": self.pinned}), encoding="utf-8")
 
@@ -262,6 +339,62 @@ class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
         self.assertIn(self.pinned, result["failures"][0])
         self.assertIn(result["schema_sha256"], result["failures"][0])
         self.assertIn("--update-fixtures", " ".join(result["next_steps"]))
+
+    def test_refresh_cannot_bless_changed_or_missing_digests(self):
+        for pins in ({}, {"0.167.0": "e" * 64}, {"0.180.0": self.pinned}):
+            with self.subTest(pins=pins), patch.object(self.checker, "refresh_fixtures") as save:
+                manifest = self.root / self.checker.HASH_FIXTURE
+                manifest.write_text(json.dumps(pins), encoding="utf-8")
+                result = self.check("codex-cli 0.167.0", 1, "breaking", update_fixtures=True)
+                self.assertIn("SHA-256", " ".join(result["failures"]))
+                self.assertEqual(json.loads(manifest.read_text(encoding="utf-8")), pins)
+                save.assert_not_called()
+
+    def test_second_pin_requires_its_own_matching_subset_and_digest(self):
+        other = "codex-cli 0.180.0"
+        first = self.root / self.checker.schema_fixture("0.167.0")
+        second = self.root / self.checker.schema_fixture(other)
+        (self.root / self.checker.HASH_FIXTURE).write_text(
+            json.dumps({"0.167.0": "0" * 64, "0.180.0": self.pinned}), encoding="utf-8")
+        for present in (False, True):
+            if present:
+                second.write_bytes(first.read_bytes())
+            result = self.check(other, 1, "breaking")
+            self.assertIn(second.name, " ".join(result["failures"]))
+        doc = json.loads(first.read_text(encoding="utf-8"))
+        doc["codex_version"] = other
+        second.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(self.check(other, 0, "pinned")["checks"]["schema_fixture"], second.name)
+
+    def test_unknown_prerelease_and_build_suffix_never_receive_pin_authority(self):
+        for version in ("codex-cli 0.180.0-beta.2", "codex-cli 0.180.0+vendor.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.check(version, 0, "compatible")["compatibility_status"], "untested")
+                self.assertIn("Only a tested", " ".join(self.check(version, 1, "error", update_fixtures=True)["failures"]))
+
+    def test_incompatible_validator_stops_before_running_native_commands(self):
+        for package in ("4.19.2", "5.0.0"):
+            with patch("importlib.metadata.version", return_value=package):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.checker.main("fixture-codex", report_path=self.report), 1)
+                result = json.loads(self.report.read_text(encoding="utf-8"))
+                self.assertIn("jsonschema>=4.20,<5", " ".join(result["failures"]))
+                self.assertEqual(result["drift_class"], "error")
+                self.assertFalse(self.commands)
+
+    def test_missing_request_or_response_declaration_cannot_hide_in_an_open_schema(self):
+        self.write_schema("ClientRequest", {"oneOf": [{"properties": {
+            "method": {"enum": ["initialize"]}, "params": {"type": "object"}}}]})
+        self.write_schema("InitializeResponse", {"type": "object"})
+        result = self.check("codex-cli 0.181.0", 1, "breaking")
+        self.assertEqual(result["checks"]["required_abi_failures"],
+                         ["inbound:response:initialize", "outbound:request:initialize"])
+        self.assertEqual(result["checks"]["response_contracts"]["required"], 0)
+
+    def test_missing_required_response_sample_fails_even_when_the_request_is_valid(self):
+        self.live["messages"].pop()
+        result = self.check("codex-cli 0.181.0", 1, "breaking")
+        self.assertIn("No validation sample for required response initialize", result["failures"])
 
     def test_breaking_recorded_wire_drift_on_latest(self):
         changed = copy.deepcopy(self.live)
@@ -355,14 +488,40 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("if: github.event_name != 'schedule' || inputs.pinned_only", job)
         self.assertNotIn("continue-on-error", job)
         self.assertNotIn("needs:", job)
-        pin = re.search(r"npm install -g @openai/codex@([\d.]+)", job).group(1)
-        self.assertIn(pin, CODEX_TESTED_VERSIONS)
+        pins = re.search(r"codex: \[(.+?)\]", job).group(1)
+        self.assertEqual(tuple(re.findall(r"'([\d.]+)'", pins)), CODEX_TESTED_VERSIONS)
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", job)
+        self.assertIn("CODEX_PIN: ${{ matrix.codex }}", job)
+        self.assertIn("@openai/codex@$CODEX_PIN", job)
+        self.assertIn("*/vendor/*/bin/", job)
+        self.assertIn("codex.exe", job)
+        self.assertIn("tests/fixtures/native-schema-hashes.json", job)
+        self.assertIn('.codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest', job)
+        self.assertIn('.checks.response_contracts == {"required":11,"optional":29}', job)
+        self.assertIn(".checks.unexercised_shapes == []", job)
+        self.assertIn('python -m tests.session_probe --codex "$NATIVE_CODEX"', job)
+        self.assertIn('python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"', job)
+        self.assertIn("if: matrix.codex == '0.180.0'", job)
+        self.assertIn("tests.test_human_checkpoints", job)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('.drift_class == "pinned"', job)
         self.assertIn('--stdio-smoke', job)
         self.assertIn('.stdio_smoke.status == "passed"', job)
         self.assertIn("tests.test_native_compatibility tests.test_protocol_stdio", job)
         self.assertIn("python -m unittest -v tests.test_contract", job)
+
+    def test_offline_jobs_cover_both_interpreters_and_isolate_each_official_sdk(self):
+        job = self.job(self.tests, "offline")
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", job)
+        self.assertIn("python: ['3.11', '3.14']", job)
+        self.assertIn('("mcp==1.26.0", "scripts/sdk_check.py")', job)
+        self.assertIn('("mcp==2.4.1", "scripts/sdk_check_v2.py")', job)
+        self.assertIn('sys.executable, "-m", "venv", root', job)
+        self.assertIn('python, "-m", "pip", "install", dependency', job)
+        self.assertIn('subprocess.run([python, script], check=True)', job)
+        self.assertIn("python scripts/check_mcp_schemas.py --download", job)
+        for name in ("offline", "protocol", "protocol-canary"):
+            self.assertIn("jsonschema>=4.20,<5", self.job(self.tests, name))
 
     def test_canary_runs_on_schedule_and_dispatch_and_always_reports(self):
         self.assertIn("  schedule:\n    - cron:", self.tests)

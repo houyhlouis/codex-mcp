@@ -3,7 +3,7 @@
 
 Outbound and inbound fake frames, including native RPC results, are fully
 validated. Consumed-field contracts and guarded extensions are checked as well.
-Optional development dependency: jsonschema. Each native command gets a fresh
+Optional development dependency: jsonschema>=4.20,<5. Each native command gets a fresh
 empty home. --stdio-smoke adds an account-free initialize and config/read
 exchange to --version and app-server generate-json-schema.
 Full generated schemas stay in a temporary directory. --report FILE saves the
@@ -14,16 +14,17 @@ Drift classes:
   breaking     A shape failed validation or a tested bundle changed.
   unsupported  The version is below the minimum or could not be parsed.
   error        The check could not run to completion.
-Regenerate ALL pinned fixtures after a wire, tool-schema or adapter change:
+Run once per reviewed pin after a wire, tool-schema or adapter change:
   python3 scripts/check_protocol.py --codex /absolute/path/to/codex --update-fixtures
-This refreshes native frames/schema, the shared MCP catalog, every revision,
-the complete result/error registry snapshot and structural incident examples.
-Only a tested Codex build may regenerate fixtures; each changed file is reported.
+This refreshes the selected native schema and shared wire, catalog, MCP revision,
+result/error and incident fixtures. The reviewed bundle hash must already match.
+Refreshes leave the other pin's schema and the digest manifest untouched.
 """
 import argparse
 import asyncio
 import copy
 import hashlib
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -31,20 +32,27 @@ import sys
 import tempfile
 from pathlib import Path
 
-import jsonschema
-from referencing import Registry
-from referencing.exceptions import Unresolvable
-from referencing.jsonschema import DRAFT7
+try:
+    import jsonschema
+    from referencing import Registry
+    from referencing.exceptions import Unresolvable
+    from referencing.jsonschema import DRAFT7
+except ImportError:
+    if __name__ == "__main__":
+        sys.exit("Install the development dependency with python -m pip install 'jsonschema>=4.20,<5'")
+    raise
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
-from codex_local_mcp.contract import (CODEX_TESTED_VERSIONS, MCP_VERSIONS, NATIVE_METHODS, NATIVE_NOTIFICATIONS, REQUIRED, OPTIONAL,
+from codex_local_mcp.contract import (CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, NATIVE_METHODS, NATIVE_NOTIFICATIONS, REQUIRED, OPTIONAL,
     NATIVE_SERVER_REQUESTS, SERVER_RESPONSE_SCHEMAS, NATIVE_RESPONSE_SCHEMAS, INBOUND_FIELDS, INBOUND_ITEM_FIELDS, INBOUND_OPTIONAL_EXTENSIONS,
-    VERSION_REQUIRED, codex_compatibility, parse_codex_version)
+    NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, REVIEWED_FIELD_LIMITS, VERSION_REQUIRED,
+    codex_compatibility, native_message_error, native_reply_error, parse_codex_version)
 from codex_local_mcp.platforms import executable_argv
 from codex_local_mcp.probe_environment import probe_environment
 from scripts.protocol_stdio import ProbeFailure, run_stdio_smoke, smoke_report
 from tests.native_wire import capture_native_wire
+from tests.native_samples import native_samples
 from tests.mcp_wire import CATALOG_FIXTURE, capture_mcp_wire, revision_fixture
 from codex_local_mcp.tools import TOOLS
 from codex_local_mcp.security import BridgeError
@@ -52,6 +60,16 @@ from codex_local_mcp.security import BridgeError
 
 FIXTURES = REPO / "tests" / "fixtures"
 HASH_FIXTURE = "native-schema-hashes.json"
+
+
+def schema_fixture(version):
+    """Keep the original minimum-version file path for existing consumers."""
+    pin = parse_codex_version(version).version
+    if pin not in CODEX_TESTED_VERSIONS:
+        raise ValueError("No reviewed native fixture for this CLI")
+    return "native-schema.json" if pin == CODEX_MIN_VERSION else f"native-schema-{pin}.json"
+
+
 # An empty registry resolves local fragment references without retrieving URLs.
 LOCAL_SCHEMAS = Registry()
 SCHEMA_ERRORS = (LookupError, ValueError, TypeError, AttributeError, RecursionError, jsonschema.ValidationError,
@@ -309,7 +327,7 @@ def schema_nodes(root, node, seen=()):
             yield from schema_nodes(root, child, seen)
 
 
-def field_schema_types(root, path):
+def field_schema_nodes(root, path):
     nodes = [root]
     for part in path:
         found = []
@@ -319,8 +337,12 @@ def field_schema_types(root, path):
                 if isinstance(child, (dict, bool)):
                     found.append(child)
         nodes = found
+    return nodes
+
+
+def field_schema_types(root, path):
     types = set()
-    for parent in nodes:
+    for parent in field_schema_nodes(root, path):
         for node in schema_nodes(root, parent):
             kind = node.get("type")
             if kind:
@@ -344,6 +366,46 @@ def field_values(value, path):
 MISSING = object()
 
 
+def check_fields(message, schema, fields, *, guarded=()):
+    for raw_path, expected in fields.items():
+        path = raw_path.lstrip("?").split(".")
+        native_types = field_schema_types(schema, path)
+        accepted = set(expected.split("|"))
+        # Config is intentionally open-ended. The runtime separately checks
+        # these keys when present. No inferred types for undeclared fields.
+        if not native_types and raw_path in guarded:
+            native_types = accepted
+        if not native_types.intersection(accepted):
+            raise SchemaProblem(f"Consumed field {'.'.join(path)} is absent or has an incompatible native schema type")
+        for value in field_values(message, path):
+            if value is MISSING:
+                if not raw_path.startswith("?"):
+                    raise SchemaProblem(f"Fake frame lacks consumed field {'.'.join(path)}")
+            elif json_type(value) not in accepted or json_type(value) not in native_types:
+                raise SchemaProblem(f"Fake field {'.'.join(path)} has an incompatible type: {json_type(value)}")
+
+
+def check_response_contract(key, message, schema):
+    method = key.split(":", 2)[2]
+    fields = NATIVE_RESPONSE_FIELDS[method]
+    guarded = {"?config.mcp_servers", "?config.windows", "?config.windows.sandbox"} if method == "config/read" else ()
+    paths = {("?" if name.startswith("?") else "") + "result." + name.lstrip("?"): kinds
+             for name, kinds in fields.items()}
+    check_fields(message, schema, paths, guarded={"?result." + name[1:] for name in guarded})
+
+
+def check_outbound_contract(message, schema):
+    # Draft 7 permits unknown properties by default. Check the actual request
+    # branch, not only the separately generated Params document.
+    params = message.get("params")
+    if not isinstance(params, dict):
+        return
+    fields = {"params." + field: json_type(value) for field, value in params.items()}
+    if message["method"] == "initialize" and "capabilities" in params:
+        fields["params.capabilities.experimentalApi"] = "boolean"
+    check_fields(message, schema, fields)
+
+
 def check_inbound_contract(key, message, schema):
     method = message["method"]
     if method not in INBOUND_FIELDS:
@@ -353,22 +415,16 @@ def check_inbound_contract(key, message, schema):
         fields["id"] = "integer|string"
     for path, kind in INBOUND_FIELDS[method].items():
         fields[("?params." + path[1:]) if path.startswith("?") else ("params." + path)] = kind
+    if method == "thread/settings/updated" and "environments" in message["params"]["threadSettings"]:
+        fields.update({"params.threadSettings.environments": "array|null",
+                       "?params.threadSettings.environments.*.environmentId": "string",
+                       "?params.threadSettings.environments.*.cwd": "string",
+                       "?params.threadSettings.environments.*.runtimeWorkspaceRoots": "array",
+                       "?params.threadSettings.environments.*.runtimeWorkspaceRoots.*": "string"})
     item = message.get("params", {}).get("item", {})
     for path, kind in INBOUND_ITEM_FIELDS.get(item.get("type"), {}).items():
         fields[("?params.item." + path[1:]) if path.startswith("?") else ("params.item." + path)] = kind
-    for raw_path, expected in fields.items():
-        optional = raw_path.startswith("?")
-        path = raw_path.lstrip("?").split(".")
-        native_types = field_schema_types(schema, path)
-        accepted = set(expected.split("|"))
-        if not native_types.intersection(accepted):
-            raise SchemaProblem(f"Consumed field {'.'.join(path)} is absent or has an incompatible native schema type")
-        for value in field_values(message, path):
-            if value is MISSING:
-                if not optional:
-                    raise SchemaProblem(f"Fake frame lacks consumed field {'.'.join(path)}")
-            elif json_type(value) not in accepted or json_type(value) not in native_types:
-                raise SchemaProblem(f"Fake field {'.'.join(path)} has an incompatible type: {json_type(value)}")
+    check_fields(message, schema, fields)
     extensions = []
     for path, kinds in INBOUND_OPTIONAL_EXTENSIONS.get(method, {}).items():
         full_path = ("params." + path).split(".")
@@ -379,10 +435,74 @@ def check_inbound_contract(key, message, schema):
                     raise SchemaProblem(f"Guarded optional field {path} has an incompatible type")
                 if not native_types:
                     extensions.append(f"params.{path} ({json_type(value)}; guarded optional extension, not declared by native schema)")
+    if native_message_error(message):
+        raise SchemaProblem("Frame fails the runtime inbound contract")
     return extensions
 
 
-def validate_wire(fixture, schema_for, label, output=print, *, unavailable=()):
+def check_variant(schema, path, sample):
+    """Require declarations in an alternative accepting this exact variant."""
+    nodes = field_schema_nodes(schema, path.split(".")) if path else [schema]
+    try:
+        if not nodes:
+            raise SchemaProblem("Missing variant")
+        validate_sample({"allOf": nodes, "definitions": schema.get("definitions", {})}, sample)
+    except SCHEMA_ERRORS:
+        # Report only local names, never data from a generated schema.
+        variant = sample.get("type", "object")
+        raise SchemaProblem(f"Missing or incompatible {path} {variant} variant for {', '.join(sample)}") from None
+
+
+def check_safety_variants(key, schema, version):
+    """Exercise alternatives that a particular captured frame may never use."""
+    direction, kind, method = key.split(":", 2)
+    thread = policy = None
+    if direction == "inbound" and kind == "response":
+        if method in ("thread/start", "thread/resume", "thread/fork"):
+            policy = "result.sandbox"
+        if policy or method in ("thread/read", "thread/revert", "thread/unarchive"):
+            thread = "result.thread"
+        elif method == "thread/list":
+            thread = "result.data.*"
+    elif key == "inbound:notification:thread/settings/updated":
+        policy = "params.threadSettings.sandboxPolicy"
+    elif key == "inbound:notification:thread/started":
+        thread = "params.thread"
+    if thread:
+        # The original minimum has no attachment field. A newer CLI must
+        # continue to expose the field used to reject attached conversations.
+        attached = field_schema_types(schema, [*thread.split("."), "attachedToThreadId"])
+        if (attached or version and parse_codex_version(version).release >= (0, 180, 0)) and "string" not in attached:
+            raise SchemaProblem(f"Missing or invalid {thread}.attachedToThreadId")
+        check_variant(schema, thread + ".source", {"custom": "fixture"})
+        check_variant(schema, thread + ".source.subAgent",
+                      {"thread_spawn": {"parent_thread_id": "thread", "depth": 1}})
+    if policy:
+        check_variant(schema, policy, {"type": "readOnly", "networkAccess": False})
+        check_variant(schema, policy, {"type": "workspaceWrite", "networkAccess": False,
+                                      "excludeTmpdirEnvVar": True, "excludeSlashTmp": True, "writableRoots": ["/project"]})
+    if key == "inbound:notification:item/fileChange/patchUpdated":
+        check_variant(schema, "params.changes.*.kind", {"type": "update", "move_path": "target"})
+    if key == "inbound:request:item/commandExecution/requestApproval":
+        check_variant(schema, "params.networkApprovalContext", {"host": "example.invalid", "protocol": "https"})
+        permissions = "params.additionalPermissions"
+    elif key == "inbound:request:item/permissions/requestApproval":
+        permissions = "params.permissions"
+    elif key == "outbound:response:item/permissions/requestApproval":
+        check_variant(schema, "result", {"scope": "turn", "permissions": {}})
+        permissions = "result.permissions"
+    else:
+        return
+    check_variant(schema, permissions, {"network": {"enabled": True}, "fileSystem": {}})
+    check_variant(schema, permissions + ".network", {"enabled": True})
+    path = {"type": "path", "path": "/project/file"}
+    check_variant(schema, permissions + ".fileSystem", {"read": ["/project"], "write": ["/project"],
+        "entries": [{"access": "read", "path": path}]})
+    check_variant(schema, permissions + ".fileSystem.entries.*", {"access": "read", "path": path})
+    check_variant(schema, permissions + ".fileSystem.entries.*.path", path)
+
+
+def validate_wire(fixture, schema_for, label, output=print, *, unavailable=(), version=None):
     checked = {"outbound": set(), "inbound": set()}
     counts = {"outbound": 0, "inbound": 0}
     unchecked, failures, omissions, extensions = [], [], set(), set()
@@ -410,8 +530,14 @@ def validate_wire(fixture, schema_for, label, output=print, *, unavailable=()):
             continue
         try:
             jsonschema.Draft7Validator(schema, registry=LOCAL_SCHEMAS).validate(message)
+            if key not in checked[direction]:
+                check_safety_variants(key, schema, version)
             if direction == "inbound" and "method" in message:
                 extensions.update(f"{key} {field}" for field in check_inbound_contract(key, message, schema))
+            elif key.startswith("inbound:response:"):
+                check_response_contract(key, message, schema)
+            elif key.startswith("outbound:request:"):
+                check_outbound_contract(message, schema)
         except SCHEMA_ERRORS as exc:
             failure = f"{key}: {schema_failure(exc)}"
             failed.add(key)
@@ -479,7 +605,7 @@ def schema_subset(index, keys, version):
         schemas[key] = schema
     return {"format": 1, "codex_version": version,
             "generated_by": "codex app-server generate-json-schema --experimental",
-            "scope": "Recorded wire shapes and transitive definitions; schema descriptions and titles removed",
+            "scope": "Captured and supplemental wire shapes with transitive definitions, excluding schema descriptions and titles",
             "schemas": schemas, "definitions": definitions}
 
 
@@ -512,7 +638,8 @@ def report_unrecorded(fixture, output=print, *, supplemental_keys=(), required_f
 
 def refresh_fixtures(live, subset, mcp, directory=None, output=print, *, schema_sha256=None):
     directory = directory or FIXTURES
-    documents = {"native-wire.json": live, "native-schema.json": subset,
+    name_for_pin = schema_fixture(subset["codex_version"])
+    documents = {"native-wire.json": live, name_for_pin: subset,
                  CATALOG_FIXTURE: {"format": 1, "source": "MCP tools/list result; shared by every supported revision", "tools": TOOLS}}
     documents.update({f"mcp-{version}.json": revision_fixture(transcript) for version, transcript in mcp.items()})
     documents["result-contract.json"] = {"result_version": 1, "errors": {code: {
@@ -522,12 +649,14 @@ def refresh_fixtures(live, subset, mcp, directory=None, output=print, *, schema_
     if schema_sha256 is not None:
         path = directory / HASH_FIXTURE
         hashes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        hashes[parse_codex_version(subset["codex_version"]).version] = schema_sha256
-        documents[HASH_FIXTURE] = hashes
+        version = parse_codex_version(subset["codex_version"]).version
+        if version in hashes and hashes[version] != schema_sha256:
+            raise SchemaProblem("Review the changed bundle digest before refreshing fixtures")
+        documents[HASH_FIXTURE] = {**hashes, version: schema_sha256}
     directory.mkdir(parents=True, exist_ok=True)
     for name, document in documents.items():
         path = directory / name
-        compact = name == "native-schema.json"
+        compact = name == name_for_pin
         data = (json.dumps(document, sort_keys=True, **({"separators": (",", ":")} if compact else {"indent": 2})) + "\n").encode("utf-8")
         old = path.read_bytes() if path.exists() else b""
         if old == data:
@@ -587,14 +716,60 @@ def inventory_coverage(index, strict, checks, failures):
                 absent.update(shape for shape, document in companions.items() if document not in index.files)
     checks["required_methods_missing"] = sorted(missing[REQUIRED])
     checks["optional_methods_missing"] = sorted(missing[OPTIONAL])
+    if missing[OPTIONAL]:
+        checks["optional_method_guidance"] = "Use an available control or install a tested Codex build and restart the broker."
     return required, absent, unexercised, failed
 
 
-def validate_generated(index, version, update_fixtures, schema_sha256, *, checks=None):
+# Discovery only. An advertised field is never permission to request it or
+# proof that an instance of a notification contains a complete snapshot.
+SETTINGS_ENVIRONMENTS = "thread/settings/updated.threadSettings.environments"
+
+
+def optional_fields(index, version, absent, checks, failures):
+    expected_limits = REVIEWED_FIELD_LIMITS.get(parse_codex_version(version).version)
+    guidance, declared = {}, []
+    for key, fields in OPTIONAL_NATIVE_FIELDS.items():
+        method = key.split(":")[2]
+        if key in absent or method not in NATIVE_METHODS and method not in NATIVE_NOTIFICATIONS:
+            continue
+        if method in checks["optional_methods_missing"]:
+            continue
+        try:
+            schema = index.wire_schema(key)
+            prefix = "result" if key.startswith("inbound:response:") else "params"
+            for field, (expected, advice) in fields.items():
+                name = f"{method}.{field}"
+                types = field_schema_types(schema, [prefix, *field.split(".")])
+                if not types:
+                    guidance[name] = advice
+                elif expected not in types:
+                    failures.append(f"Optional field {name} has an incompatible native schema type")
+                else:
+                    declared.append(name)
+                if expected_limits is not None and (name in expected_limits) != (name in guidance):
+                    failures.append(f"Reviewed field availability changed for {name}")
+            if method == "thread/list":
+                params = {"currentAccountOnly": True, "includedThreadIds": ["thread"]}
+                requested = {key: value for key, value in params.items() if f"{method}.{key}" in declared}
+                if requested:
+                    jsonschema.Draft7Validator(schema, registry=LOCAL_SCHEMAS).validate(
+                        {"id": 1, "method": method, "params": requested})
+        except SCHEMA_ERRORS as exc:
+            failures.append(f"{key} optional field inventory: {schema_failure(exc)}")
+    checks["optional_fields_declared"] = sorted(declared)
+    checks["optional_fields_missing"] = sorted(guidance)
+    checks["optional_field_guidance"] = guidance
+    for field, advice in sorted(guidance.items()):
+        print(f"OPTIONAL FIELD ABSENT {field}. {advice}")
+
+
+def validate_generated(index, version, update_fixtures, *, checks=None):
     checks = {} if checks is None else checks
     raw_count, raw_shapes, failures = 0, set(), []
     strict = update_fixtures or codex_compatibility(version)["status"] != "untested"
     required, absent, unexercised, failed = inventory_coverage(index, strict, checks, failures)
+    optional_fields(index, version, absent, checks, failures)
     raw_skipped = set()
 
     def validate_raw(key, message):
@@ -606,7 +781,10 @@ def validate_generated(index, version, update_fixtures, schema_sha256, *, checks
             return
         unexercised.discard(key)
         try:
-            jsonschema.Draft7Validator(index.wire_schema(key), registry=LOCAL_SCHEMAS).validate(message)
+            schema = index.wire_schema(key)
+            jsonschema.Draft7Validator(schema, registry=LOCAL_SCHEMAS).validate(message)
+            if key.startswith("inbound:response:"):
+                check_response_contract(key, message, schema)
         except SCHEMA_ERRORS as exc:
             failed.add(key)
             failures.append(f"raw {key}: {schema_failure(exc)}")
@@ -635,7 +813,7 @@ def validate_generated(index, version, update_fixtures, schema_sha256, *, checks
     print(f"Validated {passed}/{len(samples)} representative protocol shapes")
 
     def check_wire(fixture, label):
-        result = validate_wire(fixture, index.wire_schema, label, unavailable=absent)
+        result = validate_wire(fixture, index.wire_schema, label, unavailable=absent, version=version)
         failures.extend(f"{label} {failure}" for failure in result["failures"])
         failed.update(result["failed_shapes"])
         unexercised.difference_update(key for key, _ in wire_shapes(fixture))
@@ -647,23 +825,30 @@ def validate_generated(index, version, update_fixtures, schema_sha256, *, checks
 
     shapes = check_wire(live, "live")
 
-    # These required notifications have no representative flow in the capture.
-    supplemental = {"messages": [
-        {"direction": "inbound", "message": {"method": "error", "params": {
-            "threadId": "thread", "turnId": "turn", "error": {"message": "failed"}, "willRetry": False}}},
-        {"direction": "inbound", "message": {"method": "item/fileChange/patchUpdated", "params": {
-            "threadId": "thread", "turnId": "turn", "itemId": "item",
-            "changes": [{"path": "file", "kind": {"type": "add"}, "diff": "+text"}]}}},
-    ]}
-    extra = check_wire(supplemental, "supplemental")
+    extra = check_wire(native_samples(settings_environments=SETTINGS_ENVIRONMENTS in checks["optional_fields_declared"]),
+                       "supplemental")
     failures.extend(report_unrecorded(live, supplemental_keys=extra["inbound"], required_failures=failed))
-    if update_fixtures:
-        if not failures:
-            subset = schema_subset(index, shapes["outbound"] | shapes["inbound"], version)
-            refresh_fixtures(live, subset, asyncio.run(capture_mcp_revisions()), schema_sha256=schema_sha256)
-    else:
+    counts = {REQUIRED: 0, OPTIONAL: 0}
+    for method, policy in NATIVE_METHODS.items():
+        key = f"inbound:response:{method}"
+        if key in shapes["inbound"] and key not in failed:
+            counts[policy] += 1
+        elif key not in failed and f"outbound:request:{method}" not in absent:
+            failures.append(f"No validation sample for {policy} response {method}")
+            failed.add(key)
+    checks["response_contracts"] = counts
+    if not update_fixtures:
         stored = json.loads((FIXTURES / "native-wire.json").read_text(encoding="utf-8"))
         check_wire(stored, "recorded")
+    if strict and not failures:
+        pin = parse_codex_version(version).version
+        subset = schema_subset(index, shapes["outbound"] | shapes["inbound"] | extra["inbound"] | extra["outbound"],
+                               "codex-cli " + pin)
+        name = checks["schema_fixture"] = schema_fixture(version)
+        if update_fixtures:
+            refresh_fixtures(live, subset, asyncio.run(capture_mcp_revisions()))
+        elif not (FIXTURES / name).is_file() or json.loads((FIXTURES / name).read_text(encoding="utf-8")) != subset:
+            failures.append(f"Recorded subset {name} does not match Codex {pin}")
     checks["required_abi_failures"] = sorted(failed & required)
     checks["unexercised_shapes"] = sorted(unexercised)
     return failures
@@ -671,7 +856,16 @@ def validate_generated(index, version, update_fixtures, schema_sha256, *, checks
 
 def validate_stdio(index, key, message):
     try:
-        jsonschema.Draft7Validator(index.wire_schema(key), registry=LOCAL_SCHEMAS).validate(message)
+        schema = index.wire_schema(key)
+        jsonschema.Draft7Validator(schema, registry=LOCAL_SCHEMAS).validate(message)
+        if key.startswith("inbound:response:"):
+            check_response_contract(key, message, schema)
+            if native_reply_error(key.split(":")[2], {}, message):
+                raise ProbeFailure("schema_mismatch")
+        elif key.startswith("inbound:notification:") and message["method"] in INBOUND_FIELDS:
+            check_inbound_contract(key, message, schema)
+        elif key.startswith("outbound:request:"):
+            check_outbound_contract(message, schema)
     except SCHEMA_ERRORS:
         # ValidationError may contain the entire native configuration.
         raise ProbeFailure("schema_mismatch") from None
@@ -683,8 +877,14 @@ def main(binary, update_fixtures=False, report_path=None, *, stdio_smoke=False):
     failures = []
     checks = {}
     smoke = smoke_report(stdio_smoke)
-    phase = "Version check"
+    phase = "Validator check"
     try:
+        validator = importlib.metadata.version("jsonschema")
+        major, minor, *_ = validator.split(".")
+        if int(major) != 4 or int(minor) < 20:
+            failures.append("Install the development dependency with python -m pip install 'jsonschema>=4.20,<5'")
+            raise ValueError
+        phase = "Version check"
         raw_version = run_codex(binary, "--version", timeout=10).stdout.strip()
         compatibility = codex_compatibility(raw_version)
         status, reason = compatibility["status"], compatibility["reason"]
@@ -709,17 +909,16 @@ def main(binary, update_fixtures=False, report_path=None, *, stdio_smoke=False):
                     if smoke["status"] != "passed":
                         failures.append(f"Stdio smoke failed ({smoke['failure']})")
                 phase = "Schema and fixture validation"
-                failures.extend(validate_generated(index, version, update_fixtures and not failures, schema_sha256, checks=checks))
-                if status == "tested" and not update_fixtures:
+                if status == "tested":
                     pins = json.loads((FIXTURES / HASH_FIXTURE).read_text(encoding="utf-8"))
                     tested_version = parse_codex_version(version).version
                     if tested_version not in pins:
                         failures.append(f"No reviewed schema SHA-256 for tested Codex {tested_version} in {HASH_FIXTURE}. "
-                                        "Review the schema and use --update-fixtures with the tested CLI to record it.")
-                        raise ValueError
-                    if schema_sha256 != pins[tested_version]:
+                                        "Review and record its digest before refreshing fixtures.")
+                    elif schema_sha256 != pins[tested_version]:
                         failures.append(f"Schema SHA-256 mismatch for Codex {tested_version}. "
                                         f"Expected {pins[tested_version]}, generated {schema_sha256}")
+                failures.extend(validate_generated(index, version, update_fixtures and not failures, checks=checks))
                 drift = "pinned" if status == "tested" else "compatible"
                 if failures:
                     drift = "breaking"
@@ -730,7 +929,7 @@ def main(binary, update_fixtures=False, report_path=None, *, stdio_smoke=False):
         drift = "error"
         failures.append(f"{phase} failed ({type(exc).__name__})")
 
-    install = f"Install the tested Codex CLI ({', '.join(CODEX_TESTED_VERSIONS)}) and rerun the check."
+    install = f"Install a tested Codex CLI ({' or '.join(CODEX_TESTED_VERSIONS)}) and rerun the check."
     steps = {"unsupported": [install],
              "breaking": ["Report the failing checks with the Codex version and schema SHA-256.", install,
                           "For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI."],
@@ -763,7 +962,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--codex", default="codex")
     parser.add_argument("--stdio-smoke", action="store_true", help="Also check real isolated stdio initialization and local config/read without signing in or starting a turn")
-    parser.add_argument("--update-fixtures", action="store_true", help="Refresh ALL native/MCP fixtures and the shared catalog; requires a tested Codex version")
+    parser.add_argument("--update-fixtures", action="store_true", help="Refresh this pin's schema and shared fixtures with a matching reviewed CLI")
     parser.add_argument("--report", type=Path, metavar="FILE", help="Write the drift result and next steps as UTF-8 JSON")
     args = parser.parse_args()
     raise SystemExit(main(args.codex, args.update_fixtures, args.report, stdio_smoke=args.stdio_smoke))

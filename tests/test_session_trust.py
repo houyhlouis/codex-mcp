@@ -84,6 +84,23 @@ class SessionTrustTest(ServiceHarness):
                 await self.service.resume(task["id"])  # Durable evidence that no turn was attached.
         self.assertEqual(self.writes("turn/start"), [])
 
+    async def test_no_network_default_can_authorize_a_missing_native_acknowledgement(self):
+        self.service.backend.reported_version = "codex-cli 0.181.0"
+        for access in ("read", "write"):
+            with self.subTest(access=access):
+                project = self.root / ("missing-network-" + access)
+                self.service.projects("create", str(project))
+                with self.substitute("thread/start", lambda result: result["sandbox"].pop("networkAccess")):
+                    with self.assertRaises(BridgeError) as failure:
+                        await dispatch(self.service, "codex_start", {"workdir": str(project), "access": access,
+                            "prompt": "hold", "operation_id": "missing-network-" + access})
+                self.assertEqual(failure.exception.code, "scope_unverified")
+                task = next(task for task in self.store.all("tasks") if task["project"] == str(project))
+                self.assertFalse(self.view(task)["effective"]["verified"])
+                self.assertNotIn(task["id"], self.service.loaded)
+                await self.service.resume(task["id"])
+        self.assertEqual(self.writes("turn/start"), [])
+
     async def test_start_cannot_alias_an_existing_owner(self):
         first = await self.idle()
         identity = first["thread_id"]
@@ -216,7 +233,9 @@ class SessionTrustTest(ServiceHarness):
         self.assertTrue(self.view(task)["effective"]["verified"])
         other = copy.deepcopy(good["environments"])
         other[0]["runtimeWorkspaceRoots"] = [str(self.root)]
-        for fault in (self.settings_event(task, complete=False), {**good, "environments": None},
+        missing_network = copy.deepcopy(good)
+        del missing_network["sandboxPolicy"]["networkAccess"]
+        for fault in (missing_network, self.settings_event(task, complete=False), {**good, "environments": None},
                       {**good, "environments": other}, {**good, "environments": good["environments"] * 2},
                       {**good, "cwd": str(self.root)}, {**good, "runtimeWorkspaceRoots": [str(self.root)]},
                       {**good, "approvalsReviewer": "auto_review"}, {**good, "approvalsReviewer": "future"},

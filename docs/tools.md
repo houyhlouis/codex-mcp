@@ -259,14 +259,18 @@ To continue pending requests returned by `codex_status`, call `codex_requests` w
 
 | Field | Meaning |
 |---|---|
-| `compatibility` | `version`, `status` and `reason`. `status` is `tested` for a Codex version that the project is tested with, and `untested` for a prerelease or a newer version. An untested version still runs, because the permission checks are verified for every conversation in any case |
-| `minimum_codex_version`, `tested_codex_versions` | Currently `0.167.0` and `["0.167.0"]` |
+| `compatibility` | `version`, `status` and `reason`, plus `required_human_approval` set to `"disabled"` (the bridge does not advertise experimental `requiredHumanApproval`), `optional_fields_missing`, `optional_field_guidance` and `unavailable_optional_fields`. `status` is `tested` for a version in `tested_codex_versions`, and `untested` for intermediate unlisted versions, newer versions and eligible prereleases. An untested version still runs, because the permission checks are verified for every conversation in any case |
+| `minimum_codex_version`, `tested_codex_versions` | Currently `0.167.0` and `["0.167.0", "0.180.0"]` (`0.180.0` has isolated real checks with no real account and no live provider test). Intermediate unlisted versions, newer versions and eligible prereleases remain `untested` at runtime |
 | `supported_mcp_revisions` | The MCP versions the server speaks |
 | `unavailable_optional_methods` | Optional Codex features that this Codex has refused during the current connection. The server does not call them again until Codex is restarted |
 | `os_process_check` | The [check for leftover processes](#leftover-processes-on-linux): `enabled`, `available` and a `reason` (`ok`, `not_linux`, `proc_unreadable` or `disabled`) |
 | `ingress_backlog` | Events from Codex that are waiting to be stored: `events`, `bytes`, `oldest_age_seconds`, `dropped_events` |
 
+Under `compatibility`, `optional_fields_missing` lists known missing optional fields inferred only for exact reviewed builds, with actionable steps in `optional_field_guidance`. `unavailable_optional_fields` records an optional parameter explicitly refused on the current connection and resets on reconnect. Codex `0.167.0` lacks seven fields (`thread/items/list.data.*.outputDeferred`, `thread/items/list.deferImages`, `thread/items/list.deferOutput`, `thread/list.currentAccountOnly`, `thread/list.includedThreadIds`, `thread/settings/updated.threadSettings.environments` and `thread/turns/list.deferImages`), while `0.180.0` supports all seven. On `0.167.0`, history reads cannot defer images or output, session lists cannot filter by account or ID, and settings snapshots omit `environments`. Upgrade to `0.180.0` and run `server.py stop` (with the same `--config` if used) to gain those fields. Configuration-specific limitations remain visible, and project or account checks must never be circumvented.
+
 If a tool needs an optional Codex feature that the installed Codex does not have, it fails with `optional_native_capability_unavailable: METHOD is unavailable in VERSION`, followed by what to do next. Nothing is left half-started. Use another control, or install a tested Codex version and run `server.py stop`.
+
+The protocol checker report adds `checks.optional_fields_missing`, `checks.optional_field_guidance`, `checks.response_contracts` and `checks.unexercised_shapes`. See [optional compatibility checks](development.md#optional-compatibility-checks).
 
 `codex_projects` with `list` shows registered projects (paged with `offset` and `limit`). Both `select` and `create` are deterministic, require an absolute `path`, and take no operation key. `select` registers an existing directory, while `create` makes an ordinary directory if it is missing and also accepts an existing folder. It does not clone repositories, run `git init`, or install dependencies. Worktrees are made with [`codex_worktrees`](#worktrees). A model listed in the catalog may still be unavailable to your account, and the turn reports that failure.
 
@@ -492,7 +496,7 @@ A receipt contains no answer text and no file content. It applies to that one re
 
 **File changes with hidden values.** When something in a patch looked like a credential, the copy shown for review has `[REDACTED]` in its place, and the request is marked with `content_redacted`, `person_review_required: true` and a `review_warning`. Such a patch can be accepted only by a person, in the client's prompt or with `server.py review`. Both show the warning and the number of hidden values. The main agent cannot accept it, even with `approval_relay` enabled; the call fails with `person_review_required`. It can still deny it.
 
-Positive approvals need the human prompt, the terminal (`server.py review REQUEST_ID`) or the operator setting `approval_relay = true`. Denials and answers to `parent_question` can always be sent by the main agent.
+Positive approvals need the human prompt, the terminal (`server.py review REQUEST_ID`) or the operator setting `approval_relay = true`. Denials and answers to `parent_question` can always be sent by the main agent. The bridge does not advertise experimental `requiredHumanApproval`. Managed `humanCommand` checkpoints require a supporting native client and cannot use automatic review, `approval_relay`, saved grants or ordinary forms. See [approvals](security.md#approvals).
 
 ### Large requests
 
@@ -525,7 +529,7 @@ The human prompt and the terminal review always load and verify the complete req
 
 Each child has `can_accept_direct_input`. When it is `false`, use `codex_delegate` on that child's parent (`parent_task_id`). Parent `codex_events` and `codex_requests` also show the children's requests. `codex_get` pages child summaries separately with `subagents_offset`, `subagents_limit` and `subagents_next_offset`.
 
-`approval_mode` values: `inherit` (on `codex_start` and `codex_sessions` import, leaving reviewer choice to native Codex including automatic review where eligible, never a guaranteed human reviewer), `ask` (human reviewer `user`), `approve_for_me` (Codex's automatic reviewer `auto_review` or legacy `guardian_subagent`). For human-supervised inspection, explicitly pass `access: "read"` and `approval_mode: "ask"`. `codex_settings` refuses `inherit` with `invalid_arguments`, so choose `ask` or `approve_for_me` there. Service tiers must be offered by the chosen model, and `default` clears a tier.
+`approval_mode` values: `inherit` (on `codex_start` and `codex_sessions` import, leaving reviewer choice to native Codex including automatic review where eligible, and on `0.180.0` eligible write sessions can use automatic decisions per the [upstream release](https://github.com/openai/codex/releases/tag/rust-v0.180.0), never a guaranteed human reviewer), `ask` (human reviewer `user`), `approve_for_me` (Codex's automatic reviewer `auto_review` or legacy `guardian_subagent`). For sensitive or human-supervised inspection, explicitly pass `access: "read"` and `approval_mode: "ask"`. `codex_settings` refuses `inherit` with `invalid_arguments`, so choose `ask` or `approve_for_me` there. Service tiers must be offered by the chosen model, and `default` clears a tier.
 
 ### Structured questions and delegation contracts
 
@@ -992,7 +996,7 @@ A client that speaks MCP 2026-07-28 gets the same 34 tools (or the same 17 core 
 
 Not supported on this version: the HTTP transport, other Tasks methods, subscriptions, resources, prompts, sampling and URL forms.
 
-This support follows the published specification and its schema. It has not been tried with a real client that uses this version; see [validation status](development.md#validation-status).
+This support follows the published specification and pinned schemas. Official MCP Python SDK `2.4.1` exercised the bridge using a test-side Tasks extension and fake native backend. Actual end-user UI and live service use of these modern paths remain unverified. The Codex `0.180.0` consumer probe is separate, running against a synthetic server and not as a live-account test of this bridge. For hosts whose subprocess supervision can kill a broker when a frontend exits (such as the Windows Python SDK v2 client), start a durable shared broker outside the client first. See [running the broker yourself](installation.md#running-the-broker-yourself) and [validation status](development.md#validation-status).
 
 ## Limits
 

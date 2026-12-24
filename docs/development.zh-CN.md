@@ -115,58 +115,80 @@ python3 scripts/routing_eval.py \
 **离线测试矩阵**覆盖 Ubuntu、Windows 和 macOS，每个平台分别使用 Python 3.11 和 3.14 执行以下步骤。
 
 1. 将所有源码编译为字节码。
-2. 用 `scripts/run_tests.py` 运行离线测试套件。每个作业限时 45 分钟（Windows 和 macOS 启动进程比 Linux 慢得多）。
-3. 使用官方 MCP Python SDK 1.26.0 运行 `scripts/sdk_check.py`。
+2. 安装 `jsonschema>=4.20,<5`，并用 `scripts/run_tests.py` 运行离线测试套件。每个作业限时 45 分钟（Windows 和 macOS 启动进程比 Linux 慢得多）。
+3. 在 `$RUNNER_TEMP` 下分别为 `scripts/sdk_check.py`（`mcp==1.26.0`，MCP `2025-11-25`）和 `scripts/sdk_check_v2.py`（`mcp==2.4.1`，MCP `2026-07-28`，配合仅用于测试的 `scripts/sdk_tasks.py`）创建独立的虚拟环境，每个环境均安装 `jsonschema>=4.20,<5`。在 Linux Python 3.14 作业上运行 `python scripts/check_mcp_schemas.py --download`。切勿在同一个环境中同时安装两个 `mcp` 版本。
 4. 执行 `pip install .`，然后运行 `codex-local-mcp` 命令。
 5. 构建 wheel 包和源码分发包，并用 `scripts/release_check.py` 检查这两个包。
 6. 构建并验证源码压缩包。
 
-两个原生协议检查作业都使用 Ubuntu、Python 3.14 和 `jsonschema`。各自安装指定版本的 Codex CLI 后，执行相同的检查。两个作业都要求检查成功退出，还会明确核对 stdio 检查结果。
+原生协议检查作业使用 Python 3.14 和 `jsonschema`，各自安装目标版本的 Codex CLI，并在隔离主目录中运行，不使用账号，也不进行推理。Schema 检查器和 `tests.session_probe` 不启动回合，`tests.mcp_client_probe` 仅在 `0.180.0` 上运行两个临时的合成回合，独立的最新稳定版金丝雀测试仅运行 `--stdio-smoke`。
 
 ```bash
-python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
-jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE
+python -m tests.session_probe --codex /absolute/path/to/codex
 ```
 
-**固定版本的协议检查（`protocol`）**是必过项，每次推送、提交拉取请求或手动触发时都会运行。该作业用 `npm install -g @openai/codex@0.167.0` 安装已测试的 CLI，还要求 `drift_class` 为 `pinned`。随后运行离线兼容性测试和入站消息测试。
+**固定版本的协议矩阵（`protocol`）。** 该必过作业在 `ubuntu-latest`、`windows-latest` 和 `macos-latest` 与两个固定版本（`0.167.0` 和 `0.180.0`）组成的矩阵上运行，均使用 Python 3.14。作业使用 `npm install --prefix "$RUNNER_TEMP/native" --ignore-scripts --no-audit --no-fund` 安装 `@openai/codex@$CODEX_PIN`，并直接定位原生可执行文件，不经过 shell 包装脚本。每个矩阵作业都会核验报告的确切 CLI 版本、`tests/fixtures/native-schema-hashes.json` 中记录的已审核 `schema_sha256`、`drift_class == "pinned"`、`stdio_smoke.status == "passed"`、`checks.response_contracts == {"required": 11, "optional": 29}`、`checks.required_abi_failures == []` 和 `checks.unexercised_shapes == []`。作业还会在隔离主目录上运行 `tests.session_probe`，仅在 `0.180.0` 上运行 `tests.mcp_client_probe`，并运行离线兼容性和入站消息测试。
 
 ```bash
 python -m unittest -v tests.test_contract tests.test_backend_contract \
   tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire \
-  tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio
+  tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility \
+  tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust
 ```
 
-**每周的金丝雀测试（`protocol-canary`）**执行 `npm install -g @openai/codex@latest`。每周一 UTC 04:23 的定时任务只运行此作业。如需手动运行，在 **Actions → Tests → Run workflow** 中保持勾选 **protocol**（默认已勾选）。推送和拉取请求会跳过金丝雀测试。由于设置了 `continue-on-error: true`，该作业失败不会导致整个工作流失败。维护者会在[打标签之前](#发布检查清单)单独查看最新结果。
+**每周的金丝雀测试（`protocol-canary`）。** 该作业在 `ubuntu-latest` 和 Python 3.14 上将 `@openai/codex@latest` 安装到临时前缀目录（`npm install --prefix "$RUNNER_TEMP/canary" --ignore-scripts --no-audit --no-fund @openai/codex@latest`），不做全局安装，并调用 `"$RUNNER_TEMP/canary/node_modules/.bin/codex"`。每周一 UTC 04:23 的定时任务只运行此作业。如需手动运行，在 **Actions → Tests → Run workflow** 中保持勾选 **protocol**（默认已勾选）。推送和拉取请求会跳过金丝雀测试。由于设置了 `continue-on-error: true`，该作业失败不会导致整个工作流失败。维护者会在[打标签之前](#发布检查清单)独立跟踪并审阅金丝雀结果，包括实际的 CLI 版本和协议差异情况。
 
-作业摘要会显示固定版本或最新版的 Schema 检查结果和 JSON 报告。固定版本的作业还会显示离线契约测试的结果。如果没有生成报告，请查看环境准备和 Schema 检查的日志。
+作业摘要会显示固定版本或最新版的 Schema 检查结果、固定版本作业的离线契约测试结果以及 JSON 报告。如果没有生成报告，请查看环境准备和 Schema 检查的日志。
 
 两个协议检查作业都无需密钥，不会登录账户或运行模型。定时工作流在仓库的默认分支上运行。公共仓库如果连续 60 天没有活动，GitHub 可能会停用定时工作流（可在 **Actions** 中重新启用）。
 
 ## 可选的兼容性检查
 
-请使用单独的虚拟环境。运行桥接服务时**无需**安装这些包。
+请为两个 MCP SDK 版本分别使用独立的虚拟环境。切勿在同一个环境中同时安装两个 `mcp` 版本。运行桥接服务时**无需**安装这些包。
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate            # Windows: .venv\Scripts\activate
+# SDK v1 环境（MCP 2025-11-25）
+python3 -m venv .venv-mcp-v1
+. .venv-mcp-v1/bin/activate     # Windows: .venv-mcp-v1\Scripts\activate
 python -m pip install "jsonschema>=4.20,<5" "mcp==1.26.0"
 python scripts/check_protocol.py --stdio-smoke   # 使用已安装的 Codex CLI，无需账户
-python scripts/sdk_check.py         # 使用模拟的 Codex，无需账户
+python scripts/sdk_check.py         # 使用模拟的 Codex，无需账户或推理
+deactivate
+
+# SDK v2 环境（MCP 2026-07-28）
+python3 -m venv .venv-mcp-v2
+. .venv-mcp-v2/bin/activate     # Windows: .venv-mcp-v2\Scripts\activate
+python -m pip install "jsonschema>=4.20,<5" "mcp==2.4.1"
+python scripts/sdk_check_v2.py      # 使用模拟的 Codex，无需账户或推理
+deactivate
 ```
+
+两个 SDK 检查都会使用确定性的模拟 Codex 进程覆盖 `full` 和 `core` 两种工具集配置，不进行模型提供方推理。两代 SDK 均在未安装 CLI 时成功列出了工具，随后在安装模拟 CLI 后通过同一已连接前端成功自动启动。`scripts/sdk_check.py` 使用 `mcp==1.26.0` 检查 `2025-11-25` 握手、工具调用和表单。`scripts/sdk_check_v2.py` 使用 `mcp==2.4.1` 检查 MCP `2026-07-28`。SDK v2 未内置 Tasks 扩展，`scripts/sdk_tasks.py` 通过公开 SDK API 提供仅用于测试的类型化客户端扩展，不属于生产依赖。v2 检查覆盖能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重复取消和四个合成原生回合。对于跨前端进程的重连以及 broker 重启后的持久轮询，v2 检查使用针对进程监管客户端单独启动的共享 broker。此处尚未声明此新版 SDK 检查已在 Windows 上执行。
+
+如需对照 3 份按提交和哈希固定的官方 JSON Schema 校验已记录的 MCP 帧（含扩展工具目录和负向对照），请在安装了 `jsonschema>=4.20,<5` 的环境中运行以下任一命令。
+
+```bash
+python scripts/check_mcp_schemas.py --download
+python scripts/check_mcp_schemas.py --directory SCHEMA_DIR
+```
+
+`--download` 会在内存中拉取 3 份固定 Schema，并校验 13 条旧版帧和 32 条新版核心与 Tasks 记录帧。离线的 `--directory SCHEMA_DIR` 模式要求目录中包含 `2025-11-25.json`、`2026-07-28.json` 和 `tasks.json`，且与脚本中固定的 SHA-256 摘要一致，没有运行时依赖。
 
 ```text
 python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--stdio-smoke] [--update-fixtures]
+python -m tests.session_probe --codex /absolute/path/to/codex
 ```
 
-用 `--codex PATH` 指定可信的可执行文件，默认使用 `PATH` 中的 `codex`。要比较两个已安装的版本，请对每个可执行文件分别运行一次检查，都加上 `--stdio-smoke`，并分别用 `--report FILE` 指定不同的报告文件。只有使用已测试的 CLI 时，才能通过 `--update-fixtures` [更新测试数据](#固定版本的测试数据)。
+用 `--codex PATH` 指定可信的可执行文件，`check_protocol.py` 默认使用 `PATH` 中的 `codex`。对于每个已审核的 CLI 版本（`0.167.0` 和 `0.180.0`），请在隔离主目录上分别运行 `python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python -m tests.session_probe --codex /absolute/path/to/codex`，并各自使用不同的 `--report FILE`。只有使用已测试的 CLI 时，才能通过 `--update-fixtures` [更新测试数据](#固定版本的测试数据)。
 
-**默认检查**会运行 `codex --version`（限时 10 秒），对受支持的版本还会运行 `codex app-server generate-json-schema --experimental`（限时 60 秒）。运行这两条命令时，标准输入均已关闭。检查脚本会依据生成的 Schema 校验 42 个代表性样本、模拟的 Codex 发来的入站帧，以及本次和以往记录的协议消息。它会检查桥接服务实际读取的字段，并为捕获流程中未出现的必需通知补充样本。
+**默认检查**会运行 `codex --version`（限时 10 秒），对受支持的版本还会运行 `codex app-server generate-json-schema --experimental`（限时 60 秒）。运行这两条命令时，标准输入均已关闭。检查脚本会检查桥接契约（11 个必需和 29 个可选客户端方法），并依据生成的 Schema 校验 42 个代表性样本、模拟的 Codex 发来的入站帧，以及本次和以往记录的协议消息。它会检查桥接服务实际读取的字段，并为捕获流程中未出现的必需通知补充样本。
 
 使用 `--stdio-smoke` 启用**可选的 stdio 冒烟测试**后，脚本还会使用测试专用的配置启动真正的 `codex app-server`，仅发送 `initialize`、`initialized` 通知和 `config/read`。脚本会确认 Codex 使用临时主目录、处于只读模式且已禁用分析功能，然后关闭标准输入，持续校验消息直至文件结束（EOF），并要求进程正常退出。通信和关闭进程合计限时 15 秒。最多接收 32 条通知，每行不超过 1 MiB。
 
 检查失败时，脚本会一边等待子进程返回退出状态，一边读完标准输出。这两项清理操作合计最多再用 3 秒。即使子进程提前关闭了管道，只要清理成功，脚本仍会保留原始错误（如 `invalid_result`）。如果清理失败或超时，脚本会报告 `cleanup_failed`。
 
-**隔离措施**为每次原生协议探测提供全新的工作目录、空的 `HOME`/`USERPROFILE` 和 `CODEX_HOME`，并为 `TMPDIR`、`TEMP` 和 `TMP` 分配私有的临时路径。环境变量允许列表中保留了 `PATH`，供启动器使用。在 Windows 上还会保留已有的 `PATHEXT`、`SYSTEMROOT` 和 `COMSPEC`，并将 `APPDATA` 和 `LOCALAPPDATA` 重定向到临时主目录内。这些检查无需账户，也不会启动回合。`doctor` 在检查版本和 Schema 以及调用子进程校验协议消息时，也采用相同的隔离措施。broker 在正常运行时启动的 Codex 进程仍使用已配置的主目录和原有登录状态。
+**隔离措施**为每次原生协议探测提供全新的工作目录、空的 `HOME`/`USERPROFILE` 和 `CODEX_HOME`，并为 `TMPDIR`、`TEMP` 和 `TMP` 分配私有的临时路径。环境变量允许列表中保留了 `PATH`，供启动器使用。在 Windows 上还会保留已有的 `PATHEXT`、`SYSTEMROOT` 和 `COMSPEC`，并将 `APPDATA` 和 `LOCALAPPDATA` 重定向到临时主目录内。所有原生探测均不使用账号，也不进行推理。`check_protocol.py` 和 `tests.session_probe` 不启动回合，`tests.mcp_client_probe` 仅在 `0.180.0` 上启动两个临时的合成回合。`doctor` 在检查版本和 Schema 以及调用子进程校验协议消息时，也采用相同的隔离措施。broker 在正常运行时启动的 Codex 进程仍使用已配置的主目录和原有登录状态。
 
 **输出和 JSON 报告。** 摘要会依次打印 `Codex version`、`Compatibility` 及其原因、`Schema SHA-256`、`Stdio smoke` 和 `Drift class`，随后列出所有适用的 `FAILED` 和 `Next step` 行。用 `--report FILE` 可生成 UTF-8 编码的 JSON 报告。未测量的值可能为 `null`。常规检查包含以下字段。
 
@@ -175,7 +197,9 @@ codex_version, compatibility_status, compatibility_reason, schema_sha256, drift_
 failures, next_steps, checks, stdio_smoke
 
 checks
-  required_methods_missing, optional_methods_missing, required_abi_failures, unexercised_shapes
+  required_methods_missing, optional_methods_missing, optional_method_guidance
+  optional_fields_declared, optional_fields_missing, optional_field_guidance
+  response_contracts, required_abi_failures, unexercised_shapes
   samples       passed, total, optional_absent
   raw_inbound   messages, shapes, optional_absent
   live          messages, shapes, optional_absent, unchecked
@@ -187,19 +211,19 @@ stdio_smoke
 
 `checks.live` 记录的是本次**模拟**通信中捕获的协议消息。这项检查和针对补充样本、历史记录的检查都会按方向（`inbound` 和 `outbound`）统计消息数和不同的消息结构数。每种结构由方向、消息类型和方法标识，例如 `inbound:response:turn/start`。专门构造的 `future/unknownApproval` 样本用于验证桥接服务会拒绝未知请求。它可能出现在 `unchecked` 中，但不会导致检查失败。
 
-`optional_methods_missing` 列出有效方法清单中缺少的可选功能。对应的 `optional_absent` 列表显示因此跳过了哪些样本或帧。`unexercised_shapes` 记录已声明但没有对应协议消息示例的方法。完整的失败信息请查看 `failures`，其中包括 `required_abi_failures` 中记录的必需接口检查失败项。冒烟测试的状态为 `not_requested`、`not_run`、`passed` 或 `failed`。
+`optional_methods_missing` 列出有效方法清单中缺少的可选功能。对应的 `optional_absent` 列表显示因此跳过了哪些样本或帧。`checks.optional_fields_missing` 和 `checks.optional_field_guidance` 报告缺失的可选原生字段及其处理建议（例如 `thread/settings/updated.threadSettings.environments`）。`checks.response_contracts` 统计已校验的响应结构（固定版本上为 `{"required": 11, "optional": 29}`）。`checks.unexercised_shapes` 记录已声明但没有对应协议消息示例的方法。完整的失败信息请查看 `failures`，其中包括 `required_abi_failures` 中记录的必需接口检查失败项。冒烟测试的状态为 `not_requested`、`not_run`、`passed` 或 `failed`。
 
-**Schema 的 SHA-256 哈希**覆盖生成的整套 Schema。先将生成的所有 `.json` 文件按相对路径排序，路径分隔符统一用 `/`。对每个文件，依次将 UTF-8 编码的路径和文件内容的原始字节纳入计算，在两者之前分别写入各自的长度，均以 8 字节的大端整数表示。结果与列出文件的顺序无关，任何文件名或文件内容的字节发生变化都会改变结果。Codex 0.167.0 共生成 470 个文件，`tests/fixtures/native-schema-hashes.json` 中记录的已审核哈希为 `332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe`。
+**Schema 的 SHA-256 哈希**覆盖生成的整套 Schema。先将生成的所有 `.json` 文件按相对路径排序，路径分隔符统一用 `/`。对每个文件，依次将 UTF-8 编码的路径和文件内容的原始字节纳入计算，在两者之前分别写入各自的长度，均以 8 字节的大端整数表示。结果与列出文件的顺序无关，任何文件名或文件内容的字节发生变化都会改变结果。`tests/fixtures/native-schema-hashes.json` 中已预先记录并经审核的摘要为 Codex `0.167.0`（470 个文件）的 `332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe` 和 Codex `0.180.0` 的 `0491367215c04b3428a46dcba4361cc4b46d55157c9fcfeb911d0e3e7dd7a5b9`。每条摘要都必须经过独立审核并已写入该文件。已测试版本出现哈希不匹配时会按 `breaking` 失败，绝不能自动覆盖。
 
-**协议差异的分类**取决于版本和检查结果。常规验证时，已测试的 CLI 生成的 Schema 哈希必须与已审核的哈希一致，而且必须提供所有方法，包括可选方法。对于未经测试的版本，只有有效的方法清单能明确表明某个可选方法不存在时，才允许缺少该方法。如果仍有对应的 Schema，检查脚本仍会据此校验样本中的参数和回复。只要请求了冒烟测试，两种成功结果都以冒烟测试通过为前提。
+**协议差异的分类**取决于版本和检查结果。常规验证时，每个已测试的 CLI 生成的 Schema 哈希必须与其已审核的哈希一致，而且必须提供所有方法，包括可选方法。对于未经测试的版本，只有有效的方法清单能明确表明某个可选方法不存在时，才允许缺少该方法。如果仍有对应的 Schema，检查脚本仍会据此校验样本中的参数和回复。只要请求了冒烟测试，两种成功结果都以冒烟测试通过为前提。桥接诊断会将 `compatibility.required_human_approval` 报告为 `"disabled"`。
 
 | 分类 | 含义 | 退出码 | 打印的后续步骤 |
 |---|---|---|---|
-| `pinned` | Codex 版本已经过测试（目前为 0.167.0），所有检查均通过，且 Schema 哈希与 `tests/fixtures/native-schema-hashes.json` 中记录的该版本已审核哈希一致 | 0 | 无 |
-| `compatible` | 未经测试的版本（包括受支持版本系列中的预发布版本）通过了所有适用的检查。允许缺少可选方法。只报告哈希，不作比对 | 0 | 无 |
-| `breaking` | 缺少必需方法，方法清单或受检消息的结构无效，已测试的 CLI 缺少可选方法或其哈希与已审核的哈希不符，或 stdio 通信违反协议 | 1 | `Report the failing checks with the Codex version and schema SHA-256.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` · `For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI.` |
-| `unsupported` | 所属版本系列低于支持下限，或无法解析版本字符串。跳过 Schema 生成步骤 | 1 | `Install the tested Codex CLI (0.167.0) and rerun the check.` |
-| `error` | CLI 或必需的测试数据不可用，生成失败，无法写入报告，或尝试用未经测试的 CLI 更新测试数据。冒烟测试出现 `transport_error`、`timeout`、`cleanup_failed` 或 `process_exit` 时也会返回此结果 | 1 | `Check the reported error and the CLI path supplied to --codex.` · `Install the tested Codex CLI (0.167.0) and rerun the check.` 若无法写入报告，还会提示 `Rerun with --report pointing to a file in a writable directory.` |
+| `pinned` | Codex 版本已经过测试（`0.167.0` 或 `0.180.0`），所有检查均通过，且 Schema 哈希与 `tests/fixtures/native-schema-hashes.json` 中记录的该版本已审核哈希一致 | 0 | 无 |
+| `compatible` | 未经测试的版本（包括未列出的中间版本、更新版本和符合条件的预发布版本）通过了所有适用的检查。允许缺少可选方法。只报告哈希，不作比对 | 0 | 无 |
+| `breaking` | 缺少必需方法，方法清单或受检消息的结构无效，已测试的 CLI 缺少可选方法或其哈希与已审核的哈希不符，或 stdio 通信违反协议 | 1 | `Report the failing checks with the Codex version and schema SHA-256.` · `Install a tested Codex CLI (0.167.0 or 0.180.0) and rerun the check.` · `For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI.` |
+| `unsupported` | 所属版本系列低于支持下限，或无法解析版本字符串。跳过 Schema 生成步骤 | 1 | `Install a tested Codex CLI (0.167.0 or 0.180.0) and rerun the check.` |
+| `error` | CLI 或必需的测试数据不可用，生成失败，无法写入报告，或尝试用未经测试的 CLI 更新测试数据。冒烟测试出现 `transport_error`、`timeout`、`cleanup_failed` 或 `process_exit` 时也会返回此结果 | 1 | `Check the reported error and the CLI path supplied to --codex.` · `Install a tested Codex CLI (0.167.0 or 0.180.0) and rerun the check.` 若无法写入报告，还会提示 `Rerun with --report pointing to a file in a writable directory.` |
 
 **检查范围有限。** 升级 Codex 后请重新运行检查。即使结果为 `compatible`，CLI 仍被归类为 `untested`。stdio 通信检查即便通过，也只覆盖启动和本地配置。要验证沙箱限制是否生效、账户行为或模型输出，还需单独运行真实环境测试。
 
@@ -211,21 +235,31 @@ stdio_smoke
 python3 -m tests.session_probe --codex /absolute/path/to/codex
 ```
 
-此可选检查使用私有临时主目录、无需认证的离线提供方和合成的本地历史，不启动任何模型回合。2026-12-24 在 Linux Python 3.14.4 上，Codex `0.167.0` 和 `0.180.0` 均在该提供方下对 `read` 和 `write` 返回 `user`，将 `guardian_subagent` 规范化为 `auto_review`，并在重启后恢复了未附着的分叉身份。只有 `0.180.0` 的 `thread/settings/updated` 通知包含 `environments`。请勿将这些离线提供方的结果推广到受管或符合自动审核条件的账户。CLI 兼容性检查仍将 `0.167.0` 归类为 `pinned`，将 `0.180.0` 归类为 `compatible`（第二个固定版本将在后续评审）。
+此可选检查使用私有临时主目录、无需认证的离线提供方和合成的本地历史，不启动任何模型回合。2026-12-24 在 Linux Python 3.14.4 上，Codex `0.167.0` 和 `0.180.0` 均在该提供方下对 `read` 和 `write` 返回 `user`，将 `guardian_subagent` 规范化为 `auto_review`，并在重启后恢复了未附着的分叉身份。只有 `0.180.0` 的 `thread/settings/updated` 通知包含 `environments`。请勿将这些离线提供方的结果推广到受管或符合自动审核条件的账户。执行该探测时，`0.167.0` 归类为 `pinned`，`0.180.0` 归类为 `compatible`。尚未发布的 `0.5.0` 候选版本以 `0.167.0` 和 `0.180.0` 作为已审核版本对。
+
+### 可选的 Codex MCP 客户端探测
+
+与不启动回合的 `tests.session_probe` 不同，`tests.mcp_client_probe` 将 Codex `0.180.0` 本身作为 MCP `2026-07-28` 客户端，连接到合成的回环提供方和合成的回环 MCP 服务器（并非本桥接服务）。
+
+```bash
+python -m tests.mcp_client_probe --codex /absolute/path/to/0.180.0/codex
+```
+
+该探测仅在临时主目录中启用 `features.mcp_2026_07_28`，运行两个临时的原生回合，每个回合包含一次工具调用和进度更新，覆盖读取请求（`tasks/get`）遇到一次 HTTP `503` 后的恢复、一次不含敏感信息的表单更新（`tasks/update`）以及一次取消操作（`tasks/cancel`）。探测不使用真实模型、界面、账号或真实外部工具。该探测已在 Linux Python `3.11` 和 `3.14` 上通过。
 
 ### 固定版本的测试数据
 
-`tests/fixtures/` 中保存了已记录的消息、Codex Schema 的一部分、已审核的 Schema 哈希（`tests/fixtures/native-schema-hashes.json`）、错误代码和两个故障样本。离线测试可以直接使用这些文件，无需安装 Codex。
+`tests/fixtures/` 中保存了共享的合成协议消息样本（`native-wire.json`）、两份独立的已审核 Schema 子集（`0.167.0` 使用 `native-schema.json`，`0.180.0` 使用 `native-schema-0.180.0.json`）、已审核的 Schema 哈希（`tests/fixtures/native-schema-hashes.json`）、错误代码和两个故障样本。离线测试可以直接使用这些文件，无需安装 Codex。
 
 更新版本号时，只有两份故障导出文件（`incident-lost-ack.json` 和 `incident-pending-approval.json`）需要将 `bridge_version` 改成新版本号的字面值。在协议消息样本中，桥接服务自身的原生 `clientInfo` 和 MCP `serverInfo` 都用 `<bridge-version>` 作为版本占位符，`_meta` 中的 `io.modelcontextprotocol/serverInfo` 键也遵循此约定。其他客户端和服务器的版本号及无关数据保持不变。
 
 更改工具参数、MCP 适配器、原生消息、错误代码或故障文件格式后，请重新生成测试数据。
 
 ```bash
-python3 scripts/check_protocol.py --codex "$(command -v codex)" --update-fixtures
+python3 scripts/check_protocol.py --codex /absolute/path/to/codex --update-fixtures
 ```
 
-这条命令需要安装 `jsonschema` 和已测试的 Codex 版本（目前为 0.167.0）。它还会将该版本的 Schema 哈希记录到 `tests/fixtures/native-schema-hashes.json`，并逐一报告 12 个文件的状态（`UPDATED …` 或 `UNCHANGED …`）。如果源码树没有其他改动，连续执行两次，第二次会显示所有文件均未变化。同一 Codex 版本号下哈希发生变化，说明协议确实变了，请先审核再更新测试数据。将改动过的测试数据与代码改动一并提交。
+这条命令需要安装 `jsonschema` 和匹配的已测试 Codex 版本（`0.167.0` 或 `0.180.0`）。对应版本的摘要必须已通过独立审核并预先记录在 `tests/fixtures/native-schema-hashes.json` 中，`--update-fixtures` 绝不会写入或替换该摘要。该选项只刷新对应固定版本的 Schema 子集和共享采集样本，并逐一报告每个文件的状态（`UPDATED …` 或 `UNCHANGED …`）。请针对每个固定版本（`0.167.0` 和 `0.180.0`）各运行一次。如果源码树没有其他改动，连续执行两次，第二次会显示所有文件均未变化。同一已测试 Codex 版本下出现哈希不匹配属于真正的协议变化，验证会失败，且绝不能自动覆盖。请先审核差异并更新已记录的摘要，再将改动与代码一并提交。
 
 除上文明确列出的检查缺口外，检查脚本会依据生成的 Schema 校验模拟的 Codex（`tests/fake_codex.py`）发来的消息。如果样本有多种备选的响应结构，脚本会沿引用查找匹配的分支，并检查其中的字段声明。这样既能处理 Codex 0.177.4 对 `DynamicToolCallResponse` 的改动，也不会接受仅在其他分支声明的字段。
 
@@ -360,8 +394,8 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 **打标签之前**
 
 1. **在对拟打标签的提交运行测试之前**，请敲定带日期的更新日志，并删除草稿中过时的说法。确保 `pyproject.toml`、`codex_local_mcp/__init__.py` 和 `CHANGELOG.md` 最新标题中的版本号一致。如果提交有变，请针对新的 SHA 重新执行检查。
-2. 准备打标签的提交必须通过 CI 的全部六个离线作业（Windows、macOS、Linux × Python 3.11、3.14）和固定版本的 `protocol` 作业。更早提交的结果不算。
-3. 分别用 Codex 0.167.0 和最新版 CLI 运行 `python scripts/check_protocol.py --stdio-smoke`。0.167.0 的结果必须为 `pinned`，最新版的结果必须为 `compatible` 或 `pinned`，而且两个版本的 stdio 检查都必须通过。金丝雀测试失败不会阻止 CI 通过，因此维护者必须单独查看其结果。如果结果为 `breaking`，在查明原因之前不得发布。如果是有意更改协议，请重新生成并审核固定版本的测试数据。手动发布工作流会强制执行固定版本检查。
+2. 准备打标签的提交必须通过 CI 的全部六个离线作业（Windows、macOS、Linux × Python 3.11、3.14）和固定版本的 `protocol` 矩阵（`ubuntu-latest`、`windows-latest`、`macos-latest` × `0.167.0` 和 `0.180.0`，Python 3.14）。更早提交的结果不算。
+3. 在隔离主目录上对每个固定版本（`0.167.0` 和 `0.180.0`）分别运行 `python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python -m tests.session_probe --codex /absolute/path/to/codex`。两个版本的结果都必须为 `pinned`，且 stdio 检查和会话探测均须通过。独立跟踪并审阅 `protocol-canary`，包括其实际 CLI 版本和协议差异结果。如果结果为 `breaking`，在查明原因之前不得发布。刷新固定版本测试数据前必须人工审核任何哈希不匹配，绝不能自动覆盖。手动发布工作流会强制执行固定版本检查。
 4. `python scripts/release_check.py --require-build --require-install` 必须通过。
 5. 用临时状态文件夹演练升级。先启动上一个发布版本，使用相同的设置停止 broker，再替换文件。随后用新版本在同一状态文件夹上运行 `python3 server.py status`。如果数据库结构发生变化，请验证迁移结果和 `state.sqlite3.pre-v*.bak` 备份。
 
@@ -382,6 +416,7 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 
 | 日期 | 环境 | 结果 |
 |---|---|---|
+| 2026-12-24（0.5.0，尚未发布） | 本地 Linux，Python 3.11.18 和 3.14.4 | 两种工具集配置（`full` 和 `core`）均在无模型提供方推理的模拟 Codex 上通过了隔离检查。`mcp==1.26.0`（`scripts/sdk_check.py`）覆盖了 `2025-11-25` 握手、调用和表单。`mcp==2.4.1`（`scripts/sdk_check_v2.py` 配合仅用于测试的 `scripts/sdk_tasks.py`）覆盖了 MCP `2026-07-28` 的能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重连、重复取消、broker 重启后的持久结果检索及四个合成原生回合。`scripts/check_mcp_schemas.py` 对照 3 份按提交和哈希固定的官方 JSON Schema 校验了 13 条旧版帧和 32 条新版核心与 Tasks 记录帧（含扩展工具目录和负向对照）。独立于 `tests.session_probe`，`python -m tests.mcp_client_probe --codex /absolute/path/to/0.180.0/codex` 在 Linux Python `3.11` 和 `3.14` 上通过了针对合成回环提供方和 MCP 服务器（非本桥接服务）的检查。此处不声明真实模型提供方测试、托管 CI 通过或已发布 |
 | 2026-12-20（0.4.0） | Glama（已发布检查） | `08:15 UTC` 的匹配已发布检查记录（[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)）显示评级从 `C`（`2.9`）变为 `B`（`3.2`），涵盖 `34` 个面板和 `204` 个维度。被评分的 Git SHA 未经独立核实，该结果也不适用于任何未来重新设计的候选版本 |
 | 2026-12-20（0.4.0） | GitHub Actions（Ubuntu、Windows 和 macOS，Python 3.11 和 3.14） | 已观察到 `v0.4.0` 在提交 `55498873463dc6eb97123da183c8c443ac9b612a` 上发布。打标签的运行记录 [Actions 运行 50599654452](https://github.com/houyhlouis/codex-mcp/actions/runs/50599654452) 通过了全部六个离线作业和固定版本的 `protocol` 作业。同一 SHA 上，Windows Python 3.11 在 [作业 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) 中发生了审查捕获超时 |
 | 2026-12-19（0.4.0，尚未发布） | 本地 Linux，Python 3.11.18 和 3.14.4 | 使用结构版本为 11 的数据库时，`full` 和 `core` 的模拟升级和回滚均通过。使用原有游标仍可分页读完全部 51 个回合和事件日志。活动任务和已完成任务的句柄、已有的操作回执及过期的操作标识均得到保留。重启后，尚未完成的操作变为 `uncertain`。恢复过程没有重放任何会触发执行的写操作。显式取消操作只中断了原回合一次，之后一个新回合顺利完成。官方 MCP Python SDK 1.26.0 与桥接服务协商使用 MCP 2025-11-25。使用模拟的 Codex 验证了初始化、全部 34 个工具的 Schema、两种工具集配置下的错误处理、结构化结果、编程任务的完整流程，以及旧版和显式调用方式下的审批请求读取与表单交互，均已通过。隔离环境中的 `--stdio-smoke` 检查在 Codex 0.167.0（`pinned`）以及 0.172.0、0.177.4 和 0.179.0（`compatible`，运行时仍标为 `untested`）上均已通过。未使用真实账户测试，也未用真实模型评估路由。尚未核实 Glama 对完整工具目录的新一轮官方扫描结果。要查看托管 CI 结果，请在 [GitHub Actions 测试工作流](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)中查找候选版本对应的确切提交 |
@@ -398,4 +433,4 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 | 2026-11-08（v0.1.0） | GitHub Actions 测试矩阵（Ubuntu、macOS、Windows × Python 3.11、3.14） | Ubuntu 和 macOS 通过。Windows 测试有两处失败，一处发生在测试清理阶段（broker 仍占用 `broker.log`），另一处由测试环境中的竞态条件引起。两个问题均已在 v0.1.1 中修复 |
 | 2026-11-07（预发布） | Linux，Codex CLI 0.167.0 | `live_extended.py` 和 `live_child_approval.py` 通过，覆盖子代理、自动审核、队列、代码审查、压缩历史、撤销对话轮次、分叉的完整生命周期，以及图片和文件输入 |
 
-真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。
+真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于尚未发布的 `0.5.0` 候选版本，尚未针对 Codex `0.180.0` 运行真实账户测试，此处也不声明托管 CI 通过或已发布。

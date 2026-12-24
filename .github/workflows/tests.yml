@@ -40,12 +40,25 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Byte-compile sources
         run: python -m compileall -q codex_local_mcp tests scripts server.py
+      - name: Schema validator dependency
+        run: python -m pip install 'jsonschema>=4.20,<5'
       - name: Offline unit and IPC tests
         run: python scripts/run_tests.py
-      - name: Official MCP client dependency
-        run: python -m pip install mcp==1.26.0
-      - name: Official MCP client compatibility
-        run: python scripts/sdk_check.py
+      - name: Official MCP clients in separate virtual environments
+        shell: python
+        run: |
+          import os, subprocess, sys
+          from pathlib import Path
+          for dependency, script in (("mcp==1.26.0", "scripts/sdk_check.py"),
+                                     ("mcp==2.4.1", "scripts/sdk_check_v2.py")):
+              root = Path(os.environ["RUNNER_TEMP"]) / ("sdk-" + dependency.split("==")[1])
+              subprocess.run([sys.executable, "-m", "venv", root], check=True)
+              python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+              subprocess.run([python, "-m", "pip", "install", dependency, "jsonschema>=4.20,<5"], check=True)
+              subprocess.run([python, script], check=True)
+      - name: Verify MCP fixtures against the pinned upstream specifications
+        if: runner.os == 'Linux' && matrix.python == '3.14'
+        run: python scripts/check_mcp_schemas.py --download
       - name: Package install smoke test
         run: |
           python -m pip install .
@@ -61,8 +74,18 @@ jobs:
 
   protocol:
     if: github.event_name != 'schedule' || inputs.pinned_only
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        codex: ['0.167.0', '0.180.0']
+    runs-on: ${{ matrix.os }}
+    env:
+      CODEX_PIN: ${{ matrix.codex }}
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,23 +95,52 @@ jobs:
         with:
           python-version: '3.14'
       - name: Schema validator dependency
-        run: python -m pip install 'jsonschema>=4.19,<5'
+        run: python -m pip install 'jsonschema>=4.20,<5'
       - name: Install tested Codex CLI
-        run: npm install -g @openai/codex@0.167.0
+        run: npm install --prefix "$RUNNER_TEMP/native" --ignore-scripts --no-audit --no-fund "@openai/codex@$CODEX_PIN"
+      - name: Locate the native executable without a command shell shim
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          packages = Path(os.environ["RUNNER_TEMP"]) / "native" / "node_modules" / "@openai"
+          binary, = packages.glob("*/vendor/*/bin/" + ("codex.exe" if os.name == "nt" else "codex"))
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print(f"NATIVE_CODEX={binary.resolve(strict=True)}", file=env)
       - name: Check generated native protocol and account-free stdio
         id: schema
         run: |
-          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
-          jq -e '.drift_class == "pinned" or error("This gate requires the tested Codex CLI.")' "$RUNNER_TEMP/protocol.json"
-          jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$NATIVE_CODEX" --stdio-smoke
+          digest=$(jq -er --arg pin "$CODEX_PIN" '.[$pin]' tests/fixtures/native-schema-hashes.json)
+          jq -e --arg pin "$CODEX_PIN" --arg digest "$digest" '
+              .codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest and
+              .drift_class == "pinned" and .stdio_smoke.status == "passed" and
+              .checks.response_contracts == {"required":11,"optional":29} and
+              .checks.required_abi_failures == [] and .checks.unexercised_shapes == []
+          ' "$RUNNER_TEMP/protocol.json"
+      - name: Verify native sessions with the offline provider
+        id: sessions
+        run: python -m tests.session_probe --codex "$NATIVE_CODEX" | tee "$RUNNER_TEMP/sessions.json"
+      - name: Exercise Codex as a client of a synthetic MCP server
+        if: matrix.codex == '0.180.0'
+        id: client
+        run: python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"
       - name: Offline compatibility and ingress tests
         id: contracts
-        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio
+        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust tests.test_native_sessions tests.test_human_checkpoints
       - name: Report protocol result
         if: always()
         run: |
           {
+            echo "Commit $GITHUB_SHA, Codex $CODEX_PIN, $RUNNER_OS"
             echo "Pinned schema check: ${{ steps.schema.outcome }}"
+            echo "Offline native sessions: ${{ steps.sessions.outcome }}"
+            echo "Synthetic MCP client: ${{ steps.client.outcome }}"
+            if test -s "$RUNNER_TEMP/sessions.json"; then
+              echo '~~~json'
+              cat "$RUNNER_TEMP/sessions.json"
+              echo '~~~'
+            fi
             echo "Offline contract tests: ${{ steps.contracts.outcome }}"
             if test -s "$RUNNER_TEMP/protocol.json"; then
               echo '~~~json'
@@ -112,18 +164,19 @@ jobs:
         with:
           python-version: '3.14'
       - name: Schema validator dependency
-        run: python -m pip install 'jsonschema>=4.19,<5'
+        run: python -m pip install 'jsonschema>=4.20,<5'
       - name: Install current Codex CLI
-        run: npm install -g @openai/codex@latest
+        run: npm install --prefix "$RUNNER_TEMP/canary" --ignore-scripts --no-audit --no-fund @openai/codex@latest
       - name: Check for native protocol drift and account-free stdio
         id: schema
         run: |
-          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --stdio-smoke
+          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$RUNNER_TEMP/canary/node_modules/.bin/codex" --stdio-smoke
           jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
       - name: Report canary result
         if: always()
         run: |
           {
+            echo "Commit $GITHUB_SHA"
             echo "Latest schema check: ${{ steps.schema.outcome }}"
             if test -s "$RUNNER_TEMP/protocol.json"; then
               echo '~~~json'

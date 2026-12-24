@@ -20,7 +20,8 @@ from . import procscan
 from .broker import ensure_broker, read_health, read_status
 from .config import Config, environment_identity, executable_accessible, load_config
 from .contract import (MCP_VERSIONS, CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, NATIVE_METHODS,
-                       NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS, REQUIRED, codex_compatibility, parse_codex_version)
+                       NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS, OPTIONAL_FIELD_GUIDANCE, REQUIRED,
+                       codex_compatibility, parse_codex_version)
 from .platforms import (IS_WINDOWS, BinarySettingError, RelativeBinaryError, binary_candidate,
                         default_state_dir, executable_argv, executable_provenance, _path_directories, path_search_provenance)
 from .probe_environment import probe_environment
@@ -31,7 +32,7 @@ STEPS = {
     "bridge_version": "Nothing to do.",
     "python_version": "Install Python 3.11 or newer and start the server with it.",
     "codex_tested": "Nothing to do.",
-    "codex_untested": "This Codex version is newer than the ones tested. It normally works. If something behaves oddly, try a tested version.",
+    "codex_untested": "Run doctor --schema to check this build, or use a listed tested version of Codex.",
     "codex_unsupported": "Update Codex (codex update) to a supported version before starting tasks.",
     "codex_version_unchecked": "Run the Codex program with --version in this terminal to see why it does not answer.",
     "binary_resolved": "Nothing to do.",
@@ -317,37 +318,46 @@ async def schema_probe(binary, add, facts):
                 raise
             if code:
                 raise ValueError("Schema generator failed")
-            documents = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in output.rglob("*.json")}
             missing = []
             optional = []
-            for name, inventory in (("ClientRequest", NATIVE_METHODS), ("ServerRequest", NATIVE_SERVER_REQUESTS), ("ServerNotification", NATIVE_NOTIFICATIONS)):
-                document = documents.get(name)
-                if not isinstance(document, dict) or not isinstance(document.get("oneOf"), list):
+            for name, inventory in (
+                ("ClientRequest", NATIVE_METHODS), ("ServerRequest", NATIVE_SERVER_REQUESTS),
+                ("ClientNotification", {"initialized": REQUIRED}),
+                ("ServerNotification", {key: level for key, level in NATIVE_NOTIFICATIONS.items() if key != "initialized"}),
+            ):
+                path, = output.rglob(name + ".json")
+                document = json.loads(path.read_text(encoding="utf-8"))
+                if (not isinstance(document, dict) or "$ref" in document
+                        or not isinstance(document.get("oneOf"), list) or not document["oneOf"]):
                     raise ValueError("Generated schema inventory format is not recognized")
                 methods = set()
                 for branch in document["oneOf"]:
                     if not isinstance(branch, dict) or not isinstance(branch.get("properties"), dict):
                         raise ValueError("Generated schema inventory format is not recognized")
                     method_schema = branch["properties"].get("method")
-                    if not isinstance(method_schema, dict) or not isinstance(method_schema.get("enum"), list) or not all(isinstance(method, str) for method in method_schema["enum"]):
+                    if (not isinstance(method_schema, dict) or "$ref" in method_schema or "$ref" in branch
+                            or not isinstance(method_schema.get("enum"), list) or not method_schema["enum"]):
                         raise ValueError("Generated schema inventory format is not recognized")
-                    methods.update(method_schema["enum"])
+                    for method in method_schema["enum"]:
+                        if not isinstance(method, str) or not method.strip() or method in methods:
+                            raise ValueError("Generated schema method is invalid or ambiguous")
+                        methods.add(method)
                 for method, requirement in inventory.items():
-                    if method == "initialized":
-                        continue
                     if method not in methods:
                         (missing if requirement == REQUIRED else optional).append(method)
             facts["schema"] = {"generated": True, "required_methods_missing": missing, "optional_methods_missing": optional,
                                "wire_checked": False, "checked": "generated method inventory; no runtime scope acknowledgement was tested"}
             add("error" if missing else "ok", "schema_incompatible" if missing else "schema_inventory_ok",
-                f"Codex is missing {len(missing)} required operations and {len(optional)} optional operations.")
+                f"Codex is missing {len(missing)} required operations and {len(optional)} optional operations."
+                + (" Use an available control or install a tested version." if optional else ""))
             script = Path(__file__).resolve().parent.parent / "scripts" / "check_protocol.py"
             if not script.is_file() or importlib.util.find_spec("jsonschema") is None:
                 add("info", "schema_wire_unchecked", "The full message check was not run because the source checkout or optional jsonschema package is missing.")
                 return
             checker = root / "check"
             checker.mkdir(mode=0o700)
-            process = await asyncio.create_subprocess_exec(sys.executable, str(script), "--codex", binary,
+            report = checker / "report.json"
+            process = await asyncio.create_subprocess_exec(sys.executable, str(script), "--report", str(report), "--codex", binary,
                 cwd=checker, env=probe_environment(checker), stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             try:
@@ -356,6 +366,18 @@ async def schema_probe(binary, add, facts):
                 process.kill()
                 await asyncio.wait_for(process.wait(), 5)
                 raise
+            if code == 0:
+                verified = json.loads(report.read_text(encoding="utf-8"))
+                if not isinstance(verified, dict) or verified.get("drift_class") not in ("pinned", "compatible"):
+                    raise ValueError("No verified schema report")
+                checks = verified.get("checks")
+                if not isinstance(checks, dict) or not isinstance(checks.get("optional_fields_missing"), list):
+                    raise ValueError("Missing field report")
+                # The native process never supplies free-form diagnostic text.
+                limits = {name: advice for name, advice in OPTIONAL_FIELD_GUIDANCE.items()
+                          if name in checks["optional_fields_missing"]}
+                facts["schema"].update(drift_class=verified["drift_class"], optional_fields_missing=sorted(limits),
+                                       optional_field_guidance=limits)
             facts["schema"]["wire_checked"] = code == 0
             add("ok" if code == 0 else "error", "schema_wire_ok" if code == 0 else "schema_failed",
                 "The server's recorded messages match this Codex version." if code == 0 else "The full message check failed.")
@@ -711,7 +733,8 @@ async def _diagnose(filename=None, *, start_broker=False, schema=False, probe_di
             "the background server uses different settings" if facts.get("broker", {}).get("different_fingerprint_inputs") else "Codex is not running")
         add("info", "signin_unchecked", f"Sign-in was not checked because {reason}.")
     facts["native_methods"] = dict(NATIVE_METHODS)
-    add("info", "native_contract", "The server checks each task's folder and permissions before it runs. This check does not start a task.")
+    add("info", "native_contract", "The server checks each task's folder and permissions before it runs. "
+        "Mandatory human approval is disabled. Use an interactive Codex client for these checkpoints.")
     if schema and resolved:
         facts["probes"]["attempted"].append("schema")
         await schema_probe(resolved, add, facts)

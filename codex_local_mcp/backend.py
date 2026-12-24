@@ -12,8 +12,8 @@ from pathlib import Path
 from . import __version__
 from .security import BridgeError, redact, toolchain_path
 from .platforms import IS_WINDOWS, executable_argv, codex_environment
-from .contract import (NATIVE_METHODS, OPTIONAL, REPLACEABLE_PROGRESS, codex_compatibility,
-                       method_unavailable, native_reply_error)
+from .contract import (NATIVE_METHODS, OPTIONAL, REPLACEABLE_PROGRESS,
+                       codex_compatibility, method_unavailable, native_reply_error, unavailable_parameter)
 
 MAX_FRAME = 16 * 1024 * 1024
 NATIVE_RPC_TIMEOUT = 30
@@ -157,9 +157,16 @@ class OptionalCapabilityUnavailable(RpcError):
     code = "optional_native_capability_unavailable"
     next_step = "Use another supported control, or install a tested Codex version and restart the broker"
 
-    def __init__(self, method, version, error):
+    def __init__(self, method, version, error, *, field=None):
         self.method, self.version, self.error = method, version, redact(error)
-        BridgeError.__init__(self, f"{self.code}: {method} is unavailable in {version or 'this Codex build'}. {self.next_step}")
+        subject = method
+        if field is not None:
+            self.next_step = ("Run doctor --schema, verify the effective configuration and restart the broker "
+                              "with a tested build that supports this option. Keep the requested scope")
+            subject = f"{method}.{field}"
+        BridgeError.__init__(self, f"{self.code}: {subject} is unavailable in {version or 'this Codex build'}. {self.next_step}",
+                             details={"field": field} if field else None,
+                             next_steps=[self.next_step] if field else None)
 
     def as_dict(self):
         return {**super().as_dict(), "method": self.method, "codex_version": self.version,
@@ -167,7 +174,7 @@ class OptionalCapabilityUnavailable(RpcError):
 
     @classmethod
     def from_dict(cls, data):
-        error = cls(data["method"], data.get("codex_version"), {})
+        error = cls(data["method"], data.get("codex_version"), {}, field=data.get("field"))
         error.ids.update(data.get("ids", {}))
         error.retryable = data.get("retryable", error.retryable)
         error.uncertain = data.get("uncertain", error.uncertain)
@@ -404,6 +411,16 @@ class AppServer:
             if self.closed or self.process is not process or self.generation != generation:
                 raise BridgeError("Codex connection changed while awaiting native response; resume before retrying", code='transport_unavailable') from exc
             exc.method = method
+            field = unavailable_parameter(method, params, exc.error)
+            if field:
+                limitation = OptionalCapabilityUnavailable(method, self.version, exc.error, field=field)
+                name = f"{method}.{field}"
+                observed = set(self.compatibility.get("unavailable_optional_fields", ()))
+                self.compatibility.update(
+                    unavailable_optional_fields=sorted(observed | {name}),
+                    optional_field_guidance={**self.compatibility.get("optional_field_guidance", {}),
+                                             name: limitation.next_step})
+                raise limitation from exc
             if NATIVE_METHODS.get(method) == OPTIONAL and method_unavailable(exc.error):
                 self.unavailable_methods.add(method)
                 raise OptionalCapabilityUnavailable(method, self.version, exc.error) from exc

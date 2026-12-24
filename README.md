@@ -181,11 +181,11 @@ Codex asks for approval before actions outside its sandbox, such as running a co
 
 | Mode | Who decides |
 |---|---|
-| `inherit` (default) | Native Codex chooses the reviewer according to your Codex configuration, including automatic review where eligible. Do not treat `inherit` as a guaranteed human reviewer. |
+| `inherit` (default) | Native Codex chooses the reviewer according to your Codex configuration, including automatic review where eligible. On Codex `0.180.0`, this can use automatic decisions on eligible write sessions ([upstream release](https://github.com/openai/codex/releases/tag/rust-v0.180.0)). Do not treat `inherit` as a guaranteed human reviewer. |
 | `ask` | You. The request is shown as a prompt in your MCP client, or you review it in a terminal. |
 | `approve_for_me` | Codex's built-in automatic reviewer. It can approve or deny while the sandbox stays on. |
 
-For sensitive inspection, set `approval_mode` to `"ask"` explicitly and `access` to `"read"`.
+For sensitive inspection, set `approval_mode` to `"ask"` explicitly and `access` to `"read"`. The bridge does not advertise experimental `requiredHumanApproval`. Use a supporting native client for [managed `humanCommand` checkpoints](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints). See [approvals](docs/security.md#approvals).
 
 To inspect or resolve an existing pending approval proposal, call `codex_review_request` with its `pending_request_id` (while `codex_review` starts a new code review). Pass `mode` set to `"details"` to read the proposal in pages starting at `offset` `0` without prompting. Pass `mode` set to `"prompt"` without `offset` (even `0` is forbidden) to request a human decision. Omitting `mode` keeps legacy behavior where passing `offset` reads passively and omitting `offset` follows the form prompt path.
 

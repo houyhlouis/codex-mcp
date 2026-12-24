@@ -176,7 +176,7 @@ class NativeReplyTest(unittest.IsolatedAsyncioTestCase):
         backend = self.backend()
         turn = {"id": "turn", "status": "inProgress", "items": []}
         thread = {"id": "affected", "sessionId": "session", "status": {"type": "idle"},
-                  "source": "appServer", "cwd": "/project"}
+                  "source": "appServer", "cwd": "/project", "ephemeral": False}
         queue = {"id": "queued", "clientUserMessageId": "operation", "input": []}
         params = {"threadId": "affected", "delivery": "inline", "expectedTurnId": "turn",
                   "queuedSubmissionId": "queued", "clientUserMessageId": "operation"}

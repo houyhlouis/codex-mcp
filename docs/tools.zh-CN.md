@@ -259,14 +259,18 @@ Tool codex_queue is not available in the core tool profile. Restart the MCP serv
 
 | 字段 | 含义 |
 |---|---|
-| `compatibility` | 包含 `version`、`status` 和 `reason`。对于本项目测试过的 Codex 版本，`status` 为 `tested`。对于预发布版或更新的版本，则为 `untested`。未经测试的版本仍可运行，因为无论使用哪个版本，服务器都会为每个对话核实权限检查是否生效 |
-| `minimum_codex_version`、`tested_codex_versions` | 当前分别为 `0.167.0` 和 `["0.167.0"]` |
+| `compatibility` | 包含 `version`、`status`、`reason`、值为 `"disabled"` 的 `required_human_approval`（桥接服务不会通告实验性的 `requiredHumanApproval`），以及 `optional_fields_missing`、`optional_field_guidance` 和 `unavailable_optional_fields`。对于 `tested_codex_versions` 中列出的版本，`status` 为 `tested`。对于未列出的中间版本、更新版本和符合条件的预发布版本，则为 `untested`。未经测试的版本仍可运行，因为无论使用哪个版本，服务器都会为每个对话核实权限检查是否生效 |
+| `minimum_codex_version`、`tested_codex_versions` | 当前分别为 `0.167.0` 和 `["0.167.0", "0.180.0"]`（`0.180.0` 仅完成无真实账号的隔离检查，未做真实模型提供方测试）。未列出的中间版本、更新版本和符合条件的预发布版本在运行时仍为 `untested` |
 | `supported_mcp_revisions` | 服务器支持的 MCP 版本 |
 | `unavailable_optional_methods` | 当前连接期间，已安装的 Codex 拒绝过的可选功能。重启 Codex 之前，服务器不会再次调用这些功能 |
 | `os_process_check` | [残留进程检查](#linux-上的残留进程)的状态，包括 `enabled`、`available` 和 `reason`（`ok`、`not_linux`、`proc_unreadable` 或 `disabled`） |
 | `ingress_backlog` | 来自 Codex、正等待存储的事件统计，包括 `events`、`bytes`、`oldest_age_seconds`、`dropped_events` |
 
+在 `compatibility` 中，`optional_fields_missing` 仅针对精确匹配的已审核版本推断已知缺失的可选字段，并在 `optional_field_guidance` 中给出可执行建议。`unavailable_optional_fields` 记录当前连接上被明确拒绝的可选参数，重连后重置。Codex `0.167.0` 缺少以下七个字段（`thread/items/list.data.*.outputDeferred`、`thread/items/list.deferImages`、`thread/items/list.deferOutput`、`thread/list.currentAccountOnly`、`thread/list.includedThreadIds`、`thread/settings/updated.threadSettings.environments` 和 `thread/turns/list.deferImages`），而 `0.180.0` 支持全部七个。在 `0.167.0` 上，历史读取无法延迟加载图片或输出，会话列表无法按账号或 ID 筛选，设置快照也不含 `environments`。如需这些字段，请升级到 `0.180.0` 并运行 `server.py stop`（如使用配置文件，带上相同 `--config`）。与配置相关的限制仍会保持可见，切勿绕过项目或账号检查。
+
 如果工具需要的某项 Codex 可选功能在已安装的 Codex 中不可用，调用会失败并返回 `optional_native_capability_unavailable: METHOD is unavailable in VERSION`，后面附有下一步建议。不会有工作处于部分启动的状态。可以改用其他控制方式，也可以安装经过测试的 Codex 版本，然后运行 `server.py stop`。
+
+协议检查报告新增 `checks.optional_fields_missing`、`checks.optional_field_guidance`、`checks.response_contracts` 和 `checks.unexercised_shapes`。见[可选的兼容性检查](development.zh-CN.md#可选的兼容性检查)。
 
 `codex_projects` 的 `list` 操作会列出已登记的项目（用 `offset` 和 `limit` 分页）。`select` 和 `create` 的行为都是确定的，都要求 `path` 为绝对路径，都不接受操作标识。`select` 登记已有目录，`create` 在目录不存在时创建普通目录，也接受已有文件夹。它不会克隆仓库、运行 `git init` 或安装依赖。工作树请用 [`codex_worktrees`](#git-工作树) 创建。即使模型列在目录中，你的账号仍可能无法使用它，届时相应回合会报告这一错误。
 
@@ -492,7 +496,7 @@ Tool codex_queue is not available in the core tool profile. Restart the MCP serv
 
 **包含隐藏值的文件修改。** 如果补丁中有看起来像凭据的内容，供审核的副本会在相应位置显示 `[REDACTED]`，请求也会带上 `content_redacted`、`person_review_required: true` 和 `review_warning`。这类补丁只能由人工批准，可在客户端的提示框中接受，也可通过 `server.py review` 接受。两种方式都会显示警告和隐藏值的数量。即使启用了 `approval_relay`，主代理也无法接受这种补丁，尝试接受会导致调用失败并返回 `person_review_required`。主代理仍可拒绝。
 
-要批准请求，需由审核者在提示框或终端（`server.py review REQUEST_ID`）中做出决定，或由操作者设置 `approval_relay = true`。主代理始终可以发送拒绝决定，也可以回答 `parent_question`。
+要批准请求，需由审核者在提示框或终端（`server.py review REQUEST_ID`）中做出决定，或由操作者设置 `approval_relay = true`。主代理始终可以发送拒绝决定，也可以回答 `parent_question`。桥接服务不会通告实验性的 `requiredHumanApproval`。托管的 `humanCommand` 检查点需要支持该功能的原生客户端，不能用自动审核、`approval_relay`、已保存的授权或普通表单替代。详见[审批](security.zh-CN.md#审批)。
 
 ### 大型请求
 
@@ -525,7 +529,7 @@ Tool codex_queue is not available in the core tool profile. Restart the MCP serv
 
 每个子代理都有 `can_accept_direct_input`。当它为 `false` 时，请对这个子代理的父任务调用 `codex_delegate`（父任务 ID 见 `parent_task_id`）。对父任务调用 `codex_events` 和 `codex_requests` 时，也会看到子代理的请求。`codex_get` 使用 `subagents_offset`、`subagents_limit` 和 `subagents_next_offset` 对子代理摘要单独分页。
 
-`approval_mode` 的取值包括 `inherit`（可用于 `codex_start` 和 `codex_sessions` 导入，把审核方选择交给原生 Codex，符合条件时可能启用自动审核，不要将其视为确定的人工审核）、`ask`（人工审核 `user`）和 `approve_for_me`（Codex 自动审核器 `auto_review` 或旧版 `guardian_subagent`）。进行需要人工监督的检查时，请显式传入 `access: "read"` 和 `approval_mode: "ask"`。`codex_settings` 不接受 `inherit`，传入时会返回 `invalid_arguments`，请在此处选择 `ask` 或 `approve_for_me`。服务层级必须由所选模型提供，使用 `default` 可清除已设置的层级。
+`approval_mode` 的取值包括 `inherit`（可用于 `codex_start` 和 `codex_sessions` 导入，把审核方选择交给原生 Codex，符合条件时可能启用自动审核。在 `0.180.0` 上，符合条件的写入会话可能使用自动决定，见[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。不要将其视为确定的人工审核）、`ask`（人工审核 `user`）和 `approve_for_me`（Codex 自动审核器 `auto_review` 或旧版 `guardian_subagent`）。进行敏感或需要人工监督的检查时，请显式传入 `access: "read"` 和 `approval_mode: "ask"`。`codex_settings` 不接受 `inherit`，传入时会返回 `invalid_arguments`，请在此处选择 `ask` 或 `approve_for_me`。服务层级必须由所选模型提供，使用 `default` 可清除已设置的层级。
 
 ### 结构化问题与委派约定
 
@@ -992,7 +996,7 @@ Codex could not resume this conversation. Inspect its history before retrying
 
 此版本不支持 HTTP 传输、其他 Tasks 方法、订阅、资源、提示词、采样和 URL 表单。
 
-上述支持遵循已发布的规范及其 schema。尚未在采用该版本的真实客户端中验证，见[验证状态](development.zh-CN.md#验证状态)。
+上述支持遵循已发布的规范和固定 Schema。官方 MCP Python SDK `2.4.1` 已通过仅用于测试的 Tasks 扩展和模拟原生后端调用了桥接服务。这些新版路径的实际终端用户界面和真实服务使用仍未验证。Codex `0.180.0` 的客户端探测是独立检查，连接的是合成服务器，并非本桥接服务的真实账户测试。对于子进程监管可能在前端退出时终止 broker 的宿主（例如 Windows 上的 Python SDK v2 客户端），请先在客户端外部启动持久的共享 broker。详见[手动运行 broker](installation.zh-CN.md#手动运行-broker)和[验证状态](development.zh-CN.md#验证状态)。
 
 ## 各项限制
 

@@ -16,7 +16,7 @@ def encoded(message):
 
 
 THREAD_RESULT = {"thread": {"id": "thread", "cwd": "/project", "source": "appServer",
-                            "sessionId": "session", "status": {"type": "idle"}}}
+                            "sessionId": "session", "ephemeral": False, "status": {"type": "idle"}}}
 
 
 def progress(index=0, text="x" * 1024):

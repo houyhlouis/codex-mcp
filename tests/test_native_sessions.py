@@ -4,7 +4,8 @@ import asyncio
 import json
 from unittest.mock import patch
 
-from codex_local_mcp.backend import RpcError
+from codex_local_mcp.backend import OptionalCapabilityUnavailable, RpcError
+from codex_local_mcp.contract import codex_compatibility
 from codex_local_mcp.native_sessions import legacy_fork_source
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
@@ -188,6 +189,33 @@ class NativeSessionsTest(ServiceHarness):
         self.assertEqual(methods.count("thread/read"), 1)
         self.assertNotIn("thread/resume", methods)
         self.assertNotIn("turn/start", methods)
+
+    async def test_rejected_account_or_id_filter_never_retries_an_unfiltered_import(self):
+        thread = await self.native()
+        backend = self.service.backend
+        for version in ("codex-cli 0.180.0", "codex-cli 0.180.0-rc.1", "codex-cli 0.181.0"):
+            backend.version = version
+            backend.compatibility = codex_compatibility(version)
+            for field in ("currentAccountOnly", "includedThreadIds"):
+                async def rejected(frame, **kwargs):
+                    self.assertEqual(frame["method"], "thread/list")
+                    self.assertIs(frame["params"]["currentAccountOnly"], True)
+                    self.assertEqual(frame["params"]["includedThreadIds"], [thread["id"]])
+                    backend.pending[frame["id"]].set_exception(
+                        RpcError({"code": -32602, "message": f"unknown field '{field}'"}))
+
+                with self.subTest(version=version, field=field), patch.object(backend, "send", side_effect=rejected) as sent:
+                    with self.assertRaises(OptionalCapabilityUnavailable) as error:
+                        await self.service.sessions(**self.args(thread))
+                    sent.assert_awaited_once()
+                    data = error.exception.as_dict()
+                    self.assertEqual((data["method"], data["field"]), ("thread/list", field))
+                    self.assertIn("restart", data["next_step"])
+                    self.assertIn("doctor --schema", data["next_step"])
+                    self.assertNotIn("0.180.0", data["next_step"])
+                    self.assertFalse(data["uncertain"] or data["retryable"])
+                    self.assertNotIn("thread/list", backend.unavailable_methods)
+                    self.assert_unregistered()
 
     async def test_active_and_malformed_candidates_at_both_native_boundaries(self):
         thread = await self.native()
