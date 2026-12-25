@@ -95,12 +95,71 @@ def _stored_error(data):
     return BridgeError.from_dict(data)
 
 
-def _previous_error(row):
-    previous = json.loads(row["result"], object_hook=forms.public_receipt_object) if row["result"] else {}
+# v0.4.0 denied direct input in send and again in start_turn after resume.
+# Only its two complete bridge messages identify this action on old receipts.
+_CHILD_REFUSALS = (
+    "This native child does not accept direct input; use codex_delegate on its parent",
+    "Codex owns this child lifecycle; send instructions through its parent using codex_delegate",
+)
+_OPTION_REFUSALS = {
+    "Skill must uniquely identify an enabled entry from codex_skills":
+        ("Skill must uniquely identify an enabled entry in this project.", "discover_skills"),
+    "Model is not in the visible Codex catalog; call codex_models":
+        ("Model is not in the visible Codex catalog.", "discover_models"),
+    "Unsupported reasoning effort for this model; call codex_models":
+        ("Unsupported reasoning effort for this model.", "discover_models"),
+}
+
+
+def _read_receipt(row):
+    result = json.loads(row["result"], object_hook=forms.public_receipt_object)
+    if row["state"] == "done" and result.get("operation_rejected") is not True:
+        return result
+    data = result.get("error_data")
+    # Match only the old broker's complete refusal in both recorded slots.
+    # Never interpret embedded paths, user strings or native errors as advice.
+    if (isinstance(data, dict) and data.get("code") == "invalid_arguments"
+            and isinstance(data.get("message"), str) and result.get("error") == data["message"]
+            and data["message"] in _OPTION_REFUSALS):
+        reason, action = _OPTION_REFUSALS[data["message"]]
+        result["error"] = reason
+        result["error_data"] = {**data, "message": reason, "recovery_action": action}
+        for field in ("recovery_summary", "recovery_profile"):
+            result["error_data"].pop(field, None)
+        if row["state"] == "uncertain":
+            result["error_data"].update(uncertain=True, retryable=False)
+    if (isinstance(data, dict) and data.get("code") == "state_conflict"
+            and data.get("message") in _CHILD_REFUSALS):
+        reason = "This native child does not accept direct input."
+        if result.get("error") == data["message"]:
+            result["error"] = reason
+        result["error_data"] = {**data, "message": reason, "recovery_action": "delegate_to_parent"}
+        if row["state"] == "uncertain":
+            # A v0.4 resume could write before start_turn refused. Its row
+            # records that uncertainty even when the old error flag did not.
+            result["error_data"].update(uncertain=True, retryable=False)
+    return result
+
+
+def _previous_error(row, name):
+    from . import organize_routes
+
+    previous = _read_receipt(row) if row["result"] else {}
     data = previous.get("error_data")
     if data and data.get("code") == OptionalCapabilityUnavailable.code:
         return _stored_error(data)
     error = previous.get("error")
+    if data and (archive := organize_routes.prepare(data)) is not data:
+        data = {**archive, "retryable": False, "uncertain": True}
+        error = data["message"]
+    elif (name in ("codex_archive", "codex_rename") and row["state"] == "uncertain"
+          and data and data.get("code") == "state_conflict"):
+        # A v0.4 family check could record an uncertain operation even
+        # though its local conflict carried uncertain=False. An old message
+        # cannot prove where the native writer stopped.
+        data = {**data, "retryable": False, "uncertain": True, "next_steps": [
+            "Inspect codex_get view=reconciliation and codex_events before any new action",
+            *data.get("next_steps", [])]}
     detail = f" (it failed with: {error})" if error else ""
     target = f"task {row['task_id']}" if row["task_id"] else tool_name("codex_list")
     status = f"Previous operation with this operation_id is {row['state']}"
@@ -200,13 +259,13 @@ async def submit(service, key, name, args, function, *, legacy_args=None):
             if row["fingerprint"] not in (digest, legacy):
                 raise BridgeError("operation_id was already used with different arguments", code="operation_conflict")
             if row["state"] == "done":
-                result = json.loads(row["result"], object_hook=forms.public_receipt_object)
+                result = _read_receipt(row)
                 if result.get("operation_rejected") is True or result.get("operation_refused") is True:
                     raise _stored_error(result["error_data"])
                 return decisions.task_view(result)
             running = service.operation_tasks.get(key)
             if row["state"] != "running" or running is None:
-                raise _previous_error(row)
+                raise _previous_error(row, name)
         else:
             if service.shutting_down:
                 raise BridgeError("Broker is stopping; reconnect before starting another operation", code="state_conflict")

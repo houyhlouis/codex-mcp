@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_LEGACY_VERSIONS, MCP_MODERN_CATALOG_BUDGET
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES, META_SERVER
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution, update_execution
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.security import BridgeError
@@ -126,7 +127,7 @@ class ModernMCPTest(ServiceHarness):
         key = next(iter(pending["inputRequests"]))
         self.assertIn("accept", pending["inputRequests"][key]["params"]["requestedSchema"]["properties"]["decision"]["enum"])
         for args in ({"pending_request_id": self.service.requests(record["bridge_task_id"])[0]["id"], "inputResponses": {key: {"action": "accept"}}},):
-            response = await self.request("tools/call", {"name": "codex_review_request", "arguments": args})
+            response = await self.request("tools/call", {"name": "codex_prompt_human", "arguments": args})
             self.assertEqual(self.code(response), "invalid_arguments")
         payload = {"taskId": created["taskId"], "inputResponses": {key: {"action": "accept", "content": {"decision": "accept"}}}}
         self.assertEqual((await self.request("tasks/update", payload))["result"]["resultType"], "complete")
@@ -160,7 +161,7 @@ class ModernMCPTest(ServiceHarness):
     async def test_mrtr_review_requires_server_state_and_binds_the_pending_request(self):
         task = await self.start_task("approval")
         request_id = (await self.until(task["id"], ("waiting",)))["pending_requests"][0]["id"]
-        base = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id}}
+        base = {"name": "codex_prompt_human", "arguments": {"pending_request_id": request_id}}
         no_form = (await self.request("tools/call", base, {}))["result"]
         self.assertEqual(no_form["resultType"], "complete")
         issued = (await self.request("tools/call", base))["result"]
@@ -228,6 +229,9 @@ class ModernMCPTest(ServiceHarness):
         self.assertNotIn(record["bridge_task_id"] + "/", json.dumps(metadata))
 
     async def test_mrtr_denial_without_form_and_unknown_input_keys_are_safe(self):
+        # Only the original omitted-mode continuation accepts a denial
+        # after form capability is lost. Explicit prompts require a form.
+        self.adapter.profile = ToolProfile.V04_FULL
         task = await self.start_task("approval")
         request_id = (await self.until(task["id"], ("waiting",)))["pending_requests"][0]["id"]
         params = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id}}
@@ -314,7 +318,7 @@ class ModernMCPTest(ServiceHarness):
         from codex_local_mcp.backend import OptionalCapabilityUnavailable
         error = OptionalCapabilityUnavailable("account/rateLimits/read", "codex-cli 0.168.0", {})
         with patch.object(self.service, "usage", AsyncMock(side_effect=error)):
-            response = await self.request("tools/call", {"name": "codex_usage", "arguments": {}})
+            response = await self.request("tools/call", {"name": "codex_status", "arguments": {"view": "limits"}})
         result = response["result"]
         self.assertEqual(result["resultType"], "complete")
         self.assertTrue(result["isError"])

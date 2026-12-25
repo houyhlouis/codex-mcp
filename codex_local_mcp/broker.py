@@ -151,7 +151,14 @@ async def run_broker(config):
                 # The local CLI and MCP elicitation adapter use this route after
                 # human interaction. This is not a security boundary against the
                 # same OS account, which already controls all of these processes.
-                result = await dispatch(service, "codex_respond", request["args"], human=True)
+                args = request.get("args")
+                if not isinstance(args, dict) or "review_revision" not in args:
+                    raise BridgeError("Review requires the displayed request revision", code="stale_request")
+                result = await dispatch(service, "codex_respond", args, human=True)
+            elif method == "v04_subagents" and request.get("name") == "codex_subagents":
+                result = await dispatch(service, "codex_subagents", request.get("args", {}), child_snapshots=True)
+            elif method == "native_discovery" and request.get("name") == "codex_sessions":
+                result = await dispatch(service, "codex_sessions", request.get("args", {}), native_discovery=True)
             elif method == "tool":
                 name, args = request["name"], request.get("args", {})
                 polling = name == "codex_events" and isinstance(args, dict) and args.get("wait_seconds")

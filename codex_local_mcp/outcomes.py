@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 
+from . import approval_routes, evidence_routes
 from .catalog_routes import step
 from .lifecycle import TERMINAL
 from .pagination import Continuation, TaskScan, signed, verified
@@ -16,7 +17,7 @@ OUTCOME_BUDGET = 2 * 1024 * 1024
 # The structured reply and JSON text fallback both contain these tokens.
 # Larger maps stay with the caller and are checked only in their own window.
 CARRY_LIMIT = OUTCOME_BUDGET // (2 * CURSOR_LIMIT)
-RESTART = "Restart global codex_events view=outcome without tasks_cursor, tasks_offset or cursors"
+RESTART = "Restart global codex_events view=outcome without tasks_cursor or cursors"
 
 
 def cursor(identity, task_id, descendants, seq, claims):
@@ -113,10 +114,11 @@ def request_page(service, heads, *, global_scope, descendants, cursor_value, lim
     query = " FROM requests r JOIN tasks t ON t.id=r.task_id WHERE " + " AND ".join(where)
     total = service.store.db.execute("SELECT COUNT(*)" + query, args).fetchone()[0]
     rows = service.store.db.execute("SELECT r.id,r.revision,r.projection,r.rowid seq" + query + " AND r.rowid>? ORDER BY r.rowid LIMIT ?", (*args, after, limit + 1)).fetchall()
-    result, positions = [], []
+    result, positions, served = [], [], []
     for row in rows[:limit]:
         summary = service.store._projection("requests", row)
-        if result_size({"pending_requests": [*result, summary]}) > REQUEST_PAGE_BUDGET:
+        served.append(approval_routes.link(summary, approval_routes.BUDGET_PROFILE))
+        if result_size({"pending_requests": served}) > REQUEST_PAGE_BUDGET:
             if not result:
                 raise BridgeError("Pending request metadata exceeds its budget", code="result_too_large")
             break
@@ -188,7 +190,7 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
             family = claim["family_id"]
             claim_hashes[family].update(json.dumps(list(claim), separators=(",", ":")).encode())
             claim_counts[family] += 1
-    selected, skipped, usages = [], False, {}
+    selected, sized, skipped, usages = [], [], False, {}
     next_cursors = {h["id"]: cursors[h["id"]] for h in heads if h["id"] in cursors}
     for head in heads:
         row = details[head["id"]]
@@ -226,9 +228,11 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
                 "family_usage": usages[family],
                 "budget_stop": service.resources.policy(family)[1],
                 "result_ref": ref, "cursor": token}
-            if len(token) > CURSOR_LIMIT or result_size(item) > 16384:
+            shown = evidence_routes.outcome(item, "full")
+            if len(token) > CURSOR_LIMIT or result_size(shown) > 16384:
                 raise BridgeError("Outcome task metadata exceeds its budget; inspect codex_get for this task", code="result_too_large", ids={"task_id": head["id"]})
             selected.append(item)
+            sized.append(shown)
         next_cursors[head["id"]] = token
     partial = ids is None and (len(cursors) > CARRY_LIMIT or any(len(key) > CURSOR_LIMIT for key in cursors))
     if forward_start is not None and cursors and not partial:
@@ -255,7 +259,11 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
         if value["tasks_next_offset"] is not None:
             last = (selected or heads)[-1]["id"]
             value["tasks_next_cursor"] = scan.advance(details[last]["position"], positions[last] + 1)
-        if result_size(result_envelope(value)) <= OUTCOME_BUDGET:
+        # Budget the longer current evidence links and the longer legacy
+        # request links before committing either continuation.
+        served = approval_routes.result("codex_events", {**value, "outcomes": sized[:len(selected)]},
+                                        approval_routes.BUDGET_PROFILE)
+        if result_size(result_envelope(served)) <= OUTCOME_BUDGET:
             return value
         if ids is None and not partial and len(next_cursors) > len(selected):
             # Drop only the optional echo before trimming delivered changes.

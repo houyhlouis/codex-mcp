@@ -325,7 +325,7 @@ class Evidence:
         if type(offset) is not int or offset < 0:
             raise BridgeError("Result offset must be a nonnegative integer", code="invalid_arguments")
         if not 1 <= limit <= 200:
-            raise BridgeError("codex_get view=result limit must be between 1 and 200", code="invalid_arguments")
+            raise BridgeError("Result record limit must be between 1 and 200", code="invalid_arguments")
         with self.store.transaction():
             if result_id is None:
                 snapshot = self.capture(task_id, turn_id, hydrate=True)

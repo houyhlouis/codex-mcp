@@ -21,6 +21,7 @@ TEXT, FLAG, NUMBER, OBJECT, ARRAY = ({"type": t} for t in ("string", "boolean", 
 NULLABLE_TEXT = {"type": ["string", "null"]}
 NULLABLE_NUMBER = {"type": ["integer", "null"]}
 _NULLABLE_OBJECT = {"type": ["object", "null"]}
+_NULLABLE_FLAG = {"type": ["boolean", "null"]}
 
 # An expired or uncertain operation may predate its task or native identity.
 _IDS = {"task_id": NULLABLE_TEXT, "thread_id": NULLABLE_TEXT, "turn_id": NULLABLE_TEXT,
@@ -60,19 +61,23 @@ _NODE = object_schema({"id": TEXT, "task_id": NULLABLE_TEXT, "turn_id": NULLABLE
     "operation_id": NULLABLE_TEXT, "result_ref": _NULLABLE_OBJECT, "next_steps": _STEPS, **_INBOX})
 
 
+def _variant(*required, **guards):
+    return {"required": list(required), **({"properties": guards} if guards else {})}
+
+
 def _success(required=(), *, variants=(), details=None, **fields):
     """Generate a discovery and a detailed schema with common presence checks."""
     compact = {}
     if required:
         compact["required"] = list(required)
     if variants:
-        compact["anyOf"] = [{"required": list(keys)} for keys in variants]
+        compact["anyOf"] = list(variants)
     expanded = {"type": "object", **compact, "properties": {**_TRUNCATION, **fields, **(details or {})}}
     return {**compact, "properties": fields}, expanded
 
 
 _CURSOR = {"data": ARRAY, "nextCursor": NULLABLE_TEXT}
-_PAGE_OR_RECEIPT = (("data",), ("operation_id",))
+_PAGE_OR_RECEIPT = (_variant("data"), _variant("operation_id"))
 _TASK = _success(("id", "status", "thread_id", "turn_id", "operation_id"), id=TEXT, status=TEXT,
     details={**_TASK_FIELDS, **_INBOX, "operation_id": TEXT, "event_cursor": NUMBER,
         "reconciliation": _RECOVERY, "native_execution": _EXECUTION, "result_id": TEXT, "result_revision": NUMBER,
@@ -90,8 +95,9 @@ _OUTPUTS = {
     "codex_status": _success(("codex_version", "state_schema_version", "pending_requests", "os_process_check",
                               "pending_requests_next_cursor"),
         codex_version=TEXT, state_schema_version=NUMBER, pending_requests=ARRAY, os_process_check=OBJECT,
-        details={**_INBOX, "event_cursor": NUMBER}),
-    "codex_projects": _success(variants=(("projects",), ("id", "path")), projects=ARRAY, id=TEXT, path=TEXT,
+        details={**_INBOX, "event_cursor": NUMBER, "account_error": _NULLABLE_OBJECT, "signed_in": _NULLABLE_FLAG,
+                 "authentication_type": NULLABLE_TEXT, "requires_openai_auth": _NULLABLE_FLAG}),
+    "codex_projects": _success(variants=(_variant("projects"), _variant("id", "path")), projects=ARRAY, id=TEXT, path=TEXT,
         next_offset=NULLABLE_NUMBER, details={"project_id": TEXT}),
     "codex_list": _success(("tasks", "next_offset", "next_cursor"), tasks=ARRAY,
         next_offset=NULLABLE_NUMBER, next_cursor=NULLABLE_TEXT, details={"tasks": _array(TASK_RESULT)}),
@@ -99,8 +105,6 @@ _OUTPUTS = {
         family_usage=OBJECT, budget=OBJECT, budget_stop=_NULLABLE_OBJECT, pending_requests_next_cursor=NULLABLE_TEXT,
         subagents_next_offset=NULLABLE_NUMBER, workspace_claims_next_offset=NULLABLE_NUMBER, receipts_next_offset=NULLABLE_NUMBER,
         event_cursor=NUMBER, truncated=FLAG, evidence_complete=FLAG,
-        result={**OBJECT, "properties": {"result_id": TEXT, "next_offset": NULLABLE_NUMBER}},
-        artifact={**OBJECT, "properties": {"artifact_id": TEXT, "next_offset": NULLABLE_NUMBER}},
         details={**_TASK_FIELDS, **_INBOX, "result": _RESULT, "artifact": _ARTIFACT_PAGE, "reconciliation": _RECOVERY}),
     "codex_events": _success(("events", "cursor", "has_more", "pending_requests", "pending_requests_next_cursor"),
         events=ARRAY, cursor=NUMBER, has_more=FLAG, pending_requests=ARRAY, tasks_next_cursor=NULLABLE_TEXT,
@@ -114,7 +118,7 @@ _OUTPUTS = {
     "codex_respond": _success(("request_id", "status", "pending_request_id"), request_id=TEXT,
         status=TEXT, details={"pending_request_id": TEXT, "receipt": OBJECT}),
     "codex_review_request": _success(("pending_request_id",),
-        variants=(("id", "kind", "task_id"), ("status", "request"), ("request_id", "status")),
+        variants=(_variant("id", "kind", "task_id"), _variant("status", "request"), _variant("request_id", "status")),
         id=TEXT, kind=TEXT, task_id=TEXT, request=OBJECT, request_id=TEXT, status=TEXT,
         next_offset=NULLABLE_NUMBER, detail_complete=FLAG,
         details={"pending_request_id": TEXT, "request": _PENDING, "detail_offset": NUMBER,
@@ -131,7 +135,7 @@ _OUTPUTS = {
         diff=TEXT, files=ARRAY, details={"diff_turn_id": NULLABLE_TEXT}),
     "codex_capabilities": _success(("native_methods", "compatibility", "os_process_check"),
         native_methods=OBJECT, compatibility=OBJECT, os_process_check=OBJECT),
-    "codex_sessions": _success(variants=(("id", "status", "operation_id"), ("sessions", "nextCursor")),
+    "codex_sessions": _success(variants=(_variant("id", "status", "operation_id"), _variant("sessions", "nextCursor")),
         id=TEXT, status=TEXT, sessions=ARRAY, nextCursor=NULLABLE_TEXT, thread_id=NULLABLE_TEXT,
         details={**_TASK_FIELDS, "operation_id": TEXT}),
     "codex_models": _success(("data",), **_CURSOR),
@@ -141,14 +145,73 @@ _OUTPUTS = {
     "codex_queue": _success(variants=_PAGE_OR_RECEIPT, **_CURSOR, details={**_TASK_FIELDS, "operation_id": TEXT}),
     "codex_terminals": _success(variants=_PAGE_OR_RECEIPT, **_CURSOR, details={"operation_id": TEXT}),
     "codex_goal": _success(goal=_NULLABLE_OBJECT, operation_id=TEXT),
-    "codex_usage": _success(("rateLimits",), rateLimits=OBJECT, details={"rateLimitsByLimitId": _NULLABLE_OBJECT}),
+    "codex_usage": _success(("rateLimits",), rateLimits=OBJECT,
+        details={"rateLimitsByLimitId": _NULLABLE_OBJECT, "accountId": NULLABLE_TEXT,
+                 "ordinaryUsageAllowed": _NULLABLE_FLAG, "rateLimitResetCredits": _NULLABLE_OBJECT}),
 }
 SUCCESS_SCHEMAS = {name: expanded for name, (_, expanded) in _OUTPUTS.items()}
 
 
-def output_schema(name, *, expanded=False):
+_DETAILS = _success(("id", "kind", "task_id", "pending_request_id", "detail", "detail_offset",
+                     "detail_total_chars", "detail_sha256", "next_offset", "detail_complete"),
+    id=TEXT, kind=TEXT, task_id=TEXT, pending_request_id=TEXT, next_offset=NULLABLE_NUMBER, detail_complete=FLAG,
+    details={"detail": TEXT, "detail_offset": NUMBER, "detail_total_chars": NUMBER, "detail_sha256": TEXT,
+             "review_warning": NULLABLE_TEXT, "details_truncated": FLAG})
+_PROMPT = _success(("pending_request_id", "status"), variants=(_variant("request"), _variant("request_id")),
+    status=TEXT, request_id=TEXT, request=OBJECT,
+    details={"pending_request_id": TEXT, "request": _PENDING, "receipt": OBJECT})
+# The original diff has no view tag. Only the two paged bodies carry one.
+_EVIDENCE = _success(variants=(
+    _variant("task_id", "turn_id", "diff_turn_id", "diff", "files", "source", view=False, result=False, artifact=False),
+    _variant("id", "status", "view", "result", view={"const": "result"}, diff=False, artifact=False),
+    _variant("id", "status", "view", "artifact", view={"const": "artifact"}, diff=False, result=False)),
+    **_OUTPUTS["codex_diff"][0]["properties"], id=TEXT, status=TEXT, diff_turn_id=NULLABLE_TEXT, source=TEXT,
+    result=object_schema({"result_id": TEXT, "next_offset": NULLABLE_NUMBER}, ("result_id", "next_offset")),
+    artifact=object_schema({"artifact_id": TEXT, "next_offset": NULLABLE_NUMBER}, ("artifact_id", "next_offset")),
+    details={"result": _RESULT, "artifact": _ARTIFACT_PAGE, "family_usage": OBJECT, "budget_stop": _NULLABLE_OBJECT})
+_BRIDGE = _success(("source", "tasks", "next_cursor"), source={"const": "bridge"}, tasks=ARRAY,
+                   next_cursor=NULLABLE_TEXT, details={"tasks": _array(TASK_RESULT)})
+_LIST = _success(("source", "next_cursor"), variants=(
+    _variant("tasks", source={"const": "bridge"}, sessions=False),
+    _variant("sessions", source={"const": "native"}, tasks=False)),
+    tasks=ARRAY, sessions=_array(object_schema({"id": TEXT, "thread_id": TEXT}, ("id", "thread_id"))),
+    next_cursor=NULLABLE_TEXT, details={"tasks": _array(TASK_RESULT)})
+_IMPORT = _success(("id", "status", "thread_id", "operation_id"), id=TEXT, status=TEXT, thread_id=TEXT,
+                   details={**_TASK_FIELDS, "thread_id": TEXT, "operation_id": TEXT, "already_registered": FLAG})
+_CHILDREN = _success(("subagents", "nextCursor", "next_steps", "discovery_complete"),
+    subagents=ARRAY, nextCursor=NULLABLE_TEXT, next_steps=ARRAY,
+    details={"next_steps": _STEPS, "subagents": _array(TASK_RESULT), "discovery_complete": FLAG})
+_OPTIONS = _success(("kind",), variants=(
+    _variant("data", kind={"const": "models"}, enabled_skills=False, scope=False, force_reload=False, native_methods=False),
+    _variant("data", "scope", "enabled_skills", "force_reload", kind={"const": "skills"}, native_methods=False,
+             nextCursor=False),
+    _variant("native_methods", "compatibility", "os_process_check", "can_accept_direct_input", "permission_profiles",
+             kind={"const": "capabilities"}, data=False, enabled_skills=False)),
+    data=ARRAY, nextCursor=NULLABLE_TEXT, enabled_skills={**_array({**TEXT, "minLength": 1}), "uniqueItems": True},
+    scope=OBJECT, force_reload=FLAG, native_methods=OBJECT, compatibility=OBJECT, os_process_check=OBJECT,
+    can_accept_direct_input=_NULLABLE_FLAG, permission_profiles=OBJECT,
+    details={"scope": object_schema({"workdir": TEXT, "project_id": TEXT, "task_id": TEXT}, ("workdir",)),
+             "data": _array(OBJECT), "approval_modes": _array(TEXT), "access": _array(TEXT),
+             "collaboration_modes": OBJECT, "unavailable_optional_methods": _array(TEXT)})
+_PUBLIC = {"codex_prompt_human": _PROMPT, "codex_evidence": _EVIDENCE, "codex_import": _IMPORT, "codex_organize": _TASK,
+           "codex_list": _LIST, "codex_subagents": _CHILDREN, "codex_options": _OPTIONS}
+
+
+def output_schema(name, *, expanded=False, profile="full"):
     """Compile one standalone output schema for a tool or a detailed result check."""
-    success = SUCCESS_SCHEMAS[name] if expanded else _OUTPUTS[name][0]
+    def contract(operation):
+        return SUCCESS_SCHEMAS[operation] if expanded else _OUTPUTS[operation][0]
+
+    success = _PUBLIC[name][expanded] if name in _PUBLIC else contract(name)
+    if name == "codex_list" and profile == "core":
+        # Exclude mixed pages without advertising a native result variant.
+        success = {**_BRIDGE[expanded], "not": {"required": ["sessions"]}}
+    if name in ("codex_status", "codex_requests"):
+        # Keep each branch's original required fields. A passive proposal
+        # cannot satisfy the prompt contract or depend on a live form.
+        other = contract("codex_usage") if name == "codex_status" else _DETAILS[expanded]
+        success = {"anyOf": [{"required": success["required"]}, {"required": other["required"]}],
+                   "properties": {**success["properties"], **other["properties"]}}
     error = ERROR_RESULT if expanded else {"type": "object", "required": ERROR_RESULT["required"]}
     failure = {"ok": {"const": False}, "error": error}
     if expanded and "native_execution" in success["properties"]:

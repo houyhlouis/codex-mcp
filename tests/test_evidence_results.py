@@ -22,7 +22,7 @@ class EvidenceResultsTest(ServiceHarness):
 
     async def result(self, task, **fields):
         value = await dispatch(self.service, "codex_get", {"task_id": task["id"], "view": "result", **fields})
-        validate(value, BY_NAME["codex_get"]["outputSchema"])
+        validate(value, BY_NAME["codex_evidence"]["outputSchema"])
         return value["result"]
 
     async def test_native_evidence_is_source_linked_and_separate_from_claims(self):

@@ -73,7 +73,7 @@ class SelectorValidationTest(ServiceHarness):
                     "tasks_offset applies only to outcome observation without task_id or task_ids")
                 await self.check_refusal("codex_events", {**selector, "view": "outcome", "cursors": {"other": "cursor"}},
                     "Outcome cursors must name only the selected task_ids")
-        for view, message in (("result", "codex_get view=result limit must be between 1 and 200"),
+        for view, message in (("result", "Result record limit must be between 1 and 200"),
                               ("permissions", "Permission receipt limit must be between 1 and 200")):
             with self.subTest(view=view):
                 await self.check_refusal("codex_get", {"task_id": identity, "view": view, "limit": 201}, message)

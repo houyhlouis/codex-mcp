@@ -1,6 +1,8 @@
 """Shared fake-backed stdio environment for the two isolated SDK clients."""
 
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -16,12 +18,15 @@ from mcp import StdioServerParameters
 from mcp.client.stdio import get_default_environment
 
 from codex_local_mcp.config import load_config
-from codex_local_mcp.operation_contracts import OPERATIONS, effective_hints
-from codex_local_mcp.profiles import CORE_TOOLS, catalog_for
+from codex_local_mcp.operation_contracts import effective_hints
+from codex_local_mcp.profiles import CORE_TOOLS, ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import ERROR_RESULT, output_schema
 from codex_local_mcp.security import private_dir
 from codex_local_mcp.tools import BY_NAME
 from tests.helpers import install_fake_codex, write_config, stop_test_broker, temp_root
+
+
+EVIDENCE_BYTES = "# 雪\nprint('fixture')\n".encode()
 
 
 @asynccontextmanager
@@ -81,10 +86,9 @@ def check_catalog(response, protocol, profile):
         # Keep the expected policy independent of the generator. Only the
         # all-default combination can omit annotations on the SDK wire.
         short = tool["name"].removeprefix("codex_")
-        passive = short in ("status", "models", "list", "events", "history", "requests",
-                            "capabilities", "skills", "diff", "usage")
-        destructive = short not in ("projects", "fork", "rename")
-        open_world = short not in ("list", "events", "requests", "diff")
+        passive = short in ("status", "options", "list", "get", "events", "history", "requests")
+        destructive = short not in ("projects", "fork")
+        open_world = short not in ("events", "requests") and not (short == "list" and profile == "core")
         assert effective_hints(tool.get("annotations")) == {
             "readOnlyHint": passive, "destructiveHint": destructive,
             "openWorldHint": open_world, "idempotentHint": False}, short
@@ -96,19 +100,40 @@ def check_catalog(response, protocol, profile):
         # Validate the schema after the real SDK's wire/model round trip.
         # Every branch, including local references, must still be usable.
         inputs = Draft202012Validator(schema)
-        for selector, choice in OPERATIONS[tool["name"]].choices.items():
+        for selector, choice in ToolProfile(profile).operations[tool["name"]].choices.items():
             inputs.validate(choice.example)
             assert not inputs.is_valid(choice.negative), (tool["name"], selector, choice.negative)
         if short == "events":
             for args in ({"event_offset": 1}, {"event_offset": 1, "event_seq": 0}):
                 assert not inputs.is_valid(args)
             inputs.validate({"event_offset": 1, "event_seq": 7})
+        if short == "options":
+            for scope in ({"workdir": "/work"}, {"project_id": "P"}, {"task_id": "T"}):
+                inputs.validate({"kind": "skills", **scope, "force_reload": True})
+            for bad in ({"task_id": "T"}, {"kind": "skills"}, {"kind": "capabilities", "project_id": "P"},
+                        {"kind": "models", "force_reload": False}, {"kind": "skills", "project_id": "P", "task_id": "T"}):
+                assert not inputs.is_valid(bad)
+        if short == "organize":
+            base = {"task_id": "T", "operation_id": "K"}
+            assert not inputs.is_valid(base)
+            assert not inputs.is_valid({**base, "action": "rename"})
+            for action in ("archive", "restore"):
+                assert not inputs.is_valid({**base, "action": action, "name": "Unexpected"})
+            assert not inputs.is_valid({**base, "action": "delete"})
+        if short == "list":
+            inputs.validate({"source": "bridge", "view": "compact"})
+            assert inputs.is_valid({"source": "native", "project_id": "P"}) == (profile == "full")
+            assert not inputs.is_valid({"offset": 0})
+            outputs = Draft202012Validator(tool["outputSchema"])
+            page = {"result_version": 1, "ok": True, "source": "bridge", "tasks": [], "next_cursor": None}
+            outputs.validate(page)
+            assert not outputs.is_valid({**page, "sessions": [{"id": "N", "thread_id": "N"}]})
         if short == "respond":
             for response in ({"text": "go", "permissions": {}}, {"decision": "accept", "other": True}):
                 assert not inputs.is_valid({"pending_request_id": "R", "response": response})
             inputs.validate({"pending_request_id": "R", "response": {"permissions": {}}})
-        if short == "delegate":
-            assert not inputs.is_valid({"operation_id": "K", "task_id": "T", "prompt": "Inspect",
+        if short == "send":
+            assert not inputs.is_valid({"mode": "delegate", "operation_id": "K", "task_id": "T", "prompt": "Inspect",
                                         "contract": {"version": 1, "id": "a\n"}})
 
 
@@ -136,3 +161,98 @@ async def wait_status(client, task_id, status):
             if current["status"] == status:
                 return current
             await asyncio.sleep(0.05)
+
+
+async def check_options(client, project, task_id=None):
+    """Inspect the selected scope before registration or through a previously started task."""
+    async def read(kind, **args):
+        response = body(await client.call_tool("codex_options", {"kind": kind, **args}), "codex_options")
+        assert response["kind"] == kind
+        return response
+
+    first = await read("models", limit=1)
+    default, = first["data"]
+    assert default["id"] == "test-model" and default["isDefault"] and default["defaultReasoningEffort"] == "medium"
+    assert [e["reasoningEffort"] for e in default["supportedReasoningEfforts"]] == ["medium", "high"]
+    assert [tier["id"] for tier in default["serviceTiers"]] == ["priority"] and first["nextCursor"]
+    last = await read("models", limit=1, cursor=first["nextCursor"])
+    assert [m["id"] for m in last["data"]] == ["small"] and last["nextCursor"] is None
+    if task_id is None:
+        skills = await read("skills", workdir=str(project), force_reload=True)
+        assert skills["force_reload"] and skills["scope"] == {"workdir": str(project)}
+        assert not body(await client.call_tool("codex_projects", {}))["projects"]
+        assert not body(await client.call_tool("codex_list", {}))["tasks"]
+    else:
+        skills = await read("skills", task_id=task_id)
+        assert not skills["force_reload"] and skills["scope"]["task_id"] == task_id
+        assert Path(skills["scope"]["workdir"]) == project
+        controls = await read("capabilities", task_id=task_id)
+        assert controls["permission_profiles"] == {"data": []} and controls["native_methods"]
+        assert controls["can_accept_direct_input"] in (True, None)
+        assert "ask" in controls["approval_modes"] and "read" in controls["access"]
+    assert skills["enabled_skills"] == ["fixture-skill"]
+    assert skills["data"][0]["skills"][0]["name"] == skills["enabled_skills"][0]
+
+
+async def prepare_project(client, project):
+    await check_options(client, project.parent)
+    new = body(await client.call_tool("codex_projects", {"action": "create", "path": str(project)}))
+    args = {"kind": "skills", "project_id": new["id"]}
+    current = body(await client.call_tool("codex_options", args), "codex_options")
+    assert current["scope"] == {"workdir": str(project), "project_id": new["id"]}
+    assert current["enabled_skills"] == ["fixture-skill"]
+    (project / "sample.py").write_bytes(EVIDENCE_BYTES)
+    return current["enabled_skills"]
+
+
+async def check_organization(client, task):
+    target = {"task_id": task["id"]}
+    tool = "codex_organize"
+
+    async def history():
+        page = body(await client.call_tool("codex_history", target), "codex_history")
+        return [row["id"] for row in page["data"]]
+
+    saved = await history()
+    assert saved
+    for invalid in ({}, {"action": "rename"}, {"action": "archive", "name": "Wrong"}, {"action": "unarchive"}):
+        args = {**target, **invalid, "operation_id": "sdk-invalid-action"}
+        assert body(await client.call_tool(tool, args), tool, failed=True)["error"]["code"] == "invalid_arguments"
+    receipts = []
+    for action in ("rename", "archive", "restore"):
+        args = {**target, "action": action, "operation_id": "sdk-" + action}
+        if action == "rename":
+            args["name"] = "SDK inspection"
+        result = body(await client.call_tool(tool, args), tool)
+        assert result["id"] == task["id"] and result["thread_id"] == task["thread_id"]
+        assert result["operation_id"] == args["operation_id"] and result["name"] == "SDK inspection"
+        assert (result["status"] == "archived") == (action == "archive")
+        receipts.append((args, result))
+    for args, result in receipts:
+        assert body(await client.call_tool(tool, args), tool) == result
+    assert body(await client.call_tool("codex_get", target), "codex_get")["status"] != "archived"
+    assert await history() == saved
+
+
+async def check_evidence(client, task):
+    """Read a completed fake turn, including a page split inside a UTF-8 character."""
+    async def read(view, **fields):
+        args = {"task_id": task["id"], "view": view, **fields}
+        return body(await client.call_tool("codex_evidence", args), "codex_evidence")
+
+    diff = await read("diff")
+    assert diff["turn_id"] == diff["diff_turn_id"] == task["turn_id"]
+    assert diff["diff"] == "+ example" and diff["files"] == ["sample.py"]
+    first = (await read("result", limit=1))["result"]
+    assert first["turn_id"] == task["turn_id"] and first["next_offset"] == 1
+    rest = (await read("result", turn_id=task["turn_id"], result_id=first["result_id"],
+                       offset=first["next_offset"]))["result"]
+    assert rest["result_id"] == first["result_id"] and rest["next_offset"] is None
+    ref, = [r for r in rest["artifacts"] if r["kind"] == "captured" and r.get("path") == "sample.py"]
+    part = (await read("artifact", artifact_id=ref["artifact_id"], limit=3))["artifact"]
+    assert part["next_offset"] == 3
+    tail = (await read("artifact", artifact_id=part["artifact_id"], offset=part["next_offset"]))["artifact"]
+    data = base64.b64decode(part["data"]) + base64.b64decode(tail["data"])
+    assert data == EVIDENCE_BYTES and hashlib.sha256(data).hexdigest() == ref["sha256"]
+    assert tail["next_offset"] is None
+    return first["result_id"]

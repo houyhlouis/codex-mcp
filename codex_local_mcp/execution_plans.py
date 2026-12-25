@@ -186,6 +186,11 @@ class Scheduler:
                     elif extra.get("reason") == "bound_turn_unknown":
                         actions.append(step("codex_history", {"task_id": node["task_id"], "kind": "turns"},
                             reason="This step has no confirmed turn identity; inspect history. The plan will not assume that the latest turn belongs to it"))
+                    elif task.get("archived"):
+                        actions.append(step("codex_archive", {"task_id": task["id"], "action": "unarchive"},
+                            reason="Check for surviving processes and restore this archived conversation before resuming"))
+                        actions.append(step("codex_resume", {"task_id": task["id"]},
+                            reason="Only after restoration, reconcile this task. No plan side effect is replayed"))
                     else:
                         actions.append(step("codex_resume", {"task_id": node["task_id"]},
                             reason="Reconcile this task; no plan side effect is replayed"))

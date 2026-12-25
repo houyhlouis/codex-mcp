@@ -6,17 +6,18 @@ import json
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_local_mcp import children, mcp, tools, worktrees
+from codex_local_mcp import approval_routes, catalog_routes, mcp, tools, worktrees
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from tests.helpers import ControlledService, install_fake_codex
 
-from .protocol import ARMS, DELEGATION, VERSION, compact
+from .protocol import DELEGATION, VERSION, compact
 
 WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
@@ -27,40 +28,40 @@ PLAN_ID = "a" * 64
 HEAD = "b" * 40
 
 
+def historical_review(name, selector, profile):
+    """Arm A used offset zero for reading and omission for a prompt."""
+    operation, selected = catalog_routes.public_route(name, selector, profile)
+    if name == "codex_review_request":
+        if selected == "details":
+            return replace(operation, field="offset"), 0
+        if selected == "prompt":
+            return operation, None
+    return operation, selected
+
+
 class ArmAdapter(mcp.MCP):
     """Expose the selected study surface through the actual MCP request path."""
 
     def __init__(self, config, arm):
-        super().__init__(config, "core" if arm.name in ("C", "candidate-core") else "full")
+        super().__init__(config, arm.profile)
         self.arm = arm
 
     async def handle(self, message):
-        if message.get("method") in ("tools/list", "initialize"):
-            with (patch.object(mcp, "catalog_for", return_value=self.arm.tools),
-                  patch.object(mcp, "instructions_for", return_value=self.arm.instructions)):
+        # A predates mode, D is the experimental surface. C's original
+        # instructions predate the explicit compatibility restart option.
+        if self.arm.name in ("A", "D") and message.get("method") == "tools/list":
+            with patch.object(mcp, "catalog_for", return_value=self.arm.tools):
+                return await super().handle(message)
+        if self.arm.name in ("A", "C", "D") and message.get("method") == "initialize":
+            with patch.object(mcp, "instructions_for", return_value=self.arm.instructions):
                 return await super().handle(message)
         return await super().handle(message)
-
-    async def result(self, request_id, value):
-        # Keep historical receipts and native text intact. Only this typed
-        # recovery instruction uses the experimental selector.
-        if self.arm.name == "D" and value.get("isError"):
-            body = value.get("structuredContent", {})
-            error = body.get("error", {})
-            if error.get("recovery_action") == "delegate_to_parent":
-                next_steps = [f'Use {DELEGATION.public} with mode="{DELEGATION.mode}" on its parent']
-                projected = {**body, "error": {**error, "next_steps": next_steps}}
-                value = {**value, **tools.tool_result(projected), "isError": True}
-        return await super().result(request_id, value)
 
     async def call_tool(self, request_id, params):
         name, arguments = params.get("name"), params.get("arguments", {})
         arm = self.arm
-        if isinstance(arguments, dict) and arm.name in ARMS:
+        if isinstance(arguments, dict) and arm.name in ("A", "D"):
             try:
-                if ((name == "codex_list" and "cursor" in arguments)
-                        or (name == "codex_events" and "tasks_cursor" in arguments)):
-                    raise BridgeError("Unknown scan cursor on frozen surface", code="invalid_arguments")
                 if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
                     raise BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")
                 if arm.name == "D":
@@ -74,6 +75,15 @@ class ArmAdapter(mcp.MCP):
                                       "arguments": {k: v for k, v in arguments.items() if k != "mode"}}
             except BridgeError as exc:
                 return await self.error(request_id, -32602, str(exc), tools.error_envelope(exc))
+        if arm.name == "A":
+            with patch.object(approval_routes, "public_route", historical_review):
+                return await super().call_tool(request_id, params)
+        if arm.name == "D":
+            # Project only the registered sibling instruction. Never edit a
+            # caller's text, the broker receipt or a recorded trial.
+            step = f'Use {DELEGATION.public} with mode="{DELEGATION.mode}" on its parent'
+            with patch.object(catalog_routes, "parent_guidance", return_value=step):
+                return await super().call_tool(request_id, params)
         return await super().call_tool(request_id, params)
 
 
@@ -358,35 +368,6 @@ class Fixture:
             END;
         """)
 
-    async def released_subagents(self, task_id, cursor=None, limit=50, refresh=True, archived=False, offset=0):
-        """Keep the two independent pages measured by the frozen RT-15 arms.
-
-        Only this archived protocol presents local snapshots during discovery.
-        Native RPCs, verified adoption, task reads and their observed effects
-        still run against the trial broker and its real SQLite store.
-        """
-        parent = self.service.task(task_id)
-        native = None
-        if refresh:
-            await self.service.ensure_backend()
-            native = await children.discover(self.service, parent, cursor, limit, archived)
-        heads = [t for _, t in self.store.records("tasks", family_id=task_id, exclude_id=task_id,
-                 archived=archived, sort_ids=True, offset=offset, limit=limit + 1, light=True)]
-        records = [self.service.get(t["id"]) for t in heads[:limit]]
-        while len(records) > 1 and tools.result_size({"subagents": records}) > children.PAGE_BUDGET:
-            records.pop()
-        after = offset + len(records) if len(records) < len(heads) else None
-        steps = []
-        if refresh or after is not None:
-            args = {"task_id": task_id, "limit": limit, "archived": archived}
-            if native is not None:
-                args.update(refresh=True, cursor=native, offset=offset)
-            else:
-                args.update(refresh=False, offset=0 if refresh else after)
-            steps.append({"tool": "codex_subagents", "arguments": args})
-        return {"subagents": records, "next_offset": after, "nextCursor": native, "next_steps": steps,
-                "note": "With refresh=true, subagents is a local snapshot of verified descendants and can repeat children across discovery pages. Parent events include child requests."}
-
     async def execute(self, arm, name, arguments):
         host = ArmAdapter(self.config, arm)
         host.version, host.ready, host.capabilities = VERSION, True, {"elicitation": {"form": {}}}
@@ -405,21 +386,19 @@ class Fixture:
             self.schema_valid = True
 
         async def exchange(config, method, *, name, args):
-            assert method == "tool"
             bound = self.bind(name, args)
+            if method == "v04_subagents" and name == "codex_subagents":
+                return await tools.dispatch(self.service, name, bound, child_snapshots=True)
+            if method == "native_discovery" and name == "codex_sessions":
+                return await tools.dispatch(self.service, name, bound, native_discovery=True)
+            assert method == "tool"
             if name == "codex_worktrees":
                 if args.get("action") != "plan" or not self.config.worktrees:
                     raise BridgeError("Only the synthetic worktree plan is available", code="invalid_arguments")
                 return await self.worktree_plan(bound)
             if name == "codex_plans" and args.get("action") in ("submit", "cancel"):
                 raise BridgeError("The evaluation plan is read-only", code="invalid_arguments")
-            if arm.name in ARMS and name == "codex_subagents":
-                with patch.object(self.service, "subagents", self.released_subagents):
-                    return await tools.dispatch(self.service, name, bound)
-            result = await tools.dispatch(self.service, name, bound)
-            if arm.name in ARMS and name in ("codex_list", "codex_events"):
-                result.pop("next_cursor" if name == "codex_list" else "tasks_next_cursor", None)
-            return result
+            return await tools.dispatch(self.service, name, bound)
 
         host.write = write
         params = {"name": name, "arguments": arguments}

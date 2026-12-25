@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp, mcp_modern
+from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_VERSIONS, MCP_MODERN_VERSION
 from codex_local_mcp.evidence import artifact
 from codex_local_mcp.operation_contracts import OPERATIONS
@@ -15,26 +16,80 @@ from codex_local_mcp.protocol_tasks import ProtocolTasks, TASK_TOOLS, read_execu
 from codex_local_mcp.result_contracts import ERROR_RESULT, SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.results import error_envelope, result_envelope
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, arguments, dispatch, validate
+from codex_local_mcp.tools import BY_NAME, dispatch, validate
 from tests.mcp_wire import RecordingMCP
 from tests.test_result_contract import Draft202012Validator, check_result
 from tests.test_service import ServiceHarness
 
 
+ARCHIVE = Path(__file__).with_name("fixtures") / "audit-v0.4.0"
+
+
+class EvidenceVariantTest(unittest.TestCase):
+    def test_view_and_payload_agree_in_both_contracts(self):
+        name = "codex_evidence"
+        page = {"id": "T", "status": "completed"}
+        common = {"task_id": "T", "turn_id": "U", "next_offset": None}
+        replies = {
+            "diff": {"task_id": "T", "turn_id": "U", "diff_turn_id": "U", "diff": "", "files": [], "source": "events"},
+            "result": {**page, "view": "result", "result": {**common, "result_id": "R",
+                        "evidence_completeness": {"complete": True, "gaps": []}}},
+            "artifact": {**page, "view": "artifact", "artifact": {**common, "artifact_id": "A", "offset": 0}},
+        }
+        for kind, fields in replies.items():
+            valid = result_envelope({**fields, "future_extension": ["allowed"]})
+            check_result(name, valid)
+            invalid = [{**valid, "view": view} for view in ("diff", "result", "artifact", "permissions", False, None)
+                       if kind == "diff" or view != kind]
+            if "view" in valid:
+                invalid.append({k: v for k, v in valid.items() if k != "view"})
+            # Each conflicting payload is well formed on its own.
+            for other, reply in replies.items():
+                if other != kind:
+                    invalid.append({**valid, other: reply[other]})
+            for schema in (BY_NAME[name]["outputSchema"], output_schema(name, expanded=True)):
+                independent = Draft202012Validator(schema) if Draft202012Validator else None
+                for bad in invalid:
+                    with self.subTest(kind=kind, view=bad.get("view"), bodies=replies.keys() & bad.keys()):
+                        with self.assertRaises(BridgeError):
+                            validate(bad, schema)
+                        if independent:
+                            self.assertFalse(independent.is_valid(bad))
+
+
 class ReleasedOutputTest(unittest.TestCase):
-    def test_every_release_success_variant_retains_its_required_fields_and_types(self):
-        archive = Path(__file__).with_name("fixtures") / "audit-v0.4.0" / "tools-list-full.json"
-        for tool in json.loads(archive.read_bytes())["tools"]:
+    def test_every_release_success_variant_retains_fields_or_translates_its_continuation(self):
+        destinations = {"codex_delegate": "codex_send", "codex_usage": "codex_status", "codex_diff": "codex_evidence",
+                        "codex_rename": "codex_organize", "codex_archive": "codex_organize",
+                        "codex_models": "codex_options", "codex_skills": "codex_options", "codex_capabilities": "codex_options"}
+        for tool in json.loads((ARCHIVE / "tools-list-full.json").read_bytes())["tools"]:
             name = tool["name"]
             previous = tool["outputSchema"]["anyOf"][0]
-            current = BY_NAME[name]["outputSchema"]["anyOf"][0]
             for variant in previous.get("anyOf", [previous]):
                 with self.subTest(name=name, variant=variant.get("required")):
                     required = set(variant.get("required", []))
+                    target = destinations.get(name, name)
+                    if name == "codex_review_request":
+                        target = "codex_requests" if "kind" in required else "codex_prompt_human"
+                    if name == "codex_sessions":
+                        target = "codex_list" if "sessions" in required else "codex_import"
+                    # Only the listing continuation changes. The numeric
+                    # fields and raw native token remain in the v0.4 profiles.
+                    continuation = {"codex_list": ("next_offset", "next_cursor"),
+                                    "codex_subagents": ("next_offset", "nextCursor"),
+                                    "codex_sessions": ("nextCursor", "next_cursor")}.get(name)
+                    if continuation and continuation[0] in required:
+                        required.remove(continuation[0])
+                        required.add(continuation[1])
+                    current = BY_NAME[target]["outputSchema"]["anyOf"][0]
                     choices = [set(current.get("required", [])) | set(branch.get("required", []))
                                for branch in current.get("anyOf", [{}])]
                     self.assertTrue(any(required <= fields for fields in choices))
                     for key, old in variant.get("properties", {}).items():
+                        if continuation and key == continuation[0]:
+                            self.assertNotIn(key, current["properties"])
+                            self.assertEqual(current["properties"][continuation[1]], {"type": ["string", "null"]})
+                            continue
                         new = current["properties"][key]
                         if "const" in old:
                             self.assertIs(new["const"], old["const"])
@@ -46,17 +101,39 @@ class ReleasedOutputTest(unittest.TestCase):
 
 @unittest.skipUnless(Draft202012Validator, "Use an SDK environment for independent JSON Schema validation")
 class PublishedSchemaTest(unittest.TestCase):
+    def test_legacy_profiles_publish_the_original_standalone_output_schemas(self):
+        for profile in (ToolProfile.V04_FULL, ToolProfile.V04_CORE):
+            frozen = json.loads((ARCHIVE / f"tools-list-{profile.base}.json").read_bytes())["tools"]
+            for version in MCP_VERSIONS:
+                tools = catalog_for(version, profile)
+                for old, tool in zip(frozen, tools, strict=True):
+                    with self.subTest(profile=profile, version=version, name=tool["name"]):
+                        self.assertEqual(old["name"], tool["name"])
+                        if version < "2025-06-18":
+                            self.assertNotIn("outputSchema", tool)
+                            continue
+                        schema = tool["outputSchema"]
+                        self.assertEqual(schema, old["outputSchema"])
+                        Draft202012Validator.check_schema(schema)
+                        validator = Draft202012Validator(schema)
+                        failure = error_envelope(BridgeError("Lost acknowledgement", code="native_timeout"))
+                        validator.validate(failure)
+                        for bad in (None, [], {}, {"ok": False, "result_version": 1},
+                                    {**failure, "result_version": True}, {**failure, "result_version": 2},
+                                    {**failure, "ok": 0}, {**failure, "error": []}):
+                            self.assertFalse(validator.is_valid(bad))
+
     def test_every_published_output_and_expanded_contract_is_standalone(self):
         self.assertEqual(SUCCESS_SCHEMAS.keys(), OPERATIONS.keys())
-        for profile in ToolProfile:
+        for profile in (ToolProfile.FULL, ToolProfile.CORE):
             for version in MCP_VERSIONS:
                 for tool in catalog_for(version, profile):
                     with self.subTest(profile=profile, version=version, name=tool["name"]):
                         if version < "2025-06-18":
                             self.assertNotIn("outputSchema", tool)
                             continue
-                        self.assertEqual(tool["outputSchema"], output_schema(tool["name"]))
-                        for schema in (tool["outputSchema"], output_schema(tool["name"], expanded=True)):
+                        self.assertEqual(tool["outputSchema"], output_schema(tool["name"], profile=profile))
+                        for schema in (tool["outputSchema"], output_schema(tool["name"], profile=profile, expanded=True)):
                             Draft202012Validator.check_schema(schema)
                             self.assertEqual(schema["type"], "object")
                             self.assertNotIn('"$ref"', json.dumps(schema))
@@ -104,11 +181,11 @@ class PublishedSchemaTest(unittest.TestCase):
                         validate(value, schema)
 
     def test_native_list_and_action_variants_are_distinct_from_an_empty_reply(self):
-        for name in ("codex_queue", "codex_terminals", "codex_usage"):
+        for name in ("codex_queue", "codex_terminals", "codex_status"):
             with self.subTest(name=name):
                 for schema in (BY_NAME[name]["outputSchema"], output_schema(name, expanded=True)):
                     self.assertFalse(Draft202012Validator(schema).is_valid(result_envelope({})))
-                if name != "codex_usage":
+                if name != "codex_status":
                     check_result(name, result_envelope({"operation_id": "K", "future_detail": None}))
 
     def test_success_continuations_and_identities_reject_mistyped_values(self):
@@ -116,19 +193,27 @@ class PublishedSchemaTest(unittest.TestCase):
             ("codex_start", {"id": "T", "status": "running", "thread_id": "N", "turn_id": "U",
                              "operation_id": "K"}, {"id": False}),
             ("codex_get", {"id": "T", "status": "idle", "turn_id": None}, {"turn_id": 7}),
-            ("codex_get", {"id": "T", "status": "completed"}, {"result": {"result_id": 1}}),
-            ("codex_get", {"id": "T", "status": "completed"}, {"artifact": {"next_offset": False}}),
-            ("codex_list", {"tasks": [], "next_offset": None, "next_cursor": None}, {"next_cursor": 1}),
+            ("codex_evidence", {"id": "T", "status": "completed", "view": "result",
+                "result": {"task_id": "T", "turn_id": "U", "result_id": "R", "next_offset": None,
+                           "evidence_completeness": {"complete": True, "gaps": []}}}, {"result": {"result_id": 1}}),
+            ("codex_evidence", {"id": "T", "status": "completed", "view": "artifact",
+                "artifact": {"task_id": "T", "turn_id": "U", "artifact_id": "A", "offset": 0, "next_offset": None}},
+                {"artifact": {"next_offset": False}}),
+            ("codex_list", {"source": "bridge", "tasks": [], "next_cursor": None}, {"next_cursor": 1}),
+            ("codex_list", {"source": "native", "sessions": [], "next_cursor": None}, {"source": "bridge"}),
             ("codex_requests", {"requests": [], "total": 0, "has_more": False, "next_cursor": None},
                                {"requests": [{"id": "R", "task_id": "T", "kind": 1}]}),
             ("codex_queue", {"data": [], "nextCursor": None}, {"nextCursor": False}),
             ("codex_terminals", {"data": [], "nextCursor": None}, {"data": 1}),
             ("codex_goal", {"goal": None}, {"goal": "active"}),
-            ("codex_usage", {"rateLimits": {}}, {"rateLimits": True}),
+            ("codex_status", {"rateLimits": {}}, {"rateLimits": True}),
         ):
             with self.subTest(name=name, key=list(bad)):
                 value = result_envelope({**good, "future_native_extension": [1]})
                 check_result(name, value)
+                if name == "codex_evidence":
+                    key, = bad
+                    bad = {key: {**value[key], **bad[key]}}
                 for schema in (BY_NAME[name]["outputSchema"], output_schema(name, expanded=True)):
                     self.assertFalse(Draft202012Validator(schema).is_valid({**value, **bad}))
                     with self.assertRaises(BridgeError):
@@ -164,9 +249,14 @@ class StableResultsTest(ServiceHarness):
         self.assertIs(value["ok"], not failed)
         if version >= "2025-06-18":
             self.assertEqual(value, response["structuredContent"])
+            if profile.legacy:
+                tool = next(t for t in catalog_for(version, profile) if t["name"] == name)
+                validate(value, tool["outputSchema"])
         else:
             self.assertNotIn("structuredContent", response)
-        check_result(name, value)
+        if name == "codex_get" and values.get("view") in ("result", "artifact"):
+            name = "codex_evidence"
+        check_result("codex_requests" if name == "codex_review_request" else name, value)
         return value
 
     async def test_real_truncation_pinned_evidence_offsets_and_errors_round_trip(self):
@@ -180,7 +270,8 @@ class StableResultsTest(ServiceHarness):
             for version in MCP_VERSIONS:
                 with self.subTest(profile=profile, version=version):
                     async def get(**args):
-                        return await self.reply(profile, version, "codex_get", task_id=tid, **args)
+                        name = "codex_get" if profile.legacy or not args else "codex_evidence"
+                        return await self.reply(profile, version, name, task_id=tid, **args)
 
                     snapshot = await get()
                     self.assertTrue(snapshot["truncated"])
@@ -213,12 +304,14 @@ class StableResultsTest(ServiceHarness):
                 inbox = await call("codex_requests", task_id=tid)
                 request, = inbox["requests"]
                 self.assertEqual(request["kind"], "parent_question")
-                detail = await call("codex_review_request", pending_request_id=request["pending_request_id"],
-                                    mode="details", limit=12)
+                selector = {"mode" if profile.legacy else "view": "details"}
+                self.assertEqual(request["detail_tool"], "codex_review_request" if profile.legacy else "codex_requests")
+                self.assertEqual(request["detail_arguments"], {**selector, "pending_request_id": request["pending_request_id"]})
+                detail = await call(request["detail_tool"], **request["detail_arguments"], limit=12)
                 self.assertFalse(detail["detail_complete"])
                 self.assertEqual(detail["next_offset"], 12)
-                next_page = await call("codex_review_request", pending_request_id=detail["pending_request_id"],
-                                       mode="details", offset=detail["next_offset"])
+                self.assertEqual(detail["detail_arguments"], {**request["detail_arguments"], "offset": 12})
+                next_page = await call(detail["detail_tool"], **detail["detail_arguments"])
                 self.assertIsNone(next_page["next_offset"])
                 self.assertEqual(json.loads(detail["detail"] + next_page["detail"])["id"], request["id"])
                 outcome = await call("codex_events", task_ids=[tid, completed["id"]], view="outcome")
@@ -228,7 +321,7 @@ class StableResultsTest(ServiceHarness):
                 self.assertEqual(entry["cursor"], outcome["cursors"][entry["id"]])
                 ref = entry["result_ref"]
                 self.assertTrue(ref["available"])
-                arguments(ref["tool"], ref["arguments"])
+                frontend_call(ref["tool"], ref["arguments"], profile)
                 result = (await call(ref["tool"], **ref["arguments"]))["result"]
                 self.assertEqual(result["turn_id"], entry["turn_id"])
 

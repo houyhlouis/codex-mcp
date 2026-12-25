@@ -1,4 +1,4 @@
-"""Review reads, form authority and one-shot replies over both MCP adapters."""
+"""v0.4 review modes, form authority and one-shot replies over both MCP adapters."""
 
 import hashlib
 import json
@@ -27,7 +27,7 @@ class ReviewModesTest(ServiceHarness):
         await super().asyncSetUp()
         self.manager = ProtocolTasks(self.service)
 
-    async def review(self, args, *, version=MCP_MODERN_VERSION, profile="full", caps=FORM_CAPS,
+    async def review(self, args, *, version=MCP_MODERN_VERSION, profile="v0.4-full", caps=FORM_CAPS,
                      answer=None, exchange=None, **fields):
         frame, _, _ = await call(version, {"name": TOOL, "arguments": args, **fields},
             profile=profile, caps=caps, answer=answer, exchange=exchange or self.exchange)
@@ -50,7 +50,7 @@ class ReviewModesTest(ServiceHarness):
         changes = self.store.db.total_changes
         with (patch("codex_local_mcp.mcp.review_form") as legacy, patch.object(self.manager, "plan") as modern,
               patch.object(self.service.backend, "respond") as send):
-            for profile in ("core", "full"):
+            for profile in ("v0.4-core", "v0.4-full"):
                 for version in MCP_VERSIONS:
                     for caps in ({}, FORM_CAPS):
                         with self.subTest(profile=profile, version=version, caps=caps):
@@ -87,7 +87,7 @@ class ReviewModesTest(ServiceHarness):
         self.service.config = replace(self.cfg, approval_relay=True)
         request = await self.proposal(await self.start_task("hold"), "+ password=hidden-fixture-value")
         changes = self.store.db.total_changes
-        for profile in ("core", "full"):
+        for profile in ("v0.4-core", "v0.4-full"):
             for version in MCP_VERSIONS:
                 capabilities = [{}, {"elicitation": {"url": {}}}]
                 if version < "2025-06-18":
@@ -109,7 +109,7 @@ class ReviewModesTest(ServiceHarness):
 
     async def test_explicit_prompt_requires_consent_and_records_only_the_shown_decision(self):
         for version in ("2025-06-18", "2025-11-25", MCP_MODERN_VERSION):
-            for profile, decision in (("full", "accept"), ("core", "decline")):
+            for profile, decision in (("v0.4-full", "accept"), ("v0.4-core", "decline")):
                 with self.subTest(version=version, profile=profile, decision=decision):
                     key = profile + version
                     task = await self.start_task("file_approval", key, key)

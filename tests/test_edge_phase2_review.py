@@ -62,8 +62,8 @@ class ModernGuidanceReviewTest(ServiceHarness):
                     self.assertTrue(summary["decision_summary"]["expired"])
                     self.assertFalse(summary["decision_summary"]["typed_response_allowed"])
                     for caps in ({}, modern.FORM_CAPS):
-                        review = (await self.request("tools/call", {"name": "codex_review_request",
-                            "arguments": {"request_id": request["id"]}}, caps))["result"]["structuredContent"]["request"]
+                        review = (await self.request("tools/call", {"name": "codex_prompt_human",
+                            "arguments": {"pending_request_id": request["id"]}}, caps))["result"]["structuredContent"]["request"]
                         self.assertTrue(review["decision_summary"]["expired"])
                         self.assertFalse(review["decision_summary"]["typed_response_allowed"])
                         if "decision_envelope" in review:
@@ -75,7 +75,8 @@ class ModernGuidanceReviewTest(ServiceHarness):
         await self.until(task["id"], ("completed",))
         args = {"task_id": task["id"], "prompt": "Inspect offline results", "operation_id": "review-contract",
             "contract": {"version": 1, "id": "offline-contract", "ttl_seconds": 60}}
-        created = (await self.request("tools/call", {"name": "codex_delegate", "arguments": args}))["result"]
+        created = (await self.request("tools/call", {"name": "codex_send", "arguments": {
+            **args, "mode": "delegate"}}))["result"]
         self.assertEqual(created["resultType"], "task")
         await self.until(task["id"], ("completed",))
         first = (await self.request("tasks/get", {"taskId": created["taskId"]}))["result"]["result"]["structuredContent"]
@@ -96,7 +97,7 @@ class ModernGuidanceReviewTest(ServiceHarness):
         request = await self.question(task)
         decision = {"version": 1, "id": request["decision_envelope"]["id"],
             "context_hash": request["decision_envelope"]["context_hash"], "option_id": "not-offered"}
-        args = {"request_id": request["id"], "response": {"text": "Choose a check", "decision": decision}}
+        args = {"pending_request_id": request["id"], "response": {"text": "Choose a check", "decision": decision}}
         legacy = RecordingMCP()
         legacy.config, legacy.version, legacy.ready = self.cfg, "2025-11-25", True
         for old in (False, True):

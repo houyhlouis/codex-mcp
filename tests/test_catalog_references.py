@@ -12,7 +12,7 @@ from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_contracts import OPERATIONS
 from codex_local_mcp.operations import WorkspaceBusy
-from codex_local_mcp.profiles import catalog_for
+from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.results import error_envelope
 from codex_local_mcp.security import BridgeError, FULL_PROFILE_RESTART
 from codex_local_mcp.tools import arguments, dispatch, request_summary, validate
@@ -73,7 +73,7 @@ class CatalogReferencesTest(unittest.TestCase):
                     for name, values in calls(instructions):
                         validate_input(schemas[name], values)
                     for name, schema in schemas.items():
-                        for selector in OPERATIONS[name].choices:
+                        for selector in ToolProfile(profile).operations[name].choices:
                             example = catalog_routes.example(name, selector, profile=profile)
                             ((target, values),) = calls(example)
                             self.assertEqual(target, name)
@@ -87,7 +87,11 @@ class CatalogReferencesTest(unittest.TestCase):
                         self.assertFalse(names(presented["error"]["next_steps"]) - schemas.keys())
                         self.assertEqual(presented["error"]["message"], "native text codex_delete")
                         self.assertEqual(before, original)
-                        if profile == "core" and names(original["error"]["next_steps"]) - schemas.keys():
+                        if code in ("invalid_response", "stale_proposal"):
+                            self.assertIn("codex_requests view=details", presented["error"]["next_steps"][0])
+                        elif code in ("person_review_required", "human_review_required"):
+                            self.assertIn("codex_prompt_human", presented["error"]["next_steps"][0])
+                        elif profile == "core" and names(original["error"]["next_steps"]) - schemas.keys():
                             self.assertIn(FULL_PROFILE_RESTART, presented["error"]["next_steps"])
 
         d = load_arms()["D"]
@@ -170,7 +174,13 @@ class CatalogReferencesTest(unittest.TestCase):
             self.assertEqual(projected["reconciliation"][key], before["reconciliation"][key])
         self.assertIs(catalog_routes.present_result("codex_history", result, "core"), result)
         self.assertIs(catalog_routes.present_result("codex_get", result, "core"), result)
-        self.assertIs(catalog_routes.present_result("codex_resume", result, "full"), result)
+        self.assertIs(catalog_routes.present_result("codex_resume", result, "v0.4-full"), result)
+        current = catalog_routes.present_result("codex_resume", result, "full")
+        self.assertEqual(current["reconciliation"]["next_steps"], [
+            {"tool": "codex_organize", "arguments": {"task_id": "T", "action": "restore"},
+             "requires_new_operation_id": True}])
+        self.assertEqual(current["reconciliation"]["operations"], report["operations"])
+        self.assertEqual(current["reconciliation"]["native"], report["native"])
         self.assertEqual(result, before)
         summary = request_summary({"id": "R", "kind": "parent_question", "params": opaque})
         self.assertEqual(summary["params"], opaque)
@@ -208,14 +218,29 @@ class LiveProfileReferencesTest(ServiceHarness):
                 core = await self.invoke(version, "core", "codex_get", args)
                 steps = full["reconciliation"]["next_steps"]
                 self.assertEqual({s["tool"] for s in steps},
+                                 {"codex_history", "codex_organize", "codex_delete", "codex_resume"})
+                self.assertNotIn("codex_archive", json.dumps(steps))
+                legacy = await self.invoke(version, "v0.4-full", "codex_get", args)
+                old_steps = legacy["reconciliation"]["next_steps"]
+                self.assertEqual({s["tool"] for s in old_steps},
                                  {"codex_history", "codex_archive", "codex_delete", "codex_resume"})
+                old_restore, = [s for s in old_steps if s["tool"] == "codex_archive"]
+                self.assertEqual(old_restore["arguments"], {"task_id": identity, "action": "unarchive"})
+                self.assertTrue(old_restore["requires_new_operation_id"])
+                self.assertNotIn("codex_organize", json.dumps(old_steps))
                 schemas = inputs(version, "full")
                 for item in steps:
                     target, values = item["tool"], item["arguments"]
                     if item.get("requires_new_operation_id"):
                         with self.assertRaises(BridgeError):
-                            await dispatch(self.service, target, values)
+                            catalog_routes.frontend_call(target, values, "full")
                         values = {**values, "operation_id": "would-need-a-fresh-key"}
+                        lowered, broker = catalog_routes.frontend_call(target, values, "full")
+                        if target == "codex_organize":
+                            self.assertEqual(values["action"], "restore")
+                            self.assertEqual((lowered, broker["action"]), ("codex_archive", "unarchive"))
+                        with self.assertRaises(BridgeError):
+                            await dispatch(self.service, lowered, {k: v for k, v in broker.items() if k != "request_id"})
                     validate_input(schemas[target], values)
                 shown = core["reconciliation"]["next_steps"]
                 self.assertEqual([s["tool"] for s in shown if "tool" in s], ["codex_history"])
@@ -236,13 +261,21 @@ class LiveProfileReferencesTest(ServiceHarness):
         for version in MCP_VERSIONS:
             with self.subTest(version=version):
                 refused, starts, sends = await call(version, {"name": "codex_skills", "arguments": args},
-                    profile="core", exchange=self.exchange)
+                    profile="v0.4-core", exchange=self.exchange)
                 self.assertEqual((starts, sends), (0, 0))
-                self.assertEqual(refused["error"]["data"]["error"]["next_steps"], [FULL_PROFILE_RESTART])
-                validate_input(inputs(version, "full")["codex_skills"], args)
-                names_in_project = await self.invoke(version, "full", "codex_skills", args)
+                self.assertEqual(refused["error"]["data"]["error"]["next_steps"], [ToolProfile.V04_CORE.restart])
+                validate_input(inputs(version, "v0.4-full")["codex_skills"], args)
+                names_in_project = await self.invoke(version, "v0.4-full", "codex_skills", args)
                 enabled = [s["name"] for item in names_in_project["data"] for s in item["skills"] if s["enabled"]]
                 self.assertIn("fixture-skill", enabled)
+                self.assertFalse({"kind", "enabled_skills", "scope", "force_reload"} & names_in_project.keys())
+                for current in ("full", "core"):
+                    values = {"kind": "skills", **args}
+                    validate_input(inputs(version, current)["codex_options"], values)
+                    catalog = await self.invoke(version, current, "codex_options", values)
+                    self.assertEqual(catalog["enabled_skills"], enabled)
+                    self.assertEqual(catalog["data"], names_in_project["data"])
+                    self.assertTrue(catalog["force_reload"])
         self.assertEqual(self.service.task(task["id"])["turn_id"], completed["turn_id"])
 
     async def test_v040_workspace_rejection_handoff_preserves_receipt_and_full_response(self):
@@ -262,17 +295,19 @@ class LiveProfileReferencesTest(ServiceHarness):
                 for spelling in ("operation_id", "request_id"):
                     with self.subTest(version=version, spelling=spelling):
                         values = {spelling: key, "project_id": "P", "prompt": "Inspect"}
-                        for profile in ("core", "full"):
+                        for profile in ToolProfile:
+                            if spelling == "request_id" and not profile.legacy:
+                                continue
                             result = await self.invoke(version, profile, "codex_start", values)
                             self.assertFalse(result["ok"])
                             error = result["error"]
-                            if profile == "full":
+                            if profile.base == "full":
                                 self.assertEqual(error, expected)
                             else:
-                                self.assertIn(FULL_PROFILE_RESTART, error["next_steps"])
+                                self.assertIn(profile.restart, error["next_steps"])
                                 self.assertNotIn("codex_queue", json.dumps(error))
                                 self.assertEqual(error, {**expected, "message": error["message"],
-                                                         "next_steps": [FULL_PROFILE_RESTART]})
+                                                         "next_steps": [profile.restart]})
         self.assertEqual(self.store.db.total_changes, writes)
         saved, = self.store.db.execute("SELECT * FROM operations WHERE id=?", (key,))
         self.assertEqual(tuple(saved), row)
@@ -288,16 +323,16 @@ class LiveProfileReferencesTest(ServiceHarness):
             self.store.db.execute("INSERT INTO operations VALUES (?,?,'uncertain',?,'T')", (key, fingerprint, receipt))
         with patch.object(self.service, "resume", side_effect=AssertionError("replayed resume")):
             for version in MCP_VERSIONS:
-                for profile in ("core", "full"):
-                    for field in ("request_id", "operation_id"):
+                for profile in ToolProfile:
+                    for field in (("request_id", "operation_id") if profile.legacy else ("operation_id",)):
                         body = await self.invoke(version, profile, "codex_resume", {"task_id": "T", field: key})
                         error = body["error"]
                         self.assertIs(error["uncertain"], True)
                         self.assertIn("Previous operation with this operation_id is uncertain", error["message"])
                         self.assertIn("Inspect task T and its events", error["message"])
                         self.assertEqual(error["ids"]["operation_id"], key)
-                        if profile == "core":
-                            self.assertEqual(error["next_steps"], [FULL_PROFILE_RESTART])
+                        if profile.base == "core":
+                            self.assertEqual(error["next_steps"], [profile.restart])
                         else:
                             self.assertIn("native text codex_delete", error["message"])
         row, = self.store.db.execute("SELECT fingerprint,state,result FROM operations WHERE id=?", (key,))
@@ -329,9 +364,16 @@ class LiveProfileReferencesTest(ServiceHarness):
                     full = (await self.invoke(version, "full", "codex_get", args, exchange=denied))["error"]
                     core = (await self.invoke(version, "core", "codex_get", args, exchange=denied))["error"]
                     visible = inputs(version, "core").keys()
-                    self.assertTrue(names(full) - visible)
+                    if error is unknown.exception:
+                        self.assertEqual(core, full)
+                        self.assertIn("codex_options kind=skills", core["next_steps"][0])
+                        old = (await self.invoke(version, "v0.4-core", "codex_get", args, exchange=denied))["error"]
+                        self.assertEqual(old["next_steps"], [ToolProfile.V04_CORE.restart])
+                        self.assertNotIn("codex_skills", json.dumps(old))
+                    else:
+                        self.assertTrue(names(full) - visible)
+                        self.assertIn(FULL_PROFILE_RESTART, core["next_steps"])
                     self.assertFalse(names(core) - visible)
-                    self.assertIn(FULL_PROFILE_RESTART, core["next_steps"])
                     for field in ("ids", "code", "retryable", "uncertain"):
                         self.assertEqual(core[field], full[field])
             self.assertEqual(error.as_dict(), original)

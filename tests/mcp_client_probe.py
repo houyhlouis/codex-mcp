@@ -16,7 +16,9 @@ from pathlib import Path
 
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_SERVER, META_VERSION
+from codex_local_mcp.operation_contracts import PUBLIC_OPERATIONS
 from codex_local_mcp.probe_environment import probe_environment
+from codex_local_mcp.tools import TOOLS, validate
 from scripts.protocol_stdio import OVERRIDES, stop_process
 
 
@@ -49,6 +51,52 @@ PROGRESS = {"finish": ["Accepted", "Checking inputs", "Choose a color"],
 def check(condition, message):
     if not condition:
         raise AssertionError(message)
+
+
+def check_parameters(tools):
+    """Verify the provider-facing shapes after Codex translates the actual catalog.
+
+    The client can omit bounds, defaults and conditional constraints. Our
+    server checks those independently. Missing references, incorrect primitive
+    types or discarded field guidance would make valid calls hard to produce.
+    """
+    received = {tool["name"]: tool["parameters"] for tool in tools}
+    for descriptor in TOOLS:
+        name = descriptor["name"]
+        source, target = descriptor["inputSchema"], received[name]
+        check(source["properties"].keys() == target["properties"].keys(), f"{name}: changed fields")
+        for field, schema in source["properties"].items():
+            actual = target["properties"][field]
+            check(actual.get("description") == schema.get("description"), f"{name}.{field}: lost guidance")
+            if "const" in schema and type(schema["const"]) is bool:
+                check(actual.get("type") == "boolean" and actual.get("enum") == [True],
+                      f"{name}.{field}: confirmation must remain boolean true")
+        for choice in PUBLIC_OPERATIONS[name].choices.values():
+            validate(choice.example, target)
+
+    # Include nested controls absent from the minimal registry examples.
+    options = received["codex_options"]
+    check(options["properties"]["kind"].get("enum") == ["models", "skills", "capabilities"],
+          "codex_options: lost the available choices")
+    check(options["properties"]["force_reload"].get("type") == "boolean", "Skill reload must remain boolean")
+    validate({"kind": "models", "cursor": "opaque", "limit": 200}, options)
+    for scope in ({"project_id": "P"}, {"workdir": "/work"}, {"task_id": "T"}):
+        validate({"kind": "skills", "force_reload": False, **scope}, options)
+    task = {"task_id": "T1", "operation_id": "probe"}
+    organize = received["codex_organize"]
+    check("action" in organize.get("required", []) and
+          organize["properties"]["action"].get("enum") == ["rename", "archive", "restore"],
+          "codex_organize: the action must remain explicit")
+    validate({**task, "action": "rename", "name": "Inspection"}, organize)
+    validate({**task, "scope": "next", "access": "read", "approval_mode": "ask", "budget": {"max_turns": 1}},
+             received["codex_settings"])
+    validate({**task, "mode": "delegate", "prompt": "Inspect", "contract": {"version": 1, "id": "check",
+              "ttl_seconds": 600, "constraints": ["Read only"]}}, received["codex_send"])
+    decision = {"version": 1, "id": "check", "context_hash": "0" * 64}
+    for response in ({"text": "Use the first option", "decision": decision},
+                     {"permissions": None}, {"permissions": False}, {"permissions": []},
+                     {"action": "decline", "content": None}):
+        validate({"pending_request_id": "R1", "response": response}, received["codex_respond"])
 
 
 def verify_config(config, url):
@@ -92,6 +140,7 @@ class Fixture:
             job = "finish" if self.responses == 1 else "stop"
             check(any(tool["name"] == "mcp__fixture" and any(t["name"] == TOOL["name"] for t in tool["tools"])
                       for tool in request["tools"]), "Synthetic MCP tool missing from the model request")
+            check_parameters(next(tool["tools"] for tool in request["tools"] if tool["name"] == "mcp__fixture"))
             item = {"type": "function_call", "id": "fc_" + job, "call_id": job, "namespace": "mcp__fixture",
                     "name": TOOL["name"], "arguments": json.dumps({"job": job})}
         response_id = "resp_" + str(self.responses)
@@ -111,7 +160,9 @@ class Fixture:
             return {**complete, "capabilities": {"extensions": {MCP_TASKS_EXTENSION: {}}, "tools": {}},
                     "supportedVersions": [MCP_MODERN_VERSION], "ttlMs": 0, "cacheScope": "private"}
         if method == "tools/list":
-            return {**complete, "tools": [TOOL], "ttlMs": 0, "cacheScope": "private"}
+            # Only long_job can be called. The bridge descriptors are used
+            # solely to check the projection to the local synthetic provider.
+            return {**complete, "tools": [TOOL, *TOOLS], "ttlMs": 0, "cacheScope": "private"}
         check(MCP_TASKS_EXTENSION in meta[META_CAPABILITIES]["extensions"], "Tasks extension not negotiated")
         job = meta["callId"]
         check(job in PROGRESS, "Unexpected tool call identity")

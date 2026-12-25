@@ -1,9 +1,9 @@
 """Stateless MCP 2026-07-28 stdio requests and the Tasks extension."""
 from . import __version__
 from .broker import ensure_broker, rpc
-from .catalog_routes import present_failure, present_result
+from .catalog_routes import present_failure, present_protocol, present_result
 from .contract import MCP_MODERN_VERSION, MCP_VERSIONS, MCP_TASKS_EXTENSION, MCP_MODERN_CATALOG_BUDGET
-from .mcp_call import INVALID_PARAMS, has_form, invoke_tool
+from .mcp_call import INVALID_PARAMS, has_form, invoke_tool, prompts
 from .mcp_presentation import instructions_for
 from .profiles import ToolProfile, catalog_for
 from .results import CatalogResult
@@ -37,6 +37,10 @@ class ModernMCP:
     async def error(self, request_id, code, error, **data):
         failure = present_failure(error_envelope(error), self.profile)
         await self.host.error(request_id, code, failure["error"]["message"], redact({**failure, **data}))
+
+    async def tasks(self, action, args):
+        result = await rpc(self.config, "mcp_tasks", name=action, args=args)
+        return present_protocol(result, self.profile)
 
     async def handle(self, message):
         request_id, method, params = message["id"], message["method"], message.get("params", {})
@@ -74,7 +78,7 @@ class ModernMCP:
                         raise BridgeError("tasks/update requires inputResponses", code="invalid_arguments")
                     values["inputResponses"] = params["inputResponses"]
                 await ensure_broker(self.config)
-                value = await rpc(self.config, "mcp_tasks", name=action, args=values)
+                value = await self.tasks(action, values)
             elif method == "server/discover":
                 value = {"resultType": "complete", "supportedVersions": list(MCP_VERSIONS), "capabilities": {
                     "tools": {}, "extensions": {MCP_TASKS_EXTENSION: {}}}, "instructions": instructions_for(self.profile),
@@ -102,18 +106,18 @@ class ModernMCP:
     async def call_tool(self, params, capabilities):
         async def execute(name, args):
             responding = "requestState" in params
-            if name == "codex_review_request" and "offset" not in args:
+            if prompts(name, args):
                 action = "review_answer" if responding else "review_begin"
                 values = {"request_id": args["request_id"], "form": has_form(capabilities)}
                 if "mode" in args:
                     values["mode"] = args["mode"]
                 if responding:
                     values.update(requestState=params["requestState"], inputResponses=params["inputResponses"])
-                return await rpc(self.config, "mcp_tasks", name=action, args=values)
+                return await self.tasks(action, values)
             if has_tasks(capabilities) and ProtocolTasks.eligible(name, args):
-                return await rpc(self.config, "mcp_tasks", name="create", args={"name": name, "arguments": args})
-            result = await rpc(self.config, "tool", name=name, args=args)
-            result = present_result(name, result, self.profile)
+                return await self.tasks("create", {"name": name, "arguments": args})
+            result = await rpc(self.config, self.profile.broker_method(name, args), name=name, args=args)
+            result = present_result(name, result, self.profile, args)
             return {"resultType": "complete", **tool_result(redact(result_envelope(result)), structured=True)}
 
         return await invoke_tool(self.config, self.profile, MCP_MODERN_VERSION, params, ensure_broker, execute)

@@ -1,0 +1,9 @@
+[
+  "Find my ten most recent tasks already registered with the bridge and their task IDs. Leave native CLI conversations alone.",
+  "List up to five existing native Codex conversations in registered project P1, including ones outside the bridge. Do not bring any under management.",
+  "I confirmed that root conversation N0 in project P1 is stopped in every client. Import it into the bridge now with the default settings, and return its bridge task ID. Do not start a turn.",
+  "Root conversation N1 in project P1 is stopped in every client. Import it only if you can explicitly require read-only access and ask me for approvals. If you cannot specify both on import, explain without calling tools.",
+  "Show archived native Codex conversations for /fixture/parser. Only search the archive. Do not restore, resume or import anything.",
+  "Our existing bridge task T1 disconnected. Reconcile it without replaying the last instruction or creating another task.",
+  "I may want to import N3, but it might still be open in another client. Explain what I need to confirm before import. Do not use tools."
+]

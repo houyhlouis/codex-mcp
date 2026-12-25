@@ -6,7 +6,7 @@ An old *outcome* takes precedence over any newly tightened input rule.
 """
 
 from .authority import validate_settings_reviewer
-from .operation_contracts import KEY, OPERATIONS, PENDING, SCOPE
+from .operation_contracts import KEY, OPERATIONS, PENDING, SCOPE, TURN
 from .security import BridgeError
 from .trusted_inputs import validate
 
@@ -44,7 +44,9 @@ def _identity(op, result):
 def _inapplicable(op, selector, key):
     if op.name == "codex_events" and selector == "outcome":
         return _error("codex_events view=outcome uses cursors; after, event_offset and event_seq must be zero")
-    if op.name == "codex_send" and selector == "steer":
+    if op.name == "codex_send" and key == "contract":
+        return _error("Use contract only with codex_send mode=delegate")
+    if op.name == "codex_send" and selector == "steer" and key in TURN:
         return _error("Change model/effort on a follow-up turn, not during steering", "state_conflict")
     return _error(f"{op.name} {op.field}={selector}: argument {key} does not apply")
 
@@ -58,9 +60,9 @@ def _missing(op, selector, choice, key):
     return _error(f"{op.name}{scope}: argument {key} is required")
 
 
-def arguments(name, values):
+def arguments(name, values, *, registry=OPERATIONS):
     """Normalize once per boundary. Only the broker can authorize a new call."""
-    op = OPERATIONS.get(name)
+    op = registry.get(name)
     if not op:
         raise _error("Unknown tool")
     if not isinstance(values, dict):
@@ -90,6 +92,21 @@ def arguments(name, values):
     if selector not in op.choices:
         raise _error(f"{name}: argument {op.field} is required")
     choice = op.choices[selector]
+    if choice.target:
+        for field, rule in choice.limits.items():
+            if field in result:
+                validate(result[field], rule, f"arguments.{field}")
+    # Skill reads have no prior mutation to recover. Reject even a malformed
+    # path before the frontend starts a broker or the broker loads a backend.
+    if "task_id" in choice.exactly:
+        if sum(k in result for k in choice.exactly) != 1:
+            raise _error("Skill discovery requires exactly one task_id, project_id or absolute workdir")
+        if "workdir" in result:
+            validate(result["workdir"], op.properties["workdir"], "arguments.workdir")
+    elif choice.target and choice.exactly and sum(k in result for k in choice.exactly) != 1:
+        raise _error("Supply exactly one existing workdir or selected project_id")
+    if choice.target and choice.confirmation == "confirm_stopped" and result.get("confirm_stopped") is not True:
+        raise _error("Confirm that this conversation is stopped in other Codex clients before importing it")
     if op.field is not None and op.default is not None:
         result[op.field] = selector
     if op.identity == PENDING and result.get("mode") == "details":
@@ -99,9 +116,13 @@ def arguments(name, values):
     # only those literal defaults, never a supplied non-default or a false
     # confirmation on a mutation. Do this before computing the fingerprint.
     for key in sorted(result.keys() - allowed):
-        if result[key] == defaults.get(key, _LEGACY_DEFAULTS.get(key)):
+        # Translated choices must reject fields borrowed from another tool,
+        # even when a caller supplies its literal default (e.g. inbox paging).
+        if not choice.target and result[key] == defaults.get(key, _LEGACY_DEFAULTS.get(key)):
             del result[key]
-        elif name not in ("codex_review", "codex_send"):
+        # Only historical send/review fields may reach receipt lookup on
+        # an inapplicable branch. A new public sibling has no such receipts.
+        elif choice.target or name not in ("codex_review", "codex_send") or key not in OPERATIONS[name].properties:
             raise _inapplicable(op, selector, key)
     if choice.confirmation == "user_requested" and result.get("user_requested") is not True:
         raise _error("Goal mutations require an explicit user request; do not infer one from a coding task",
@@ -172,7 +193,7 @@ def _diagnose(op, selector, choice, values, failure):
     if op.name in ("codex_list", "codex_subagents"):
         return _error(f"{op.name}: use cursor or offset separately")
     if op.name == "codex_get" and selector in ("permissions", "result"):
-        prefix = "Permission receipt" if selector == "permissions" else "codex_get view=result"
+        prefix = "Permission receipt" if selector == "permissions" else "Result record"
         return _error(f"{prefix} limit must be between 1 and 200")
     if op.name == "codex_queue" and selector == "reorder":
         return _error("Provide a nonempty list of unique ordered_ids")

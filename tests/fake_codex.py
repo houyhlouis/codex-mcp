@@ -272,6 +272,13 @@ async def main():
             method, p = msg["method"], msg.get("params", {})
             if method == "initialized":
                 continue
+            # Only the options comparison opts into these native refusals.
+            if method == "permissionProfile/list" and DATA.with_name("fixture-no-profiles").exists():
+                send({"id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
+                continue
+            if method == "skills/list" and p.get("forceReload") and DATA.with_name("fixture-no-reload").exists():
+                send({"id": msg["id"], "error": {"code": -32602, "message": "Unsupported field forceReload"}})
+                continue
             result = {}
             if method == "initialize":
                 # Optional synthetic snapshot with loaded threads and live, interruptible jobs.
@@ -302,13 +309,18 @@ async def main():
             elif method == "config/read":
                 result = {"config": {"mcp_servers": {"unrelated": {"enabled": True}}}, "origins": {}}
             elif method == "account/rateLimits/read":
+                # Opt-in wire controls include rejected and malformed replies.
+                override = DATA.with_name("fixture-rate-limits.json")
+                if override.exists():
+                    send({**json.loads(override.read_bytes()), "id": msg["id"]})
+                    continue
                 result = {"rateLimits": {"primary": {"usedPercent": 10}}}
             elif method == "collaborationMode/list":
                 result = {"data": [{"mode": "default", "name": "Default"}, {"mode": "plan", "name": "Plan"}]}
             elif method == "permissionProfile/list":
                 result = {"data": []}
             elif method == "skills/list":
-                result = {"data": [{"cwd": p["cwds"][0], "skills": [{"name": "fixture-skill", "path": str(Path.cwd() / "SKILL.md"),
+                result = {"data": [{"cwd": p["cwds"][0], "skills": [{"name": "fixture-skill", "path": str(Path(__file__).resolve().parent / "fixture-skill" / "SKILL.md"),
                     "enabled": True, "scope": "user", "description": "Fixture skill"}], "errors": []}]}
             elif method == "thread/start":
                 assert p["config"]['mcp_servers."unrelated".enabled'] is False

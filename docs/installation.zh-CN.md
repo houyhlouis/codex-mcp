@@ -18,13 +18,13 @@
 
 ## 服务器如何启动
 
-MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。服务器会立即校验配置。只要配置有效，即使尚未安装 Codex，客户端也能在 `full` 和 `core` 两种工具集配置下先调用旧版 `initialize` 或 MCP 2026-07-28 的 `server/discover`，再用 `tools/list` 列出工具。
+MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。服务器会立即校验配置。只要配置有效，即使尚未安装 Codex，客户端也能在 `full`、`core`、`v0.4-full` 和 `v0.4-core` 四种工具集配置下先调用旧版 `initialize` 或 MCP 2026-07-28 的 `server/discover`，再用 `tools/list` 列出工具。
 
 首次处理需要 **broker** 的请求时，服务器必须先找到可信的 Codex 可执行文件。随后 `serve` 会连接到正在运行的 broker，或启动一个新的 broker。broker 会启动 `codex app-server` 并保持其运行。未登录时也能调用 `codex_status` 查看状态。请在让 Codex 运行模型前登录。
 
 | 命令 | 用途 |
 |---|---|
-| `server.py serve` | MCP 服务器，写进客户端配置的就是这一条；可选 `--tool-profile core`（默认 `full`） |
+| `server.py serve` | 供客户端配置使用的 MCP 服务器。接受可选的 `--tool-profile`（默认 `full`，也支持 `core`、`v0.4-full` 和 `v0.4-core`） |
 | `server.py status` | 必要时启动 broker，并显示 Codex 版本和登录状态 |
 | `server.py start` | 必要时启动 broker，并输出其进程 ID |
 | `server.py stop` | 停止 broker，并等待它完全退出 |
@@ -34,7 +34,7 @@ MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。�
 | `server.py prune` | 先显示计划，再从状态数据库中删除旧数据 |
 | `server.py incident-export` | 为问题报告导出某个任务的结构（不含内容），见[报告问题](troubleshooting.zh-CN.md#报告问题) |
 | `server.py worktree` | 在终端中准备、检查、交付或删除 Git 工作树，与 [`codex_worktrees`](tools.zh-CN.md#git-工作树) 使用同一个辅助程序。请在主检出目录中没有 Codex 任务运行时使用 |
-| `server.py call TOOL --args JSON` | 直接调用 34 个工具之一，用于诊断 |
+| `server.py call TOOL --args JSON` | 直接调用单个工具用于诊断。接受可选的 `--tool-profile`（默认 `full`，也支持 `core`、`v0.4-full` 和 `v0.4-core`） |
 | `server.py --version` | 显示版本 |
 
 `--config` 等全局选项要写在命令**之前**：`server.py --config /path/config.toml serve`。
@@ -108,19 +108,25 @@ Windows 上请使用以下配置。
 
 ### 工具集配置
 
-`server.py serve` 支持可选参数 `--tool-profile {full,core}`（以 Python 包安装后为 `codex-local-mcp serve --tool-profile core`）。默认值为 `full`，会列出全部 34 个工具；传入无效值会在命令行被拒绝（退出码 2）。其他命令（`call`、`review`、`doctor`、`status`、`stop` 等）不接受 `--tool-profile`，始终可以看到全部 34 个工具。
+`server.py serve` 和 `server.py call` 接受可选参数 `--tool-profile {full,core,v0.4-full,v0.4-core}`（以 Python 包安装后为 `codex-local-mcp serve --tool-profile ...` 和 `codex-local-mcp call --tool-profile ...`）。传入无效值会在命令行被拒绝（退出码 2）。其他命令（`review`、`doctor`、`status`、`stop` 等）不接受 `--tool-profile`。
 
-所有现有和新配置都仍以 `full` 为默认项。`core` 工具集是**可选的，目前不建议**新用户选用：本轮未使用真实模型，因此尚未针对真实模型运行成对评估。
+- `full` 在现有和新配置中保持默认，提供面向常规编程、控制与运维工作流的 `29` 个工具。
+- `core` 为可选配置，提供 `16` 个工具（包含全部 `codex_options` 类型和 `codex_status` 的 `health`/`limits`，并将 `codex_list` 限制为 `source: "bridge"`）。目前尚未通过将 `core` 推荐为默认值的正式实测对比，探索性的首步操作试点记录见[开发指南](development.zh-CN.md#2026-12-25-第-6-阶段有序接口对比)。
+- `v0.4-full` 和 `v0.4-core` 为显式迁移工具集，保留已发布 `v0.4.0` 的 `34` 个和 `17` 个公开名称、允许列表、输入拼写和指引，原有的描述符目录保持不变。兼容说明文本唯一有意保留的差异是 `v0.4-core` 的重启指引会显式指定 `--tool-profile v0.4-full`，因为 `--tool-profile full` 会选用当前名称。
 
-如需在客户端配置中试用 `core`，请在 `args` 列表中紧跟 `"serve"` 之后加入 `"--tool-profile", "core"`，其余部分保持不变（例如 Windows 的 `"-3"` 和 WSL 的 `"python3"` 前缀）。在 Claude Code 中为：
+完整工具清单、共享工具名规则与拒绝调用说明见[工具集配置](tools.zh-CN.md#工具集配置)。
+
+标准的 `full` 和 `core` 发现响应不包含旧版名称。标准的 `full` 和 `core` 客户端对需要操作标识的变更操作使用 `operation_id`，对审批流程使用 `pending_request_id`，且 `full` 和 `core` 会在工具输入上拒绝 `request_id` 并返回 `invalid_arguments`。旧版工具集保留原有的调用方词汇、真实回执和表单，同时对新请求仍执行当前的运行时安全与参数规则。例如，新的 `follow_up` 绝不能传入 `expected_turn_id`，引导请求也不允许传入 `output_schema`（包括 `{}`）。受影响的客户端包括缓存或带类型的工具 schema、生成的客户端、提示词和允许列表。
+
+如需在客户端配置中指定工具集，请在 `args` 中紧跟 `"serve"` 添加 `"--tool-profile"` 和目标配置名，其余参数保持不变（包括 Windows 的 `"-3"` 或 WSL 的 `"python3"`）。在 Claude Code 中可运行以下命令。
 
 ```bash
 claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" serve --tool-profile core
 ```
 
-`core` 会列出 17 个核心工具（`codex_status`、`codex_projects`、`codex_models`、`codex_start`、`codex_list`、`codex_get`、`codex_events`、`codex_send`、`codex_resume`、`codex_interrupt`、`codex_history`、`codex_requests`、`codex_respond`、`codex_review_request`、`codex_subagents`、`codex_delegate`、`codex_diff`）并发送更短的服务器说明。仅完整工具集提供的工具、目录字节数和拒绝调用的详情见工具参考中的[工具集配置](tools.zh-CN.md#工具集配置)。
+工具集配置在每个连接期间固定不变，也不会写入共享 broker 设置。它不是安全边界，只要其他设置相同，使用不同工具集的前端会共享同一个 broker 并看到相同的任务。切换配置时，请修改客户端命令，让客户端重启 MCP 服务器，重新连接并再次调用 `tools/list` 刷新缓存的 schema，同时更新引用旧契约的生成客户端、提示词或允许列表。
 
-工具集配置在一次连接期间固定不变，不能在连接中切换。要切换它，请修改客户端配置，让客户端重启 MCP 服务器，重新连接并刷新客户端缓存的工具列表。它不是安全边界，也不会写入配置文件：使用相同设置的 `core` 前端和 `full` 前端会共享同一个 broker，并看到相同的任务。
+`v0.4-full` 和 `v0.4-core` 在整个 `0.5.x` 期间保持支持。后续如需移除，会在未来的次版本中结合提前通知和实测兼容性重新评估。已有的 broker 回执、操作键预留、原始绑定内的待处理表单以及任务句柄各有独立的生命周期，不受展示层退役影响。
 
 ## 以 Python 包安装（可选）
 
@@ -192,7 +198,7 @@ python server.py --config FILE start
 ```bash
 python3 server.py --version     # codex-local-mcp 0.5.0
 python3 server.py status        # "signed_in": true，codex_version 为 0.167.0 或更新
-python3 server.py call codex_models --args '{"limit": 3}'
+python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 ```
 
 以上命令都不会调用模型。离线测试套件不需要登录 Codex，见[开发文档](development.zh-CN.md)。
@@ -241,7 +247,7 @@ python3 server.py backup
 
 这会在状态目录中写入一份数据库副本，文件名为 `state.sqlite3.backup-<number>.bak`，检查副本后输出其路径。broker 运行时也可以执行，不会影响正在进行的任务。
 
-如果要把副本写到别处，加上 `--destination /absolute/path/file.bak`。目标目录必须只有你的账户可以访问，并且不能位于项目目录内。已存在的文件不会被覆盖。这样生成的备份会一直保留，直到你自己删除。备份里有你的提示词和 Codex 的输出，请像保护状态目录一样保护它。
+如果要把副本写到别处，加上 `--destination /absolute/path/file.bak`。目标目录必须只有你的账户可以访问，并且不能位于项目目录内。已存在的文件不会被覆盖。这样生成的备份会一直保留，直到你自己删除。备份里有你的提示词和 Codex 的输出，请像保护状态目录一样保护它。恢复备份会丢失备份之后产生的变更。
 
 ### 清理旧数据
 
@@ -283,18 +289,20 @@ broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker
 
 ## 更新
 
-从 `v0.4.0`（发布于 2026-12-20，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）升级到尚未发布的 `0.5.0` 候选版本前，请在没有任务运行时先保留一份[私有备份](#备份与清理)，再停止旧版 broker。如果客户端使用了配置文件，请为 `backup` 和 `stop` 传入同一份 `--config FILE`。
+从 `v0.4.0`（发布于 2026-12-20，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）升级到尚未发布的 `0.5.0` 候选版本前，请先保存一份独立的[私有备份](#备份与清理)，检查在途工作，再用原有配置停止旧版 broker。如果客户端使用了配置文件，请为 `backup` 和 `stop` 传入同一份 `--config FILE`。继续保持存储结构版本 11。
 
 ```bash
 cd codex-mcp
-python3 server.py backup  # 先保存私有备份
-python3 server.py stop    # 使用原有配置停止旧版 broker
-git pull                  # 或下载新的 ZIP / 在 GitHub Desktop 中点击 "Fetch origin" 和 "Pull"
+python3 server.py backup --destination /private/path/state-v0.4.0.bak
+python3 server.py stop
+git pull
 ```
 
-替换文件前先停止旧版 broker，可以避免旧进程加载新版文件。`stop` 会结束正在运行的回合，但回合启动的命令仍可能继续运行。被 `stop` 打断的任务会一直占用项目，直到你对它调用 `codex_resume`（见[仍在运行的命令](troubleshooting.zh-CN.md#仍在运行的命令)）。
+`--destination` 应指向项目目录外的私有文件夹，省略时备份会写入状态目录。使用 ZIP 安装时，请先停止 broker，再用新压缩包替换文件夹。替换文件前停止旧版 broker 可以避免旧进程加载新版文件。`stop` 会结束正在运行的回合，但回合启动的命令仍可能继续运行。被 `stop` 打断的任务会一直占用项目，直到你对它调用 `codex_resume`（见[仍在运行的命令](troubleshooting.zh-CN.md#仍在运行的命令)）。
 
-更新后请重启 MCP 客户端并刷新工具缓存，先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作，再继续操作。如果跳过 `stop`，工具调用会报错 *"A broker started by a different version or configuration is still running"*，直到你停止旧版 broker 后才能继续。
+更新后请重启 MCP 客户端，重新连接并刷新 `tools/list`，让缓存或带类型的工具、生成的客户端、提示词和允许列表加载最新 schema。继续操作前先用 `codex_get` 和 `codex_history` 检查在途或结果不确定的工作。如果跳过 `stop`，工具调用会报错 *"A broker started by a different version or configuration is still running"*，直到你停止旧版 broker 后才能继续。
+
+标准的 `full` 和 `core` 客户端对需要操作标识的变更操作使用 `operation_id`，对审批流程使用 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，可在 `0.5.x` 期间为 `serve` 或 `call` 传入 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core`。不要把工具集配置写入共享 broker 设置。升级前 `0.4` broker 保留的原始原生子代理游标必须重新开始发现。迁移客户端仍可先执行一次发现遍历，再执行一次缓存偏移遍历，当前调用方则使用单一的 `nextCursor` 到 `cursor` 序列，并保持 `limit`、父任务和归档筛选条件不变。恢复旧备份会丢失备份之后产生的变更。活动句柄可能过期，变更操作绝不会自动重放。
 
 如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](configuration.zh-CN.md#工具链路径)。
 

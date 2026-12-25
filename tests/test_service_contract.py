@@ -1,6 +1,6 @@
 import asyncio
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from codex_local_mcp.backend import OptionalCapabilityUnavailable, RpcError
 from codex_local_mcp.broker import response_error
@@ -10,8 +10,8 @@ from codex_local_mcp.operation_contracts import OPERATIONS
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch, error_envelope
 from tests.helpers import FaultGate, ReconciliationClock
-from tests.mcp_wire import RecordingMCP
 from tests.native_wire import RecordingAppServer
+from tests.test_mcp_errors import call
 from tests.test_service import ServiceHarness
 
 
@@ -119,8 +119,8 @@ class ServiceContractTest(ServiceHarness):
             ("codex_subagents", "thread/list", {}),
             ("codex_revert", "thread/revert", {"before_turn_id": task["turn_id"], "confirm_history_only": True}),
             ("codex_archive", "thread/archive", {"action": "archive"}),
-            ("codex_archive", "thread/unarchive", {"action": "unarchive"}),
             ("codex_delete", "thread/delete", {"confirm_thread_id": task["thread_id"]}),
+            ("codex_archive", "thread/unarchive", {"action": "unarchive"}),
         ]
         for index, (tool, method, options) in enumerate(cases):
             with self.subTest(tool=tool, method=method, options=options):
@@ -131,6 +131,9 @@ class ServiceContractTest(ServiceHarness):
                     await self.backend.close()
                     await self.backend.start()
                     await self.service.resume(task["id"])
+                if method == "thread/unarchive":
+                    await self.service.archive(task["id"])
+                    self.assertTrue(self.service.task(task["id"])["archived"])
                 gate = self.gates[f"optional-{index}"] = FaultGate(f"optional-{index}")
                 self.rejected[method] = gate
                 key = f"unsupported-{index}"
@@ -264,16 +267,15 @@ class ServiceContractTest(ServiceHarness):
         self.assertEqual(restored.as_dict(), error.as_dict())
         self.assertIs(type(response_error({"error": "ordinary failure"})), BridgeError)
         for version in MCP_VERSIONS:
-            adapter = RecordingMCP()
-            adapter.version, adapter.ready = version, True
-            with patch("codex_local_mcp.mcp.ensure_broker", AsyncMock()), \
-                    patch("codex_local_mcp.mcp.rpc", AsyncMock(side_effect=restored)):
-                await asyncio.wait_for(adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": "codex_usage", "arguments": {}}}), 5)
-            result = adapter.frames[-1]["message"]["result"]
-            self.assertTrue(result["isError"])
-            self.assertEqual(json.loads(result["content"][0]["text"]), error_envelope(error))
-            self.assertEqual("structuredContent" in result, version >= "2025-06-18")
+            for profile, name, arguments in (("full", "codex_status", {"view": "limits"}),
+                                             ("v0.4-full", "codex_usage", {})):
+                frame, starts, calls = await asyncio.wait_for(call(version, {"name": name, "arguments": arguments},
+                    profile=profile, exchange=restored), 5)
+                self.assertEqual((starts, calls), (1, 1))
+                result = frame["result"]
+                self.assertTrue(result["isError"])
+                self.assertEqual(json.loads(result["content"][0]["text"]), error_envelope(error))
+                self.assertEqual("structuredContent" in result, version >= "2025-06-18")
 
     async def test_malformed_notification_is_quarantined_to_one_task_until_verified_resume(self):
         task = await self.start_task("approval")

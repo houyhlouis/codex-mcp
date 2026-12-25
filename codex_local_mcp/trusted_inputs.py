@@ -34,24 +34,29 @@ def _typed(value, kind):
     return kind in _TYPES and isinstance(value, _TYPES[kind])
 
 
-def _expand(schema, definitions):
-    """Only local, non-recursive leaf references emitted by compact_schema."""
-    if isinstance(schema, dict):
-        if "$ref" in schema:
-            key = schema["$ref"].removeprefix("#/$defs/")
-            if key not in definitions or schema.keys() - {"$ref", "description"}:
+def _expand(node, root):
+    """Resolve only locally emitted definitions and direct scalar parameters."""
+    if isinstance(node, dict):
+        if "$ref" in node:
+            ref = node["$ref"]
+            path, _, key = ref.rpartition("/") if isinstance(ref, str) else ("", "", "")
+            group = {"#/$defs": "$defs", "#/properties": "properties"}.get(path)
+            target = root.get(group, {}).get(key) if group else None
+            if (not isinstance(target, dict) or "$ref" in target or node.keys() - {"$ref", "description"}
+                    or group == "properties" and target.get("type") not in ("string", "integer")):
                 raise BridgeError("Unsupported schema reference", code="invalid_arguments")
-            return definitions[key]
-        return {k: _expand(v, definitions) for k, v in schema.items() if k != "$defs"}
-    if isinstance(schema, list):
-        return [_expand(v, definitions) for v in schema]
-    return schema
+            return {**target, "description": node["description"]} if "description" in node else target
+        return {k: _expand(v, root) for k, v in node.items() if k != "$defs"}
+    if isinstance(node, list):
+        return [_expand(v, root) for v in node]
+    return node
 
 
 def validate(value, schema, path="arguments"):
     """Validate a JSON value against the subset emitted by this package."""
-    if isinstance(schema, dict) and "$defs" in schema:
-        schema = _expand(schema, schema["$defs"])
+    if isinstance(schema, dict) and ("$defs" in schema or any(
+            isinstance(field, dict) and "$ref" in field for field in schema.get("properties", {}).values())):
+        schema = _expand(schema, schema)
     if schema is True:
         return
     if schema is False:

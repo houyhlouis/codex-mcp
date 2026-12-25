@@ -5,6 +5,7 @@ import json
 from unittest.mock import patch
 
 from codex_local_mcp import outcomes, protocol_tasks
+from codex_local_mcp.catalog_routes import present_result
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, encoded_size, result_size, validate
@@ -21,8 +22,14 @@ class StableScanTest(ServiceHarness):
     async def page(self, name, **options):
         view = "compact" if name == "codex_list" else "outcome"
         result = await dispatch(self.service, name, {"view": view, **options})
-        validate(result, BY_NAME[name]["outputSchema"])
-        return result
+        served = present_result(name, result, "full")
+        validate(served, BY_NAME[name]["outputSchema"])
+        if name == "codex_list":
+            self.assertEqual(served["source"], "bridge")
+            self.assertNotIn("next_offset", served)
+        else:
+            self.assertNotIn("tasks_next_offset", served)
+        return served
 
     async def test_ten_thousand_tasks_and_full_execution_namespace(self):
         project = self.service.select_project(str(self.root))

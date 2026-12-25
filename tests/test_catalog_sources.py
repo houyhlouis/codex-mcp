@@ -4,8 +4,8 @@ import unittest
 
 from codex_local_mcp import catalog_guidance, catalog_routes
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.operation_contracts import DEFAULT_HINTS, OPERATIONS, effective_hints
-from codex_local_mcp.profiles import catalog_for
+from codex_local_mcp.operation_contracts import DEFAULT_HINTS, PUBLIC_OPERATIONS, effective_hints
+from codex_local_mcp.profiles import ToolProfile, catalog_for
 
 
 class CatalogSourcesTest(unittest.TestCase):
@@ -14,11 +14,11 @@ class CatalogSourcesTest(unittest.TestCase):
             for profile in ("core", "full"):
                 catalog = catalog_for(version, profile)
                 self.assertEqual([d["name"] for d in catalog],
-                                 [name for name, op in OPERATIONS.items() if profile in op.profiles])
+                                 [name for name, op in PUBLIC_OPERATIONS.items() if profile in op.profiles])
                 for descriptor in catalog:
                     name = descriptor["name"]
                     with self.subTest(version=version, profile=profile, name=name):
-                        op = OPERATIONS[name]
+                        op = ToolProfile(profile).operations[name]
                         self.assertEqual(descriptor["description"], catalog_guidance.describe(name, profile))
                         self.assertEqual(descriptor.get("annotations"), op.annotations())
                         resolved = effective_hints(descriptor.get("annotations"))

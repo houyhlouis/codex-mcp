@@ -11,12 +11,12 @@ from pathlib import Path
 from typing import Literal
 
 from .backend import RpcError, OptionalCapabilityUnavailable
-from .catalog_routes import recovery_guidance, tool_name
+from .catalog_routes import recovery_guidance
 from .contract import NATIVE_METHODS
 from .lifecycle import BUSY, TERMINAL
 from .security import BridgeError, project_path, within, private_dir, private_file, read_project_file, same_path
 from .results import result_size
-from . import decisions, processes, workspace_processes, native_turns, sessions, native_sessions
+from . import decisions, processes, workspace_processes, native_turns, sessions, native_sessions, skill_catalog
 
 
 @dataclass(frozen=True)
@@ -144,7 +144,7 @@ class ExtendedControls:
         await self.add_input_attachments(task, inputs, images, skills)
         return inputs
 
-    async def add_input_attachments(self, task, inputs, images, skills):
+    async def add_input_attachments(self, task, inputs, images, skills, *, skill_scope=None):
         validated_images = []
         for relative in images or []:
             path = Path(relative)
@@ -152,17 +152,12 @@ class ExtendedControls:
                 raise BridgeError("Use a PNG, JPEG, WebP or GIF image", code='invalid_arguments')
             data = read_project_file(task["project"], relative, 20 * 1024 * 1024)
             validated_images.append((path.suffix.lower(), data))
-        skill_inputs = []
+        skill_inputs, skill_guard = [], None
         if skills:
-            await self.ensure_backend()
-            catalog = await self.backend.call("skills/list", {"cwds": [task["project"]], "forceReload": False})
-            for name in skills:
-                matches = [s for entry in catalog["data"] for s in entry.get("skills", []) if s["name"] == name and s.get("enabled")]
-                if len(matches) != 1:
-                    raise BridgeError(f"Skill must uniquely identify an enabled entry from {tool_name('codex_skills')}",
-                        code="invalid_arguments", details=recovery_guidance("codex_skills",
-                        "Choose one enabled skill in this project. Discovery needs the full profile."))
-                skill_inputs.append({"type": "skill", "name": name, "path": matches[0]["path"]})
+            scope = skill_scope or skill_catalog.Scope.capture(self, task_id=task["id"])
+            if scope.project != Path(task["project"]):
+                raise BridgeError("Input project changed before skill discovery", code="scope_unverified")
+            skill_inputs, skill_guard = await skill_catalog.select(self, scope, skills)
         created = []
         try:
             with self.store.transaction():
@@ -182,6 +177,7 @@ class ExtendedControls:
                 snapshot.unlink(missing_ok=True)
             raise
         inputs.extend(skill_inputs)
+        return skill_guard
 
     def retain_input_images(self, inputs):
         # Mark before sending: a lost acknowledgement must keep native history's bytes.
@@ -190,8 +186,10 @@ class ExtendedControls:
                 if item.get("type") == "localImage":
                     self.store.db.execute("UPDATE managed_images SET state='native_history',revision=revision+1 WHERE path=?", (item["path"],))
 
-    def input_guard(self, task_id, generation, inputs, token=None, *, execution=True, checkpoint=None):
+    def input_guard(self, task_id, generation, inputs, token=None, *, execution=True, checkpoint=None, skill_guard=None):
         self.check_execution(task_id, generation, token, checkpoint=checkpoint)
+        if skill_guard is not None:
+            skill_guard()
         if execution:
             self.resources.assert_execution(task_id)
         decisions.contract_guard(self, task_id)
@@ -390,18 +388,22 @@ class ExtendedControls:
         return await self.send(task_id, message)
 
     async def capabilities(self, task_id):
-        task = self.task(task_id)
-        await self.ensure_backend()
+        scope = skill_catalog.Scope.capture(self, task_id=task_id)
+        await self.ensure_backend(passive=True)
+        guard = scope.bind(self)
+        guard()
         result = {"approval_modes": ["ask", "approve_for_me"], "access": ["read", "write"],
-                  "can_accept_direct_input": task.get("can_accept_direct_input"), "codex_version": self.backend.version}
+                  "can_accept_direct_input": scope.owner["can_accept_direct_input"], "codex_version": self.backend.version}
         for key, method, params in [("collaboration_modes", "collaborationMode/list", {}),
-                                    ("permission_profiles", "permissionProfile/list", {"cwd": task["project"]})]:
+                                    ("permission_profiles", "permissionProfile/list", {"cwd": str(scope.directory)})]:
             try:
-                result[key] = await self.backend.call(method, params)
+                result[key] = await self.backend.call(method, params, before_send=guard)
             except OptionalCapabilityUnavailable as exc:
                 result[key] = {"error": exc.as_dict()}
+            guard()
         result.update(self.compatibility_fields(), native_methods=dict(NATIVE_METHODS))
         result["os_process_check"] = await self.os_process_status()
+        guard()
         return self.safe_payload(result)
 
     async def settings(self, task_id, scope="get", expected_turn_id=None, model=None, effort=None,
@@ -545,8 +547,22 @@ class ExtendedControls:
             self.store.event(task_id, "bridge/renamed", {"name": name})
         return self.get(task_id)
 
+    def require_archive_transition(self, task, action):
+        if action == "archive":
+            if task.get("archived"):
+                self.assert_writable_session(task)
+        elif action == "unarchive":
+            if not task.get("archived"):
+                raise BridgeError("This conversation is not archived. Inspect codex_get before restoring it.",
+                                  code="state_conflict")
+        else:
+            raise BridgeError("Unknown archive action", code="invalid_arguments")
+
     async def archive(self, task_id, action="archive"):
         task = self.task(task_id)
+        # Another operation may have changed the family while this one
+        # waited for its lock. Never reconcile or resume on a redundant call.
+        self.require_archive_transition(task, action)
         if action == "archive":
             for key in self.family_ids(task_id):
                 await self.reconcile_claims(key, explicit=True)
@@ -968,7 +984,8 @@ class ExtendedControls:
                     images=None, context_files=None, skills=None, operation_id=None):
         task = self.task(task_id)
         self.assert_writable_session(task)
-        inputs = None
+        inputs, skill_guard = None, None
+        skill_scope = skill_catalog.Scope.capture(self, task_id=task_id) if skills else None
         if action in ("add", "update"):
             if not prompt:
                 raise BridgeError("Queue add/update requires a prompt", code='invalid_arguments')
@@ -982,7 +999,7 @@ class ExtendedControls:
         addition = None
         params = {"threadId": task["thread_id"]}
         if inputs is not None:
-            await self.add_input_attachments(task, inputs, images, skills)
+            skill_guard = await self.add_input_attachments(task, inputs, images, skills, skill_scope=skill_scope)
             params["input"] = inputs
         if action in ("update", "delete"):
             if not queued_id:
@@ -1009,7 +1026,8 @@ class ExtendedControls:
             params.update(cursor=cursor, limit=limit)
         try:
             def guard():
-                self.input_guard(task_id, generation, params.get("input"), execution=action == "add", checkpoint=checkpoint)
+                self.input_guard(task_id, generation, params.get("input"), execution=action == "add",
+                                 checkpoint=checkpoint, skill_guard=skill_guard)
             if action == "start":
                 result = await self.turn_control(task, "thread/queue/start", params, checkpoint=checkpoint)
             else:
@@ -1383,10 +1401,11 @@ class ExtendedControls:
             await self.reconcile_claims(task_id, explicit=True)
         return self.safe_payload(result)
 
-    async def skills(self, task_id, force_reload=False):
-        task = self.task(task_id)
-        await self.ensure_backend()
-        return self.safe_payload(await self.backend.call("skills/list", {"cwds": [task["project"]], "forceReload": force_reload}))
+    async def skills(self, task_id=None, force_reload=False, *, project_id=None, workdir=None):
+        scope = skill_catalog.Scope.capture(self, task_id=task_id, project_id=project_id, workdir=workdir)
+        result, enabled, _ = await skill_catalog.read(self, scope, force_reload)
+        return self.safe_payload({**result, "scope": scope.public(), "enabled_skills": list(enabled),
+                                  "force_reload": force_reload})
 
     async def usage(self):
         await self.ensure_backend()
@@ -1399,10 +1418,10 @@ class ExtendedControls:
                 "files": task.get("files", []), "source": "Codex turn events; not an independent Git working-tree audit"}
 
     async def sessions(self, workdir=None, project_id=None, action="list", thread_id=None, cursor=None, limit=50,
-                       archived=False, confirm_stopped=False, *, access=None, approval_mode=None):
+                       archived=False, confirm_stopped=False, *, access=None, approval_mode=None, scoped_discovery=False):
         history = native_sessions.NativeSessions(self, workdir, project_id, archived)
         if action == "list":
-            return await history.discover(cursor, limit)
+            return await history.discover(cursor, limit, scoped=scoped_discovery)
         if action != "import":
             raise BridgeError("Unknown native session action", code="invalid_arguments")
         return await history.import_session(thread_id, confirm_stopped, access, approval_mode)

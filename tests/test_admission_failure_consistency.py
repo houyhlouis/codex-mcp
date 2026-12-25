@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from codex_local_mcp import cli, mcp, mcp_modern
 from codex_local_mcp.contract import MCP_LEGACY_VERSIONS, MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
@@ -42,8 +43,11 @@ class AdmissionFailureConsistencyTest(ServiceHarness):
             return error_envelope(caught.exception)
 
         host = RecordingMCP()
+        host.profile = ToolProfile.V04_FULL if "request_id" in args else ToolProfile.FULL
         host.config, host.version, host.ready = self.cfg, MCP_LEGACY_VERSIONS[-1], True
         params = {"name": tool, "arguments": args}
+        if tool == "codex_rename" and not host.profile.legacy:
+            params = {"name": "codex_organize", "arguments": {**args, "action": "rename"}}
         frontend = mcp
         if route != "legacy":
             frontend = mcp_modern
@@ -81,8 +85,8 @@ class AdmissionFailureConsistencyTest(ServiceHarness):
                 with self.subTest(route=route, hook=hook):
                     with (patch.object(self.service, hook, side_effect=error) as fault,
                           patch.object(self.service.backend, "call") as native):
-                        for _ in range(2):
-                            self.assertEqual(await self.call_failure(route, tool, {**args, "request_id": key}), expected)
+                        for field in ("operation_id", "request_id"):
+                            self.assertEqual(await self.call_failure(route, tool, {**args, field: key}), expected)
                     fault.assert_called_once()
                     native.assert_not_called()
                     row = self.operation_row(key)

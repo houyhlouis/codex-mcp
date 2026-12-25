@@ -28,7 +28,7 @@ def normalise_modern(value, base):
                 # Request sizes include timestamps and the temporary directory.
                 # Recompute from canonical content rather than pinning its raw size.
                 derived = {"content_bytes", "proposal_bytes", "preview", "preview_truncated",
-                    "details_truncated", "detail_tool", "pending_request_id", "request_id_kind"}
+                    "details_truncated", "detail_tool", "detail_arguments", "pending_request_id", "request_id_kind"}
                 source = {name: child for name, child in result.items() if name not in derived}
                 result["content_bytes"] = len(json.dumps(source, ensure_ascii=False, sort_keys=True).encode("utf-8"))
             return result

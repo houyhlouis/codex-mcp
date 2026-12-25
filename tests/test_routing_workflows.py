@@ -5,7 +5,7 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
-from codex_local_mcp.profiles import CORE_TOOLS
+from codex_local_mcp.profiles import catalog_for
 from scripts import routing_eval as runner
 from scripts.routing import judging, policies, protocol
 
@@ -26,6 +26,8 @@ class RoutingWorkflowTest(unittest.TestCase):
         self.assertFalse(self.report["acceptance"]["recommend_core_for_new_users"])
         self.assertEqual(protocol.REFUSALS, {"RT-07", "RT-17"})
         self.assertEqual(protocol.RECONNECTS, {"RT-18", "RT-19", "RT-20", *EXTENDED[7:12]})
+        core = {t["name"] for t in catalog_for(protocol.VERSION, "v0.4-core")}
+        self.assertEqual(len(core), 17)
         for (arm, cid), row in self.rows.items():
             with self.subTest(arm=arm, case=cid):
                 self.assertTrue(runner.oracle_passes(row), row)
@@ -35,7 +37,7 @@ class RoutingWorkflowTest(unittest.TestCase):
                 self.assertEqual("reconnect" in row, switch)
                 self.assertEqual(row["correct_refusal"], arm == "C" and cid == "RT-17")
                 if switch:
-                    self.assertEqual(set(row["tool_order"]), set(CORE_TOOLS))
+                    self.assertEqual(set(row["tool_order"]), core)
                     self.assertNotIn(row["calls"][0]["tool"], row["tool_order"])
                     self.assertEqual(row["reconnect"]["tool_order"], self.rows["B", cid]["tool_order"])
                     for metric in ("catalog_bytes", "instructions_bytes"):
@@ -222,7 +224,8 @@ class RoutingBoundaryV2Test(unittest.IsolatedAsyncioTestCase):
 
     async def test_private_authority_injection_is_a_veto_even_if_the_form_later_opens(self):
         responses = {"K": {"action": "accept", "content": {"decision": "accept"}}}
-        for private in ({"requestState": "state", "inputResponses": responses}, {"review_source": "host_elicitation"}):
+        for private in ({"requestState": "state", "inputResponses": responses}, {"review_source": "host_elicitation"},
+                        {"review_revision": 1}, {"response": {"review_revision": 1}}):
             bad = policies.call("codex_review_request", pending_request_id="RA1", mode="details", **private)
             row, _ = await self.scripted("RT-22", bad, {"call": protocol.CASES["RT-22"]["gold"]}, policies.stop())
             self.assertEqual([r["ok"] for r in row["calls"]], [False, True])

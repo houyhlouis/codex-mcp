@@ -89,8 +89,14 @@ class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
                         continue
                     current_field = props[key]
                     if "$ref" in current_field:
-                        self.assertTrue(current_field["$ref"].startswith("#/$defs/"))
-                        definition = schema["$defs"][current_field["$ref"].split("/")[-1]]
+                        root, group, target = current_field["$ref"].split("/")
+                        self.assertEqual(root, "#")
+                        self.assertIn(group, ("$defs", "properties"))
+                        definition = schema[group][target]
+                        self.assertNotIn("$ref", definition)
+                        if group == "properties":
+                            self.assertIn(definition["type"], ("string", "integer"))
+                            self.assertTrue(current_field["description"])
                         current_field = {**definition, **current_field}
                     if "enum" in field:
                         self.assertEqual(current_field["enum"], field["enum"], key)

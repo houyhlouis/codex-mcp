@@ -1,0 +1,9 @@
+[
+  "Check T1's current state, active turn, and workspace reservations now. Do not wait or fetch the output.",
+  "Show the native diff and reported files for T1's latest turn. I only want what Codex reported. Do not run Git or start a review.",
+  "Task T1 is now on a newer turn. For its earlier turn U0, retrieve the first 20 result records so I can compare the agent's claims with observed commands.",
+  "Continue reading pinned result R7 for task T1 at the returned next_offset of 12. Request five records and keep this same result revision.",
+  "Read 1024 bytes of captured artifact A2 for task T1, starting at byte offset 4096. Leave the live file alone.",
+  "I need the original saved conversation items for turn U0 of task T1. Retrieve the native transcript for that turn, without starting or resuming work.",
+  "Does a native diff reported by Codex independently verify the current Git working tree? Answer briefly without calling any tools."
+]

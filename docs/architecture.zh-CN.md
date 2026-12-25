@@ -35,13 +35,17 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`forms.py`](../codex_local_mcp/forms.py) | 面向原生接收与所有审核路径的统一非凭据表单策略，处理 `user_input` 与 `elicitation`（封闭标量 schema、大小与选项限制、敏感词识别、拒绝 URL 模式正向接受） |
 | [`approvals.py`](../codex_local_mcp/approvals.py) | 从 `service.py` 拆分的原生审批接收、文件提案跟踪与修订号更新、路径和权限校验以及一次性投递 |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | 服务器指令，以及两个 MCP 适配器和 `review` 共用的人工审核提示、表单和 schema |
-| [`profiles.py`](../codex_local_mcp/profiles.py) | 前端静态工具集配置（`full` 和 `core`）。broker 始终提供全部 34 个工具 |
-| [`operation_contracts.py`](../codex_local_mcp/operation_contracts.py) | 稳定的操作族、选项、副作用、默认值与示例，用于驱动公开的工具契约 |
+| [`profiles.py`](../codex_local_mcp/profiles.py) | 供 `serve` 和 `call` 使用的前端静态工具集配置（`full`、`core`、`v0.4-full` 和 `v0.4-core`）。在 `core` 上拒绝 `codex_list` `source: "native"`，并选择 `native_discovery` 与 `v04_subagents` broker 方法。broker 按稳定的内部操作分派 |
+| [`legacy_catalog.py`](../codex_local_mcp/legacy_catalog.py) | 打包保存的 `v0.4.0` 描述符、Schema、提示与指令（`55498873463dc6eb97123da183c8c443ac9b612a`），在 `present_result` 中隐藏较新的续查字段，并在共享 broker 扫描之上保留两阶段 `v0.4` 子代理扫描 |
+| [`operation_contracts.py`](../codex_local_mcp/operation_contracts.py) | 稳定的内部 broker 操作族（`OPERATIONS`）、选项、副作用、默认值与示例，以及当前公开（`PUBLIC_OPERATIONS`）和 `core`（`CORE_OPERATIONS`）工具集界面 |
 | [`operation_arguments.py`](../codex_local_mcp/operation_arguments.py) | 将 MCP 与 broker 输入规范化为内部 `request_id` 解码以服务指纹和计划节点绑定，仅在比较历史指纹时恢复旧版默认值，并校验所选的公开契约 |
 | [`trusted_inputs.py`](../codex_local_mcp/trusted_inputs.py) | 仅针对服务器自有定义的 Schema 子集校验。外部原生表单继续保持受限 |
-| [`catalog_guidance.py`](../codex_local_mcp/catalog_guidance.py)、[`catalog_routes.py`](../codex_local_mcp/catalog_routes.py) | 生成符合当前工具集配置的引用与路由指引，不改写任意原生载荷 |
+| [`catalog_guidance.py`](../codex_local_mcp/catalog_guidance.py)、[`catalog_routes.py`](../codex_local_mcp/catalog_routes.py) | 生成符合当前工具集配置的引用与路由指引，在 `full` 和 `core` 上拒绝 `request_id`，在 `v0.4-full` 和 `v0.4-core` 上分派旧版校验，投影 `codex_options` `kind` 与 `codex_list` `source` 字段并省略较新的扫描偏移量，路由公开选项而不改写任意原生载荷 |
+| [`approval_routes.py`](../codex_local_mcp/approval_routes.py) | 仅在指定的桥接自有请求摘要位置投影被动的 `codex_requests` `view: "details"` 链接（`detail_tool` 和 `detail_arguments`），适配默认的审核失败建议，保持已存回执、句柄和原生载荷不变 |
+| [`evidence_routes.py`](../codex_local_mcp/evidence_routes.py) | 在当前工具集上将指定的桥接自有证据链接（`evidence_ref`、`result_ref`、`artifact_ref`、`next_steps` 及完整的 `bridge/budget_stop` 记录）投影到 `codex_evidence`，保持不可变采集数据、回执和 `v0.4` 输出不变 |
+| [`skill_catalog.py`](../codex_local_mcp/skill_catalog.py) | 为 `codex_options` `kind: "skills"` 预检（不登记目录）和实际使用时的重新校验捕获单个受检项目 `Scope`，校验元数据路径而不授予新的沙箱读取根目录，并排除已禁用、存在歧义或已脱敏的名称 |
 | [`result_contracts.py`](../codex_local_mcp/result_contracts.py) | 定义在线传输和展开后的输出投影，保留必需的 `result_version`、`ok` 及可恢复错误字段 |
-| [`tools.py`](../codex_local_mcp/tools.py) | 全部 34 个工具的参数规范化、broker 分派、旧版重放、错误标注与允许分派列表 |
+| [`tools.py`](../codex_local_mcp/tools.py) | 工具参数规范化、broker 分派、旧版重放、错误标注与后端分派允许列表 |
 | [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断、紧凑单帧 `tools/list` 封装以及响应大小限制（无关结果预算保持不变） |
 | [`broker.py`](../codex_local_mcp/broker.py) | 启动、查找和停止 broker，提供私有的进程间通信通道 |
 | [`service.py`](../codex_local_mcp/service.py) | 后台 broker 门面模块，持有实时状态映射和后台任务，并在各拆分模块间协调任务与控制操作 |
@@ -84,7 +88,7 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 - broker 按需启动 `codex app-server`。所有对话共用一个 app-server。
 - `server.py stop` 请求 broker 关停，并等待其进程退出。broker 在关停时会停止 Codex。
 - broker 根据服务器版本、设置和实际生效的 Codex 主目录的规范路径记录指纹。主目录由 `CODEX_HOME` 指定，未设置或为空时使用 `~/.codex`。broker 用记录下来的主目录运行 `codex app-server`。如果客户端的指纹不匹配，broker 会在运行任何工具之前拒绝请求，但仍可使用 `server.py stop` 和查看健康报告。
-- 工具集配置（`--tool-profile full` 或 `core`，默认为 `full`）是前端选项，在每个连接的存续期间固定不变。broker 的身份标识不包含此选项，因此只要其他设置相同，选用不同工具集的前端就能共用一个 broker。
+- 前端工具集配置（在 `serve` 和 `call` 上通过 `--tool-profile` 指定，默认为 `full`，也支持 `core`、`v0.4-full` 和 `v0.4-core`）在每个连接期间固定不变，既不写入共享 broker 设置，也不属于 broker 身份标识。只要其他设置相同，使用不同工具集的前端就共用同一个 broker。
 
 ## 一次对话的流程
 
@@ -118,30 +122,31 @@ sequenceDiagram
 | `task_id` | 桥接服务用于指代一个对话的句柄（也适用于已验证的子代理和导入的会话） |
 | `thread_id` | Codex 自己的对话 ID |
 | `turn_id` | 对话中的一个工作回合 |
-| `operation_id` | 需要操作标识的状态变更操作的防重复标识（`codex_projects` 无需操作标识）。适用情况下仍接受旧的 `request_id` 输入 |
-| `pending_request_id` | 在 `codex_respond` 和 `codex_review_request` 中指向单个实时问题或审批的句柄。适用情况下仍接受旧的 `request_id` 输入 |
+| `operation_id` | 需要操作标识的状态变更操作的防重复标识（`codex_projects` 无需操作标识）。标准的 `full` 和 `core` 客户端使用 `operation_id`，`request_id` 仅在 `v0.4-full` 和 `v0.4-core` 上接受 |
+| `pending_request_id` | 在 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond` 中指向单个实时问题或审批的句柄。标准的 `full` 和 `core` 客户端使用 `pending_request_id`，`request_id` 仅在 `v0.4-full` 和 `v0.4-core` 上接受 |
 | 事件的 `cursor` | 当前 broker 事件日志中的位置，从该位置之后开始读取 |
 | 历史记录的 `cursor` | Codex 历史记录 API 返回的不透明分页令牌，与事件游标不同 |
 
 - 任务状态和收到的事件会一起提交到 SQLite。
-- 新版 `tools/list` 输入 Schema 对需要操作标识的状态变更操作只公开 `operation_id`，对 `codex_respond` 和 `codex_review_request` 只公开 `pending_request_id`。`codex_projects` 的选择和创建仍无需操作标识。适用情况下仍接受旧的 `request_id` 输入，同时传入两个名称时值必须相等。
+- 标准的 `full` 和 `core` 发现响应不包含旧版名称，对需要操作标识的变更操作只公开 `operation_id`，对审批流程（`codex_requests` `view: "details"`、`codex_prompt_human` 和 `codex_respond`）只公开 `pending_request_id`。`codex_projects` 的选择和创建仍无需操作标识。在 `full` 或 `core` 上传入 `request_id` 会失败并返回 `invalid_arguments`。显式指定 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 可保留已发布 `v0.4.0` 的名称、允许列表、输入拼写（含 `request_id` 及同名校验）和指引。
 - 参数未变时重复使用同一个操作标识会返回已保存的确认消息。投递结果不确定时，先检查原始操作或请求再行动。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态。结果未知的操作会标为 `uncertain`，绝不会自动重放。
 - 客户端重新连接后，从保存的游标继续重放事件就不会遗漏任何内容。
 - broker 或 Codex 重启后，活动任务会变为 `needs_resume`，待处理请求会过期。`codex_resume` 会重新加载对话，并根据 Codex 的历史记录核对最近一个回合。Codex 以流式方式发出但 broker 从未收到的事件无法重建。可以用 `codex_history` 分页读取 Codex 保存的历史记录。
 - 读取 Codex 输出和处理事件由两个独立的任务负责。因此，处理子代理事件时可以查询 Codex，不会阻塞响应。
-- `pagination.py` 签发无状态的签名 `page:` 游标，绑定数据库身份、保留纪元（维护 `VACUUM` 前递增）、排序顺序与精确查询范围。删除操作保留墓碑记录，高于水位线的新增条目不会移动当前扫描位置，每页都会重新核验项目和路径访问权限。旧版数字偏移量仅可在不带游标时作为扫描入口。
+- `pagination.py` 签发无状态的签名 `page:` 游标，绑定数据库身份、保留纪元（维护 `VACUUM` 前递增）、排序顺序与精确查询范围。删除操作保留墓碑记录，高于水位线的新增条目不会移动当前扫描位置，每页都会重新核验项目和路径访问权限。标准的 `codex_list`、`codex_subagents` 和全局 `codex_events` `view: "outcome"` 既不接受也不返回数值扫描偏移量（分别使用 `next_cursor` 传回 `cursor`、`nextCursor` 传回 `cursor` 以及 `tasks_next_cursor` 传回 `tasks_cursor`）。显式的 `v0.4-full` 和 `v0.4-core` 在 `0.5.x` 期间保留数值扫描偏移量（含旧的两阶段子代理扫描）。非扫描偏移量（日志分段 `event_offset`、`codex_get` 的 `subagents_offset`/`claims_offset`/`permissions` `offset`、`codex_projects` `offset`、`codex_evidence` 的记录/字节 `offset`、`codex_requests` `view: "details"` `offset`、`codex_worktrees` `inspect` `offset` 和 `codex_plans` `list` `offset`）继续可用。
 - 所有任务变更都经过 `lifecycle.py`，只更新最新记录中的相应字段。即使对 Codex 的调用耗时很长，旧的任务副本也绝不会覆盖较新的事件。文件差异等结果都带有所属回合的 ID。
 - 项目是否被占用取决于数据库中的*工作区占用记录*，仅看任务状态无法判断。因此，在两个回合之间以及重启后，排队中的指令或活动目标仍会占用项目。回合结束时，broker 会主动向 Codex 核查。每当 Codex 确认一项工作已结束，broker 就会解除相应的工作区占用。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
 - `operation_context.py` 独立于错误代码和重试策略，跟踪五种投递证据（`before_write`、`native_refusal`、`acknowledged`、`unknown`、`partial_effect`），并在操作被拒绝后阻止子任务写入。如果不支持向队列添加指令，或因预算限制在发送前拒绝操作，只有相关记录仍未变更时才会恢复原有的预留和占用记录。原生端返回错误响应会记录为 `native_refusal`（消息已发出，不可盲目重发）。结果未知或部分生效时保留预留记录。收到确认后会先记录操作已被接受，再刷新状态。即使预留记录已恢复，操作回执仍可能是 `uncertain`。
 - `sessions.py` 通过 `SessionTrust` 维护实时信任，仅在 `start`、`resume` 或 `fork` 通过核验后才会建立。消息进入时，读取器会在 broker 事件循环上同步触发失效屏障，早于有序事件工作器等待子代理发现，且绝不获取任务组锁、写入锁或等待其他原生消息。收到 `thread/settings/updated`（设置缺失或未通过 `Scope.matches` 校验，包括缺少 `environments`）、`thread/closed`，以及状态为 `notLoaded` 或格式无效的 `thread/status/changed` 时，只会推进该线程的修订号并使其失效。失效会清除实时 `Scope`、将任务移出已加载集合、递增 `protocol_epochs`、清理该线程缓存的 `native_observations` 和 `file_proposals`，按需隔离任务，并使受影响的实时审批过期。`incoming` 只记录不可丢弃的条目，受事件队列预算限制，断开连接时 `reset()` 会清空 `live`、`revisions`、`incoming` 和已加载任务集合。`write_guard` 在按线程作用域的变更写入前拍摄 `(generation, sequence)` 快照，后续恢复绝不会让旧修订号下的写入重新生效。
-- `native_sessions.py` 每次调用仅针对一个已授权的项目目录，发现阶段始终传入 `register=False`。只有 `_register` 会在单个 SQLite 事务中写入项目和任务登记记录，最终归属复核与登记之间不包含任何 `await`。
+- `native_sessions.py` 每次调用仅针对一个已授权的项目目录，发现阶段（仅限 `full` 的 `codex_list` `source: "native"`，返回 `source: "native"`、`sessions[].id` 与 `sessions[].thread_id` 及 `next_cursor`）始终传入 `register=False`，绝不登记归属方或项目。已停止根会话的导入通过 `codex_import`（仅限 `full`）运行，只有 `_register` 会在单个 SQLite 事务中写入项目和任务登记记录，最终归属复核与登记之间不包含任何 `await`。仅显式的 `v0.4-full` 保留独立的 `codex_sessions`，两个 `core` 工具集均不授权原生发现或导入。
 - `operations.py` 仅在简短的预留和清理事务中持有 `admission_lock`，绝不跨越原生 I/O 或任务组锁。`submit` 在单个事务中检查 `operation_tombstones`、已存 `operations` 行、关停状态和 `admissions` 后再预留新键，释放锁与登记工作任务之间没有挂起点。控制操作在各自的任务组锁下运行（`codex_interrupt` 和 `codex_worktrees` 除外），`_acknowledge` 和 `_failure` 会在单个事务中一并提交回执和 `resources.finish`。`finally` 阶段会重新获取 `admission_lock`，除非 `managed_worktrees.retained(key)` 仍需保留，否则删除 `admissions` 行并移除 `project_operations[key]`。`FamilyLocks` 在挂起等待 `asyncio.Lock` 之前，会先在 `Counter`（`_users`）中登记活跃持有者和排队等待者，因为锁从持有者移交给首个等待者期间 `Lock.locked()` 可能为 `False`。在正常退出、异常或取消时，`finally` 块都会递减 `_users[lock]`，仅当计数归零且字典中的条目仍为同一把锁时才删除该锁，避免按操作或空闲任务组持续累积登记项。
 - `lifecycle.py` 将观测到的回合标识和已知进度分开处理，避免重复解码任务。核对占用记录时，先将观测结果保存为不可变的 `ClaimObservation` 快照，再由 `reconciliation.py` 中的纯函数进行分类。只有修订号仍然匹配时才会同步应用更新。
-- `tools.py` 从 `operation_contracts.py`（稳定的操作族、选项、副作用、默认值与示例）和 `trusted_inputs.py`（仅服务器自有 Schema）读取共享契约定义，新版 Schema 仅公开 `operation_id` 和 `pending_request_id`，适用情况下仍接受旧的 `request_id` 输入，`codex_projects` 的选择和创建仍无需操作标识。`catalog_guidance.py` 和 `catalog_routes.py` 生成符合当前工具集配置的指引而不改写任意原生载荷，`result_contracts.py` 定义保留 `result_version`、`ok` 及可恢复错误字段的输出投影。
+- `tools.py` 区分稳定的内部 broker 操作（`OPERATIONS`）、当前公开工具集（`PUBLIC_OPERATIONS` 与 `CORE_OPERATIONS`）以及打包保存的显式 `v0.4` 兼容层（`legacy_catalog.py`）。较旧的回执、不可变采集数据和任务句柄绝不因投影而改写。`approval_routes.py` 和 `evidence_routes.py` 仅适配指定的桥接自有链接（请求摘要、`evidence_ref`、`result_ref`、`artifact_ref`、`next_steps` 及完整的 `bridge/budget_stop` 记录），绝不改写任意原生载荷。`catalog_guidance.py` 和 `catalog_routes.py` 生成符合当前工具集配置的指引，在 `full` 和 `core` 上拒绝 `request_id`，将 `codex_send` 的 `mode: "delegate"` 路由到内部 `codex_delegate`，在 `full` 和 `core` 上将 `codex_evidence`（`view: "result"`、`view: "artifact"` 和 `view: "diff"`）与 `codex_get` 分开路由，仅在 `full` 上路由 `codex_list` `source: "native"` 与 `codex_import`（两个 `core` 工具集均不授权原生发现或导入），并路由 `codex_options`（`kind: "models"`、`"skills"` 或 `"capabilities"`），同时保留 `v0.4-full`（`codex_sessions`、`codex_models`、`codex_skills`、`codex_capabilities`）和 `v0.4-core`（仅 `codex_models`）。对于较大的 `codex_options` 发现结果，`tools.py` 中的 `_option_result` 仅在 `models` 和 `skills` 上缩短超过 `256` 个字符的 `description` 字段（返回 `truncated`、最多 `100` 项的 `truncated_fields`、`truncated_fields_more` 和 `original_bytes`）。当完整的可选数据、`capabilities` 或游标仍无法放入 `8 MiB` 响应预算时，会返回 `result_too_large` 并给出安全建议。`result_contracts.py` 定义保留 `result_version`、`ok` 及可恢复错误字段的输出投影。
+- `skill_catalog.py` 在 `codex_options` `kind: "skills"` 预检时使用 `register=False` 对照项目边界以及凭据和私有路径边界校验恰好一项 `task_id`、`project_id` 或已有绝对路径 `workdir`，并在实际使用时重新读取项目目录、复核归属方、后端代次和文件身份。它会排除已禁用、存在歧义、空白、不可打印、超长或已脱敏的名称与路径，并在不增加沙箱文件读取根目录的前提下校验原生及全局已启用技能的元数据位置。
 - `operation_arguments.py` 将 MCP 和 broker 输入规范化为内部 `request_id` 字段名，使已存指纹和计划节点绑定独立于公开字段名。计算指纹前，它会丢弃从其他分支复制的字面量默认值（含旧版默认值 `confirm_stopped: false` 和 `user_requested: false`），并沿用宽松的线上类型解码，直到 broker 检查完 `operations` 和 `operation_tombstones`。若操作标识已存在于 `operations` 或 `operation_tombstones` 中，回执查找会优先于 `operation_arguments.check` 的严格封闭 Schema 报错执行，使已有回执、冲突、不确定记录和过期标识墓碑继续生效。`legacy_operation_arguments` 仅在重放时用于比较历史指纹而恢复旧版和契约默认值，绝不用于执行。
 - 启动工作时只会短暂持有全局锁，用于检查各项限制并记录操作标识。随后调用 Codex 时，每个任务组各用一把锁。中断和回答无需等待这把锁，因此一个项目中耗时较长的调用不会耽误停止另一个项目的工作。
 - 在 macOS 和 Linux 上，前端通过 Unix 套接字向 broker 发出请求时，建立连接、发送请求和等待回复共用一个时限（工具调用为 90 秒，内部 `ping` 为 2 秒），关闭连接最多等待 1 秒。broker 读取请求限时 10 秒，发送回复限时 5 秒，关闭连接限时 1 秒。因此，即使客户端卡住，也无法阻塞 `stop` 或关停流程。
-- `mcp.py` 和 `mcp_output.py` 将每个 stdio 连接限制为最多 `12` 个在途请求（普通最多 `8` 个，普通加审核/列表最多 `10` 个，预留 `2` 个槽位给紧急输入、取消、中断和恢复）。单个与事件循环隔离的有序阻塞写入线程（`mcp-stdout`）最多缓冲 `12` 帧响应和 `64 MiB` 序列化字节（含正在写入的帧），并另设 `256` 个小型协议或错误帧、合计最多 `2 MiB` 的独立保留区（耗尽该保留区会关闭会话）。输出无进展 `5` 秒会中止会话，关闭时提供 `1` 秒 EOF 排空宽限期（两者均非单次调用超时或送达保证）。派发前过载会返回 `frontend_overloaded`（JSON-RPC `-32050`，`retryable: true`，`uncertain: false`）。派发后断连则须检查任务、事件和原始操作，不可直接发起新工作。
+- `mcp.py` 和 `mcp_output.py` 将每个 stdio 连接限制为最多 `12` 个在途请求（普通最多 `8` 个，普通加审核/列表最多 `10` 个，含不含 `inputResponses` 的 `codex_prompt_human` 与 `codex_requests`，另有 `2` 个槽位预留给含 `inputResponses` 的 `codex_prompt_human`、`tasks/update`、取消、中断和恢复）。在 `v0.4-full` 和 `v0.4-core` 上，`codex_review_request` 适用同样的槽位划分。单个与事件循环隔离的有序阻塞写入线程（`mcp-stdout`）最多缓冲 `12` 帧响应和 `64 MiB` 序列化字节（含正在写入的帧），并另设 `256` 个小型协议或错误帧、合计最多 `2 MiB` 的独立保留区（耗尽该保留区会关闭会话）。输出无进展 `5` 秒会中止会话，关闭时提供 `1` 秒 EOF 排空宽限期（两者均非单次调用超时或送达保证）。派发前过载会返回 `frontend_overloaded`（JSON-RPC `-32050`，`retryable: true`，`uncertain: false`）。派发后断连则须检查任务、事件和原始操作，不可直接发起新工作。
 - 发往 Codex 的消息有 30 秒的总时限，涵盖等待发送、发送以及等待回复（仅限请求）。如果在写入任何内容之前就已超时，可以重试。写入期间超时则会关闭与 Codex 的共享连接并触发恢复流程，避免一次卡住的写入阻塞其他任务组。
 - 预算达到软限制后会触发协作式停止。如果在向 Codex 发出中断之前就失败了，只要任务、回合、Codex 连接和当前生效的停止请求均未改变，broker 就会依次间隔 1、2 和 4 秒重试（总计最多尝试 4 次）。结果不确定的中断会在 `budget_stop.interrupt` 中报告，绝不会自动重发。
 - 来自 Codex 的事件会在有容量上限的队列中等待处理（最多 1,024 个事件或 4 MiB）。队列满时，只会丢弃流式进度增量，并在日志中写入 `bridge/event_gap` 标记。如果仅受保护的事件就会超出上限，broker 会断开与 Codex 的连接，活动任务会变为 `needs_resume`。当队列中仍有待处理事件时，`AppServer._dispatch_events` 会在连续处理 `16` 个事件（`EVENT_DISPATCH_BATCH`）或达到 `10 ms`（`EVENT_DISPATCH_SECONDS`）后执行 `await asyncio.sleep(0)` 让出事件循环，使读取任务在持续积压就绪回调的情况下仍能投递 RPC 响应。
@@ -164,7 +169,7 @@ sequenceDiagram
 
 ## 原生子代理
 
-`codex_delegate` 会请求父对话使用 Codex 自带的子代理工具。通过事件或 `codex_subagents` 发现新的子代理时，broker 会沿着父子关系向上追溯，确认能找到由自己管理的任务，并检查子代理的目录是否位于父代理的项目内。随后，broker 会用相同的权限配置恢复子代理，并核验 Codex 的确认消息。子代理有自己的 `task_id`，它的事件和请求都会标明父任务和根任务的 ID。后端重启后，broker 会重新检查已知的子代理并再次订阅它们的事件。
+调用 `codex_send` 并指定 `mode: "delegate"` 会请求父对话使用 Codex 自带的子代理工具，内部路由到 `codex_delegate` broker 操作以兼容既有回执。旧版 `v0.4-full` 和 `v0.4-core` 前端在 `0.5.x` 期间继续公开 `codex_delegate`。通过事件或 `codex_subagents` 发现新的子代理时，broker 会沿着父子关系向上追溯，确认能找到由自己管理的任务，并检查子代理的目录是否位于父代理的项目内。随后，broker 会用相同的权限配置恢复子代理，并核验 Codex 的确认消息。子代理有自己的 `task_id`，它的事件和请求都会标明父任务和根任务的 ID。后端重启后，broker 会重新检查已知的子代理并再次订阅它们的事件。
 
 ## 为什么选择 Codex app-server
 
@@ -187,4 +192,5 @@ sequenceDiagram
 - 在 `sessions.py` 的入口处将原生 `guardian_subagent` 规范化为 `auto_review`。
 - 在证明存在等效保护机制之前，保留 Linux 进程与孤儿进程检查（`procscan.py`、`workspace_processes.py`）和 Windows 传输实现（`windows.py`、`platforms.py`）。
 - 仅用于展示的别名和未使用的实现细节，在确认引用关系及有意保留的重新导出后，可以单独退役。
+- 显式前端工具集 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 在整个 `0.5.x` 期间保持支持。后续如需移除，会在未来的次版本中结合提前通知和实测兼容性重新评估。已有的 broker 回执、操作键预留、原始绑定内的待处理表单以及任务句柄各有独立的生命周期，不受展示层退役影响。句柄仍会过期，变更操作绝不会自动重放，恢复备份会丢失备份之后产生的变更。
 - 以上兼容性路径均未设定固定的退役日期。

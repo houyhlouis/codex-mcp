@@ -108,6 +108,13 @@ class Arm:
     tools: list
     instructions: str
 
+    @property
+    def profile(self):
+        """Select the real frontend independently of the pinned study text."""
+        if self.name in ARMS:
+            return "v0.4-core" if self.name == "C" else "v0.4-full"
+        return self.name.removeprefix("candidate-")
+
     def measurements(self):
         catalog = compact({"tools": self.tools})
         instructions = self.instructions.encode("utf-8")

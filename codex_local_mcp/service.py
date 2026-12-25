@@ -10,10 +10,10 @@ from contextvars import ContextVar
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import approvals, event_processor, operations, projects, sessions, native_sessions
+from . import approvals, event_processor, operations, projects, sessions, native_sessions, skill_catalog
 from .operations import WorkspaceBusy
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
-from .catalog_routes import recovery_guidance, tool_name
+from .catalog_routes import parent_guidance, recovery_guidance, tool_name
 from .contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, native_reply_error
 from .extensions import ExtendedControls
 from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
@@ -22,6 +22,7 @@ from .results import bounded_result
 from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns
 from .managed_worktrees import ManagedWorktrees
 from .operation_arguments import arguments as operation_arguments
+from .operation_contracts import OPERATIONS
 from .operation_context import OperationContext
 from .task_dependencies import Dependencies
 from .execution_plans import Scheduler
@@ -628,26 +629,55 @@ class Service(ExtendedControls):
         return await self.scheduler.call(**args)
 
     async def models(self, cursor=None, limit=100):
-        await self.ensure_backend()
-        return await self.backend.call("model/list", {"cursor": cursor, "limit": limit})
+        await self.ensure_backend(passive=self.current_operation.get() is None)
+        params = {"cursor": cursor, "limit": limit}
+        restart = "Restart model discovery without a cursor."
+
+        def invalid():
+            return BridgeError("Codex returned an invalid model page or cursor. " + restart,
+                               code="native_protocol_incompatible", next_steps=[restart],
+                               details={"method": "model/list", "codex_version": self.backend.version})
+
+        try:
+            page = await self.backend.call("model/list", params)
+        except NativeCompatibilityError as exc:
+            raise invalid() from exc
+        # Direct backend adapters must meet the same row and cursor contract
+        # as stdio. Check the raw token before any transport can redact it.
+        if native_reply_error("model/list", params, {"result": page}):
+            raise invalid()
+        after = page.get("nextCursor")
+        if after is not None:
+            maximum = OPERATIONS["codex_models"].properties["cursor"]["maxLength"]
+            if not after or len(after) > maximum or after == cursor or redact(after) != after:
+                raise invalid()
+            try:
+                after.encode("utf-8")
+            except UnicodeEncodeError:
+                raise invalid() from None
+        return page
 
     async def choose_model(self, model=None, effort=None, service_tier=None):
         cursor, seen = None, set()
-        while cursor not in seen and len(seen) < 100:
+        for _ in range(100):
             seen.add(cursor)
             page = await self.models(cursor)
+            cursor = page.get("nextCursor")
+            if cursor is not None and cursor in seen:
+                raise BridgeError("Model catalog pagination did not terminate", code='invalid_arguments')
             selected = next((m for m in page["data"]
                              if (model in (m["id"], m["model"]) if model else m["isDefault"])), None)
             if selected is not None:
                 break
-            cursor = page.get("nextCursor")
-            if not cursor:
-                raise BridgeError("Model is not in the visible Codex catalog; call codex_models", code='invalid_arguments')
+            if cursor is None:
+                raise BridgeError("Model is not in the visible Codex catalog.", code="invalid_arguments",
+                                  details={"recovery_action": "discover_models"})
         else:
             raise BridgeError("Model catalog pagination did not terminate", code='invalid_arguments')
         selected_effort = effort or selected["defaultReasoningEffort"]
         if selected_effort not in [e["reasoningEffort"] for e in selected["supportedReasoningEfforts"]]:
-            raise BridgeError("Unsupported reasoning effort for this model; call codex_models", code='invalid_arguments')
+            raise BridgeError("Unsupported reasoning effort for this model.", code="invalid_arguments",
+                              details={"recovery_action": "discover_models"})
         if service_tier is not None and service_tier != "default" and service_tier not in [x["id"] for x in selected.get("serviceTiers", [])]:
             raise BridgeError("Service tier is not offered for this model", code='invalid_arguments')
         return selected["model"], selected_effort
@@ -838,6 +868,8 @@ class Service(ExtendedControls):
         if archived:
             failure.details.update(recovery_guidance("codex_archive",
                 "Workspace retained. Check for surviving processes before restoring archived tasks."))
+            failure.details["archived_owners"] = [{"task_id": key, "thread_id": self.store.task_head(key)["thread_id"]}
+                                                  for key in sorted(archived)[:8]]
         return failure
 
     def admission(self):
@@ -1457,6 +1489,10 @@ class Service(ExtendedControls):
         exclude = args.get("task_id")
         if args.get("task_id"):
             task = self.task(args["task_id"], allow_deleted=name == "codex_delete", light=True)
+            if name == "codex_archive":
+                # Receipt lookup precedes admission. Reject redundant new
+                # changes before a capacity check can trigger reconciliation.
+                self.require_archive_transition(task, args.get("action", "archive"))
             family, project = task.get("root_task_id", task["id"]), task["project"]
         elif name in ("codex_start", "codex_sessions"):
             descriptor = self.select_project(args.get("workdir"), args.get("project_id"), register=False)
@@ -1647,6 +1683,7 @@ class Service(ExtendedControls):
             return await self.operation(request_id, "codex_start", values, lambda: self.start(**values))
         project = Path(self.select_project(workdir, project_id, register=False)["path"])
         inputs = self.text_input(project, prompt, context_files)
+        skill_scope = skill_catalog.Scope.capture(self, workdir=workdir, project_id=project_id) if skills else None
         with self.store.transaction():
             descriptor = self.register_project(project)
         await self.check_capacity(str(project))
@@ -1662,7 +1699,7 @@ class Service(ExtendedControls):
                 "summary": "", "files": [], "commands": [], "plan": [], "usage": None,
                 "approval_mode": approval_mode, "collaboration_mode": collaboration_mode,
                 "service_tier": service_tier, "name": name, "archived": False, "requested_settings": requested_settings}
-        await self.add_input_attachments(task, inputs, images, skills)
+        skill_guard = await self.add_input_attachments(task, inputs, images, skills, skill_scope=skill_scope)
         with self.store.transaction():
             task = self.lifecycle.create(task)
             self.resources.bind(request_id, task["id"])
@@ -1673,7 +1710,8 @@ class Service(ExtendedControls):
             snapshot = self.trust.snapshot()
             options = await self.thread_options(task)
             result = await self.backend.call("thread/start", {**options, "ephemeral": False,
-                                             "historyMode": "paginated", "dynamicTools": [PARENT_TOOL]})
+                                             "historyMode": "paginated", "dynamicTools": [PARENT_TOOL]},
+                                             **({"before_send": skill_guard} if skill_guard else {}))
             fields = self.verify_thread(task, result, snapshot, create=True)
             with self.store.transaction():
                 self.lifecycle.attach(task["id"], result["thread"]["id"])
@@ -1689,7 +1727,7 @@ class Service(ExtendedControls):
                         if restored is not None and claim:
                             self.restore_rejected_claim(task["id"], "turn", claim["revision"], None)
                     raise
-            return await self.start_turn(task, prompt, inputs, output_schema, checkpoint=snapshot)
+            return await self.start_turn(task, prompt, inputs, output_schema, checkpoint=snapshot, skill_guard=skill_guard)
         except Exception:
             latest = self.store.get("tasks", task["id"])
             with self.store.transaction():
@@ -1767,9 +1805,9 @@ class Service(ExtendedControls):
             raise BridgeError("This native child does not accept direct input. Send instructions through its parent.",
                 code="state_conflict",
                 details={"recovery_action": "delegate_to_parent"},
-                next_steps=[f"Use {tool_name('codex_delegate')} on its parent"])
+                next_steps=[parent_guidance()])
 
-    async def start_turn(self, task, prompt, inputs=None, output_schema=None, *, checkpoint=None):
+    async def start_turn(self, task, prompt, inputs=None, output_schema=None, *, checkpoint=None, skill_guard=None):
         checkpoint = checkpoint or self.trust.snapshot()
         self.trust.check(checkpoint, task["thread_id"])
         settings = {k: task[k] for k in ("model", "effort")}
@@ -1797,7 +1835,8 @@ class Service(ExtendedControls):
                 params["outputSchema"] = output_schema
             boundary = self.lifecycle.turn_boundary(previous)
             result = await self.backend.call("turn/start", params,
-                before_send=lambda: self.input_guard(task["id"], generation, params["input"], token, checkpoint=checkpoint))
+                before_send=lambda: self.input_guard(task["id"], generation, params["input"], token,
+                                                     checkpoint=checkpoint, skill_guard=skill_guard))
             self.check_execution_reply("turn/start", params, result, turn_boundary=boundary)
             context = self.delegation_context.get()
             if context is not None:
@@ -2029,7 +2068,7 @@ class Service(ExtendedControls):
         self.resources.assert_execution(task_id)
         self.require_direct_input(task)
         checkpoint = self.trust.snapshot()
-        await self.add_input_attachments(task, inputs, images, skills)
+        skill_guard = await self.add_input_attachments(task, inputs, images, skills)
         if mode == "steer":
             if task["status"] not in ("running", "waiting") or not expected_turn_id or task["turn_id"] != expected_turn_id:
                 raise BridgeError("Steering requires the current active expected_turn_id", code='stale_turn')
@@ -2039,7 +2078,8 @@ class Service(ExtendedControls):
                 raise BridgeError("Resume and reconcile the disconnected task before steering", code='state_conflict')
             params = {"threadId": task["thread_id"], "expectedTurnId": expected_turn_id, "input": inputs}
             result = await self.backend.call("turn/steer", params,
-                before_send=lambda: self.input_guard(task_id, task["verified_generation"], inputs, checkpoint=checkpoint))
+                before_send=lambda: self.input_guard(task_id, task["verified_generation"], inputs,
+                                                     checkpoint=checkpoint, skill_guard=skill_guard))
             self.check_execution_reply("turn/steer", params, result)
             with self.store.transaction():
                 self.store.event(task_id, "bridge/steered", {"text": prompt, "result": result})
@@ -2055,7 +2095,7 @@ class Service(ExtendedControls):
         await self.check_capacity(task["project"], exclude=task_id)
         task["model"], task["effort"] = await self.choose_model(model or task["model"],
             effort if effort else (None if model and model != task["model"] else task["effort"]))
-        return await self.start_turn(task, prompt, inputs, output_schema, checkpoint=checkpoint)
+        return await self.start_turn(task, prompt, inputs, output_schema, checkpoint=checkpoint, skill_guard=skill_guard)
 
     async def send_interrupt(self, task_id, expected_turn_id, *, before_send=None):
         task = self.task(task_id)

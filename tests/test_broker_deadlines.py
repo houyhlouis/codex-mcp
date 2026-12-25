@@ -167,7 +167,7 @@ class MockDeadlineTest(unittest.IsolatedAsyncioTestCase):
     async def test_submitted_human_review_with_lost_reply_reports_uncertainty(self):
         adapter = mcp.MCP(self.config)
         adapter.version, adapter.capabilities = "2025-11-25", {"elicitation": {"form": {}}}
-        request = {"id": "pending", "kind": "command_approval", "params": {}}
+        request = {"id": "pending", "kind": "command_approval", "revision": 7, "params": {}}
         async def answer(message):
             adapter.pending_ui[message["id"]].set_result({"result": {"action": "accept", "content": {"decision": "accept"}}})
         adapter.write = answer
@@ -175,6 +175,11 @@ class MockDeadlineTest(unittest.IsolatedAsyncioTestCase):
         with patch.object(mcp, "fetch_review_request", AsyncMock(return_value=request)), rpc_clock() as advance:
             task = asyncio.create_task(adapter.review(request["id"]))
             await gate.wait()
+            self.writer.write.assert_called_once()
+            submitted = json.loads(self.writer.write.call_args.args[0])
+            self.assertEqual(submitted["method"], "review")
+            self.assertEqual(submitted["args"], {"request_id": request["id"], "review_revision": request["revision"],
+                "review_source": "host_elicitation", "response": {"decision": "accept"}})
             advance(91)
             with self.assertRaises(TimeoutError) as caught:
                 await settled(task)

@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
-from . import approvals, authority, decisions, forms
+from . import approval_routes, approvals, authority, decisions, forms
 from .execution_results import acknowledged_turn, check_receipt, terminal_projection
 from .lifecycle import TERMINAL
 from .mcp_presentation import review_form, review_notice
@@ -438,7 +438,9 @@ class ProtocolTasks:
                 issued, bindings, details = self.prepare_inputs(record, visible, form, deny_only=deny_only)
                 result["inputRequests"] = issued
                 result["_meta"] = {"codex-local-mcp/pendingRequests": details}
-                if encoded_size(result) <= RESULT_BUDGET - 2048:
+                # Allow for the longer public link on every visible entry.
+                # Labels and server metadata still need their own reserve.
+                if encoded_size(approval_routes.protocol(result, approval_routes.BUDGET_PROFILE)) <= RESULT_BUDGET - 2048:
                     break
             if bindings != record["inputs"]:
                 record = update_execution(self.store, record["id"], {"inputs": bindings}, expected=record["revision"])
@@ -471,7 +473,7 @@ class ProtocolTasks:
         if more:
             parts.append(f"Showing 32 requests. Page through codex_requests for task_id {record['bridge_task_id']} for the rest.")
         if more or any(d.get("input_key") not in issued and d["kind"] != "parent_question" for d in details):
-            parts.append("Inspect codex_requests and codex_review_request mode=details. For local review of supported "
+            parts.append("Inspect codex_requests. For local review of supported "
                          "requests, run server.py review REQUEST_ID.")
         return " ".join(parts)
 
@@ -659,7 +661,7 @@ class ProtocolTasks:
                     raise BridgeError("The issued human form expired or changed", code="stale_request")
             else:
                 if scoped:
-                    raise BridgeError("Thread-scoped elicitation needs ordinary human review; use codex_review_request", code="human_review_required")
+                    raise BridgeError("Thread-scoped elicitation needs ordinary human review.", code="human_review_required")
                 if not binding.get("issued"):
                     if not form:
                         raise BridgeError("Positive MCP input requires this request's issued human form", code="human_review_required")
@@ -878,18 +880,23 @@ class ProtocolTasks:
             record = read_execution(self.store, request_state)
         except BridgeError as exc:
             if exc.code == "not_found":
-                raise BridgeError("Review state expired or unknown; fetch codex_review_request again", code="stale_request") from exc
+                raise BridgeError("Review state expired or unknown. Refresh pending requests before asking again.",
+                                  code="stale_request") from exc
             raise
         if (record.get("tool_name") != "codex_review_request" or record["state"] != "input_required"
                 or len(record["inputs"]) != 1):
             raise BridgeError("No active human review matches this state", code="stale_request")
         binding, = record["inputs"].values()
         if (binding.get("issued") is not True or binding.get("request_id") != request_id
-                or binding.get("generation") != record["generation"] or binding.get("turn_id") != record["turn_id"]
-                or binding.get("review_mode") != mode):
-            raise BridgeError("Review state belongs to a different request or mode", code="stale_request")
+                or binding.get("generation") != record["generation"] or binding.get("turn_id") != record["turn_id"]):
+            raise BridgeError("Review state belongs to a different request", code="stale_request")
         if not isinstance(responses, dict) or set(responses) != set(record["inputs"]):
             raise BridgeError("Review response does not match the issued elicitation", code="stale_request")
+        if binding.get("review_mode") != mode:
+            if binding.get("review_mode") is None and mode == "prompt":
+                raise BridgeError("This form was issued without a mode. Continue in the original v0.4 profile "
+                                  "without mode or offset", code="stale_request")
+            raise BridgeError("Continue with the original review mode", code="stale_request")
         if mode == "prompt" and not form:
             raise BridgeError("Prompt responses require form elicitation on this request", code="human_review_required",
                 next_steps=["Restore form support, run server.py review REQUEST_ID locally, or deny with codex_respond"])

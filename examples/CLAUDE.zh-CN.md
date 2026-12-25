@@ -6,8 +6,8 @@
 
 - 用 `codex_projects` 选择或创建项目文件夹，然后调用 `codex_start`，传入该项目的 `project_id`（或以绝对路径指定 `workdir`）。
 - 告诉 Codex 具体目标、预期结果、相关限制和测试方法。绝不要包含密码、令牌或密钥。
-- 只使用 `codex_models` 列出的模型与推理强度组合。
-- 每次执行需要操作标识的状态变更调用时，使用全新且唯一的 `operation_id`（`codex_projects` 的选择和创建无需操作标识）。仅在回复丢失后安全且参数未变时复用同一标识重试。投递结果不确定时先检查原始操作再行动，已过期的标识仍保持保留状态。在 `codex_respond` 和 `codex_review_request` 中使用 `pending_request_id` 传入待处理请求的 ID。旧名 `request_id` 仅作为未公开的兼容别名按对应含义继续接受，同时传入两个名称时值必须相等。
+- 只使用 `codex_options`（`kind: "models"`）列出的可见模型、推理强度和服务等级组合（可见不代表账户有权使用）。启动工作前可用 `codex_options`（`kind: "skills"`，传入 `task_id`、`project_id` 或已有绝对路径 `workdir`）发现精确的已启用技能名称（不接受路径）。
+- 每次执行需要操作标识的状态变更调用时，使用全新且唯一的 `operation_id`（`codex_projects` 的选择和创建无需操作标识）。仅在回复丢失后安全且参数未变时复用同一标识重试。投递结果不确定时先检查原始操作再行动，已过期的标识仍保持保留状态。在 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond` 中使用 `pending_request_id` 传入待处理请求的 ID。当前的 `full` 和 `core` 工具集拒绝在输入中使用 `request_id`。
 - 保存返回的 `task_id`，后续处理相关工作时继续使用它。
 
 ## Codex 工作期间
@@ -16,22 +16,22 @@
 - 要同时观察多个任务，只需调用一次 `codex_events`，传入 `"view": "outcome"` 和 `task_ids`，并在下次调用时将收到的 `cursors` 原样传回。
 - 只需等待时，用 `"view": "compact"` 轮询以节省上下文。回合结束后，再用 `codex_get` 读取一次完整结果。
 - 对于 `parent_question` 请求（`ask_parent`），请自己用 `codex_respond` 和 `{"text": "..."}` 回答。如果请求的 `decision_summary` 中包含选项，请加上 `"decision"`，其中包含请求给出的 `id`、`context_hash` 和你选定的 `option_id`。
-- 用 `codex_review_request` 将审批请求和需要用户回答的问题展示给用户本人。如果客户端无法显示提示框，请用户运行 `python3 server.py review PENDING_ID`。绝不能凭空认定用户已同意。你可以自行拒绝请求。标有 `person_review_required` 的请求只能由用户本人接受。
+- 查看待审批提案时默认使用 `codex_requests`（`view: "details"`、`pending_request_id`）被动读取，即使省略 `offset` 也绝不弹出提示框或升级为交互流程。只有确实需要人工决定时，才显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。如果客户端无法显示提示框，请让请求保持待处理，并请用户运行 `python3 server.py review PENDING_ID`。绝不能凭空认定用户已同意或把调用方文本当作人工同意。你可以自行用 `codex_respond` 拒绝请求。标有 `person_review_required` 的请求只能由用户本人接受。
 - 引导和中断都需要当前的 `turn_id`。请求中断后，请等待状态变为 `interrupted`。
 - 不要在同一个文件夹或相互重叠的目录中运行两个独立任务。并行工作时，请使用各自独立的工作树。如果回合已经结束但项目仍显示为忙碌，`codex_get` 会在 `workspace_claims` 中列出原因。
 
 ## 完成工作
 
 - 如实报告任务状态、修改的文件、执行的命令及其退出码、测试结果、失败情况和剩余工作。不能将状态为 `interrupted` 或 `failed` 的回合算作成功。
-- 报告应以调用 `codex_get` 并指定 `"view": "result"` 得到的结果为依据。它会将 Codex 自己的说法与其报告的命令和修改分开列出。如果 `evidence_completeness.complete` 为 false，请说明缺失的内容。
+- 报告应基于显式调用 `codex_evidence` 并传入 `"view": "result"` 的结果（读取已捕获的数据字节使用 `"view": "artifact"`，读取最新报告的差异使用 `"view": "diff"`）。状态、工作区占用、权限记录和恢复报告继续使用 `codex_get`。省略 `turn_id` 和 `result_id` 时，`view: "result"` 读取最新回合。固定传入 `result_id` 可跨回合继续读取同一版本，若同时传入 `turn_id`，两者必须匹配。如果 `evidence_completeness.complete` 为 false，请说明缺失的内容。
 - 在认定委派工作已完成之前，先检查 `family_status` 和各个子代理的状态。
 
 ## 原生功能
 
 - 要使用 *Approve for me*，请将 `approval_mode: "approve_for_me"` 传给 `codex_start` 或 `codex_settings`。该模式使用 Codex 自带的审核器，请尊重其拒绝决定。
-- 使用子代理时，通过 `codex_delegate` 向父代理提出要求，用 `codex_subagents` 查找子代理。如果子代理无法直接接收输入，请改为向它的父代理发送指令。
+- 使用子代理时，通过 `codex_send`（`mode: "delegate"`，可选 `contract`，仅在引导活动回合时传入 `expected_turn_id`）向父代理提出要求，并用 `codex_subagents` 确认已有子代理。如果子代理的 `can_accept_direct_input` 为 `false`，请通过其父代理使用 `codex_send` `mode: "delegate"` 发送指令。
 - 可以通过工具启用计划模式、更换模型、分叉对话、审查代码、压缩对话或将消息加入队列。加入队列的消息可能立即执行，编辑或再次添加之前请先检查状态。
-- 只有用户明确要求时，才能设置或更改持久目标（`codex_goal`）。只有用户确认 CLI 会话已在其他地方停止后，才能用 `codex_sessions` 导入该会话。
+- 只有用户明确要求时，才能设置或更改持久目标（`codex_goal`）。仅在 `full` 工具集上，用 `codex_list`（`source: "native"`）被动发现原生 CLI 会话，并仅在用户确认该会话已在其他地方停止后用 `codex_import` 导入（两个 `core` 工具集均不授权原生发现或导入）。
 
 ## 恢复
 

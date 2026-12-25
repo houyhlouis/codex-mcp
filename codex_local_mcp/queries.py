@@ -10,7 +10,7 @@ import os
 import stat
 from pathlib import Path
 
-from . import decisions, outcomes
+from . import approval_routes, decisions, outcomes
 from .pagination import TaskScan
 from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
 from .security import BridgeError, project_boundaries
@@ -69,7 +69,7 @@ def listed_project(service, task, projects, verified):
 
 
 def list_tasks(service, offset=0, limit=50, view="default", cursor=None):
-    scan = TaskScan.start(service.store, "tasks", "Restart codex_list without cursor or offset",
+    scan = TaskScan.start(service.store, "tasks", "Restart codex_list source=bridge without cursor",
                           cursor, offset, view)
     records, projects, verified = [], {}, {}
     visible, size, last = 0, 0, None
@@ -139,12 +139,14 @@ def request_page(service, task_id=None, cursor=None, limit=50, *, include_descen
     if after > service.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
         raise BridgeError("Pending-request cursor is ahead of this request list; restart without a cursor", code='invalid_arguments')
     pending = list(service.store.records("requests", statuses=("pending",), **scope, light=True, after=after, limit=limit + 1))
-    summaries, last = [], after
+    summaries, served, last = [], [], after
     for seq, request in pending[:limit]:
-        summary = request
-        if summaries and result_size({"requests": [*summaries, summary]}) > REQUEST_PAGE_BUDGET:
+        # Commit the cursor only after the largest served link fits. Never
+        # store the profile-specific arguments on a request or a receipt.
+        served.append(approval_routes.link(request, approval_routes.BUDGET_PROFILE))
+        if summaries and result_size({"requests": served}) > REQUEST_PAGE_BUDGET:
             break
-        summaries.append(summary)
+        summaries.append(request)
         last = seq
     more = any(seq > last for seq, _ in pending)
     return {"requests": summaries, "next_cursor": prefix + str(last) if more else None,

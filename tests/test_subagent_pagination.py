@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from codex_local_mcp import children
+from codex_local_mcp.catalog_routes import present_result
 from codex_local_mcp.backend import OptionalCapabilityUnavailable
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.security import BridgeError
@@ -24,7 +25,10 @@ class SubagentCatalogTest(unittest.IsolatedAsyncioTestCase):
                 for term in ("refresh=true", "refresh=false", "cached", "cursor=nextCursor until null",
                              "can_accept_direct_input", "parent"):
                     self.assertIn(term, tool["description"])
-                self.assertEqual(tool["inputSchema"]["properties"]["offset"]["default"], 0)
+                self.assertNotIn("offset", tool["inputSchema"]["properties"])
+                for profile in ("v0.4-full", "v0.4-core"):
+                    old = next(t for t in tool_catalog(version, profile) if t["name"] == "codex_subagents")
+                    self.assertEqual(old["inputSchema"]["properties"]["offset"]["default"], 0)
 
     async def test_working_candidate_follows_one_scoped_cursor_end_to_end(self):
         async with trial_fixture("RT-15") as fixture:
@@ -78,7 +82,10 @@ class SubagentPaginationTest(ServiceHarness):
         self.assertEqual(step["arguments"]["cursor"], page["nextCursor"])
         self.assertNotIn("offset", step["arguments"])
         result = await dispatch(self.service, step["tool"], step["arguments"])
-        validate(result, BY_NAME[step["tool"]]["outputSchema"])
+        served = present_result(step["tool"], result, "full")
+        validate(served, BY_NAME[step["tool"]]["outputSchema"])
+        self.assertNotIn("next_offset", served)
+        self.assertEqual(served["nextCursor"], result["nextCursor"])
         return result
 
     async def test_discovery_snapshots_then_enumerate_known_and_new_children_once(self):

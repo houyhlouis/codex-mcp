@@ -87,8 +87,12 @@ NODE = closed({
     "else": {"required": ["after"], "properties": {"target": {"required": ["node"]}, "after": {"minItems": 1}},
              "anyOf": [{"required": ["prompt"]}, {"properties": {"action": {"const": "review"}}}]},
 })
+# The Codex MCP client otherwise assigns string type to numeric and boolean
+# constants when building the model-facing function parameters.
+VERSION_ONE = {"type": "integer", "const": 1}
+CONFIRMED = {"type": "boolean", "const": True}
 PLAN = closed({
-    "version": {"const": 1}, "name": {"type": "string", "maxLength": 64},
+    "version": VERSION_ONE, "name": {"type": "string", "maxLength": 64},
     "max_parallel": integer(2, 1, 4),
     "nodes": {"type": "array", "items": NODE, "minItems": 1, "maxItems": plans.NODE_LIMIT},
     # Accepted on resubmission of a canonical plan. The graph owner verifies
@@ -100,7 +104,7 @@ PLAN = closed({
 # authority. IDs from the bridge (evidence references) remain opaque.
 GUIDANCE_ID = {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}" + END}
 GUIDANCE = {**decisions.ENVELOPE, "properties": {
-    **decisions.ENVELOPE["properties"], "id": GUIDANCE_ID, "version": {"const": 1},
+    **decisions.ENVELOPE["properties"], "id": GUIDANCE_ID, "version": VERSION_ONE,
     "options": {"type": "array", "maxItems": 16, "items": closed(
         {"id": GUIDANCE_ID, "label": decisions.LINES["items"]}, ("id", "label"))},
 }}
@@ -108,12 +112,13 @@ GUIDANCE = {**decisions.ENVELOPE, "properties": {
 # Dynamic question IDs, the requested form, grants and all authority checks
 # still belong to the original request handlers.
 ANSWER = {**decisions.ANSWER, "properties": {**decisions.ANSWER["properties"],
-          "version": {"const": 1}, "id": GUIDANCE_ID, "option_id": GUIDANCE_ID}}
+          "version": VERSION_ONE, "id": GUIDANCE_ID, "option_id": GUIDANCE_ID}}
 QUESTION_ANSWERS = {"type": "object", "minProperties": 1, "maxProperties": forms.MAX_FIELDS,
     "additionalProperties": closed({"answers": {"type": "array", "items": {"type": "string"},
         "minItems": 1, "maxItems": forms.MAX_CHOICES}}, ("answers",))}
 # normalize_permissions also accepts the historical no-grant spellings.
-GRANTS = {"anyOf": [enum(None, False, []), {"type": "object", "propertyNames": enum("network", "fileSystem")}]}
+GRANTS = {"anyOf": [{"type": ["null", "boolean", "array"], **enum(None, False, [])},
+                    {"type": "object", "propertyNames": enum("network", "fileSystem")}]}
 RESPONSE = {"type": "object", "properties": {
     "decision": {"anyOf": [enum("accept", "decline", "cancel"), ANSWER]},
     "text": {"type": "string", "pattern": r"\S"}},
@@ -125,8 +130,8 @@ RESPONSE = {"type": "object", "properties": {
         {"required": ["answers"], "maxProperties": 1, "properties": {"answers": QUESTION_ANSWERS}},
         {"required": ["action", "content"], "maxProperties": 2,
          "properties": {"action": {"const": "accept"}, "content": {"type": "object"}}},
-        {"required": ["action"], "additionalProperties": False,
-         "properties": {"action": enum("decline", "cancel"), "content": True}},
+        {"required": ["action"], "propertyNames": enum("action", "content"),
+         "properties": {"action": enum("decline", "cancel")}},
     ]}
 
 
@@ -151,6 +156,8 @@ class Choice:
     missing_message: str | None = None
     example: dict = field(default_factory=dict)
     negative: dict = field(default_factory=dict)
+    # Only a public choice whose route changed needs a broker override.
+    target: tuple[str, str | bool | None] | None = None
 
     @property
     def fields(self):
@@ -254,19 +261,46 @@ class Operation:
             schema.update(branch)
             return schema
         if self.default is not None:
-            # Place the default first and group identical limit rules at
-            # the end, so the common suffix needs only one restriction.
-            groups.sort(key=lambda g: (self.default not in g[0],
-                        len(self.choices[g[0][0]].limits.get("limit", {}))))
-        schema.update(self._branches(groups))
+            # Missing selectors follow the first branch. Group common fields
+            # and page limits at the end to share their checks.
+            uses = Counter(key for choice in self.choices.values() for key in choice.fields)
+
+            def default_first(group):
+                choice = self.choices[group[0][0]]
+                return (self.default not in group[0], len(choice.limits.get("limit", {})),
+                        max((uses[k] for k in choice.fields), default=0), bool(choice.required) and KEY not in common)
+
+            groups.sort(key=default_first)
+        else:
+            # With an explicit selector, group choices sharing a project
+            # scope or an operation key at the end to share their checks.
+            scopes = Counter(c.exactly for c in self.choices.values() if c.exactly)
+
+            def shared_rules(group):
+                choice = self.choices[group[0][0]]
+                return scopes[choice.exactly] > 1, choice.keyed
+
+            groups.sort(key=shared_rules)
+        branches = self._branches(groups)
+        # A single forbidden pair (e.g. listing turns with an item filter)
+        # needs only one negative assertion.
+        forbidden = branches.get("then", {}).get("properties", {})
+        if ("not" not in schema and set(branches) == {"if", "then"}
+                and set(branches["then"]) == {"properties"} and len(forbidden) == 1 and False in forbidden.values()):
+            branches = {"not": {**branches["if"], "required": list(forbidden)}}
+        schema.update(branches)
         return schema
 
     def _restrict(self, branch):
         """Choose the smaller equivalent field list for the single-frame catalog."""
         excluded = branch.get("properties")
-        if excluded and all(rule is False for rule in excluded.values()):
-            allowed = [k for k in self.properties if k not in excluded]
+        if excluded and any(rule is False for rule in excluded.values()):
+            allowed = [k for k in self.properties if excluded.get(k) is not False]
             positive = {"propertyNames": enum(*allowed)}
+            # A short allowlist can still carry the branch's page bounds
+            # and defaults. Keep these separate from its forbidden fields.
+            if limits := {k: v for k, v in excluded.items() if v is not False}:
+                positive["properties"] = limits
             if len(json.dumps(positive, separators=(",", ":"))) < len(json.dumps(
                     {"properties": excluded}, separators=(",", ":"))):
                 del branch["properties"]
@@ -336,7 +370,7 @@ class Operation:
 # their use sites remain specific to the field. Keep the expanded shapes in
 # the registry for broker checks and for clients of the Python API.
 _SHARED = {"s": TEXT, "n": NODE_ID, "l": decisions.LINES, "i": decisions.IDENTIFIER,
-           "d": GUIDANCE_ID, "w": PATH, "p": POSITION}
+           "d": GUIDANCE_ID, "w": PATH, "p": POSITION, "r": PAGE, "o": OFFSET}
 
 
 def compact_schema(op):
@@ -353,10 +387,23 @@ def compact_schema(op):
                 count(child)
 
     count(schema)
-    definitions = {key: spec for key, spec in _SHARED.items()
-                   if counts[id(spec)] >= (2 if key in ("p", "w", "d") else 3)}
-    references = {id(spec): {"$ref": "#/$defs/" + key} for key, spec in definitions.items()}
+    references, definitions, originals = {}, {}, {}
+    for key, spec in _SHARED.items():
+        copies = counts[id(spec)]
+        if copies < 2:
+            continue
+        names = [k for k, value in schema["properties"].items() if value is spec]
+        if copies == len(names) <= 3 and spec.get("type") in ("string", "integer"):
+            # Only direct parameters with independent descriptions share a
+            # named scalar. Resolution never depends on JSON property order.
+            name = min(names, key=lambda k: (len(k), k))
+            originals[name] = spec
+            references[id(spec)] = {"$ref": "#/properties/" + name}
+        elif copies >= 3 or key in ("p", "w", "d"):
+            definitions[key] = spec
+            references[id(spec)] = {"$ref": "#/$defs/" + key}
     compact = deepcopy(schema, references)
+    compact["properties"].update(deepcopy(originals))
     if definitions:
         compact["$defs"] = deepcopy(definitions)
     return compact
@@ -384,7 +431,8 @@ def _examples(op):
         if choice.keyed:
             example[KEY] = f"{op.name[6:]}-{selector}" if selector else op.name[6:]
         if choice.exactly:
-            example["project_id"] = EXAMPLES["project_id"]
+            scope = next((key for key in choice.exactly if key in choice.example), "project_id")
+            example[scope] = EXAMPLES[scope]
         example.update(choice.example)
         negative = dict(example)
         if choice.negative:
@@ -392,7 +440,7 @@ def _examples(op):
         elif choice.confirmation:
             negative[choice.confirmation] = False
         elif choice.exactly:
-            del negative["project_id"]
+            del negative[scope]
         elif choice.required or op.common:
             del negative[(choice.required or op.common)[0]]
         else:
@@ -544,7 +592,7 @@ OPERATIONS = {op.name: op for op in (
     mutation("delete", {"confirm_thread_id": TEXT}, required=("confirm_thread_id",),
              effect="delete", confirmation="confirm_thread_id"),
     mutation("compact", effect="compact"),
-    mutation("revert", {"before_turn_id": TEXT, "confirm_history_only": {"const": True}},
+    mutation("revert", {"before_turn_id": TEXT, "confirm_history_only": CONFIRMED},
              required=("before_turn_id", "confirm_history_only"), effect="revert", confirmation="confirm_history_only"),
     task("queue", {"prompt": TEXT, "queued_id": TEXT, "ordered_ids": {"type": "array", "items": TEXT,
         "minItems": 1, "maxItems": 100, "uniqueItems": True}, "cursor": TEXT, "limit": PAGE, **ATTACHMENTS},
@@ -570,18 +618,20 @@ OPERATIONS = {op.name: op for op in (
             "clean": Choice("terminate_all", keyed=True, negative={"process_id": "B1"}),
         }),
     task("goal", {"objective": TEXT, "status": enum("active", "paused", "blocked", "complete"),
-                  "token_budget": integer(None, 1, 10000000), "user_requested": {"const": True}},
+                  "token_budget": integer(None, 1, 10000000), "user_requested": CONFIRMED},
         selector="action", default="get", choices={
             "get": Choice("observe_goal", negative={"objective": "Unused"}),
             "set": Choice("activate", ("user_requested",), ("objective", "status", "token_budget"),
                           keyed=True, confirmation="user_requested", change=True, example={"objective": "Inspect parser"}),
             "clear": Choice("clear", ("user_requested",), keyed=True, confirmation="user_requested"),
         }),
-    task("skills", {"force_reload": flag(False)}),
+    operation("skills", {"task_id": TEXT, **PROJECT, "force_reload": flag(False)}, choices={
+        None: Choice("read", optional=("force_reload",), exactly=("task_id", *SCOPE), example={"task_id": "T1"}),
+    }),
     task("diff", core=True, local=True),
     operation("usage", {}),
     operation("sessions", {**PROJECT, "thread_id": TEXT, "access": ACCESS, "approval_mode": APPROVAL,
-            "cursor": TEXT, "limit": PAGE, "archived": flag(False), "confirm_stopped": {"const": True}},
+            "cursor": TEXT, "limit": PAGE, "archived": flag(False), "confirm_stopped": CONFIRMED},
         selector="action", default="list", constraints=exactly_one(SCOPE), choices={
             "list": Choice("read", optional=(*SCOPE, "cursor", "limit", "archived"),
                            example={"project_id": "P1"}, negative={"thread_id": "H1"}),
@@ -589,3 +639,153 @@ OPERATIONS = {op.name: op for op in (
                              keyed=True, confirmation="confirm_stopped", example={"project_id": "P1"}),
         }),
 )}
+
+
+def _public_choice(source, field, value):
+    """Move a standalone operation under a selector, including its examples."""
+    choice = source.choices[None]
+    return replace(choice, target=(source.name, None),
+                   example={field: value, **choice.example}, negative={field: value, **choice.negative})
+
+
+def _public_send():
+    send, delegate = OPERATIONS["codex_send"], OPERATIONS["codex_delegate"]
+    choices = {**send.choices, "delegate": _public_choice(delegate, "mode", "delegate")}
+    fields = {**send.properties, **delegate.properties, "mode": enum(*choices, default=send.default)}
+    return replace(send, properties=fields, choices=choices)
+
+
+def _public_status():
+    status, usage = OPERATIONS["codex_status"], OPERATIONS["codex_usage"]
+    choices = {"health": _public_choice(status, "view", "health"), "limits": _public_choice(usage, "view", "limits")}
+    fields = {**status.properties, "view": enum(*choices, default="health")}
+    return replace(status, field="view", default="health", properties=fields, choices=choices)
+
+
+def _public_options():
+    models, skills, controls = (OPERATIONS[name] for name in ("codex_models", "codex_skills", "codex_capabilities"))
+    choices = {"models": _public_choice(models, "kind", "models"),
+               "skills": _public_choice(skills, "kind", "skills"),
+               "capabilities": replace(_public_choice(controls, "kind", "capabilities"), required=controls.common)}
+    fields = {**models.properties, **skills.properties, **controls.properties, "kind": enum(*choices)}
+    return replace(models, name="codex_options", properties=fields, field="kind", choices=choices)
+
+
+def _public_organize():
+    rename, archive = OPERATIONS["codex_rename"], OPERATIONS["codex_archive"]
+
+    def action(source, selector, required=()):
+        choice = source.choices[selector]
+        return replace(choice, target=(source.name, selector), required=required,
+                       example={KEY: choice.example[KEY]}, negative={})
+
+    # Only the original archive operation defaults to changing visibility.
+    return task("organize", {"name": rename.properties["name"]}, selector="action", choices={
+        "rename": action(rename, None, ("name",)),
+        "archive": action(archive, "archive"),
+        "restore": action(archive, "unarchive"),
+    })
+
+
+def _public_list(*, native):
+    bridge, sessions = OPERATIONS["codex_list"], OPERATIONS["codex_sessions"]
+    fields = {"view": bridge.properties["view"], "cursor": TEXT if native else CURSOR, "limit": PAGE}
+    choices = {"bridge": Choice("read", optional=tuple(fields), target=(bridge.name, None),
+                                limits={"cursor": {"maxLength": CURSOR["maxLength"]}} if native else {},
+                                negative={"offset": 1})}
+    if native:
+        fields.update(PROJECT, archived=flag(False))
+        choices["native"] = replace(sessions.choices["list"], target=(sessions.name, "list"), exactly=SCOPE,
+                                    optional=("cursor", "limit", "archived"), example={}, negative={"view": "compact"})
+    return operation("list", fields, core=True, local=not native, selector="source", default="bridge", choices=choices)
+
+
+def _public_import():
+    sessions = OPERATIONS["codex_sessions"]
+    original = sessions.choices["import"]
+    fields = {key: sessions.properties[key] for key in (*SCOPE, "thread_id", "access", "approval_mode",
+                                                       "archived", "confirm_stopped")}
+    return operation("import", fields, choices={None: replace(original, target=(sessions.name, "import"),
+        exactly=SCOPE, optional=("access", "approval_mode", "archived"),
+        example={KEY: original.example[KEY]}, negative={})})
+
+
+def _cursor_scan(name, offset):
+    """A numeric entry point remains part of the broker and v0.4 profiles."""
+    source = OPERATIONS[name]
+    choices = {view: replace(choice, optional=tuple(k for k in choice.optional if k != offset),
+                             target=(name, view)) for view, choice in source.choices.items()}
+    constraints = {}
+    if name == "codex_events":
+        # Global scans have no selector on the first page. A later page
+        # takes one scan cursor, never an explicit task selection as well.
+        selectors = ("task_id", "task_ids", "tasks_cursor")
+        constraints = {"not": source.constraints["not"], "oneOf": [
+            {"properties": dict.fromkeys(selectors, False)}, *exactly_one(selectors)["oneOf"]]}
+    return replace(source, properties={k: v for k, v in source.properties.items() if k != offset},
+                   choices=choices, constraints=constraints)
+
+
+def _public_requests():
+    inbox, review = OPERATIONS["codex_requests"], OPERATIONS["codex_review_request"]
+    # The shared limit counts inbox rows or proposal characters, depending on
+    # the view. Neither default belongs on the other branch.
+    return operation("requests", {**inbox.properties, PENDING: review.properties[PENDING],
+        "offset": review.properties["offset"], "limit": integer(None, 1, 262144)},
+        core=True, local=True, selector="view", default="list", choices={
+            "list": replace(inbox.choices[None], target=(inbox.name, None),
+                            limits={"limit": {"maximum": 200, "default": 50}}),
+            "details": replace(review.choices["details"], target=(review.name, "details"),
+                               required=(PENDING,), example={}, negative={"offset": -1},
+                               limits={"limit": {"default": DETAIL_CHARS}, "offset": {"default": 0}}),
+        })
+
+
+def _public_prompt():
+    review = OPERATIONS["codex_review_request"]
+    return operation("prompt_human", {PENDING: review.properties[PENDING]}, core=True, common=(PENDING,),
+        choices={None: replace(review.choices["prompt"], target=(review.name, "prompt"),
+                               optional=(), example={}, negative={"offset": 0})})
+
+
+def _inspection(name, views, *, default=None):
+    """Split monitoring and evidence without widening a single broker view."""
+    get = OPERATIONS["codex_get"]
+    choices = {}
+    for view in views:
+        if view == "diff":
+            choices[view] = _public_choice(OPERATIONS["codex_diff"], "view", view)
+        else:
+            choices[view] = replace(get.choices[view], target=(get.name, view))
+    keys = set().union(*(get.allowed(choice) for choice in choices.values()))
+    fields = {key: spec for key, spec in get.properties.items() if key in keys}
+    fields["view"] = enum(*choices, default=default)
+    if name == "codex_get":
+        # Only permission receipts use a limit here. Artifact byte counts
+        # and the larger byte ceiling belong exclusively to evidence.
+        fields["limit"] = integer(None, 1, 200)
+        choices["permissions"] = replace(choices["permissions"], limits={"limit": {"default": 50}})
+    return replace(get, name=name, default=default, properties=fields, choices=choices)
+
+
+# The frontend advertises public choices. Broker dispatch, stored fingerprints,
+# Tasks handles and the compatibility profiles continue to use OPERATIONS.
+def _public_operations():
+    replacements = {"codex_send": _public_send(), "codex_status": _public_status(), "codex_models": _public_options(),
+                    "codex_requests": _public_requests(), "codex_review_request": _public_prompt(),
+                    "codex_rename": _public_organize(),
+                    "codex_list": _public_list(native=True), "codex_sessions": _public_import(),
+                    "codex_events": _cursor_scan("codex_events", "tasks_offset"),
+                    "codex_subagents": _cursor_scan("codex_subagents", "offset"),
+                    "codex_get": _inspection("codex_get", ("default", "compact", "reconciliation", "permissions"),
+                                             default="default"),
+                    "codex_diff": _inspection("codex_evidence", ("diff", "result", "artifact"))}
+    for name, op in OPERATIONS.items():
+        if name not in ("codex_delegate", "codex_usage", "codex_skills", "codex_capabilities", "codex_archive"):
+            yield replacements.get(name, op)
+
+
+PUBLIC_OPERATIONS = {op.name: op for op in _public_operations()}
+CORE_OPERATIONS = {**PUBLIC_OPERATIONS, "codex_list": _public_list(native=False)}
+PUBLIC_ROUTES = {choice.target: (op.name, selector) for op in PUBLIC_OPERATIONS.values()
+                 for selector, choice in op.choices.items() if choice.target}

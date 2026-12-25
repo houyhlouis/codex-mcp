@@ -67,6 +67,8 @@ def sample(field, schema):
         return not schema.get("default")
     if schema["type"] == "array":
         return ["A1"]
+    if field == "contract":
+        return {"version": 1, "id": "sample"}
     if field == "spec":
         return {"version": 1, "name": "p", "nodes": [
             {"id": "a", "action": "start", "target": {"project_id": "P1"}, "prompt": "Go"}]}

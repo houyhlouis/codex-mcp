@@ -28,7 +28,7 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                     ("review_begin", {}, "not_found"),
                     ("review_answer", {"requestState": "0" * 32, "inputResponses": {}}, "stale_request"),
                 ):
-                    reply = await client.request("tools/call", {"name": "codex_review_request",
+                    reply = await client.request("tools/call", {"name": "codex_prompt_human",
                         "arguments": {"pending_request_id": "R"}, **fields, "_meta": {
                         META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: {"elicitation": {"form": {}}}}})
                     if name == "review_answer":
@@ -40,7 +40,7 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(refused["code"], code)
                     self.assertEqual(refused["ids"], {"pending_request_id": "R"})
                     # Lose the reply before the client receives any error_data.
-                    args = {"request_id": "R", "form": True, **fields}
+                    args = {"request_id": "R", "mode": "prompt", "form": True, **fields}
                     with (patch.object(broker, "IS_WINDOWS", True),
                           patch("codex_local_mcp.windows.exchange", side_effect=BridgeError("Disconnected")) as exchange,
                           self.assertRaises(BridgeError) as lost):
@@ -65,10 +65,10 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 return await asyncio.wait_for(client.request(method, {**(params or {}), "_meta": {
                     META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: {
                         "extensions": {MCP_TASKS_EXTENSION: {}}, "elicitation": {"form": {}}}}}), 25)
-            async def client():
+            async def client(profile="full"):
                 value = Client(config_path)
                 clients.append(value)
-                await asyncio.wait_for(value.start(), 25)
+                await asyncio.wait_for(value.start(tool_profile=profile), 25)
                 return value
             async def wait_native(value, task_id, status):
                 for _ in range(20):
@@ -85,13 +85,14 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 domain = (await first.tool("codex_list"))["tasks"][0]
                 waiting = await asyncio.wait_for(wait_native(first, domain["id"], "waiting"), 30)
                 request_id = waiting["pending_requests"][0]["id"]
-                review = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id, "mode": "prompt"}}
+                review = {"name": "codex_prompt_human", "arguments": {"pending_request_id": request_id}}
                 form = (await call(first, "tools/call", review))["result"]
                 self.assertEqual(form["resultType"], "input_required")
                 key, = form["inputRequests"]
                 answer = {"requestState": form["requestState"], "inputResponses": {key: {"action": "cancel"}}}
                 await asyncio.wait_for(first.close(), 8)
-                second = await client()
+                second = await client("v0.4-core")
+                review = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id, "mode": "prompt"}}
                 wrong = await call(second, "tools/call", {**review, **answer, "arguments": {"request_id": request_id}})
                 self.assertEqual(wrong["error"]["code"], -32602)
                 self.assertEqual(wrong["error"]["data"]["error"]["code"], "stale_request")

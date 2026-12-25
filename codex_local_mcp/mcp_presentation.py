@@ -16,33 +16,46 @@ def _instructions(profile):
     def call(operation, selector=None, **fields):
         return example("codex_" + operation, selector, profile=profile, **fields)
 
-    text = f"""{names["status"]} checks health and sign-in. Choose options via {names["models"]}.
-Give {names["start"]} a {names["projects"]} id or existing absolute workdir. Use access="read" to inspect (default write).
-Save id from {names["list"]} as task_id. thread_id is native. taskId polls one MCP execution.
+    text = f"""{names["status"]} defaults to health, sign-in and inbox.
+Account limits via {call("status", "limits")}. Task and family usage via {names["get"]}.
+Choose a model via {call("options", "models")}. Follow nextCursor. Check efforts, tiers and defaults.
+Visibility does not guarantee access. Before starting, use {call("options", "skills", project_id="P")}.
+Use one project_id, absolute workdir or task_id. Pass exact enabled_skills names to {names["start"]} or {names["send"]}.
+Check direct input, collaboration and permission profiles via {call("options", "capabilities", task_id="T")}.
+Give {names["start"]} a {names["projects"]} id or existing absolute workdir.
+Use access="read" to inspect (default write). Save tasks[].id from {names["list"]} as task_id.
+Follow next_cursor unchanged with the same source and filters until null.
+thread_id is native. taskId polls one MCP execution.
 Use a fresh operation_id for each keyed change. Reuse only with identical arguments.
-On uncertain delivery inspect task and events before more work. Never replay blindly.
-requires_new_operation_id means decide again before supplying a new key.
+If delivery is uncertain, inspect the task and events. Never replay blindly.
+requires_new_operation_id calls for a fresh decision and key.
 
-Check turn and claims with {call("get", "compact", task_id="T")}.
-Page inbox, children and claims independently. Check truncated_fields.
-Turn evidence via {call("get", "result", task_id="T", turn_id="U1")}.
-Pin result_id and follow result.next_offset to null. Current files via {names["diff"]}.
+Check workspace claims via {call("get", "compact", task_id="T")}. Page inbox, children and claims separately.
+Check truncated_fields. Current diff and reported files via {call("evidence", "diff", task_id="T")}.
+Agent claims, observed commands and gaps via {call("evidence", "result", task_id="T", turn_id="U1")}.
+Keep result_id and the original turn_id. Follow result.next_offset in records to null.
+Read {call("evidence", "artifact", task_id="T", artifact_id="A1")}.
+Use artifact.next_offset in bytes. Decode each base64 page separately.
 Poll {call("events", "outcome", task_ids=["T"], wait_seconds=25)} to completion.
-Reuse cursors unchanged per task and scope. Replay via {call("events", "default", task_id="T", after=40, wait_seconds=25)}.
+Reuse cursors unchanged per task and scope. Global scans use tasks_cursor=tasks_next_cursor.
+Replay via {call("events", "default", task_id="T", after=40, wait_seconds=25)}.
 Hold after and event_seq through next_event_offset until fragment_complete. Drain has_more.
 After restart use {names["resume"]} and inspect {names["history"]} before more work.
 
 Idle follow-up via {call("send", "follow_up", task_id="T", prompt="Add tests", operation_id="K1")}.
 Only follow_up takes model, effort and output_schema.
 Read active turn_id just before {names["interrupt"]} or {call("send", "steer", task_id="T", expected_turn_id="U1", prompt="Keep the API", operation_id="K2")}.
-Acknowledgement isn't completion. {names["delegate"]} needs expected_turn_id if active and may use quota without spawning.
-Respect can_accept_direct_input. Check {names["subagents"]}, family_status and child statuses. Parent events include child requests by default.
+Acknowledgement isn't completion. Ask an idle parent with an optional 10-minute guidance contract via
+{call("send", "delegate", task_id="T", prompt="Delegate test triage", operation_id="K4", contract={"version": 1, "id": "triage", "ttl_seconds": 600})}.
+For an active parent add expected_turn_id. Delegation may use quota without spawning a child.
+Respect can_accept_direct_input. Check {names["subagents"]}, family_status and child statuses.
+Parent events include child requests by default.
 
 Find pending_request_id and kind in {names["requests"]}, {names["events"]} or {names["status"]}.
 Answer parent_question (ask_parent) via {call("respond", pending_request_id="R", response={"text": "Use SQLite."})}.
-Read without prompting via {call("review_request", "details", pending_request_id="R", offset=0)}.
+Read without prompting via {call("requests", "details", pending_request_id="R", offset=0)}.
 Follow next_offset to null. Verify assembled text with detail_total_chars and detail_sha256.
-Ask a human via {call("review_request", "prompt", pending_request_id="R")} without offset or server.py review REQUEST_ID.
+Ask a human via {call("prompt_human", pending_request_id="R")} or server.py review REQUEST_ID.
 Never infer approval from silence or timeout. Approvals and user_input need a human or configured approval_relay.
 File acceptance must match the reviewed proposal_hash. Redacted files require a person.
 approve_for_me uses the native sandbox reviewer. approval_relay governs bridge responses separately.
@@ -54,12 +67,17 @@ Forms and delegation contracts cannot grant authority.
         review = {"id": "review", "action": "review", "after": [first["id"]], "target": {"node": first["id"]}}
         return text + f"""
 Queue via {call("queue", "add", task_id="T", prompt="Write release notes", operation_id="K3")}.
-Add may run immediately. Inspect queue, task and history before retrying. Queue start uses task settings.
-{names["review"]} may consume quota. Read findings via {names["get"]}.
+Add may run immediately. Check queue, task and history before retrying. Queue start uses task settings.
+{names["review"]} may use quota. Read findings via {names["evidence"]} view=result.
 Submit only when ready to run. A dependent review uses
 {call("plans", "submit", spec={**plan, "nodes": [first, review]})}.
 Family budgets apply immediately and may overshoot. Goal changes require explicit user instruction.
-Confirm all clients stopped before import. Only a verified never-started task uses its own id for {names["delete"]}.
+Find native threads without registering them via {call("list", "native", project_id="P")}.
+Use sessions[].thread_id. Only after all clients stop, register via
+{call("import", project_id="P", thread_id="N", operation_id="K5", access="read", approval_mode="ask")}.
+Use {names["organize"]} action=rename with name, or action=archive to hide an idle family.
+Restore via {call("organize", "restore", task_id="T", operation_id="K6")}. All three keep history and IDs.
+Only a verified never-started task uses its own id for {names["delete"]}.
 {names["worktrees"]} never merges or pushes. {names["terminals"]} cannot send shell input.
 """
     return text + f"""
@@ -73,7 +91,11 @@ CORE_INSTRUCTIONS = _instructions("core")
 
 def instructions_for(profile):
     from .profiles import ToolProfile
-    return CORE_INSTRUCTIONS if ToolProfile(profile) is ToolProfile.CORE else INSTRUCTIONS
+    profile = ToolProfile(profile)
+    if profile.legacy:
+        from . import legacy_catalog
+        return legacy_catalog.instructions_for(profile)
+    return CORE_INSTRUCTIONS if profile is ToolProfile.CORE else INSTRUCTIONS
 
 
 def review_notice(req):

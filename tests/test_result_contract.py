@@ -10,9 +10,12 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp.broker import response_error, rpc
-from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.operation_contracts import effective_hints
-from codex_local_mcp.result_contracts import output_schema
+from codex_local_mcp.catalog_routes import frontend_call, present_result, public_route
+from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
+from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
+from codex_local_mcp.operation_contracts import OPERATIONS, PUBLIC_OPERATIONS, effective_hints
+from codex_local_mcp.profiles import ToolProfile
+from codex_local_mcp.result_contracts import SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import (BY_NAME, TOOLS, arguments, dispatch, error_envelope,
     ERROR_RESULT, result_size, tool_catalog, validate)
@@ -28,12 +31,16 @@ except ModuleNotFoundError as exc:
     Draft202012Validator = None
 
 
-def check_result(name, value):
+def check_schema(value, schema, path="result"):
     """Run the owned validator and the independent SDK-environment validator."""
-    for schema in (BY_NAME[name]["outputSchema"], output_schema(name, expanded=True)):
-        validate(value, schema, "result")
-        if Draft202012Validator:
-            Draft202012Validator(schema).validate(value)
+    validate(value, schema, path)
+    if Draft202012Validator:
+        Draft202012Validator(schema).validate(value)
+
+
+def check_result(name, value):
+    check_schema(value, BY_NAME[name]["outputSchema"])
+    check_schema(value, output_schema(name, expanded=True))
 
 
 class ContractSchemaTest(unittest.TestCase):
@@ -57,7 +64,10 @@ class ContractSchemaTest(unittest.TestCase):
         self.assertEqual(fixture["result_version"], 1)
         self.assertEqual(fixture["errors"], {code: {"when": row[0], "retryable": row[1], "uncertain": row[2], "next_steps": list(row[3])}
             for code, row in BridgeError.CODES.items()})
-        self.assertEqual(len(TOOLS), 34)
+        self.assertEqual([tool["name"] for tool in TOOLS], list(PUBLIC_OPERATIONS))
+        legacy = tool_catalog(MCP_MODERN_VERSION, ToolProfile.V04_FULL)
+        self.assertEqual(len(legacy), 34)
+        self.assertCountEqual(OPERATIONS, [tool["name"] for tool in legacy])
         for descriptor in TOOLS:
             self.assertIn("outputSchema", descriptor)
             hints = effective_hints(descriptor.get("annotations"))
@@ -178,9 +188,33 @@ class ResultContractTest(ServiceHarness):
                     await rpc(self.cfg, "tool", name="codex_interrupt", args=args)
 
     async def checked(self, tool_name, **args):
+        operation = OPERATIONS[tool_name]
+        choice = operation.select(args)
+        if operation.choices[choice].keyed:
+            count = self.store.db.execute("SELECT count(*) FROM operations").fetchone()[0]
+            args.setdefault("operation_id", f"contract-{count}")
+        expected = arguments(tool_name, args)
+        # Verify both frontends before performing the corresponding broker
+        # operation once. A public selector may replace the broker selector.
+        public, selector = public_route(tool_name, choice, ToolProfile.FULL)
+        published = dict(args)
+        if operation.field != public.field and operation.field and operation.field not in public.properties:
+            published.pop(operation.field, None)
+        if public.field and (public.field != operation.field or selector != choice or public.default is None):
+            published[public.field] = selector
+        check_schema(published, BY_NAME[public.name]["inputSchema"], "arguments")
+        check_schema(args, self.legacy[tool_name]["inputSchema"], "arguments")
+        self.assertEqual(frontend_call(public.name, published, ToolProfile.FULL), (tool_name, expected))
+        self.assertEqual(frontend_call(tool_name, args, ToolProfile.V04_FULL), (tool_name, expected))
+
         result = await dispatch(self.service, tool_name, args)
-        check_result(tool_name, result)
+        check_schema(result, SUCCESS_SCHEMAS[tool_name])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["result_version"], 1)
+        check_schema(present_result(tool_name, result, ToolProfile.V04_FULL, expected), self.legacy[tool_name]["outputSchema"])
+        check_result(public.name, present_result(tool_name, result, ToolProfile.FULL, expected))
         self.seen.add(tool_name)
+        self.published.add(public.name)
         return result
 
     async def test_real_results_of_every_tool_validate(self):
@@ -190,13 +224,9 @@ class ResultContractTest(ServiceHarness):
         self.enterContext(thread_wakeups())
         self.worktree_loop = asyncio.get_running_loop()
         self.service.config = replace(self.cfg, worktrees=True)
-        self.seen = set()
-        async def call(tool_name, **args):
-            if "operation_id" in BY_NAME[tool_name]["inputSchema"]["properties"] and not (
-                    tool_name in ("codex_settings", "codex_goal", "codex_queue", "codex_terminals", "codex_sessions") and
-                    args.get("scope", args.get("action", "get" if tool_name in ("codex_settings", "codex_goal") else "list")) in ("get", "list")):
-                args.setdefault("operation_id", "contract-" + str(len(self.store.db.execute("SELECT id FROM operations").fetchall())))
-            return await self.checked(tool_name, **args)
+        self.seen, self.published = set(), set()
+        self.legacy = {t["name"]: t for t in tool_catalog(MCP_MODERN_VERSION, ToolProfile.V04_FULL)}
+        call = self.checked
         project = await call("codex_projects", action="create", path=str(self.root / "contract"))
         for args in (["init", "--initial-branch=main"], ["config", "user.name", "Offline"],
                      ["config", "user.email", "offline@example.invalid"], ["commit", "--allow-empty", "-m", "fixture"]):
@@ -215,11 +245,14 @@ class ResultContractTest(ServiceHarness):
         await call("codex_events", task_id=tid)
         await call("codex_usage")
         await call("codex_sessions", project_id=project["id"])
+        await call("codex_sessions", action="import", thread_id=task["thread_id"], project_id=project["id"],
+                   confirm_stopped=True)
         await call("codex_rename", task_id=tid, name="Contract")
         await call("codex_resume", task_id=tid)
         await call("codex_send", task_id=tid, prompt="parent")
         pending = (await self.until(tid, ("waiting",)))["pending_requests"][0]
-        await call("codex_review_request", pending_request_id=pending["id"], offset=0)
+        await call("codex_review_request", pending_request_id=pending["id"], mode="details", offset=0)
+        await call("codex_review_request", pending_request_id=pending["id"], mode="prompt")
         await call("codex_respond", pending_request_id=pending["id"], response={"text": "Offline checks"})
         await self.until(tid, ("completed",))
         await call("codex_delegate", task_id=tid, prompt="Offline delegation")
@@ -238,7 +271,9 @@ class ResultContractTest(ServiceHarness):
         await call("codex_delete", task_id=fork["id"], confirm_thread_id=fork["thread_id"])
         turns = await call("codex_history", task_id=tid)
         await call("codex_revert", task_id=tid, before_turn_id=turns["data"][-1]["id"], confirm_history_only=True)
-        self.assertEqual(self.seen, set(BY_NAME))
+        self.assertEqual(self.seen, set(OPERATIONS))
+        self.assertEqual(self.seen, set(self.legacy))
+        self.assertEqual(self.published, set(PUBLIC_OPERATIONS))
         self.assertTrue(self.store.check_projections()["consistent"])
 
     async def test_operation_aliases_share_work_and_errors_keep_context(self):
@@ -301,7 +336,8 @@ class ResultContractTest(ServiceHarness):
                 self.assertEqual(self.store.db.total_changes, changes)
                 self.assertEqual(result, {**saved, "ok": True, "result_version": 1,
                                           "operation_id": key, "request_id_kind": "operation"})
-                check_result(name, result)
+                check_schema(result, SUCCESS_SCHEMAS[name])
+                check_result("codex_import" if name == "codex_sessions" else name, result)
 
     async def test_lost_ack_error_and_stale_request_are_structured_without_retry(self):
         task = await self.start_task()
@@ -384,20 +420,49 @@ class ResultContractTest(ServiceHarness):
 
 class MCPResultContractTest(unittest.IsolatedAsyncioTestCase):
     async def test_errors_and_schemas_keep_old_and_modern_protocol_semantics(self):
-        for version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
-            adapter = RecordingMCP()
+        for version in MCP_VERSIONS:
+            for profile in ToolProfile:
+                with self.subTest(version=version, profile=profile):
+                    await self.check_limits_error(version, profile)
+
+    async def check_limits_error(self, version, profile):
+        adapter = RecordingMCP()
+        adapter.profile = profile
+        modern = version == MCP_MODERN_VERSION
+        meta = {}
+        if modern:
+            meta["_meta"] = {META_VERSION: version, META_CAPABILITIES: {}}
+        else:
             adapter.version, adapter.ready = version, True
-            error = BridgeError("Lost native acknowledgement", code="native_timeout", ids={"task_id": "t"})
-            with patch("codex_local_mcp.mcp.ensure_broker", AsyncMock()), patch("codex_local_mcp.mcp.rpc", AsyncMock(side_effect=error)):
-                await adapter.call_tool("call", {"name": "codex_usage", "arguments": {}})
-            result = adapter.frames[-1]["message"]["result"]
-            self.assertTrue(result["isError"])
-            body = json.loads(result["content"][0]["text"])
-            self.assertEqual(body["error"], {**error.as_dict(), "retryable": True})
-            check_result("codex_usage", body)
-            if version >= "2025-06-18":
-                self.assertEqual(result["structuredContent"], body)
-            else:
-                self.assertNotIn("structuredContent", result)
-            await adapter.handle({"jsonrpc": "2.0", "id": "list", "method": "tools/list"})
-            self.assertEqual(adapter.frames[-1]["message"]["result"]["tools"], tool_catalog(version))
+        await adapter.handle({"jsonrpc": "2.0", "id": "list", "method": "tools/list", "params": meta})
+        catalog = adapter.frames[-1]["message"]["result"]["tools"]
+        self.assertEqual(catalog, tool_catalog(version, profile))
+        name = "codex_usage" if profile.legacy else "codex_status"
+        args = {} if profile.legacy else {"view": "limits"}
+        error = BridgeError("Lost native acknowledgement", code="native_timeout", ids={"task_id": "t"})
+        module = "codex_local_mcp.mcp_modern" if modern else "codex_local_mcp.mcp"
+        with (patch(module + ".ensure_broker", AsyncMock()) as start,
+              patch(module + ".rpc", AsyncMock(side_effect=error)) as rpc_call):
+            await adapter.handle({"jsonrpc": "2.0", "id": "call", "method": "tools/call",
+                                  "params": {**meta, "name": name, "arguments": args}})
+        frame = adapter.frames[-1]["message"]
+        if profile is ToolProfile.V04_CORE:
+            self.assertNotIn(name, {t["name"] for t in catalog})
+            self.assertEqual(frame["error"]["data"]["error"]["code"], "tool_not_in_profile")
+            start.assert_not_awaited()
+            rpc_call.assert_not_awaited()
+            return
+        rpc_call.assert_awaited_once_with(None, "tool", name="codex_usage", args={})
+        result = frame["result"]
+        self.assertTrue(result["isError"])
+        body = json.loads(result["content"][0]["text"])
+        self.assertEqual(body["error"], {**error.as_dict(), "retryable": True})
+        if profile.legacy:
+            check_schema(body, output_schema(name, expanded=True))
+        else:
+            check_result(name, body)
+        if version >= "2025-06-18":
+            self.assertEqual(result["structuredContent"], body)
+            check_schema(body, next(t["outputSchema"] for t in catalog if t["name"] == name))
+        else:
+            self.assertNotIn("structuredContent", result)

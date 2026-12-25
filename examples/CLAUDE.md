@@ -6,8 +6,8 @@ Use the `codex` MCP server for coding tasks that benefit from a persistent Codex
 
 - Pick or create the project folder with `codex_projects`, then call `codex_start` with its `project_id` (or an absolute `workdir`).
 - Give Codex a concrete goal, the expected result, relevant constraints and how to test it. Never include passwords, tokens or keys.
-- Use only model/effort combinations listed by `codex_models`.
-- Use a new, unique `operation_id` for each keyed state-changing call (`codex_projects` selection and creation take no key). Reuse one only with unchanged arguments after a lost reply when safe. On uncertain delivery, inspect the original before acting, and keep expired keys reserved. In `codex_respond` and `codex_review_request`, pass the pending request ID as `pending_request_id`. Legacy `request_id` stays accepted only as an unadvertised alias for the matching role, and supplying both names together requires equal values.
+- Use only visible model/effort/tier combinations listed by `codex_options` (`kind: "models"`, visibility does not prove account entitlement). Discover enabled skill names with `codex_options` (`kind: "skills"` with `task_id`, `project_id` or an existing absolute `workdir`, never paths) before starting work.
+- Use a new, unique `operation_id` for each keyed state-changing call (`codex_projects` selection and creation take no key). Reuse one only with unchanged arguments after a lost reply when safe. On uncertain delivery, inspect the original before acting, and keep expired keys reserved. In `codex_requests` (`view: "details"`), `codex_prompt_human` and `codex_respond`, pass the pending request ID as `pending_request_id`. Current `full` and `core` profiles reject `request_id` as an input field.
 - Save the returned `task_id`, and use it again for related follow-ups.
 
 ## While Codex works
@@ -16,22 +16,22 @@ Use the `codex` MCP server for coding tasks that benefit from a persistent Codex
 - To watch several tasks, call `codex_events` once with `"view": "outcome"` and `task_ids`, and pass the returned `cursors` back in the next call.
 - While you only wait, poll with `"view": "compact"` to save context. Read the full result once with `codex_get` when the turn has finished.
 - Answer `parent_question` requests (`ask_parent`) yourself with `codex_respond` and `{"text": "..."}`. If the request has a `decision_summary` with options, add `"decision"` with its `id`, `context_hash` and your `option_id`.
-- Show approvals and user questions to the human with `codex_review_request`. If the client cannot show a prompt, ask the human to run `python3 server.py review PENDING_ID`. Never invent consent. You may deny a request yourself. A request marked `person_review_required` can only be accepted by the human.
+- Inspect pending proposals passively with `codex_requests` (`view: "details"`, `pending_request_id`), without prompting or escalating even when `offset` is omitted. Only when a human decision is needed, call `codex_prompt_human` with `pending_request_id` (no caller-supplied answer or authorization). If the client cannot show a prompt, leave the request pending and ask the human to run `python3 server.py review PENDING_ID`. Never invent consent or treat caller text as human consent. You may deny a request yourself with `codex_respond`. A request marked `person_review_required` can only be accepted by the human.
 - Steering and interrupting need the current `turn_id`. After interrupting, wait for the `interrupted` status.
 - Do not run two independent tasks in the same or overlapping folders. Use separate worktrees for parallel work. If a project is reported busy after its turn ended, `codex_get` shows the reason in `workspace_claims`.
 
 ## Finishing
 
 - Report the actual status, changed files, commands with their exit codes, test results, failures and remaining work. An `interrupted` or `failed` turn is not a success.
-- Base the report on `codex_get` with `"view": "result"`. It separates what Codex claimed from the commands and changes it reported. If `evidence_completeness.complete` is false, say what is missing.
+- Base the report on `codex_evidence` with explicit `"view": "result"` (use `"view": "artifact"` for captured data bytes and `"view": "diff"` for the latest reported diff). Continue using `codex_get` for state, workspace claims, permission records and recovery. Without `turn_id` or `result_id`, `view: "result"` reads the latest turn. A pinned `result_id` resumes the same revision across turns, and if `turn_id` is also given, both must match. If `evidence_completeness.complete` is false, say what is missing.
 - Check `family_status` and subagent statuses before treating delegated work as done.
 
 ## Native features
 
 - *Approve for me*: `approval_mode: "approve_for_me"` on `codex_start` or `codex_settings`. It uses Codex's own reviewer; respect its denials.
-- Subagents: ask the parent with `codex_delegate`, find children with `codex_subagents`. If a child cannot accept direct input, instruct its parent instead.
+- Subagents: ask the parent with `codex_send` (`mode: "delegate"`, optional `contract`, and `expected_turn_id` only when steering an active turn), then confirm children with `codex_subagents`. If a child has `can_accept_direct_input: false`, instruct its parent with `codex_send` `mode: "delegate"`.
 - Plan mode, model changes, forks, code review, compaction and queues are available as tools. A queued message may run immediately; check the state before editing or re-adding it.
-- Set or change persistent goals (`codex_goal`) only when the user explicitly asks. Import a CLI session with `codex_sessions` only after the user confirms it is stopped elsewhere.
+- Set or change persistent goals (`codex_goal`) only when the user explicitly asks. On the `full` profile only, discover native CLI sessions passively with `codex_list` (`source: "native"`) and import with `codex_import` only after the user confirms the session is stopped elsewhere (neither `core` profile authorizes native discovery or import).
 
 ## Recovery
 

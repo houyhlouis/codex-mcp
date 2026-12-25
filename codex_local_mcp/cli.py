@@ -4,7 +4,7 @@ import json
 import os
 import sys
 
-from . import __version__, forms
+from . import __version__, catalog_routes, forms
 from .broker import ensure_broker, rpc, run_broker, stop_broker
 from .config import load_config
 from .mcp import MCP, fetch_review_request
@@ -36,7 +36,8 @@ async def review(config, request_id):
             content[key] = value
     forms.validate_content(content, schema)
     response = convert(content)
-    args = {"request_id": request_id, "response": response, "review_source": "local_terminal"}
+    args = {"request_id": request_id, "response": response, "review_source": "local_terminal",
+            "review_revision": request["revision"]}
     if request["kind"] == "file_approval" and response.get("decision") == "accept":
         args["proposal_hash"] = request.get("proposal_hash")
     return await rpc(config, "review", args=args)
@@ -127,17 +128,29 @@ async def execute(args):
         return
     if args.command == "stop":
         result = await stop_broker(config)
+    elif args.command == "call":
+        profile = ToolProfile(getattr(args, "tool_profile", ToolProfile.FULL))
+        values = json.loads(sys.stdin.read() if args.args == "-" else args.args)
+        name, normalized = catalog_routes.frontend_call(args.tool, values, profile)
+        await ensure_broker(config)
+        try:
+            result = await rpc(config, profile.broker_method(name, normalized), name=name, args=normalized)
+        except BridgeError as exc:
+            failure = {"error": exc.as_dict()}
+            projected = catalog_routes.present_failure(failure, profile)
+            if projected is failure:
+                raise
+            raise BridgeError.from_dict(projected["error"]) from None
+        result = catalog_routes.present_result(name, result, profile, normalized)
     else:
         await ensure_broker(config)
         if args.command == "start":
             result = await rpc(config, "ping")
         elif args.command == "status":
             result = await rpc(config, "tool", name="codex_status")
+            result = catalog_routes.present_result("codex_status", result, ToolProfile.FULL)
         elif args.command == "review":
             result = await review(config, args.request_id)
-        else:
-            values = json.loads(sys.stdin.read() if args.args == "-" else args.args)
-            result = await rpc(config, "tool", name=args.tool, args=values)
     print(json.dumps(redact(result), indent=2, ensure_ascii=False))
 
 
@@ -146,6 +159,12 @@ def main():
     parser.add_argument("--version", action="version", version=f"codex-local-mcp {__version__}")
     parser.add_argument("--config", help="Optional operator-owned TOML settings; work directories are supplied by the main agent")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_tool_profile(cmd):
+        cmd.add_argument("--tool-profile", choices=tuple(ToolProfile), default=ToolProfile.FULL,
+                         help="Frontend tools and argument names (default full). Choose v0.4-full or "
+                              "v0.4-core for clients using the older tool list and request_id aliases.")
+
     commands = {
         "serve": "Run the MCP stdio server (this is what MCP clients launch)",
         "broker": "Run the background broker in the foreground (normally started automatically)",
@@ -156,9 +175,9 @@ def main():
     for name, text in commands.items():
         cmd = sub.add_parser(name, help=text, description=text)
         if name == "serve":
-            cmd.add_argument("--tool-profile", choices=tuple(ToolProfile), default=ToolProfile.FULL,
-                             help="Tools available on this frontend connection (default: full)")
+            add_tool_profile(cmd)
     cmd = sub.add_parser("call", help="Call an allowlisted tool for diagnosis")
+    add_tool_profile(cmd)
     cmd.add_argument("tool")
     cmd.add_argument("--args", default="{}", help="JSON object; '-' reads stdin (use for sensitive input)")
     cmd = sub.add_parser("review", help="Review one request in an interactive terminal")

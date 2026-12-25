@@ -82,8 +82,8 @@ class FormAdaptersTest(ServiceHarness):
         if route == "task":
             result = await self.request("tasks/get", {"taskId": self.handle}, caps)
         else:
-            result = await self.request("tools/call", {"name": "codex_review_request",
-                "arguments": {"pending_request_id": request_id, "mode": "prompt"}}, caps)
+            result = await self.request("tools/call", {"name": "codex_prompt_human",
+                "arguments": {"pending_request_id": request_id}}, caps)
         self.assertNotIn("error", result)
         return result["result"]
 
@@ -93,8 +93,8 @@ class FormAdaptersTest(ServiceHarness):
         responses = {key: {"action": "accept", "content": content}}
         if route == "task":
             return await self.request("tasks/update", {"taskId": self.handle, "inputResponses": responses})
-        return await self.request("tools/call", {"name": "codex_review_request", "requestState": issued["requestState"],
-            "arguments": {"pending_request_id": request_id, "mode": "prompt"}, "inputResponses": responses})
+        return await self.request("tools/call", {"name": "codex_prompt_human", "requestState": issued["requestState"],
+            "arguments": {"pending_request_id": request_id}, "inputResponses": responses})
 
     def legacy(self):
         adapter = mcp.MCP(self.cfg)

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from codex_local_mcp import broker, mcp, mcp_modern
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
 from codex_local_mcp.protocol_tasks import ProtocolTasks
+from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, validate
 from tests.test_service import ServiceHarness
@@ -44,7 +45,7 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
             result = frame["result"]
             self.assertIs(result["isError"], True)
             value = json.loads(result["content"][0]["text"])
-            validate(value, BY_NAME[name]["outputSchema"])
+            validate(value, output_schema(name) if name == "codex_review_request" else BY_NAME[name]["outputSchema"])
             if version >= "2025-06-18":
                 self.assertEqual(result["structuredContent"], value)
             else:
@@ -73,7 +74,7 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
     async def test_review_mode_corrections_precede_broker_startup(self):
         name = "codex_review_request"
         for version in MCP_VERSIONS:
-            for profile in ("full", "core"):
+            for profile in ("v0.4-full", "v0.4-core"):
                 for invalid in ({"mode": "prompt", "offset": 0}, {"mode": "prompt", "offset": 1},
                                 {"mode": "details", "offset": False}, {"mode": "approve"}, {"mode": None},
                                 {"mode": "prompt", "request_id": "other"}, {"mode": "details", "operation_id": "K"}):
@@ -94,7 +95,7 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
                 ("codex_events", {"view": "outcome", "cursors": {secret: 123}}),
                 ("codex_get", {"task_id": {"private": secret}}),
                 ("codex_send", {"prompt": secret, "task_id": secret, "operation_id": [secret]}),
-                ("codex_review_request", {"request_id": secret, "pending_request_id": "different"}),
+                ("codex_prompt_human", {"request_id": secret, "pending_request_id": "different"}),
                 ("codex_projects", {"action": "select", "path": secret, "limit": 2}),
             ):
                 with self.subTest(tool=tool, version=version):
@@ -122,7 +123,7 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
             for name, args, ids in (
                 ("codex_list", {}, {}),
                 ("codex_send", {"task_id": "T", "prompt": "private", "operation_id": "K"}, {"task_id": "T", "operation_id": "K"}),
-                ("codex_review_request", {"request_id": "password=SECRET"}, {"pending_request_id": "[REDACTED]"}),
+                ("codex_prompt_human", {"pending_request_id": "password=SECRET"}, {"pending_request_id": "[REDACTED]"}),
             ):
                 with self.subTest(version=version, tool=name):
                     unavailable = BridgeError("Outage password=SECRET", code="transport_unavailable")
@@ -136,9 +137,13 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
         for version in MCP_VERSIONS:
             for name, values, ids, retryable in (
                 ("codex_list", {}, {}, True),
-                ("codex_rename", {"task_id": "T", "operation_id": "K", "name": "renamed"}, {"task_id": "T", "operation_id": "K"}, False),
-                ("codex_send", {"task_id": "password=SECRET", "request_id": "K", "prompt": "SECRET"},
+                ("codex_organize", {"task_id": "T", "operation_id": "K", "action": "rename", "name": "renamed"},
+                    {"task_id": "T", "operation_id": "K"}, False),
+                ("codex_send", {"task_id": "password=SECRET", "operation_id": "K", "prompt": "SECRET"},
                     {"task_id": "[REDACTED]", "operation_id": "K"}, False),
+                ("codex_requests", {"pending_request_id": "R", "view": "details"},
+                    {"pending_request_id": "R"}, True),
+                ("codex_prompt_human", {"pending_request_id": "R"}, {"pending_request_id": "R"}, False),
             ):
                 with self.subTest(version=version, tool=name):
                     lost = broker.BrokerReplyTimeout("Lost acknowledgement Bearer SECRET", details={"password": "SECRET"})
@@ -150,7 +155,7 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("SECRET", json.dumps(frame))
 
     async def test_invalid_issued_responses_are_protocol_errors_but_lost_answers_are_uncertain(self):
-        params = {"name": "codex_review_request", "arguments": {"pending_request_id": "R"}}
+        params = {"name": "codex_prompt_human", "arguments": {"pending_request_id": "R"}}
         answer = {"action": "accept", "content": {"decision": "accept"}}
         caps = {"elicitation": {"form": {}}}
         continuation = {**params, "requestState": "0" * 32, "inputResponses": {"issued": answer}}
@@ -158,9 +163,9 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
             ({"inputResponses": []}, "invalid_arguments", 0),
             ({"requestState": {}}, "stale_request", 0),
             ({"arguments": {"pending_request_id": []}}, "invalid_arguments", 0),
-            ({"arguments": {"request_id": "R", "mode": "details"}}, "invalid_arguments", 0),
-            ({"arguments": {"request_id": "R", "offset": 0}}, "invalid_arguments", 0),
-            ({"arguments": {"request_id": "R", "mode": "prompt", "offset": 0}}, "invalid_arguments", 0),
+            ({"arguments": {"pending_request_id": "R", "mode": "details"}}, "invalid_arguments", 0),
+            ({"arguments": {"pending_request_id": "R", "offset": 0}}, "invalid_arguments", 0),
+            ({"arguments": {"pending_request_id": "R", "mode": "prompt", "offset": 0}}, "invalid_arguments", 0),
             ({}, "stale_request", 1),
         ):
             with self.subTest(invalid=invalid):
@@ -168,7 +173,7 @@ class ToolErrorTest(unittest.IsolatedAsyncioTestCase):
                     exchange=BridgeError("Expired form", code="stale_request"), caps=caps)
                 self.assertEqual((starts, calls), (count, count))
                 self.check_error(frame, MCP_MODERN_VERSION, params["name"], code, protocol=True)
-        review = {"id": "R", "kind": "command_approval", "params": {}}
+        review = {"id": "R", "kind": "command_approval", "params": {}, "revision": 1}
         for version in ("2025-11-25", MCP_MODERN_VERSION):
             with self.subTest(version=version):
                 modern = version == MCP_MODERN_VERSION

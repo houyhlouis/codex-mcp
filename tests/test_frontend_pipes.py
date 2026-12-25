@@ -214,6 +214,9 @@ class FrontendBrokerTest(unittest.IsolatedAsyncioTestCase):
         def worker_api():
             return api if threading.current_thread().name == "fixture-pipe" else real_api()
         async def dispatch(service, name, args, **kwargs):
+            if name == "codex_respond":
+                self.assertTrue(kwargs["human"])
+                self.assertEqual(args["review_revision"], 7)
             if name == "codex_events" and args["wait_seconds"]:
                 try:
                     await asyncio.Future()
@@ -222,8 +225,12 @@ class FrontendBrokerTest(unittest.IsolatedAsyncioTestCase):
             return {"method": name}
         async def invoke(key, method, name=None, wait=0):
             server, = servers
+            args = {"wait_seconds": wait}
+            if method == "review":
+                args = {"request_id": "R", "review_revision": 7, "review_source": "host_elicitation",
+                        "response": {"decision": "decline"}}
             peers[key] = json.dumps({"config": self.config.fingerprint, "method": method, "name": name,
-                                     "args": {"wait_seconds": wait}}).encode()
+                                     "args": args}).encode()
             pipe = windows.OwnedPipe(key, lambda _: None)
             released = asyncio.Event()
             worker = threading.Thread(target=server.serve, name="fixture-pipe",
@@ -249,6 +256,7 @@ class FrontendBrokerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(peeks, [5])
             self.assertEqual(set(replies), {1, 2, 3, 4, 6})
             self.assertTrue(all("result" in reply for reply in replies.values()))
+            self.assertEqual(replies[3]["result"], {"method": "codex_respond"})
             self.assertEqual(replies[1], replies[6])
 
     async def test_abandoned_polls_release_only_their_connection_and_child_approval_still_runs(self):
@@ -301,7 +309,13 @@ class FrontendBrokerTest(unittest.IsolatedAsyncioTestCase):
         pending, = (await client.stream.read())["result"]["structuredContent"]["requests"]
         self.assertNotEqual(pending["task_id"], parent["id"])
         child = service.task(pending["task_id"])
-        await client.send(call("review", "codex_review_request", pending_request_id=pending["id"]))
+        self.assertEqual(pending["detail_tool"], "codex_requests")
+        self.assertEqual(pending["detail_arguments"], {"view": "details", "pending_request_id": pending["id"]})
+        await client.send(call("read", pending["detail_tool"], **pending["detail_arguments"]))
+        detail = (await client.stream.read())["result"]["structuredContent"]
+        self.assertEqual((detail["pending_request_id"], detail["detail_offset"]), (pending["id"], 0))
+        self.assertFalse(client.host.pending_ui)
+        await client.send(call("review", "codex_prompt_human", pending_request_id=pending["id"]))
         prompt = await client.stream.read()
         self.assertEqual(prompt["method"], "elicitation/create")
         client.stream.hold("flush")

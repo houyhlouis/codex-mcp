@@ -1,24 +1,76 @@
-"""Public references for bridge-owned guidance. Never walk arbitrary native data."""
+"""Map public calls and bridge-owned guidance. Never walk arbitrary native data."""
 
 import json
 
-from .security import BridgeError, FULL_PROFILE_RESTART
+from .security import BridgeError
+
+
+def frontend_call(name, values, profile):
+    """Resolve one public choice before eligibility, execution or retry handling."""
+    from .operation_arguments import arguments
+    from .operation_contracts import OPERATIONS
+    from .profiles import ToolProfile
+
+    profile = ToolProfile(profile)
+    profile.check_tool(name, values)
+    if not isinstance(values, dict):
+        raise BridgeError("Tool arguments must be an object", code="invalid_arguments")
+    op = profile.operations[name]
+    if profile.legacy:
+        from . import legacy_catalog
+        legacy_catalog.check_arguments(name, values, profile)
+    elif "request_id" in values:
+        message = f"Use {op.identity} instead of request_id" if op.identity else "arguments: unknown field"
+        raise BridgeError(message, code="invalid_arguments")
+    args = arguments(name, values, registry=profile.operations)
+    if profile.legacy and name == "codex_subagents" and "cursor" in args and "offset" not in values:
+        # Omission resumes the signed offset. An explicit zero asserts zero.
+        args.pop("offset")
+    if target := op.choices[op.select(args)].target:
+        name, selected = target
+        args.pop(op.field, None)
+        field = OPERATIONS[name].field
+        if field and selected is not None:
+            args[field] = selected
+        # Apply the selected broker operation's own defaults before any
+        # frontend decision. In particular, details always has an offset.
+        args = arguments(name, args)
+    return name, args
+
+
+def public_route(name, selector, profile):
+    from .operation_contracts import PUBLIC_ROUTES
+    from .profiles import ToolProfile
+
+    profile = ToolProfile(profile)
+    route = (name, selector)
+    if not profile.legacy:
+        if name == "codex_list" and selector in ("default", "compact"):
+            route = (name, None)
+        name, selector = PUBLIC_ROUTES.get(route, route)
+    op = profile.operations[name]
+    if profile.base not in op.profiles or selector is not None and selector not in op.choices:
+        raise ValueError(f"{name} unavailable in {profile}")
+    return op, selector
 
 
 def available(name, profile):
-    from .operation_contracts import OPERATIONS
+    from .profiles import ToolProfile
 
-    return profile in OPERATIONS[name].profiles
+    profile = ToolProfile(profile)
+    return name in profile.operations and profile.base in profile.operations[name].profiles
 
 
 def tool_name(name, profile="full"):
     """Resolve a registered operation, failing fast on a dangling sibling."""
-    from .operation_contracts import OPERATIONS
-
-    operation = OPERATIONS[name]
-    if profile not in operation.profiles:
-        raise ValueError(f"{name} unavailable in {profile}")
+    operation, _ = public_route(name, None, profile)
     return operation.name
+
+
+def parent_guidance(profile="full"):
+    op, selector = public_route("codex_delegate", None, profile)
+    route = op.name if selector is None else f"{op.name} with {op.field}={selector}"
+    return f"Use {route} on its parent"
 
 
 class ToolNames(dict):
@@ -33,11 +85,16 @@ class ToolNames(dict):
 
 
 def example(name, selector=None, *, profile="full", **values):
-    from .operation_contracts import OPERATIONS
-
-    target = tool_name(name, profile)
-    arguments = {**OPERATIONS[name].choices[selector].example, **values}
-    return target + " " + json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
+    if name == "codex_list" and selector in ("default", "compact"):
+        values.setdefault("view", selector)
+    operation, selector = public_route(name, selector, profile)
+    choice = operation.choices[selector]
+    arguments = dict(choice.example)
+    if values.keys() & set(choice.exactly):
+        for key in choice.exactly:
+            arguments.pop(key, None)
+    arguments.update(values)
+    return operation.name + " " + json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
 
 
 def step(name, arguments, **fields):
@@ -50,7 +107,7 @@ def step(name, arguments, **fields):
         if KEY in arguments or "request_id" in arguments:
             raise ValueError("Recovery cannot supply a mutation key")
         fields["requires_new_operation_id"] = True
-    return {"tool": tool_name(name), "arguments": arguments, **fields}
+    return {"tool": operation.name, "arguments": arguments, **fields}
 
 
 def recovery_guidance(name, summary):
@@ -72,6 +129,8 @@ _DEFAULT_RECOVERY = {
 }
 
 _WORKSPACE_CONTROLS = {"queue": "codex_queue", "goal": "codex_goal", "background": "codex_terminals"}
+_OPTIONS = {"codex_models": "models", "codex_skills": "skills", "codex_capabilities": "capabilities"}
+_DISCOVERY = {"discover_models": "codex_models", "discover_skills": "codex_skills"}
 
 
 def _legacy_workspace_summary(error, profile):
@@ -110,51 +169,114 @@ def _legacy_workspace_summary(error, profile):
 
 def present_failure(failure, profile):
     """Route known bridge advice only. Never search through an error's contents."""
-    if profile == "full":
-        return failure
+    from . import approval_routes, organize_routes
+    from .profiles import ToolProfile
+
+    profile = ToolProfile(profile)
     error = failure["error"]
     code = error["code"]
-    if error.get("recovery_profile") == "full" and isinstance(error.get("recovery_summary"), str):
-        projected = {**error, "message": error["recovery_summary"], "next_steps": [FULL_PROFILE_RESTART]}
+    archive = organize_routes.failure(error, profile)
+    if archive is not error:
+        return {**failure, "error": archive}
+    review = approval_routes.failure(error, profile)
+    if review is not None:
+        return {**failure, "error": review}
+    action = error.get("recovery_action")
+    if code == "invalid_arguments" and isinstance(action, str) and action in _DISCOVERY:
+        name = _DISCOVERY[action]
+        if profile.legacy and not available(name, profile):
+            advice = profile.restart
+        else:
+            op, selector = public_route(name, None, profile)
+            target = op.name if selector is None else f"{op.name} {op.field}={selector}"
+            advice = f"Check {target} for this project" if action == "discover_skills" else f"Check {target}"
+        inspect = BridgeError.CODES["operation_uncertain"][3] if error["uncertain"] else ()
+        return {**failure, "error": {**error, "message": error["message"] + " " + advice,
+                                    "next_steps": [*inspect, advice]}}
+    if code == "artifact_not_found" and error["next_steps"] == list(BridgeError.CODES[code][3]):
+        op, view = public_route("codex_get", "result", profile)
+        advice = f"Read {op.name} {op.field}={view} for retained references"
+        return {**failure, "error": {**error, "next_steps": [advice]}}
+    if code == "state_conflict" and error.get("recovery_action") == "delegate_to_parent":
+        step = parent_guidance(profile)
+        inspect = BridgeError.CODES["operation_uncertain"][3] if error["uncertain"] else ()
+        message = error["message"].removesuffix(".")
+        projected = {**error, "message": f"{message}. {step}.", "next_steps": [*inspect, step]}
+    elif profile.base == "full":
+        return failure
+    elif error.get("recovery_profile") == "full" and isinstance(error.get("recovery_summary"), str):
+        projected = {**error, "message": error["recovery_summary"], "next_steps": [profile.restart]}
     elif summary := _legacy_workspace_summary(error, profile):
-        projected = {**error, "message": summary, "next_steps": [FULL_PROFILE_RESTART]}
+        projected = {**error, "message": summary, "next_steps": [profile.restart]}
     elif code in _DEFAULT_RECOVERY and error["next_steps"] == list(BridgeError.CODES[code][3]):
         name, summary = _DEFAULT_RECOVERY[code]
         if available(name, profile):
             return failure
-        projected = {**error, "next_steps": [summary, FULL_PROFILE_RESTART]}
+        projected = {**error, "next_steps": [summary, profile.restart]}
     else:
         return failure
     return {**failure, "error": projected}
 
 
-def present_result(name, result, profile):
+def present_protocol(value, profile):
+    from . import approval_routes, evidence_routes, organize_routes
+    from .profiles import ToolProfile
+
+    profile = ToolProfile(profile)
+    value = evidence_routes.protocol(approval_routes.protocol(value, profile), profile)
+    return organize_routes.protocol(value, profile)
+
+
+_TASK_SNAPSHOTS = frozenset({
+    "codex_start", "codex_send", "codex_delegate", "codex_interrupt", "codex_resume",
+    "codex_get", "codex_review", "codex_settings", "codex_fork", "codex_compact",
+    "codex_rename", "codex_archive", "codex_queue", "codex_sessions",
+})
+
+
+def task_snapshot(name, value, args):
+    """Only queue start returns a task. Other queue results are native."""
+    return (name in _TASK_SNAPSHOTS and value.get("view") in ("default", "compact")
+            and (name != "codex_queue" or args is not None and args.get("action") == "start"))
+
+
+def native_listing(value):
+    """Label native identities without changing the owner's original fields."""
+    return {**{k: v for k, v in value.items() if k != "nextCursor"}, "source": "native",
+            "sessions": [{**row, "thread_id": row["id"]} for row in value["sessions"]],
+            "next_cursor": value["nextCursor"]}
+
+
+def present_result(name, result, profile, args=None):
     """Narrow only the broker's recovery actions before producing both MCP bodies.
 
     Evidence, past operation arguments, native text and even stored claim errors
     can contain tool-shaped data. None of them is an instruction to the caller.
     """
-    if profile == "full" or name not in ("codex_get", "codex_resume"):
+    from . import approval_routes, evidence_routes, organize_routes
+    from .profiles import ToolProfile
+
+    profile = ToolProfile(profile)
+    if (name in _OPTIONS and (isinstance(result.get("native_methods"), dict) if name == "codex_capabilities"
+                             else isinstance(result.get("data"), list))):
+        if not profile.legacy:
+            return {**result, "kind": _OPTIONS[name]}
+        if name == "codex_skills":
+            return {k: v for k, v in result.items() if k not in ("enabled_skills", "scope", "force_reload")}
         return result
-    if name == "codex_get" and result.get("view") != "reconciliation":
-        return result
-    report = result.get("reconciliation")
-    if not isinstance(report, dict) or not isinstance(report.get("next_steps"), list):
-        return result
-    steps = report["next_steps"]
-    # An archived owner cannot resume until the full-only recovery choice has
-    # been made. Collapse those alternatives into one handoff per owner.
-    archived = {s["arguments"]["task_id"] for s in steps if s.get("tool") == "codex_archive"
-                and not available("codex_archive", profile)}
-    handoffs, visible = set(), []
-    for item in steps:
-        target = item.get("tool")
-        task_id = item.get("arguments", {}).get("task_id")
-        if target and (not available(target, profile) or target == "codex_resume" and task_id in archived):
-            if task_id not in handoffs:
-                visible.append({"handoff": "full", "task_id": task_id,
-                    "reason": "Check for surviving processes. Leave this archived task pending. " + FULL_PROFILE_RESTART})
-                handoffs.add(task_id)
-        else:
-            visible.append(item)
-    return {**result, "reconciliation": {**report, "next_steps": visible}} if handoffs else result
+    result = approval_routes.result(name, result, profile, args)
+    result = evidence_routes.result(name, result, profile, args)
+    result = organize_routes.result(name, result, profile, args)
+    if profile.legacy and name in ("codex_list", "codex_events"):
+        from . import legacy_catalog
+        return legacy_catalog.present_result(name, result)
+    if not profile.legacy:
+        if name == "codex_sessions" and args and args.get("action") == "list":
+            return native_listing(result)
+        if name == "codex_list":
+            return {**{k: v for k, v in result.items() if k != "next_offset"}, "source": "bridge"}
+        if name == "codex_subagents":
+            return {k: v for k, v in result.items() if k != "next_offset"}
+        if name == "codex_events" and result.get("view") == "outcome":
+            return {k: v for k, v in result.items() if k != "tasks_next_offset"}
+    return result

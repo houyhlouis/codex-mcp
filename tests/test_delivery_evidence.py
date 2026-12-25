@@ -310,6 +310,7 @@ class BrokerDeliveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def invoke(self, route, args):
         name = "codex_start"
+        profile = "v0.4-full" if "request_id" in args else "full"
         if route in ("direct", "broker", "cli"):
             with self.assertRaises(BridgeError) as caught:
                 if route == "direct":
@@ -317,7 +318,7 @@ class BrokerDeliveryTest(unittest.IsolatedAsyncioTestCase):
                 elif route == "broker":
                     await broker.rpc(self.config, "tool", name=name, args=args)
                 else:
-                    command = SimpleNamespace(command="call", tool=name, config=str(self.config_path),
+                    command = SimpleNamespace(command="call", tool=name, tool_profile=profile, config=str(self.config_path),
                                               args=json.dumps(args))
                     with patch.object(cli, "ensure_broker"), patch.object(cli, "load_config", return_value=self.config):
                         await cli.execute(command)
@@ -329,7 +330,7 @@ class BrokerDeliveryTest(unittest.IsolatedAsyncioTestCase):
 
         version = MCP_MODERN_VERSION if route == "tasks" else route
         caps = {"extensions": {MCP_TASKS_EXTENSION: {}}} if route == "tasks" else {}
-        frame, _, calls = await call(version, {"name": name, "arguments": args}, exchange=exchange, caps=caps)
+        frame, _, calls = await call(version, {"name": name, "arguments": args}, profile=profile, exchange=exchange, caps=caps)
         self.assertEqual(calls, 1)
         result = frame["result"]
         self.assertTrue(result["isError"])

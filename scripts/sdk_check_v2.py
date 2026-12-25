@@ -12,7 +12,8 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from codex_local_mcp import __version__
-from scripts.sdk_fixture import body, check_catalog, check_lazy_start, sdk_bridge, start_shared_broker, wait_status
+from scripts.sdk_fixture import (body, check_catalog, check_evidence, check_lazy_start, check_options, check_organization,
+                                 prepare_project, sdk_bridge, start_shared_broker, wait_status)
 from scripts.sdk_tasks import GET, UPDATE, CANCEL, Handle, Report, TaskId, TaskUpdate, Tasks, poll
 from tests.helpers import read_fake_history, stop_test_broker
 
@@ -111,6 +112,10 @@ async def check_errors(client, profile):
     if profile == "core":
         error = await protocol_error(client.call_tool("codex_review", {}), -32602, "tool_not_in_profile")
         assert "--tool-profile full" in str(error["error"])
+        await protocol_error(client.call_tool("codex_list", {"source": "native", "project_id": "P"}),
+                             -32602, "tool_not_in_profile")
+        await protocol_error(client.call_tool("codex_import", {}), -32602, "tool_not_in_profile")
+        await protocol_error(client.call_tool("codex_organize", {}), -32602, "tool_not_in_profile")
     for name in ("tasks/list", "tasks/result"):
         unsupported = Method(name, types.RequestParams, types.EmptyResult)
         await protocol_error(client.request(unsupported, types.RequestParams()), -32601, "unsupported_task_operation")
@@ -118,8 +123,8 @@ async def check_errors(client, profile):
 
 
 async def begin(client, probe, project):
-    body(await client.call_tool("codex_projects", {"action": "create", "path": str(project)}))
-    args = {"workdir": str(project), "prompt": "approval", "operation_id": "sdk-start"}
+    skills = await prepare_project(client, project)
+    args = {"workdir": str(project), "prompt": "approval", "operation_id": "sdk-start", "skills": skills}
     handle = await client.session.call_tool("codex_start", args, allow_claimed=True)
     assert isinstance(handle, Handle) and handle.status == "working" and handle.ttl_ms is None
     assert handle.poll_interval_ms > 0
@@ -144,7 +149,9 @@ async def begin(client, probe, project):
 async def finish(client, probe, handle, key):
     # Pin the version without discovery. The SDK may list tools *after* the
     # first call to validate its successful result against the output schema.
-    task, = body(await client.call_tool("codex_list", {}))["tasks"]
+    listing = body(await client.call_tool("codex_list", {}), "codex_list")
+    assert listing["source"] == "bridge" and listing["next_cursor"] is None
+    task, = listing["tasks"]
     assert probe.sent[0].method == "tools/call" and all(m.method != "server/discover" for m in probe.sent)
     assert handle.task_id not in (task["id"], task["thread_id"], task["turn_id"])
     waiting = await poll(client, handle, "input_required")
@@ -163,6 +170,16 @@ async def finish(client, probe, handle, key):
     done = await poll(client, handle, "completed")
     assert done.ttl_ms > 0
     await check_terminal_result(client, task, done)
+    await check_evidence(client, task)
+    page = body(await client.call_tool("codex_list", {"source": "native", "project_id": task["project_id"]}),
+                "codex_list")
+    thread, = page["sessions"]
+    assert page["source"] == "native" and thread["thread_id"] == thread["id"] == task["thread_id"]
+    args = {"project_id": task["project_id"], "thread_id": thread["thread_id"], "confirm_stopped": True,
+            "operation_id": "sdk-reuse"}
+    reused = body(await client.call_tool("codex_import", args), "codex_import")
+    assert reused["already_registered"] and reused["id"] == task["id"]
+    assert body(await client.call_tool("codex_import", args), "codex_import") == reused
     return task, done
 
 
@@ -175,8 +192,8 @@ async def check_terminal_result(client, task, done):
     assert result["status"] == result["turn_status"] == "completed"
     assert all(result[key] == task[key] for key in ("id", "thread_id", "turn_id"))
     assert result["summary"] == "Fixture summary: approval" and not result["summary_truncated"]
-    pinned = body(await client.call_tool("codex_get", {"task_id": task["id"], "view": "result",
-        "turn_id": task["turn_id"], "result_id": result["result_id"]}), "codex_get")["result"]
+    pinned = body(await client.call_tool("codex_evidence", {"task_id": task["id"], "view": "result",
+        "turn_id": task["turn_id"], "result_id": result["result_id"]}), "codex_evidence")["result"]
     assert pinned["status"] == "completed" and pinned["revision"] == result["result_revision"]
     assert pinned["agent_claims"][-1]["reported"]["text"] == result["summary"]
     assert pinned["evidence_completeness"]["complete"] == result["evidence_complete"]
@@ -191,18 +208,23 @@ async def inline_review(client, probe, task_id):
     current = await wait_status(client, task_id, "waiting")
     assert current["turn_id"] == sent["turn_id"]
     request_id = current["pending_requests"][0]["id"]
-    args = {"pending_request_id": request_id, "mode": "prompt"}
-    name = "codex_review_request"
+    args = {"pending_request_id": request_id}
+    name = "codex_prompt_human"
     prior = len(probe.reviewed)
     passive = body(await client.call_tool(name, args), name)
     assert passive["status"] == "pending" and passive["next_step"] and len(probe.reviewed) == prior
 
     probe.capabilities = FORMS
+    details = current["pending_requests"][0]["detail_arguments"]
+    assert details == {**args, "view": "details"}
+    page = body(await client.call_tool("codex_requests", details), "codex_requests")
+    assert page["detail_offset"] == 0 and page["detail_complete"] and len(probe.reviewed) == prior
     issued = await client.session.call_tool(name, args, allow_input_required=True)
     assert isinstance(issued, types.InputRequiredResult) and issued.request_state
     key, = issued.input_requests
     assert request_id in issued.input_requests[key].params.message
     dismiss = {"request_state": issued.request_state, "input_responses": {key: types.ElicitResult(action="cancel")}}
+    await protocol_error(client.call_tool("codex_requests", details, **dismiss), -32602, "invalid_arguments")
     probe.capabilities = {}
     await protocol_error(client.call_tool(name, args, **dismiss), -32602, "human_review_required")
     probe.capabilities = FORMS
@@ -272,7 +294,7 @@ async def descendant_inputs():
             query = TaskId(task_id=handle.task_id)
             passive = await client.request(GET, query)
             assert passive.status == "input_required" and passive.input_requests == {}
-            assert "codex_review_request" in passive.status_message
+            assert "codex_requests view=details" in passive.status_message
             detail, = passive.meta["codex-local-mcp/pendingRequests"]
             assert detail["task_id"] == request["task_id"] and detail["pending_request_id"] == request["id"]
             probe.capabilities = TASKS | FORMS
@@ -314,6 +336,7 @@ async def main():
             task, done = await finish(client, second, handle, key)
             inline_turn = await inline_review(client, second, task["id"])
             failed, cancelled, interrupted_turn = await failure_and_cancel(client, second, task["id"])
+            await check_organization(client, task)
 
         stopped = await stop_test_broker(config)
         assert stopped["stopped"] and stopped["pid"] == pid
@@ -327,6 +350,7 @@ async def main():
                 if previous is done:
                     await check_terminal_result(client, task, recovered)
             await check_errors(client, "core")
+            await check_options(client, project, task["id"])
             body(await client.call_tool("codex_list", {"limit": 1}))
             assert (await stop_test_broker(config))["stopped"]
 

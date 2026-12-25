@@ -207,8 +207,27 @@ def validate_proposal(service, req, proposal_hash):
             or current["generation"] != service.backend.generation or not service.backend.alive
             or task.get("turn_id") != params.get("turnId") or not service.trust.verified(task)
             or not service.trust.current_request(current, task)):
-        raise BridgeError("File approval proposal is stale or unknown; refresh codex_review_request and review its proposal_hash", code='stale_proposal')
+        raise BridgeError("File approval proposal is stale or unknown. Read the current proposal and review its proposal_hash.",
+                          code="stale_proposal")
     service.validate_file_paths(req, params)
+
+
+def shown_guard(service, request_id, revision):
+    """Bind a terminal or negotiated UI answer to the displayed request."""
+    def verify(current, *, claimed=True):
+        # Only our pending -> answering claim may have advanced the revision.
+        if (type(revision) is not int or revision < 1 or current["id"] != request_id
+                or current["revision"] != revision + int(claimed)):
+            raise BridgeError("The displayed request changed. Review the current proposal again",
+                              code="stale_proposal" if current["kind"] == "file_approval" else "stale_request")
+        if current["kind"] in ("command_approval", "permissions"):
+            live = service.raw_requests.get(request_id)
+            if (not live or current.get("proposal_hash") != proposal_hash(
+                    current["generation"], current["method"], live)):
+                raise BridgeError("The live approval differs from the displayed request", code="stale_proposal")
+
+    verify(service.review_request(request_id), claimed=False)
+    return verify
 
 
 async def deliver(service, request_id, response, *, human=False, proposal_hash=None, review_source=None, guard=None):

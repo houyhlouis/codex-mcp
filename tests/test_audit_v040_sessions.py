@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp.backend import AppServer
+from codex_local_mcp.catalog_routes import present_protocol
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
@@ -203,7 +204,11 @@ class AuditSessionTest(ServiceHarness):
                 self.assertIn("accept", issued["requestedSchema"]["properties"]["decision"]["enum"])
             else:
                 self.assertEqual(poll["inputRequests"], {})
-                self.assertIn("codex_review_request", poll["statusMessage"])
+                legacy = present_protocol(poll, "v0.4-full")
+                current = present_protocol(poll, "full")
+                self.assertIn("codex_review_request mode=details", legacy["statusMessage"])
+                self.assertIn("codex_requests view=details", current["statusMessage"])
+                self.assertNotIn("codex_review_request", current["statusMessage"])
         # The fake parent awaits its child's job. Declining unblocks both.
         await manager.update(record["id"], {detail["input_key"]: {
             "action": "accept", "content": {"decision": "decline"}}}, form=True)

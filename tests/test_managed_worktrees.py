@@ -12,9 +12,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import worktrees as git
+from codex_local_mcp.catalog_routes import frontend_call, present_result
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.platforms import IS_WINDOWS
-from codex_local_mcp.profiles import catalog_for
+from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError, project_path
 from codex_local_mcp.tools import arguments, dispatch, validate
 from tests.helpers import thread_wakeups
@@ -183,9 +184,16 @@ class ManagedWorktreesTest(ServiceHarness):
         self.assertEqual(link, {"tool": "codex_get",
             "arguments": {"task_id": task["id"], "view": "artifact", "artifact_id": handoff["artifact_id"]}})
         for version in MCP_VERSIONS:
-            for profile in ("full", "core"):
-                descriptor = next(tool for tool in catalog_for(version, profile) if tool["name"] == link["tool"])
-                validate(link["arguments"], descriptor["inputSchema"])
+            for profile in ToolProfile:
+                # Handoff requires full. Its scoped artifact may also be
+                # inspected on a core connection in the same vocabulary.
+                producer = "v0.4-full" if profile.legacy else "full"
+                shown = present_result("codex_worktrees", handoff, producer)["artifact_ref"]
+                self.assertEqual(shown, {**link, "tool": "codex_get" if profile.legacy else "codex_evidence"})
+                descriptor = next(tool for tool in catalog_for(version, profile) if tool["name"] == shown["tool"])
+                validate(shown["arguments"], descriptor["inputSchema"])
+                self.assertEqual(frontend_call(shown["tool"], shown["arguments"], profile),
+                                 (link["tool"], arguments(link["tool"], link["arguments"])))
         artifact = (await dispatch(self.service, link["tool"], link["arguments"]))["artifact"]
         data = base64.b64decode(artifact["data"])
         self.assertIsNone(artifact["next_offset"])

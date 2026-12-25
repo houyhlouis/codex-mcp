@@ -12,8 +12,8 @@ import uuid
 
 from . import __version__, forms
 from .broker import ensure_broker, rpc
-from .catalog_routes import present_result
-from .mcp_call import has_form, invoke_tool
+from .catalog_routes import present_failure, present_result
+from .mcp_call import PROMPTS, has_form, invoke_tool, prompts
 from .mcp_output import CONTROL_REQUESTS, ORDINARY_REQUESTS, StdioOutput
 from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
 from .profiles import ToolProfile, catalog_for
@@ -38,10 +38,10 @@ def _priority(method, params):
     name = params.get("name")
     args = params.get("arguments")
     if (name in ("codex_respond", "codex_interrupt", "codex_resume")
-            or name == "codex_review_request" and "inputResponses" in params
+            or name in PROMPTS and "inputResponses" in params
             or name == "codex_plans" and isinstance(args, dict) and args.get("action") == "cancel"):
         return "urgent"
-    if name in ("codex_review_request", "codex_requests"):
+    if name in PROMPTS or name == "codex_requests":
         return "review"
     return "ordinary"
 
@@ -51,12 +51,18 @@ def reject_constant(value):
 
 
 async def fetch_review_request(config, request_id, exchange=None):
+    def shown(request):
+        if (not isinstance(request, dict) or request.get("id") != request_id
+                or type(request.get("revision")) is not int or request["revision"] < 1):
+            raise BridgeError("Review requires the exact pending request and revision", code="stale_request")
+        return request
+
     exchange = exchange or rpc
     page = await exchange(config, "tool", name="codex_review_request", args={"request_id": request_id})
     if "detail" not in page:
         if page.get("details_truncated") or not page.get("detail_complete", True):
             raise BridgeError("Complete request content is unavailable; acceptance is disabled", code='invalid_response')
-        return page
+        return shown(page)
     digest, total = page["detail_sha256"], page["detail_total_chars"]
     chunks, offset = [], 0
     while True:
@@ -74,7 +80,7 @@ async def fetch_review_request(config, request_id, exchange=None):
     text = "".join(chunks)
     if len(text) != total or hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
         raise BridgeError("Request detail integrity check failed; acceptance is disabled", code='invalid_response')
-    return json.loads(text)
+    return shown(json.loads(text))
 
 
 class MCP:
@@ -283,7 +289,7 @@ class MCP:
 
     async def call_tool(self, request_id, params):
         async def execute(name, args):
-            if name == "codex_review_request" and "offset" not in args:
+            if prompts(name, args):
                 result = await self.review(args["request_id"])
             else:
                 token = params.get("_meta", {}).get("progressToken")
@@ -291,12 +297,12 @@ class MCP:
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
                         "params": {"progressToken": token, "progress": 0, "total": 1,
                                    "message": "Waiting for Codex events"}})
-                result = await rpc(self.config, "tool", name=name, args=args)
+                result = await rpc(self.config, self.profile.broker_method(name, args), name=name, args=args)
                 if name == "codex_events" and type(token) in (str, int, float):
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
                         "params": {"progressToken": token, "progress": 1, "total": 1}})
             identity = {"pending_request_id": args["request_id"], "request_id_kind": "pending_request"} if name == "codex_review_request" else {}
-            result = redact(result_envelope(present_result(name, result, self.profile), **identity))
+            result = redact(result_envelope(present_result(name, result, self.profile, args), **identity))
             if result_size(result) > RESULT_BUDGET:
                 raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
             return tool_result(result, structured=self.version >= "2025-06-18")
@@ -304,7 +310,8 @@ class MCP:
         try:
             response = await invoke_tool(self.config, self.profile, self.version, params, ensure_broker, execute)
         except BridgeError as exc:
-            await self.error(request_id, -32602, str(exc), error_envelope(exc))
+            failure = present_failure(error_envelope(exc), self.profile)
+            await self.error(request_id, -32602, failure["error"]["message"], failure)
             return
         await self.result(request_id, response)
 
@@ -334,7 +341,8 @@ class MCP:
             content = answer["result"].get("content")
             forms.validate_content(content, form["requestedSchema"])
             response = convert(content)
-            args = {"request_id": request_id, "response": response, "review_source": "host_elicitation"}
+            args = {"request_id": request_id, "response": response, "review_source": "host_elicitation",
+                    "review_revision": req["revision"]}
             if req["kind"] == "file_approval" and response.get("decision") == "accept":
                 args["proposal_hash"] = req.get("proposal_hash")
             if self.output is not None and (self.output.disconnected.done() or self.reader.done()):

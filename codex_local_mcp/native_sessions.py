@@ -1,5 +1,6 @@
 """Passive native history and the explicit change of ownership on import."""
 
+import hashlib
 import os
 import time
 import uuid
@@ -8,12 +9,14 @@ from pathlib import Path
 from . import native_turns, projects, sessions
 from .contract import parse_codex_version
 from .lifecycle import TERMINAL
+from .pagination import Continuation
 from .platforms import canonical_system_path
-from .security import BridgeError
+from .security import BridgeError, redact
 
 
 SOURCES = ("cli", "vscode", "exec", "appServer")
 LIST_FIELDS = ("id", "name", "cwd", "updatedAt", "source", "status")
+RESTART = "Restart codex_list source=native with the same project and archived selection, without cursor"
 
 
 class ForkSourceConflict(BridgeError):
@@ -132,13 +135,41 @@ class NativeSessions:
             seen.add(key)
         return page["data"], after
 
-    async def discover(self, cursor, limit):
-        await self.service.ensure_backend(passive=True)
-        generation = self.service.backend.generation
+    async def discover(self, cursor, limit, *, scoped=False):
+        # Only a new scan can start a native reader. A scoped cursor from a
+        # previous connection cannot be used to launch or query another one.
+        if not scoped or cursor is None:
+            await self.service.ensure_backend(passive=True)
+        backend = self.service.backend
+        generation = backend.generation
+        if scoped:
+            codec = Continuation(self.service.store.scan_identity(), "native_sessions", RESTART,
+                str(self.project), self.identity.st_dev, self.identity.st_ino, self.archived, SOURCES,
+                self.service.resources.connection, generation, backend.version, limit=100000)
+            count, checkpoint = 0, None
+            if cursor is not None:
+                if not backend.alive:
+                    raise codec.expired()
+                cursor, count, checkpoint = codec.read(cursor)
         rows, after = await self._page(cursor, limit)
-        if not self.service.backend.alive or self.service.backend.generation != generation:
+        if not backend.alive or backend.generation != generation:
+            if scoped:
+                raise codec.expired()
             raise BridgeError("Native connection changed while checking history", code="scope_unverified")
         self._check_project()
+        if scoped and after is not None:
+            # An empty visible page can still advance the source. Bind its
+            # opaque position, never a filtered row or a count of local rows.
+            if redact(after) != after:
+                raise BridgeError("Native history returned an unsafe cursor", code="scope_unverified",
+                                  next_steps=[RESTART])
+            digest = hashlib.sha256(after.encode()).hexdigest()
+            if digest == checkpoint:
+                raise codec.expired()
+            count += 1
+            if count & (count - 1) == 0:
+                checkpoint = digest
+            after = codec.issue(after, count, checkpoint)
         return {"sessions": [{k: t.get(k) for k in LIST_FIELDS} for t in rows if self._in_scope(t)],
                 "nextCursor": after}
 

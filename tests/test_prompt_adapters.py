@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp.evidence import artifact
 from codex_local_mcp.mcp_modern import META_SERVER
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
+from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, FRAME_LIMIT, RESULT_BUDGET, dispatch, encoded_size, validate
 from tests import test_mcp_modern as modern
@@ -86,7 +87,7 @@ class PromptAdapterTest(ServiceHarness):
 
     async def legacy_prompt(self, request, *, version="2025-11-25"):
         adapter = self.legacy(version=version)
-        running = asyncio.create_task(self.legacy_call(adapter, "codex_review_request", {"pending_request_id": request["id"]}))
+        running = asyncio.create_task(self.legacy_call(adapter, "codex_prompt_human", {"pending_request_id": request["id"]}))
         self.addAsyncCleanup(self.stop_review, running)
         await asyncio.wait_for(adapter.elicited.wait(), 5)
         prompt = next(frame["message"]["params"] for frame in adapter.frames if frame["message"].get("method") == "elicitation/create")
@@ -96,7 +97,7 @@ class PromptAdapterTest(ServiceHarness):
         if created:
             response = await self.request("tasks/get", {"taskId": created["taskId"]}, caps)
         else:
-            response = await self.request("tools/call", {"name": "codex_review_request", "arguments": {"pending_request_id": request["id"]}}, caps)
+            response = await self.request("tools/call", {"name": "codex_prompt_human", "arguments": {"pending_request_id": request["id"]}}, caps)
         self.assertNotIn("error", response, response)
         return response["result"]
 
@@ -105,7 +106,7 @@ class PromptAdapterTest(ServiceHarness):
         responses = {key: {"action": "accept", "content": {"decision": decision}}}
         if created:
             return await self.request("tasks/update", {"taskId": created["taskId"], "inputResponses": responses}, caps)
-        return await self.request("tools/call", {"name": "codex_review_request", "arguments": {"pending_request_id": request["id"]},
+        return await self.request("tools/call", {"name": "codex_prompt_human", "arguments": {"pending_request_id": request["id"]},
             "requestState": prompt["requestState"], "inputResponses": responses}, caps)
 
     def warning(self, prompt, request):
@@ -126,7 +127,7 @@ class PromptAdapterTest(ServiceHarness):
         value = result.get("structuredContent", json.loads(result["content"][0]["text"]))
         self.assertEqual(json.loads(result["content"][0]["text"]), value)
         self.assertEqual(value["ok"], success)
-        validate(value, BY_NAME[name]["outputSchema"])
+        validate(value, output_schema(name) if name == "codex_review_request" else BY_NAME[name]["outputSchema"])
         return value
 
     async def receipts(self, task):
@@ -141,7 +142,7 @@ class PromptAdapterTest(ServiceHarness):
                     adapter, running, prompt = await self.legacy_prompt(request, version=version)
                     self.warning(prompt, request)
                     adapter.pending_ui[adapter.ui_id].set_result({"result": {"action": "accept", "content": {"decision": decision}}})
-                    result = self.payload(await asyncio.wait_for(running, 5), "codex_review_request")
+                    result = self.payload(await asyncio.wait_for(running, 5), "codex_prompt_human")
                     receipt = result["receipt"]
                     self.assertEqual(receipt["decision_source"], "host_elicitation")
                     self.assertEqual(receipt["proposal_hash"], request["proposal_hash"])
@@ -170,12 +171,12 @@ class PromptAdapterTest(ServiceHarness):
                 self.assertTrue(receipt["one_shot"])
                 self.assertFalse(receipt["reusable"])
                 if not created:
-                    self.assertEqual(self.payload(answered, "codex_review_request")["receipt"], receipt)
+                    self.assertEqual(self.payload(answered, "codex_prompt_human")["receipt"], receipt)
 
     async def test_no_form_capability_keeps_redacted_requests_pending_with_guidance(self):
         _, _, request = await self.proposal()
         adapter = self.legacy(form=False)
-        pending = self.payload(await self.legacy_call(adapter, "codex_review_request", {"request_id": request["id"]}), "codex_review_request")
+        pending = self.payload(await self.legacy_call(adapter, "codex_prompt_human", {"pending_request_id": request["id"]}), "codex_prompt_human")
         self.assertEqual(pending["status"], "pending")
         self.assertIn("local review command", pending["next_step"])
         self.assertTrue(pending["request"]["person_review_required"])
@@ -208,7 +209,7 @@ class PromptAdapterTest(ServiceHarness):
         _, _, request = await self.proposal()
         adapter = self.legacy()
         self.service.config = replace(self.cfg, approval_relay=True)
-        for name in ("codex_respond", "codex_review_request"):
+        for name in ("codex_respond", "codex_prompt_human"):
             args = {"pending_request_id": request["id"], "review_source": "local_terminal"}
             if name == "codex_respond":
                 args.update(response={"decision": "accept"}, proposal_hash=request["proposal_hash"])
@@ -217,7 +218,7 @@ class PromptAdapterTest(ServiceHarness):
                     response = (await self.request("tools/call", {"name": name, "arguments": args}) if modern else
                         await self.legacy_call(adapter, name, args))
                     self.assertEqual(response["error"]["data"]["error"]["code"], "invalid_arguments")
-        args = {"request_id": request["id"], "proposal_hash": request["proposal_hash"],
+        args = {"pending_request_id": request["id"], "proposal_hash": request["proposal_hash"],
             "response": {"decision": "accept", "review_source": "host_elicitation"}}
         for modern in (False, True):
             with self.subTest(nested=True, modern=modern):
@@ -255,7 +256,7 @@ class PromptAdapterTest(ServiceHarness):
         adapter, running, _ = await self.legacy_prompt(request)
         await self.revise(task, request)
         adapter.pending_ui[adapter.ui_id].set_result({"result": {"action": "accept", "content": {"decision": "accept"}}})
-        error = self.payload(await asyncio.wait_for(running, 5), "codex_review_request", success=False)["error"]
+        error = self.payload(await asyncio.wait_for(running, 5), "codex_prompt_human", success=False)["error"]
         self.assertEqual(error["code"], "stale_proposal")
         self.assertEqual(await self.receipts(task), [])
         for execution in (False, True):
@@ -313,10 +314,11 @@ class PromptAdapterTest(ServiceHarness):
             for view, field in (("reconciliation", "reconciliation"), ("permissions", "permission_view"), ("result", "result"), ("artifact", "artifact")):
                 with self.subTest(caps=caps, view=view):
                     args = {"task_id": task["id"], "view": view}
+                    name = "codex_evidence" if view in ("result", "artifact") else "codex_get"
                     if view == "artifact":
                         args.update(artifact_id=reference["artifact_id"], limit=16, offset=1)
-                    response = await self.request("tools/call", {"name": "codex_get", "arguments": args}, caps)
-                    value = self.payload(response, "codex_get")
+                    response = await self.request("tools/call", {"name": name, "arguments": args}, caps)
+                    value = self.payload(response, name)
                     self.assertEqual(value["view"], view)
                     self.assertIn(field, value)
                     self.assertIn(META_SERVER, response["result"]["_meta"])
@@ -356,29 +358,36 @@ class PromptAdapterTest(ServiceHarness):
                 self.assertTrue(error["next_steps"])
 
     async def test_modern_view_errors_preserve_code_uncertainty_and_extra_fields(self):
+        person_step = ["Use codex_prompt_human with pending_request_id or the local review command "
+                       "and inspect the redaction warning"]
         for view, code in (("reconciliation", "state_invalid"), ("permissions", "person_review_required"),
                 ("result", "result_expired"), ("artifact", "artifact_version_mismatch")):
             with self.subTest(view=view):
                 error = BridgeError("Fixture view failure", code=code, uncertain=True,
                     details={"resume_after": 17, "applied": False}, ids={"task_id": "fixture-task"})
                 args = {"task_id": "fixture-task", "view": view}
+                name = "codex_evidence" if view in ("result", "artifact") else "codex_get"
                 if view == "artifact":
                     args["artifact_id"] = "fixture-artifact"
                 with patch.object(self.service, "get", side_effect=error):
-                    response = await self.request("tools/call", {"name": "codex_get", "arguments": args})
-                self.assertEqual(self.payload(response, "codex_get", success=False)["error"], error.as_dict())
+                    response = await self.request("tools/call", {"name": name, "arguments": args})
+                expected = error.as_dict()
+                if code == "person_review_required":
+                    expected["next_steps"] = person_step
+                self.assertEqual(self.payload(response, name, success=False)["error"], expected)
         error = BridgeError("Fixture person gate", code="person_review_required")
         with patch.object(self.manager, "handle", AsyncMock(side_effect=error)):
             response = await self.request("tasks/update", {"taskId": "fixture-task", "inputResponses": {}})
         self.assertEqual(response["error"]["code"], -32602)
         expected = error.as_dict()
         expected["ids"]["mcp_task_id"] = "fixture-task"
+        expected["next_steps"] = person_step
         self.assertEqual(response["error"]["data"]["error"], expected)
 
     async def test_modern_new_views_cannot_exceed_the_adapter_result_budget(self):
         for view in ("reconciliation", "outcome", "permissions", "result", "artifact"):
             with self.subTest(view=view):
-                name = "codex_events" if view == "outcome" else "codex_get"
+                name = "codex_evidence" if view in ("result", "artifact") else "codex_events" if view == "outcome" else "codex_get"
                 args = {"task_id": "fixture-task", "view": view}
                 if view == "artifact":
                     args["artifact_id"] = "fixture-artifact"

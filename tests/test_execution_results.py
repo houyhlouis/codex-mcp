@@ -61,7 +61,8 @@ class ExecutionResultHarness(ServiceHarness):
         self.assertEqual((response["resultType"], response["isError"]), ("complete", status == "failed"))
         result = response["structuredContent"]
         self.assertEqual(json.loads(response["content"][0]["text"]), result)
-        validate(result, BY_NAME[record["tool_name"]]["outputSchema"])
+        name = "codex_send" if record["tool_name"] == "codex_delegate" else record["tool_name"]
+        validate(result, BY_NAME[name]["outputSchema"])
         self.assertEqual(result["ok"], status == "completed")
         self.assertEqual(result["native_execution"], {"task_id": record["bridge_task_id"],
             "thread_id": record["thread_id"], "turn_id": record["turn_id"], "status": status})

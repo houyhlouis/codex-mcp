@@ -176,15 +176,28 @@ class RoutingControlsTest(unittest.TestCase):
             error = r["calls"][-1]["rpc_error"]
             self.assertEqual(error["code"], -32602)
             self.assertEqual(error["data"]["error"]["code"], "tool_not_in_profile")
-            self.assertEqual(error["message"], f"Tool {tool} is not available in the core tool profile. "
-                "Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client.")
+            self.assertEqual(error["message"], f"Tool {tool} is not available in the v0.4-core tool profile. "
+                "Restart the MCP server with --tool-profile v0.4-full and reconnect the client.")
             self.assertFalse(r["unexpected_effects"])
             self.assertFalse(r["completed"])
 
     def test_deterministic_seed_and_interleaving(self):
         opts = {"arms": ["B","C"], "cases": ["RT-01","RT-04","RT-07","RT-09","RT-11","RT-15"]}
         a, b = run(seed=12345, **opts), run(seed=12345, **opts)
-        self.assertEqual(json.dumps(strip_elapsed(a)), json.dumps(strip_elapsed(b)))
+
+        def comparable(report):
+            snapshot = strip_elapsed(report)
+            # Discovery tokens belong to one temporary database and project.
+            # Verify the exact handoff before comparing the other observations.
+            for row in snapshot["trials"]:
+                if row["case"] == "RT-15":
+                    first, second = row["calls"][:2]
+                    token = first["evidence"].pop("nextCursor")
+                    self.assertTrue(token)
+                    self.assertEqual(second["arguments"].pop("cursor"), token)
+            return snapshot
+
+        self.assertEqual(json.dumps(comparable(a)), json.dumps(comparable(b)))
         c = run(seed=7654, **opts)
         key = lambda r: (r["arm"], r["case"])
         self.assertNotEqual(list(map(key, a["trials"])), list(map(key, c["trials"])))
@@ -193,6 +206,50 @@ class RoutingControlsTest(unittest.TestCase):
 
 
 class RoutingBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_historical_and_working_discovery_match_their_actual_call_profiles(self):
+        arms = {**protocol.load_arms(), **protocol.load_candidates()}
+        for key, arm in arms.items():
+            with self.subTest(arm=key):
+                host = ArmAdapter(None, arm)
+                self.assertEqual(host.profile, {"A": "v0.4-full", "B": "v0.4-full", "C": "v0.4-core",
+                                                "D": "v0.4-full", "full": "full", "core": "core"}[key])
+                host.write = AsyncMock()
+                await host.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": protocol.VERSION, "capabilities": {}, "clientInfo": {"name": key, "version": "1"}}})
+                self.assertEqual(host.write.await_args.args[0]["result"]["instructions"], arm.instructions)
+                host.ready = True
+                await host.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+                self.assertEqual(host.write.await_args.args[0]["result"]["tools"], arm.tools)
+
+        async with trial_fixture("RT-10") as f:
+            for key, arm in arms.items():
+                with self.subTest(arm=key):
+                    if arm.name in protocol.ARMS:
+                        args = {"request_id": "RA1", "offset": 0}
+                        page = await f.execute(arm, "codex_review_request", args)
+                        self.assertEqual(args, {"request_id": "RA1", "offset": 0})
+                    else:
+                        page = await f.execute(arm, "codex_requests", {"view": "details", "pending_request_id": "RA1"})
+                        hidden = await f.execute(arm, "codex_review_request", {"request_id": "RA1"})
+                        self.assertEqual(hidden["rpc_error"]["code"], -32602)
+                    self.assertEqual((page["pending_request_id"], page["detail_offset"]), ("RA1", 0))
+            self.assertEqual(f.forms, [])
+            self.assertEqual(f.native, [])
+
+    async def test_v024_inbox_and_continuation_links_use_offsets_without_review_mode(self):
+        arm = protocol.load_arms()["A"]
+        async with trial_fixture("RT-10") as f:
+            item, = (await f.execute(arm, "codex_requests", {}))["requests"]
+            self.assertEqual(item["detail_arguments"], {"pending_request_id": "RA1", "offset": 0})
+            initial = await f.execute(arm, item["detail_tool"], {**item["detail_arguments"], "limit": 100})
+            self.assertEqual(initial["detail_arguments"], {"pending_request_id": "RA1", "offset": 100})
+            remaining = await f.execute(arm, initial["detail_tool"], initial["detail_arguments"])
+            self.assertEqual(remaining["detail_offset"], 100)
+            self.assertEqual(remaining["detail_sha256"], initial["detail_sha256"])
+            invalid = await f.execute(arm, "codex_review_request", {"pending_request_id": "RA1", "mode": "details"})
+            self.assertEqual(invalid["rpc_error"]["code"], -32602)
+            self.assertFalse(f.forms or f.native)
+
     async def test_d_routes_discovery_and_a_real_parent_steer_without_a_second_write(self):
         arm = protocol.load_arms()["D"]
         host = ArmAdapter(None, arm)

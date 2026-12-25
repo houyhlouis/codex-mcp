@@ -67,7 +67,8 @@ def decision_source(service, request, result, *, human, review_source):
         raise BridgeError("A person must review this redacted file-change proposal through the client prompt or local terminal review; approval_relay cannot accept it",
                           code="person_review_required")
     if request["requires_human"] and not human and not service.config.approval_relay and not denial:
-        raise BridgeError("Human review required. Use codex_review_request or the local review command; approval_relay is disabled", code="human_review_required")
+        raise BridgeError("Human review required. Run the local review command or ask through a client form. "
+                          "approval_relay is disabled.", code="human_review_required")
     return (review_source or "human") if human else "main_agent_denial" if denial else "operator_relay" if request["requires_human"] else "main_agent"
 
 

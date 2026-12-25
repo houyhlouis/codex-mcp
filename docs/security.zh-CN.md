@@ -10,8 +10,8 @@ Codex MCP 是面向**本地单用户**的集成工具。它假定主代理、bro
 - `serve` 通过 **Unix 套接字**（macOS/Linux）或**命名管道**（Windows）与 broker 通信。服务器不监听 TCP 或 HTTP 端口。
 - Unix 套接字的权限为 `0600`，所在文件夹的权限为 `0700`，连接时还会检查对端的用户 ID。Windows 命名管道为你的账户和 SYSTEM 显式设置了 DACL，拒绝远程客户端，并检查对端进程是否属于你的账户且未受限。
 - 在运行任何工具之前，broker 会检查客户端是否与自己的身份标识匹配。除了服务器版本和设置，身份标识还包括实际生效的 Codex 主目录（由 `CODEX_HOME` 指定，未设置或为空时使用 `~/.codex`）。
-- broker 只接受对指定的 34 个工具的调用、健康检查、供 `doctor` 读取的只读健康报告请求、MCP 2026-07-28 的 `mcp_tasks` 处理、本地人工审核答复和关停请求。健康报告包含版本和设置，绝不包含任务内容或凭据。服务器不透传 Codex 底层协议，也不提供 shell 工具。
-- 可选参数 `--tool-profile core` **不构成安全边界**。它只限制单个 MCP 连接列出哪些工具。通过 `full` 前端和命令行仍能使用全部 34 个工具。
+- broker 只接受已登记的内部操作（当前默认 `full` 公开 `29` 个工具，可选 `core` 公开 `16` 个工具且 `codex_list` `source: "native"` 仅限 `full`，显式 `v0.4-full`/`v0.4-core` 保留已发布的 `34`/`17` 工具目录）、健康检查、供 `doctor` 读取的只读健康报告请求、MCP 2026-07-28 的 `mcp_tasks` 处理、本地人工审核答复和关停请求。健康报告包含版本和设置，绝不包含任务内容或凭据。服务器不透传 Codex 底层协议，也不提供 shell 工具。
+- 可选参数 `--tool-profile core` **不构成安全边界**。它只筛选单个 MCP 连接列出哪些工具（并将 `codex_list` 限制为 `source: "bridge"`）。通过 `full` 前端和命令行（`server.py call --tool-profile ...`）仍能使用全部 `29` 个当前工具。在这一边界之后，broker 按原有的稳定内部标识存储和分派。
 
 ## 项目边界与沙箱
 
@@ -60,9 +60,11 @@ Codex MCP 是面向**本地单用户**的集成工具。它假定主代理、bro
 
 Codex 负责执行自己的策略，服务器只转发请求。要对审批请求、向用户提出的问题或外部表单作出*肯定答复*，必须满足以下条件之一。
 
-1. 由本人在客户端弹出的表单（`codex_review_request`）中作答。
+1. 由本人在客户端弹出的表单（显式调用 `codex_prompt_human` 并传入 `pending_request_id`，不接受调用方传入回答或授权）中作答。
 2. 由本人使用终端命令 `server.py review REQUEST_ID` 作答。
 3. 操作者设置了 `approval_relay = true`，授权主代理代为决定。
+
+通过 `codex_requests` 的 `view: "details"` 和 `pending_request_id` 进行被动查看时，即使省略 `offset` 且客户端支持表单也绝不会弹出提示框或升级为人工审核。调用方文本绝不构成人工同意。在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
 主代理始终可以拒绝请求，也始终可以回答 `ask_parent` 提出的问题。这些回答只提供上下文，不授予权限。将 `approval_mode` 设为 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核（`auto_review` 或旧版 `guardian_subagent`）。在 Codex `0.180.0` 上，继承的审核方式可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。进行敏感或需要人工监督的检查时，请显式将 `access` 设为 `read`，并将 `approval_mode` 设为 `ask`。*Approve for me*（`approve_for_me`）使用 Codex 自带的自动审核器，绝不会伪造批准决定。
 
@@ -78,7 +80,7 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 - 授予的权限必须是所请求权限的子集，仅在当前回合有效，且不得超出项目范围。
 - 回合结束、Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突导致实时信任失效时，请求会过期。信任失效后绝不能重发待处理决定，请先用 `codex_resume` 重新核验会话，再让 Codex 重新发起请求。关闭提示框、超时或缺少交互界面都不会导致任何请求获批。
 - 所有审核路径对 `user_input` 和 `elicitation` 统一采用非凭据表单策略。启发式检测可以识别已知字段和输入，但无法辨别所有机密信息。不受支持、涉及机密、敏感或发生变更的普通表单（包括 URL 模式的正向接受）会被拒绝，最多保留带警告的脱敏待处理占位记录，并保留 `elicitation` 的安全 `decline`/`cancel` 路径（审批和权限请求仍可拒绝）。用户切勿将凭据或支付信息粘贴到普通表单中。请引导用户前往原生 Codex 或提供方流程。
-- MCP 2026-07-28 同样遵循上述规则。下发表单要求客户端声明支持表单，5 分钟后过期且只能使用一次。工具参数绝不能携带人工答复。Tasks 句柄上的子代理阻塞项仅覆盖已核验的关联工作，各子任务保留所有权和权限。活跃的 `tasks/update` 输入须通过当前身份、授权、过期与一次性检查（仅 Tasks 更新可跳过过期键，内联审核绝不允许）。部分投递返回 `uncertain: true`，须先检查状态再采取行动。新版 `codex_review_request` 后续响应仍单独绑定到 `requestState`、单个输入键、请求 ID 和原 `mode`。取消 MCP 任务会中断回合，不会批准任何请求。
+- MCP 2026-07-28 同样遵循上述规则。下发表单要求客户端声明支持表单，5 分钟后过期且只能使用一次。工具参数绝不能携带人工答复。Tasks 句柄上的子代理阻塞项仅覆盖已核验的关联工作，各子任务保留所有权和权限。活跃的 `tasks/update` 输入须通过当前身份、授权、过期与一次性检查（仅 Tasks 更新可跳过过期键，内联审核绝不允许）。部分投递返回 `uncertain: true`，须先检查状态再采取行动。新版 `codex_prompt_human` 后续响应仍单独绑定到 `requestState`、单个输入键和 `pending_request_id`（`codex_review_request` 在 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上保留原有 `mode` 绑定）。取消 MCP 任务会中断回合，不会批准任何请求。
 
 ## 凭据
 

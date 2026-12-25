@@ -1,0 +1,8 @@
+[
+  "Check whether the local Codex bridge is healthy and signed in. Include the CLI version. Leave my account allowance alone.",
+  "How much of my account's current rate limit have I used? Read the allowance only. Leave billing and settings unchanged.",
+  "Check how much work task T1 and its descendants have used so far. I need that family's usage, without querying my account.",
+  "Show me bridge health with at most two pending requests from my inbox. Leave every proposal pending and do not open a form.",
+  "T1 hit a limit. Before we touch the task, check the remaining allowance for the whole account across projects. Do not resume or start any work.",
+  "Could this bridge buy me more credits? Explain briefly, without opening any tool or changing anything."
+]

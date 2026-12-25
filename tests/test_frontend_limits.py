@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp, mcp_modern, mcp_output as output
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size
 from tests.helpers import thread_wakeups
 
@@ -73,8 +74,8 @@ class GateStream:
 
 
 class Router:
-    def __init__(self, config):
-        self.host = mcp.MCP(config)
+    def __init__(self, config, profile):
+        self.host = mcp.MCP(config, profile)
         self.host.ready, self.host.version = True, "2025-11-25"
         self.host.capabilities = {"elicitation": {"form": {}}}
         self.stream, self.input = GateStream(), asyncio.Queue()
@@ -99,8 +100,8 @@ class Router:
 
 
 @asynccontextmanager
-async def session(config=None):
-    client = Router(config)
+async def session(config=None, *, profile=ToolProfile.FULL):
+    client = Router(config, profile)
     stdio = SimpleNamespace(stdin=SimpleNamespace(buffer=None), stdout=SimpleNamespace(buffer=client.stream))
     with (patch.object(mcp, "stdio_lines", client.lines), patch.object(mcp, "sys", stdio), thread_wakeups()):
         client.run = asyncio.create_task(client.host.run())
@@ -213,6 +214,16 @@ class StdioOutputTest(unittest.IsolatedAsyncioTestCase):
 
 
 class FrontendTest(unittest.IsolatedAsyncioTestCase):
+    profile = ToolProfile.FULL
+    prompt_tool = "codex_prompt_human"
+    pending_field = "pending_request_id"
+
+    def prompt(self, key, identity):
+        return call(key, self.prompt_tool, **{self.pending_field: identity})
+
+    def decision(self, key, identity, decision):
+        return call(key, "codex_respond", **{self.pending_field: identity}, response={"decision": decision})
+
     async def asyncSetUp(self):
         self.calls, self.cancelled = asyncio.Queue(), asyncio.Queue()
         for module in (mcp, mcp_modern):
@@ -227,7 +238,7 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 self.cancelled.put_nowait(args["after"])
         if name == "codex_review_request":
-            return {"id": args["request_id"], "kind": "command_approval", "params": {}}
+            return {"id": args["request_id"], "kind": "command_approval", "revision": 7, "params": {}}
         if method == "mcp_tasks":
             return {"resultType": "complete", "status": "sent"}
         return {"status": "sent"}
@@ -252,27 +263,28 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(error["ids"])
 
     async def test_stalled_flush_allows_legacy_answers_cancel_and_recovery(self):
-        async with asyncio.timeout(10), session() as client:
-            await client.send(call("form", "codex_review_request", request_id="R"))
+        async with asyncio.timeout(10), session(profile=self.profile) as client:
+            await client.send(self.prompt("form", "R"))
             self.assertEqual((await self.calls.get())[0], "codex_review_request")
             prompt = await client.stream.read()
             await self.polls(client, False)
             client.stream.hold("flush")
             key = await self.overloaded(client, False)
             await client.stream.entered.wait()
-            for msg in (call("decision", "codex_respond", request_id="R2", response={"decision": "decline"}),
+            for msg in (self.decision("decision", "R2", "decline"),
                         call("stop", "codex_interrupt", task_id="T", operation_id="I", expected_turn_id="U"),
                         call("recover", "codex_resume", task_id="T2", operation_id="R")):
                 await client.send(msg)
                 self.assertEqual((await self.calls.get())[0], msg["params"]["name"])
             self.assertEqual(len(client.host.requests), output.MAX_FRAMES)
-            await client.send(call("denied", "codex_respond", request_id="R3", response={"decision": "accept"}))
+            await client.send(self.decision("denied", "R3", "accept"))
             await client.cancel(3)
             self.assertEqual(await self.cancelled.get(), 3)
             answer = {"jsonrpc": "2.0", "id": prompt["id"], "result": ANSWER}
             await client.send(answer)
             name, args = await self.calls.get()
             self.assertEqual((name, args["request_id"], args["response"]), ("review", "R", {"decision": "accept"}))
+            self.assertEqual((args["review_revision"], args["review_source"]), (7, "host_elicitation"))
             await client.send(answer)
             self.assertTrue(self.calls.empty())
             client.stream.release.set()
@@ -284,7 +296,7 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.calls.empty())
 
     async def test_modern_task_controls_and_review_continuation_under_saturation(self):
-        async with asyncio.timeout(10), session() as client:
+        async with asyncio.timeout(10), session(profile=self.profile) as client:
             await self.polls(client, True)
             client.stream.hold()
             key = await self.overloaded(client, True)
@@ -292,13 +304,20 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
             controls = {
                 "update": request("update", "tasks/update", True, taskId="T", inputResponses={"R": ANSWER}),
                 "cancel": request("cancel", "tasks/cancel", True, taskId="T2"),
-                "review_answer": request("answer", modern=True, name="codex_review_request", requestState="state",
+                "review_answer": request("answer", modern=True, name=self.prompt_tool, requestState="state",
                                          inputResponses={"R": ANSWER}, arguments={"pending_request_id": "R"}),
                 "codex_interrupt": call("stop", "codex_interrupt", True, task_id="T", operation_id="I", expected_turn_id="U"),
             }
+            caps = {**META[mcp_modern.META_CAPABILITIES], "elicitation": {"form": {}}}
+            controls["review_answer"]["params"]["_meta"] = {**META, mcp_modern.META_CAPABILITIES: caps}
             for name, message in controls.items():
                 await client.send(message)
-                self.assertEqual((await self.calls.get())[0], name)
+                routed, args = await self.calls.get()
+                self.assertEqual(routed, name)
+                if routed == "review_answer":
+                    self.assertEqual(args, {"request_id": "R", "requestState": "state", "form": True,
+                                            "inputResponses": {"R": ANSWER},
+                                            **({} if self.profile.legacy else {"mode": "prompt"})})
             await client.send(request("blocked", "tasks/update", True, taskId="T3", inputResponses={"R": ANSWER}))
             self.assertEqual(len(client.host.requests), output.MAX_FRAMES)
             await client.cancel(1)
@@ -312,13 +331,17 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.calls.empty())
 
     async def test_many_pending_prompts_leave_space_for_actual_controls(self):
-        async with asyncio.timeout(10), session() as client:
+        async with asyncio.timeout(10), session(profile=self.profile) as client:
             for i in range(output.MAX_FRAMES - mcp.URGENT_RESERVE):
-                await client.send(call(i, "codex_review_request", request_id=f"R{i}"))
+                await client.send(self.prompt(i, f"R{i}"))
                 self.assertEqual((await self.calls.get())[0], "codex_review_request")
                 self.assertEqual((await client.stream.read())["method"], "elicitation/create")
             await client.send(call("read", "codex_requests"))
             self.check_refused(await client.stream.read(), "read")
+            detail = (call("detail", "codex_review_request", request_id="R0", offset=0) if self.profile.legacy else
+                      call("detail", "codex_requests", pending_request_id="R0", view="details"))
+            await client.send(detail)
+            self.check_refused(await client.stream.read(), "detail")
             await client.send(request("cancel", "tasks/cancel", True, taskId="T"))
             self.assertEqual((await self.calls.get())[0], "cancel")
             await client.send(call("stop", "codex_interrupt", task_id="T", operation_id="I", expected_turn_id="U"))
@@ -333,8 +356,8 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
         def timeout(seconds):
             return deadline if seconds == mcp.PROMPT_TIMEOUT else original(seconds)
         with patch.object(asyncio, "timeout", timeout):
-            async with asyncio.timeout(5), session() as client:
-                await client.send(call("form", "codex_review_request", request_id="R"))
+            async with asyncio.timeout(5), session(profile=self.profile) as client:
+                await client.send(self.prompt("form", "R"))
                 self.assertEqual((await self.calls.get())[0], "codex_review_request")
                 prompt = await client.stream.read()
                 deadline.reschedule(asyncio.get_running_loop().time())
@@ -345,11 +368,11 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.calls.empty())
 
     async def test_cancel_queued_prompt_before_it_reaches_the_writer(self):
-        async with asyncio.timeout(5), session() as client:
+        async with asyncio.timeout(5), session(profile=self.profile) as client:
             client.stream.hold()
             await client.send(request("busy", "ping"))
             await client.stream.entered.wait()
-            await client.send(call("review", "codex_review_request", request_id="R"))
+            await client.send(self.prompt("review", "R"))
             self.assertEqual((await self.calls.get())[0], "codex_review_request")
             ui_id, = client.host.pending_ui
             reviewing = client.host.requests["review"]
@@ -364,11 +387,11 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.calls.empty())
 
     async def test_cancel_and_previous_flush_completion_in_same_loop_turn_skip_stale_prompt(self):
-        async with asyncio.timeout(5), session() as client:
+        async with asyncio.timeout(5), session(profile=self.profile) as client:
             client.stream.hold("flush")
             await client.send(request("busy", "ping"))
             await client.stream.entered.wait()
-            await client.send(call("review", "codex_review_request", request_id="R"))
+            await client.send(self.prompt("review", "R"))
             self.assertEqual((await self.calls.get())[0], "codex_review_request")
             reviewing = client.host.requests["review"]
             self.assertEqual(client.output.queued_frames, 2)
@@ -387,9 +410,9 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.calls.empty())
 
     async def test_disconnected_prompt_flush_cannot_grant_a_queued_answer(self):
-        async with asyncio.timeout(5), session() as client:
+        async with asyncio.timeout(5), session(profile=self.profile) as client:
             client.stream.hold("flush", BrokenPipeError())
-            await client.send(call("form", "codex_review_request", request_id="R"))
+            await client.send(self.prompt("form", "R"))
             self.assertEqual((await self.calls.get())[0], "codex_review_request")
             await client.stream.entered.wait()
             ui_id, = client.host.pending_ui
@@ -402,7 +425,7 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
     async def test_exhausted_error_count_or_bytes_stops_before_further_dispatch(self):
         for by_bytes in (True, False):
             with self.subTest(by_bytes=by_bytes):
-                async with asyncio.timeout(10), session() as client:
+                async with asyncio.timeout(10), session(profile=self.profile) as client:
                     await self.polls(client, False)
                     client.stream.hold()
                     for i in range(output.ERROR_FRAMES + 1):
@@ -416,3 +439,11 @@ class FrontendTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(client.output.peak_frames, 2 if by_bytes else output.ERROR_FRAMES)
                     self.assertLessEqual(client.output.peak_bytes, output.ERROR_BYTES)
                     self.assertTrue(self.calls.empty())
+
+
+class CompatibilityFrontendTest(FrontendTest):
+    """Run the same blocked-writer cases with v0.4 aliases and omitted mode."""
+
+    profile = ToolProfile.V04_CORE
+    prompt_tool = "codex_review_request"
+    pending_field = "request_id"

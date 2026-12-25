@@ -261,13 +261,16 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["item_id"], "patch")
 
     async def test_broker_review_route_requires_file_proposal_hash(self):
-        client = await self.client()
+        client = await self.client(tool_profile="v0.4-full")
         task = await self.task(client, "file_approval")
         req = (await self.until(client, task["id"]))["pending_requests"][0]
+        answer = {"request_id": req["id"], "response": {"decision": "accept"}, "review_source": "local_terminal"}
+        with self.assertRaisesRegex(BridgeError, "displayed request revision"):
+            await rpc(self.config, "review", args={**answer, "proposal_hash": req["proposal_hash"]})
+        answer["review_revision"] = req["revision"]
         with self.assertRaisesRegex(BridgeError, "stale or unknown"):
-            await rpc(self.config, "review", args={"request_id": req["id"], "response": {"decision": "accept"}})
-        result = await rpc(self.config, "review", args={"request_id": req["id"], "response": {"decision": "accept"},
-                                                      "proposal_hash": req["proposal_hash"]})
+            await rpc(self.config, "review", args=answer)
+        result = await rpc(self.config, "review", args={**answer, "proposal_hash": req["proposal_hash"]})
         self.assertEqual(result["status"], "sent")
         self.assertEqual((await self.until(client, task["id"], ("completed",)))["status"], "completed")
 
@@ -300,16 +303,20 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(self.config.state_dir.exists())
 
     async def test_extended_native_controls_through_mcp(self):
-        client = await self.client()
-        task = await self.task(client)
-        await self.until(client, task["id"])
-        changed = await client.tool("codex_settings", task_id=task["id"], scope="next", approval_mode="approve_for_me", request_id="settings")
+        legacy = await self.client(tool_profile="v0.4-full")
+        task = await self.task(legacy)
+        await self.until(legacy, task["id"])
+        changed = await legacy.tool("codex_settings", task_id=task["id"], scope="next", approval_mode="approve_for_me", request_id="settings")
         self.assertEqual(changed["approval_mode"], "approve_for_me")
-        fork = await client.tool("codex_fork", task_id=task["id"], name="MCP fork", request_id="fork")
+        fork = await legacy.tool("codex_fork", task_id=task["id"], name="MCP fork", request_id="fork")
         self.assertEqual(fork["name"], "MCP fork")
-        await client.tool("codex_archive", task_id=fork["id"], request_id="archive")
-        await client.tool("codex_archive", task_id=fork["id"], action="unarchive", request_id="restore")
-        self.assertIn("rateLimits", await client.tool("codex_usage"))
+        client = await self.client()
+        archived = await legacy.tool("codex_archive", task_id=fork["id"], request_id="archive")
+        self.assertEqual(await client.tool("codex_organize", task_id=fork["id"], action="archive", operation_id="archive"), archived)
+        restored = await client.tool("codex_organize", task_id=fork["id"], action="restore", operation_id="restore")
+        self.assertEqual(await legacy.tool("codex_archive", task_id=fork["id"], action="unarchive", request_id="restore"), restored)
+        self.assertIn("rateLimits", await legacy.tool("codex_usage"))
+        self.assertIn("rateLimits", await client.tool("codex_status", view="limits"))
 
     async def test_late_ui_reply_and_malformed_notifications_do_not_break_session(self):
         client = await self.client()

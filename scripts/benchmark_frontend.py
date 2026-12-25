@@ -47,7 +47,7 @@ async def large_replies():
             if i < mcp.ORDINARY_REQUESTS:
                 await client.send(call(i, "codex_get", task_id=str(i)))
             else:
-                await client.send(call(i, "codex_respond", request_id=str(i), response={"decision": "decline"}))
+                await client.send(call(i, "codex_respond", pending_request_id=str(i), response={"decision": "decline"}))
             if await entered.get() != i:
                 raise AssertionError("Request entered out of order")
         tasks = list(client.host.requests.values())
@@ -94,7 +94,7 @@ async def control_latency(samples):
                 name, frame = (
                     ("codex_interrupt", call(key, "codex_interrupt", task_id="T", operation_id=key, expected_turn_id="U")),
                     ("codex_resume", call(key, "codex_resume", task_id="T", operation_id=key)),
-                    ("codex_respond", call(key, "codex_respond", request_id="R", response={"decision": "decline"})),
+                    ("codex_respond", call(key, "codex_respond", pending_request_id="R", response={"decision": "decline"})),
                     ("update", request(key, "tasks/update", True, taskId="T", inputResponses={})),
                     ("cancel", request(key, "tasks/cancel", True, taskId="T")),
                 )[i % 5]

@@ -13,13 +13,13 @@
 
 **让 Claude Code（或其他兼容的 MCP 客户端）把编程工作交给本机的 OpenAI Codex CLI，并与它保持双向对话。**
 
-Codex MCP 是一个轻量的本地 MCP 服务器。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
+Codex MCP 是一个轻量的本地 MCP 服务器（默认 `full` 提供 `29` 个工具，可选 `core` 提供 `16` 个核心工具，`codex_list` 的 `source: "native"` 仅在 `full` 中提供）。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
 
 - 在**持久会话**中启动任务、发送后续指令、中途引导或中断，重启后还能恢复会话。
 - Codex 与主代理可以**双向沟通**。Codex 通过 `ask_parent` 向主代理提问，主代理负责回答。
 - **安全审批**不会默默批准任何操作。需要人工审核时请显式选择 `ask`，需要 Codex 自动审核器时请选择 `approve_for_me`。默认的 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。
 - 在**按项目隔离的沙箱**中，Codex 运行的命令只能修改任务所在项目文件夹里的文件，未经你批准不能联网。在项目之外，它们只能读取程序运行所需的文件。详见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
-- 通过 34 个工具使用 **Codex 原生功能**，包括子代理、计划模式、代码审查、分叉、排队和历史记录等。
+- 使用 **Codex 原生功能**，包括子代理、计划模式、代码审查、分叉、排队和历史记录等。
 - 你可以安排**并行工作并设置限额**。可选的 Git 工作树让并行任务各自拥有独立的检出目录，并交回可审核的补丁。小型计划按依赖顺序启动各步骤。任务组预算可以限制回合数、时间、token 用量和保存的输出量。
 - 服务器只使用 Python 标准库，**无额外依赖**。支持 Windows、macOS 和 Linux，只用本地管道和套接字，从不监听网络端口。
 
@@ -44,7 +44,7 @@ Codex MCP 是一个轻量的本地 MCP 服务器。借助它，主代理可以�
 | Codex 登录 | ChatGPT 账号或 API 密钥 | `codex login status` |
 | MCP 客户端 | Claude Code、Claude Desktop，或[其他 stdio 客户端](docs/installation.zh-CN.md#其他-mcp-客户端) | |
 
-只要配置有效，即使尚未安装 Codex，客户端也能在两种工具集配置（`full` 或 `core`）下发现服务并列出工具。需要 broker 的调用要求 Codex CLI 能正常运行。运行模型前请先登录。
+只要配置有效，即使尚未安装 Codex，客户端也能在任一受支持的工具集配置（`full`、`core`、`v0.4-full` 或 `v0.4-core`）下发现服务并列出工具。需要 broker 的调用要求 Codex CLI 能正常运行。运行模型前请先登录。
 
 Codex 自身的沙箱必须能在你的电脑上正常工作，桥接服务绝不会关闭它。在 Windows 上，请使用受支持的[原生 MXC/elevated 沙箱](docs/installation.zh-CN.md#windows-说明)。桥接服务会拒绝旧版 `unelevated` 模式。
 
@@ -145,7 +145,7 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 
 Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`。现成的配置文件：[examples/mcp.json](examples/mcp.json) 和 [examples/mcp.windows.json](examples/mcp.windows.json)。
 
-默认情况下，服务器会列出全部 34 个工具；另有可选的精简工具列表（`--tool-profile core`，尚未用真实模型评估），见[工具集配置](docs/installation.zh-CN.md#工具集配置)。
+服务器默认使用 `full` 工具集。可选的 `core` 工具集提供更精简的工作流工具集合。迁移期间可显式使用 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core` 保留已发布 `v0.4.0` 的契约。详见[工具集配置](docs/installation.zh-CN.md#工具集配置)。
 
 ### 第 6 步（可选）：告诉主代理工作流程
 
@@ -171,11 +171,11 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 继续刚才的 Codex 对话：增加 --json 参数，然后重新运行测试。
 ```
 
-在后台，主代理会用 `codex_projects` 选择项目，用 `codex_start` 启动任务，并轮询 `codex_events` 直到本轮结束。它用 `codex_respond` 回答 Codex 的问题，用 `codex_get` 读取结果。完整流程和更多示例见[使用指南](docs/usage.zh-CN.md)。
+在后台，主代理会用 `codex_projects` 选择项目，可在启动前用 `codex_options` 预先查询可见模型（`kind: "models"`）和项目已启用技能（`kind: "skills"`，传入 `workdir`、`project_id` 或 `task_id`，本身不启动工作），再用 `codex_start` 启动任务并轮询 `codex_events` 直到本轮结束。它用 `codex_respond` 回答 Codex 的问题，用 `codex_get` 查看任务状态、工作区占用、权限记录和恢复报告，并用 `codex_evidence` 读取回合证据（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的差异（`view: "diff"`）。完整流程和更多示例见[使用指南](docs/usage.zh-CN.md)。
 
 用 `codex_events` 全局轮询并指定 `view: "outcome"` 时，请将 `tasks_next_cursor` 作为 `tasks_cursor` 传入，直到它变为 `null`。请让 `tasks_cursor`、各任务的 `cursors` 和收件箱的 `requests_cursor` 保持相互独立。进行大规模重复巡检时，先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 分页枚举（将 `next_cursor` 作为 `cursor` 传入），跳过空页，再对每个窗口调用 `codex_events` 的 `view: "outcome"` 并显式传入 `task_ids`。每个窗口只发送适用于这些 ID 的已存 `cursors`，再按任务 ID 合并返回值。详见[同时观察多个任务](docs/tools.zh-CN.md#同时观察多个任务)。只跟踪一个任务时，请同时传入 `task_id` 和 `include_descendants: false`。客户端需要处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。若调用结果不确定，请先检查状态再重试。
 
-需要操作标识的状态变更调用请使用 `operation_id`（`codex_projects` 的选择和创建无需操作标识）。仅在安全且参数未变时复用同一 `operation_id` 重试，投递结果不确定时先检查原始操作再行动，并从收件箱取 `pending_request_id` 传给 `codex_respond` 或 `codex_review_request`。详见[工具参考](docs/tools.zh-CN.md)中的 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)。
+标准的 `full` 和 `core` 客户端对需要操作标识的状态变更调用使用 `operation_id`（`codex_projects` 的选择和创建无需操作标识），并从收件箱取 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 或 `codex_respond`。当前的 `full` 和 `core` 在工具输入上拒绝 `request_id`，仅在 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上接受。仅在安全且参数未变时复用同一 `operation_id` 重试，投递结果不确定时先检查原始操作再行动。详见[工具参考](docs/tools.zh-CN.md)中的 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)。
 
 ## 审批
 
@@ -189,7 +189,7 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 
 执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。桥接服务不会通告实验性的 `requiredHumanApproval`。对于[托管的 `humanCommand` 检查点](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints)，请使用支持该功能的原生客户端。详见[审批](docs/security.zh-CN.md#审批)。
 
-要查看或处理已有的待审批请求，请调用 `codex_review_request` 并传入该请求的 `pending_request_id`。另一个工具 `codex_review` 用于发起新的代码审查。将 `mode` 设为 `"details"` 可从 `offset` 为 `0` 的位置开始分页读取请求，不会弹出提示框。需要人工决定时，将 `mode` 设为 `"prompt"`，并省略 `offset`（即使是 `0` 也不能传）。省略 `mode` 时沿用旧版行为，传入 `offset` 就只读取内容，省略 `offset` 则请求客户端显示表单。
+被动查看待审批提案时，请调用 `codex_requests` 并传入 `view: "details"` 和 `pending_request_id`（`offset` 默认为 `0`，即使未传 `offset` 且客户端支持表单也绝不会弹出提示框）。如需在受信任客户端中请求人工决定，请显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。`codex_respond` 用于父代理指导、拒绝、类型化回答及经授权答复，仍受现有实时检查约束。`codex_review` 用于发起独立的代码审查。在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
 主代理随时可以*拒绝*请求，但只有你在[配置](docs/configuration.zh-CN.md)中明确开启 `approval_relay` 后，它才能替你*批准*。如果客户端无法显示提示框，可以用以下命令在终端中审核。
 
@@ -209,7 +209,7 @@ git pull
 
 如果你是用 ZIP 安装的，请先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)**，解压后替换原文件夹。在 Windows 上，用 `py -3 server.py stop` 停止 broker。
 
-从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请先保留私有备份，并在替换文件前使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。当前的 `0.5.0` 候选版本沿用存储结构版本 11 和可丢弃的证据索引。更新后请**重启 MCP 客户端**，刷新缓存的 schema，并在客户端调用中使用 `operation_id` 和 `pending_request_id`。适用情况下仍接受旧的 `request_id` 输入。继续操作前，请先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作。
+从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请在替换文件前先保存一份独立的私有备份，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。当前的 `0.5.0` 候选版本沿用存储结构版本 11 和可丢弃的证据索引。更新后请**重启 MCP 客户端**，重新连接并刷新 `tools/list`，继续操作前先用 `codex_get` 和 `codex_history` 检查在途或结果不确定的工作。标准的 `full` 和 `core` 客户端使用 `operation_id` 和 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，可在 `0.5.x` 期间为 `serve` 或 `call` 传入 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core`。不要把工具集配置写入共享 broker 的配置文件。恢复旧备份会丢失备份之后产生的变更。活动句柄可能过期，变更操作绝不会自动重放。
 
 如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](docs/configuration.zh-CN.md#工具链路径)。
 
@@ -256,7 +256,7 @@ flowchart LR
 |---|---|
 | [安装细节](docs/installation.zh-CN.md) | 其他 MCP 客户端、以 Python 包安装、Windows 说明、手动运行 broker |
 | [使用指南](docs/usage.zh-CN.md) | 任务流程、审批、子代理、计划模式、分叉、排队、恢复 |
-| [工具参考](docs/tools.zh-CN.md) | 全部 34 个工具的参数、任务状态和响应格式 |
+| [工具参考](docs/tools.zh-CN.md) | 工具参数、任务状态和响应格式 |
 | [配置](docs/configuration.zh-CN.md) | 可选的配置文件 |
 | [故障排除](docs/troubleshooting.zh-CN.md) | 常见错误及解决方法 |
 | [安全模型](docs/security.zh-CN.md) | 信任模型、沙箱、审批和存储的数据 |
