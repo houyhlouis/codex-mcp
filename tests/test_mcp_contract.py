@@ -8,7 +8,8 @@ from unittest.mock import patch
 
 from codex_local_mcp.contract import MCP_LEGACY_VERSIONS as MCP_VERSIONS
 from codex_local_mcp.mcp import MCP
-from codex_local_mcp.tools import TOOLS, encoded_size, result_envelope, tool_catalog
+from codex_local_mcp.results import catalog_bytes
+from codex_local_mcp.tools import TOOLS, result_envelope, tool_catalog
 from tests.mcp_wire import CATALOG_FIXTURE, capture_mcp_wire, message_shape, revision_fixture
 
 FIXTURES = Path(__file__).with_name("fixtures")
@@ -19,7 +20,7 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
         for version in MCP_VERSIONS:
             budget = 54000 if version >= "2025-06-18" else 40000
             with self.subTest(version=version):
-                self.assertLessEqual(encoded_size({"tools": tool_catalog(version)}), budget)
+                self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog(version)})), budget)
 
     async def test_standard_handshake_and_catalog_frames_fit_64_kib(self):
         for version in MCP_VERSIONS:
@@ -34,6 +35,7 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
             for frame in frames:
                 self.assertLessEqual(len(frame), 64 * 1024, (version, len(frame)))
             self.assertEqual(json.loads(frames[1])["result"], {"tools": tool_catalog(version)})
+            self.assertEqual(frames[1], catalog_bytes(json.loads(frames[1])) + b"\n")
 
     def check_transcript(self, fixture):
         version = fixture["protocol_version"]

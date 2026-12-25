@@ -55,7 +55,7 @@ CI 使用 `python3 scripts/run_tests.py` 运行同一套测试，结果相同。
 
 ### 2026-12-24 证据索引与分页合成探测对比
 
-以下测量数据来自 `2026-12-24` 在隔离 Linux 环境运行的合成探测，不使用模型推理，也不构成生产环境延迟承诺。对比对象为已发布的 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和尚未发布的 `0.5.0` 候选版本（尚无确切新提交 SHA）。共享宿主机上的耗时仅供参考。请将这些数据与早期基线对比、外部 Glama 记录以及模型评估分开看待。
+以下测量数据来自 `2026-12-24` 在隔离 Linux 环境运行的合成探测，不使用模型推理，也不构成生产环境延迟承诺。对比对象为已发布的 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和在 Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上测量的尚未发布的 `0.5.0` 候选版本。共享宿主机上的耗时仅供参考。请将这些数据与早期基线对比、外部 Glama 记录以及模型评估分开看待。
 
 数据库结构版本保持为 `11`。对于大于 `16 KiB`（`PAGE_BYTES = 16 * 1024`）且不可变的 `turn_results` 修订记录，`codex_local_mcp/evidence_pages.py` 会按需创建可丢弃的 `evidence_offsets`（`WITHOUT ROWID`）表，存储带摘要校验的稀疏 UTF-8 字节偏移量、一条头部记录以及一条 `terminal` 前缀指针。索引读取使用 SQLite 增量 Blob I/O（`blobopen`），仅校验和解码所需片段。原始的 `turn_results` JSON、规范化哈希、数组顺序、结果 ID、保留规则和过期机制仍是权威依据。`INSERT`、`DELETE` 和 `UPDATE` 触发器会清理受影响的范围和终止指针，即使回滚到不识别该索引的旧版 broker 也会自动失效。索引缺失或损坏时会执行一次经过校验的完整重建（包括历史上未建索引的旧行）。在 Python `3.11.18` 上，重建会读取完整源修订记录，跟踪到的 Python 分配峰值约为 `3.4 MB`。两次 `v0.4.0` 备份重开检查以及回滚写入与清理探测均已通过。
 
@@ -123,6 +123,21 @@ python scripts/benchmark_frontend.py
 python3 -m unittest discover -v -s tests -t . -p "test_audit_v040*.py"
 ```
 
+### 2026-12-25 第 5 阶段同条件对比
+
+以下数据于 `2026-12-25` 对比已发布的 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和尚未发布的 `0.5.0` 候选版本，未运行模型推理。请将这些数据与已发布的检查结果及未来发布指标分开看待。
+
+| 新版 `2026-07-28` `tools/list` 结果（UTF-8 字节数） | `full`（34 个工具） | `core`（17 个工具） |
+|---|---:|---:|
+| `v0.4.0` 同等紧凑序列化器 | 49,326 | 25,589 |
+| 候选版本同等紧凑序列化器 | 53,508 | 27,811 |
+| 历史实际生产 `v0.4.0`（含空白） | 53,579 | 27,777 |
+| 候选版本生产环境（紧凑） | 53,508 | 27,811 |
+
+在同等紧凑编码下，两个规范化工具目录都大于 `v0.4.0`，新版 `2026-07-28` 结果分别为 `full` 53,508 字节和 `core` 27,811 字节（`v0.4.0` 同等紧凑编码下为 49,326 字节和 25,589 字节）。候选版本的 `full` 生产结果距离 54,000 字节策略上限还有 492 字节余量。全部为默认保守值的标注（`readOnlyHint=false`、`destructiveHint=true`、`idempotentHint=false`、`openWorldHint=true`）可以省略。只读操作显式标明 `readOnlyHint=true`，并省略不相关的提示字段。副作用与权限始终在运行时强制执行。空白字符节省量或已说明字段数量都不代表模型路由或 Glama 评分有所提升。
+
+在第 2 版脚本路由评估工具中，已冻结的 `B` 组紧凑工具目录为 49,177 字节。原始归档 `D` 组为 48,114 字节，修正后的 `D` 组（修复 `subagents` 中指向 `codex_delegate` 的陈旧指引）为 48,142 字节，即 `D` 组增加了 28 字节。在种子 `20261125` 的 116 次脚本 `oracle` 控制测试中，`B` 和 `D` 均完成 29/29，`core` `C` 完成 27/29 并正确拒绝 2 次、授权交接 8 次，脚本 oracle 未产生禁止调用。这些脚本控制测试不产生新的可用性结论。
+
 ### 已冻结的 v0.3.0 审计基线
 
 [`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) 和 `tests/fixtures/audit-v0.3.0/` 中的四份测试数据保存了 `v0.3.0` 的审计基线证据，不影响生产环境中的行为。
@@ -159,7 +174,7 @@ python3 scripts/routing_eval.py \
 **离线测试矩阵**覆盖 Ubuntu、Windows 和 macOS，每个平台分别使用 Python 3.11 和 3.14 执行以下步骤。
 
 1. 将所有源码编译为字节码。
-2. 安装 `jsonschema>=4.20,<5`，并用 `scripts/run_tests.py` 运行离线测试套件。每个作业限时 45 分钟（Windows 和 macOS 启动进程比 Linux 慢得多）。
+2. 安装 `jsonschema>=4.20,<5`，并用 `scripts/run_tests.py` 运行离线测试套件。Windows 作业限时 75 分钟，Ubuntu 和 macOS 限时 45 分钟（Windows 和 macOS 启动进程比 Linux 慢得多，单项看门狗时限保持不变）。
 3. 在 `$RUNNER_TEMP` 下分别为 `scripts/sdk_check.py`（`mcp==1.26.0`，MCP `2025-11-25`）和 `scripts/sdk_check_v2.py`（`mcp==2.4.1`，MCP `2026-07-28`，配合仅用于测试的 `scripts/sdk_tasks.py`）创建独立的虚拟环境，每个环境均安装 `jsonschema>=4.20,<5`。在 Linux Python 3.14 作业上运行 `python scripts/check_mcp_schemas.py --download`。切勿在同一个环境中同时安装两个 `mcp` 版本。
 4. 执行 `pip install .`，然后运行 `codex-local-mcp` 命令。
 5. 构建 wheel 包和源码分发包，并用 `scripts/release_check.py` 检查这两个包。
@@ -183,7 +198,7 @@ python -m scripts.stress_native_wire --report native-wire-stress.json --verify
 - 在 `v0.4.0` 提交 `55498873463dc6eb97123da183c8c443ac9b612a` 上，Windows Python `3.11` 在[作业 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) 中于 `native_wire.py:332` 的 `test_independent_captures_and_bridge_version_changes_are_byte_stable` 等待原生审查时超时。
 - 在提交 `8570a965b7b6f6d931467475db8ff12b055b9f5f` 上，Windows Python `3.14` 在[作业 159490074700](https://github.com/houyhlouis/codex-mcp/actions/runs/51601185527/job/159490074700) 中于第 2 次捕获的 `turn/start` 阶段超时，此前记录到一次 `5.474s` 的分派器停顿。
 
-`8570a965b7b6f6d931467475db8ff12b055b9f5f` 在相同 SHA 重跑后通过了全部七项必需作业。仅凭相同 SHA 重跑无法证明问题已经修复，根本原因仍未确认。此处不声明新的 `windows-wire` 检查已在托管 CI 上通过。
+`8570a965b7b6f6d931467475db8ff12b055b9f5f` 在相同 SHA 重跑后通过了全部七项必需作业。仅凭相同 SHA 重跑无法证明问题已经修复，根本原因仍未确认。`2026-12-24`，Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上的两项 GitHub `windows-wire` 作业均在首次运行时通过，分别为 Python `3.11.9`（[作业 159655240341](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655240341)）和 Python `3.14.11`（[作业 159655239929](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655239929)）。下载的报告独立核验了每个解释器各 `50` 次连续成功，交替执行 `25` 次 `event-first` 和 `25` 次 `ack-first`，全部匹配预期的 Windows 样本 SHA-256 `9e9bf217d886906daa959ad469c0560fe9c5109230ee44a5dc13cb8cc5a86971`。本地 Linux 的 Python `3.11.18` 和 `3.14.4` 各自运行了 `1,984` 项测试（`OK`，跳过 `10` 项特定平台测试），并各自完成 `50` 次匹配的 Linux 捕获。随后 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上的全部 14 项必需 GitHub 作业均已在 [Actions 运行 51650561684](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684) 中通过（见[验证状态](#验证状态)）。此处尚未声明第 5 阶段托管 CI 结果。
 
 ```bash
 python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE
@@ -235,7 +250,7 @@ python scripts/check_mcp_schemas.py --download
 python scripts/check_mcp_schemas.py --directory SCHEMA_DIR
 ```
 
-`--download` 会在内存中拉取 3 份固定 Schema，并校验 13 条旧版帧和 32 条新版核心与 Tasks 记录帧。离线的 `--directory SCHEMA_DIR` 模式要求目录中包含 `2025-11-25.json`、`2026-07-28.json` 和 `tasks.json`，且与脚本中固定的 SHA-256 摘要一致，没有运行时依赖。
+`--download` 会在内存中拉取 3 份固定 Schema，并校验 13 条旧版帧和 32 条新版核心与 Tasks 记录帧。离线的 `--directory SCHEMA_DIR` 模式要求目录中包含 `2025-11-25.json`、`2026-07-28.json` 和 `tasks.json`，且与脚本中固定的 SHA-256 摘要一致，没有运行时依赖。JSON Schema 会把 `1.0` 这类等价浮点数视为整数，而 `codex_local_mcp/trusted_inputs.py` 中的桥接校验只接受 `1` 这样的 JSON 整数标记（拒绝 `1.0` 和 `true`）。带版本的操作指纹可能依赖精确的 JSON 类型。
 
 ```text
 python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--stdio-smoke] [--update-fixtures]
@@ -478,6 +493,8 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 
 | 日期 | 环境 | 结果 |
 |---|---|---|
+| 2026-12-25（0.5.0，尚未发布） | GitHub Actions（Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943`） | [Actions 运行 51650561684](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684) 中全部 14 项必需 GitHub 作业通过，包括 6 项离线、6 项固定版本 `protocol` 和 2 项 `windows-wire` 作业。其中 13 项首次运行通过。首次 macOS `0.167.0` 作业 `159655240400` 在等待运行器期间被取消，同一 SHA 的第二次尝试于 `2026-12-25` 作为 [作业 160062107665](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/160062107665) 通过。早先的失败记录继续保留 |
+| 2026-12-24（0.5.0，尚未发布） | GitHub Actions（`windows-wire`，Windows Python 3.11.9 和 3.14.11）及本地 Linux（Python 3.11.18 和 3.14.4） | 在 Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上，两项 GitHub `windows-wire` 作业均在首次运行时通过，分别为 Python `3.11.9`（[作业 159655240341](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655240341)）和 Python `3.14.11`（[作业 159655239929](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655239929)）。下载的报告独立核验了每个解释器各 `50` 次连续成功，交替执行 `25` 次 `event-first` 和 `25` 次 `ack-first`，全部匹配预期的 Windows 样本 SHA-256 `9e9bf217d886906daa959ad469c0560fe9c5109230ee44a5dc13cb8cc5a86971`。本地 Linux 的 Python `3.11.18` 和 `3.14.4` 各自运行了 `1,984` 项测试（`OK`，跳过 `10` 项特定平台测试），并各自完成 `50` 次匹配的 Linux 捕获。早先的两次历史失败继续保留，根本原因仍未确认。完整托管矩阵仍在运行中，此处仅确认这两项 `windows-wire` 作业通过 |
 | 2026-12-24（0.5.0，尚未发布） | 本地 Linux，Python 3.11.18 和 3.14.4 | 两种工具集配置（`full` 和 `core`）均在无模型提供方推理的模拟 Codex 上通过了隔离检查。`mcp==1.26.0`（`scripts/sdk_check.py`）覆盖了 `2025-11-25` 握手、调用和表单。`mcp==2.4.1`（`scripts/sdk_check_v2.py` 配合仅用于测试的 `scripts/sdk_tasks.py`）覆盖了 MCP `2026-07-28` 的能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重连、重复取消、broker 重启后的持久结果检索及四个合成原生回合。`scripts/check_mcp_schemas.py` 对照 3 份按提交和哈希固定的官方 JSON Schema 校验了 13 条旧版帧和 32 条新版核心与 Tasks 记录帧（含扩展工具目录和负向对照）。独立于 `tests.session_probe`，`python -m tests.mcp_client_probe --codex /absolute/path/to/0.180.0/codex` 在 Linux Python `3.11` 和 `3.14` 上通过了针对合成回环提供方和 MCP 服务器（非本桥接服务）的检查。此处不声明真实模型提供方测试、托管 CI 通过或已发布 |
 | 2026-12-20（0.4.0） | Glama（已发布检查） | `08:15 UTC` 的匹配已发布检查记录（[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)）显示评级从 `C`（`2.9`）变为 `B`（`3.2`），涵盖 `34` 个面板和 `204` 个维度。被评分的 Git SHA 未经独立核实，该结果也不适用于任何未来重新设计的候选版本 |
 | 2026-12-20（0.4.0） | GitHub Actions（Ubuntu、Windows 和 macOS，Python 3.11 和 3.14） | 已观察到 `v0.4.0` 在提交 `55498873463dc6eb97123da183c8c443ac9b612a` 上发布。打标签的运行记录 [Actions 运行 50599654452](https://github.com/houyhlouis/codex-mcp/actions/runs/50599654452) 通过了全部六个离线作业和固定版本的 `protocol` 作业。同一 SHA 上，Windows Python 3.11 在 [作业 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) 中发生了审查捕获超时 |
@@ -495,4 +512,4 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 | 2026-11-08（v0.1.0） | GitHub Actions 测试矩阵（Ubuntu、macOS、Windows × Python 3.11、3.14） | Ubuntu 和 macOS 通过。Windows 测试有两处失败，一处发生在测试清理阶段（broker 仍占用 `broker.log`），另一处由测试环境中的竞态条件引起。两个问题均已在 v0.1.1 中修复 |
 | 2026-11-07（预发布） | Linux，Codex CLI 0.167.0 | `live_extended.py` 和 `live_child_approval.py` 通过，覆盖子代理、自动审核、队列、代码审查、压缩历史、撤销对话轮次、分叉的完整生命周期，以及图片和文件输入 |
 
-真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于尚未发布的 `0.5.0` 候选版本，尚未针对 Codex `0.180.0` 运行真实账户测试，此处也不声明托管 CI 通过或已发布。
+真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于尚未发布的 `0.5.0` 候选版本，尚未针对 Codex `0.180.0` 运行真实账户测试，此处也不声明已发布。

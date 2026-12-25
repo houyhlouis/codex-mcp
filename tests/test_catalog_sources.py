@@ -1,26 +1,38 @@
-"""Published tools use the descriptions in their declarations."""
+"""Published operations, fields and choices come from the same registry."""
 
-import ast
-import inspect
 import unittest
 
-from codex_local_mcp import tools
+from codex_local_mcp import catalog_guidance, catalog_routes
 from codex_local_mcp.contract import MCP_VERSIONS
+from codex_local_mcp.operation_contracts import DEFAULT_HINTS, OPERATIONS, effective_hints
+from codex_local_mcp.profiles import catalog_for
 
 
 class CatalogSourcesTest(unittest.TestCase):
-    def test_published_descriptions_match_declarations(self):
-        module = ast.parse(inspect.getsource(tools))
-        declarations = next(
-            node.value for node in module.body
-            if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "TOOLS"
-        )
-        declared = {
-            ast.literal_eval(call.args[0]): ast.literal_eval(call.args[1])
-            for call in declarations.elts
-        }
+    def test_published_descriptions_match_their_effective_operations(self):
         for version in MCP_VERSIONS:
-            for descriptor in tools.tool_catalog(version):
-                name = descriptor["name"]
-                with self.subTest(version=version, name=name):
-                    self.assertEqual(descriptor["description"], declared[name])
+            for profile in ("core", "full"):
+                catalog = catalog_for(version, profile)
+                self.assertEqual([d["name"] for d in catalog],
+                                 [name for name, op in OPERATIONS.items() if profile in op.profiles])
+                for descriptor in catalog:
+                    name = descriptor["name"]
+                    with self.subTest(version=version, profile=profile, name=name):
+                        op = OPERATIONS[name]
+                        self.assertEqual(descriptor["description"], catalog_guidance.describe(name, profile))
+                        self.assertEqual(descriptor.get("annotations"), op.annotations())
+                        resolved = effective_hints(descriptor.get("annotations"))
+                        self.assertEqual("annotations" in descriptor, resolved != DEFAULT_HINTS)
+                        properties = descriptor["inputSchema"]["properties"]
+                        self.assertEqual(properties.keys(), op.properties.keys())
+                        for key, prop in properties.items():
+                            self.assertEqual(prop.get("description"), catalog_guidance.parameter(name, key, profile))
+                        self.assertNotIn("request_id", properties)
+
+    def test_unknown_or_unavailable_siblings_fail_at_generation(self):
+        with self.assertRaises(KeyError):
+            catalog_routes.tool_name("codex_typo")
+        with self.assertRaises(ValueError):
+            catalog_routes.tool_name("codex_delete", "core")
+        with self.assertRaises(ValueError):
+            catalog_routes.example("codex_queue", "list", profile="core")

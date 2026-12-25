@@ -8,6 +8,7 @@ from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_LEGACY_VERSIONS, MCP_MODERN_CATALOG_BUDGET
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES, META_SERVER
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution, update_execution
+from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from codex_local_mcp.tools import dispatch, encoded_size, RESULT_BUDGET
@@ -78,7 +79,7 @@ class ModernMCPTest(ServiceHarness):
         self.assertEqual(discover["_meta"][META_SERVER], identity)
         catalog = (await self.request("tools/list", caps={}))["result"]
         self.assertEqual(catalog["_meta"][META_SERVER], identity)
-        self.assertGreaterEqual(MCP_MODERN_CATALOG_BUDGET - encoded_size(catalog), 400)
+        self.assertGreaterEqual(MCP_MODERN_CATALOG_BUDGET - len(catalog_bytes(catalog)), 400)
         self.assertTrue(all("outputSchema" in tool for tool in catalog["tools"]))
         self.bootstrap_mock.assert_not_awaited()
         self.assertFalse(self.service.backend.alive)

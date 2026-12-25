@@ -36,6 +36,8 @@ ACCESS = ("read", "write")
 class ImportSelectorTest(unittest.TestCase):
     def test_only_explicit_import_accepts_settings_without_injecting_defaults(self):
         schema = tools.BY_NAME[TOOL]["inputSchema"]
+        self.assertIn("operation_id", schema["properties"])
+        self.assertNotIn("request_id", schema["properties"])
         for name, values in (("access", ACCESS), ("approval_mode", MODES)):
             prop = schema["properties"][name]
             self.assertNotIn("default", prop)
@@ -49,14 +51,21 @@ class ImportSelectorTest(unittest.TestCase):
         for access, mode in itertools.product((None, *ACCESS), (None, *MODES)):
             settings = {k: v for k, v in (("access", access), ("approval_mode", mode)) if v is not None}
             expected = {**selector, "request_id": "key", "archived": False, **settings}
-            for alias in ("operation_id", "request_id"):
-                args = {**selector, alias: "key", **settings}
+            for keys in ({"operation_id": "key"}, {"request_id": "key"}, {"operation_id": "key", "request_id": "key"}):
+                args = {**selector, **keys, **settings}
+                canonical = "request_id" not in keys
                 if validator:
-                    validator.validate(args)
+                    self.assertEqual(validator.is_valid(args), canonical)
+                if canonical:
+                    tools.validate(args, schema)
+                else:
+                    with self.assertRaises(BridgeError):
+                        tools.validate(args, schema)
                 normalized = tools.arguments(TOOL, args)
                 self.assertEqual(normalized, expected)
                 self.assertEqual(tools.legacy_operation_arguments(TOOL, normalized), {**expected, "limit": 50})
                 digests.add(hashlib.sha256(json.dumps([TOOL, normalized], sort_keys=True).encode()).digest())
+            self.assert_invalid({**selector, "operation_id": "key", "request_id": "other", **settings}, schema, validator)
             if settings:
                 for values in (base, {**base, "action": "list"}):
                     self.assert_invalid({**values, **settings}, schema, validator)

@@ -11,6 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from codex_local_mcp.contract import MCP_MODERN_VERSION
+from codex_local_mcp.operation_arguments import check
+from codex_local_mcp.operation_contracts import OPERATIONS
+from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, ERROR_RESULT, RESULT_VERSION, TOOLS, arguments, validate
 from tests.helpers import temp_root
@@ -98,13 +102,16 @@ def markdown(source):
     return "".join(visible), blocks, issues
 
 
-def replace_placeholders(value):
+def replace_placeholders(value, *, cursor_keys=False):
     if isinstance(value, str):
         return PLACEHOLDERS.get(value, value)
     if isinstance(value, list):
         return [replace_placeholders(child) for child in value]
     if isinstance(value, dict):
-        return {key: replace_placeholders(child) for key, child in value.items()}
+        # In outcome examples a task ID appears both in task_ids and
+        # as a cursor-map key. Do not rewrite ordinary argument names.
+        return {(PLACEHOLDERS.get(key, key) if cursor_keys else key):
+                replace_placeholders(child, cursor_keys=key == "cursors") for key, child in value.items()}
     return value
 
 
@@ -152,7 +159,8 @@ def check_json(body):
     if isinstance(value, dict):
         for tool in TOOLS:
             try:
-                arguments(tool["name"], value)
+                validate(value, tool["inputSchema"])
+                check(OPERATIONS[tool["name"]], arguments(tool["name"], value))
                 return None
             except BridgeError:
                 pass
@@ -276,9 +284,35 @@ def documentation_paths(root):
     return sorted(paths, key=lambda path: path.relative_to(root).as_posix())
 
 
+TOOL_COUNT = re.compile(r"""
+    (?:(?P<before>\b(?:full|core)\b|核心|完整)[ \t]*(?:profile[ \t]*)?[(（:：]?[ \t]*)?
+    (?<!\d)(?P<count>\d+)
+    (?:
+        \s+(?:MCP\s+)?(?:(?P<english>full|core)\s+)?tools\b
+      | \s*[个個]\s*(?P<chinese>full|core|核心|完整)?\s*(?:MCP\s*)?工具
+      | \s+(?P<paired>full|core)(?=\s+(?:and|or)\s+\d+\s+(?:full|core)\s+tools\b)
+    )
+""", re.VERBOSE | re.IGNORECASE)
+
+
+def tool_counts(visible):
+    """Only an adjacent profile label can qualify a count. Code stays masked."""
+    def label(match):
+        if match[2].casefold() in ("full", "core"):
+            return " " + match[2] + " "
+        return blank(match[0])
+
+    prose = CODE_SPAN.sub(label, visible)
+    for match in TOOL_COUNT.finditer(prose):
+        qualifier = match["english"] or match["chinese"] or match["paired"] or match["before"] or "full"
+        profile = "core" if qualifier.casefold() in ("core", "核心") else "full"
+        yield prose.count("\n", 0, match.start()) + 1, match[0], profile, int(match["count"])
+
+
 def documentation_issues(root):
     root = root.resolve()
     issues, anchor_cache, count_mentions = [], {}, 0
+    sizes = {profile.value: len(catalog_for(MCP_MODERN_VERSION, profile)) for profile in ToolProfile}
     for path in documentation_paths(root):
         relative = path.relative_to(root).as_posix()
         source = path.read_text(encoding="utf-8")
@@ -294,13 +328,11 @@ def documentation_issues(root):
                 if name not in BY_NAME and name not in NON_TOOL_NAMES:
                     line = visible.count("\n", 0, span.start()) + 1
                     issues.append(Issue("tool", relative, line, name, f"Unknown tool `{name}`"))
-        prose = CODE_SPAN.sub(lambda match: blank(match[0]), visible)
-        for mention in re.finditer(r"(?<!\d)(\d+)\s+(?:MCP\s+)?tools\b|(?<!\d)(\d+)\s*(?:个|個)\s*工具", prose):
+        for line, mention, profile, count in tool_counts(visible):
             count_mentions += 1
-            count = int(mention[1] or mention[2])
-            if count != len(TOOLS):
-                issues.append(Issue("count", relative, prose.count("\n", 0, mention.start()) + 1,
-                    mention[0], f"Documented tool count {count} differs from catalog size {len(TOOLS)}"))
+            if count != sizes[profile]:
+                issues.append(Issue("count", relative, line, mention,
+                    f"Documented tool count {count} differs from {profile} catalog size {sizes[profile]}"))
         for line, subject, target in markdown_links(visible):
             reason = None
             if target is None:
@@ -340,12 +372,18 @@ class DocumentationContractTest(unittest.TestCase):
             {"task_id": "TASK", "view": "artifact", "artifact_id": "ARTIFACT", "offset": 0},
             {"task_id": "TASK_ID", "prompt": "Continue", "operation_id": "OPERATION_ID"},
             {"pending_request_id": "PENDING_ID", "response": {"decision": "decline"}},
+            {"view": "outcome", "task_ids": ["TASK"], "cursors": {"TASK": "C"}},
         ):
             with self.subTest(value=value):
                 self.assertIsNone(check_json(json.dumps(value)))
         for value in (
             {"task_id": "TASK", "unknown_argument": True},
-            {"task_id": "TASK", "view": "artifact"},  # Schema permits it; arguments() requires the artifact id.
+            {"task_id": "TASK", "view": "artifact"},
+            {"task_id": "TASK", "view": "result", "limit": 201},
+            {"view": "outcome", "task_ids": ["TASK"], "cursors": {"OTHER": "C"}},
+            {"prompt": "Continue", "operation_id": "OPERATION_ID"},
+            {"task_id": "TASK", "prompt": "Continue", "request_id": "op"},
+            {"request_id": "PENDING_ID", "response": {"decision": "decline"}},
             {"task_id": "TASK", "mode": "NOT_A_REAL_ENUM", "prompt": "Continue", "request_id": "op"},
             {"action": "create"}, {"task_id": "TASK", "wait_seconds": -1},
         ):
@@ -353,6 +391,32 @@ class DocumentationContractTest(unittest.TestCase):
                 self.assertIsNotNone(check_json(json.dumps(value)))
         self.assertIsNotNone(check_json('{"wait_seconds": NaN}'))
         self.assertEqual(replace_placeholders("NOT_A_REAL_ENUM"), "NOT_A_REAL_ENUM")
+
+    def test_profile_counts_are_local_to_each_mention_and_unqualified_means_full(self):
+        full = len(catalog_for(MCP_MODERN_VERSION, "full"))
+        core = len(catalog_for(MCP_MODERN_VERSION, "core"))
+        self.assertGreater(full, core)
+        with tempfile.TemporaryDirectory(dir=temp_root()) as temp:
+            root = Path(temp)
+            en, zh = root / "README.md", root / "README.zh-CN.md"
+            en.write_text(f"| `full` ({full} tools) | `core` ({core} tools) |\n"
+                          f"{full} `full` and {core} `core` tools. {full} MCP tools.\n", encoding="utf-8")
+            zh.write_text(f"| `full`（{full} 个工具） | `core`（{core} 个工具） |\n"
+                          f"{full} 个 `full` 工具和 {core} 个 `core` 工具。{core} 个核心工具。\n", encoding="utf-8")
+            self.assertEqual(documentation_issues(root), [])
+            en.write_text(f"`core` ({core + 1} tools). {core} tools.\n"
+                          f"{core} `full` and {full} `core` tools.\n"
+                          f"Hardcore ({core} tools).\n", encoding="utf-8")
+            zh.write_text(f"`core`（{core + 1} 个工具）。{core} 个工具。\n"
+                          f"{core} 个 `full` 工具和 {full} 个 `core` 工具。\n", encoding="utf-8")
+            issues = documentation_issues(root)
+            self.assertEqual([(i.path, i.line) for i in issues],
+                [(en.name, n) for n in (1, 1, 2, 2, 3)] + [(zh.name, n) for n in (1, 1, 2, 2)])
+            self.assertTrue(all(i.kind == "count" for i in issues))
+            en.write_text("`999 tools`\n<!-- 999 tools -->\n", encoding="utf-8")
+            zh.write_text("```text\n999 个工具\n```\n", encoding="utf-8")
+            missing, = documentation_issues(root)
+            self.assertEqual((missing.kind, missing.subject), ("count", "missing tool count"))
 
     def test_non_argument_shapes_are_explicit_and_checked(self):
         valid = (

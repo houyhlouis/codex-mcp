@@ -6,8 +6,9 @@ from codex_local_mcp.backend import OptionalCapabilityUnavailable, RpcError
 from codex_local_mcp.broker import response_error
 from codex_local_mcp.contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, NATIVE_METHODS
 from codex_local_mcp.mcp import VERSIONS
+from codex_local_mcp.operation_contracts import OPERATIONS
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import TOOLS, dispatch, error_envelope
+from codex_local_mcp.tools import dispatch, error_envelope
 from tests.helpers import FaultGate, ReconciliationClock
 from tests.mcp_wire import RecordingMCP
 from tests.native_wire import RecordingAppServer
@@ -134,10 +135,10 @@ class ServiceContractTest(ServiceHarness):
                 self.rejected[method] = gate
                 key = f"unsupported-{index}"
                 args = {"task_id": task["id"], **options}
-                schema = next(tool_schema["inputSchema"] for tool_schema in TOOLS if tool_schema["name"] == tool)
-                if "request_id" in schema["properties"] and not (options.get("action") in ("get", "list") or
-                        (tool == "codex_terminals" and options.get("action", "list") == "list")):
-                    args["request_id"] = key
+                operation = OPERATIONS[tool]
+                choice = operation.choices[operation.select(args)]
+                if choice.keyed:
+                    args["operation_id"] = key
                 before = self.service.task(task["id"])
                 claims = self.store.claims(task_id=task["id"])
                 pending = asyncio.create_task(dispatch(self.service, tool, args))
@@ -160,13 +161,18 @@ class ServiceContractTest(ServiceHarness):
                 self.assertEqual(len(self.store.all("tasks")), 1)
                 self.assertEqual(self.store.db.execute("SELECT count(*) FROM admissions").fetchone()[0], 0)
                 self.assertFalse(self.service.intent_inflight)
-                # A repeat of a rejected mutation must preserve its stable error.
-                if self.store.db.execute("SELECT 1 FROM operations WHERE id=?", (key,)).fetchone():
+                # Both spellings must recover the same rejection without a second native attempt.
+                receipt = self.store.db.execute("SELECT 1 FROM operations WHERE id=?", (key,)).fetchone()
+                self.assertEqual(bool(receipt), choice.keyed)
+                if choice.keyed:
                     count = self.rejection_count[method]
-                    with self.assertRaises(OptionalCapabilityUnavailable) as repeated:
-                        await dispatch(self.service, tool, args)
-                    self.assertEqual(repeated.exception.as_dict(), caught.exception.as_dict())
-                    self.assertEqual(self.rejection_count[method], count)
+                    legacy = dict(args)
+                    legacy["request_id"] = legacy.pop("operation_id")
+                    for retry in (args, legacy):
+                        with self.assertRaises(OptionalCapabilityUnavailable) as repeated:
+                            await dispatch(self.service, tool, retry)
+                        self.assertEqual(repeated.exception.as_dict(), caught.exception.as_dict())
+                        self.assertEqual(self.rejection_count[method], count)
 
     async def test_unavailable_current_settings_preserves_running_turn(self):
         task = await self.start_task("hold")

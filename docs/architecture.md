@@ -35,9 +35,14 @@ your project / OpenAI model service
 | [`forms.py`](../codex_local_mcp/forms.py) | Single non-credential form policy for `user_input` and `elicitation` across native intake and all review routes (closed scalar schemas, size and choice limits, sensitive-term detection, URL-mode positive refusal) |
 | [`approvals.py`](../codex_local_mcp/approvals.py) | Native approval intake, file proposal tracking and revision updates, path and permission validation, and one-shot delivery extracted from `service.py` |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | Server instructions and human-review notice, form and schema shared by both MCP adapters and `review` |
-| [`profiles.py`](../codex_local_mcp/profiles.py) | Static frontend tool profiles (`full` and `core`); the broker always serves all 34 tools |
-| [`tools.py`](../codex_local_mcp/tools.py) | The 34 tool schemas, argument normalization and validation, error annotation and the dispatch allowlist (result envelopes and size limits are in `results.py`) |
-| [`results.py`](../codex_local_mcp/results.py) | Result envelopes (`result_version`, `ok`), size accounting, truncation and response and frame size limits |
+| [`profiles.py`](../codex_local_mcp/profiles.py) | Static frontend tool profiles (`full` and `core`). The broker always serves all 34 tools |
+| [`operation_contracts.py`](../codex_local_mcp/operation_contracts.py) | Stable operation families, choices, effects, defaults, and examples driving the published tool contracts |
+| [`operation_arguments.py`](../codex_local_mcp/operation_arguments.py) | Normalizes MCP and broker inputs to internal `request_id` decoding for fingerprints and plan-node bindings, restores legacy defaults only for historical fingerprint comparison, and checks the selected public contract |
+| [`trusted_inputs.py`](../codex_local_mcp/trusted_inputs.py) | Schema subset validation for server-owned definitions only. External native forms stay restricted |
+| [`catalog_guidance.py`](../codex_local_mcp/catalog_guidance.py), [`catalog_routes.py`](../codex_local_mcp/catalog_routes.py) | Generate profile-appropriate references and routing guidance without rewriting arbitrary native payloads |
+| [`result_contracts.py`](../codex_local_mcp/result_contracts.py) | Wire and expanded output projections retaining required `result_version`, `ok`, and recoverable error fields |
+| [`tools.py`](../codex_local_mcp/tools.py) | Normalization, broker dispatch, legacy replay, error annotation, and the dispatch allowlist for all 34 tools |
+| [`results.py`](../codex_local_mcp/results.py) | Result envelopes (`result_version`, `ok`), size accounting, truncation, compact `tools/list` framing only, and response size limits (unrelated result budgets stay unchanged) |
 | [`broker.py`](../codex_local_mcp/broker.py) | Starting, finding and stopping the broker; the private IPC transport |
 | [`service.py`](../codex_local_mcp/service.py) | Broker facade owning live maps, background jobs, and task/control coordination across extracted domain modules |
 | [`event_processor.py`](../codex_local_mcp/event_processor.py) | Ordered consumption of inbound native messages and disconnects on the broker event loop (malformed input, logical turn projection, progress gaps, disconnect cleanup), separate from read-side query and replay in `queries.py` |
@@ -95,7 +100,7 @@ sequenceDiagram
     Note over Bridge: store the pending request
     Main->>Bridge: codex_events(task_id, cursor)
     Bridge-->>Main: events + pending request
-    Main->>Bridge: codex_respond(request_id, text)
+    Main->>Bridge: codex_respond(pending_request_id, text)
     Bridge-->>Codex: result of the original tool call
     Codex->>Bridge: progress, changes, final message
     Main->>Bridge: codex_get(task_id)
@@ -113,13 +118,14 @@ The server never calls the main agent's model itself. The main agent has to poll
 | `task_id` | The bridge's handle for a conversation (including verified subagents and imported sessions) |
 | `thread_id` | Codex's own conversation ID |
 | `turn_id` | One round of work within a conversation |
-| operation `request_id` | Duplicate-protection key for an action that changes something |
-| pending `request_id` | Handle for one live question or approval |
+| `operation_id` | Duplicate-protection key for a keyed state-changing action (`codex_projects` is keyless). Older `request_id` inputs are still accepted where applicable |
+| `pending_request_id` | Handle for one live question or approval in `codex_respond` and `codex_review_request`. Older `request_id` inputs are still accepted where applicable |
 | event `cursor` | Exclusive position in this broker's event journal |
 | history `cursor` | Opaque page token from Codex's history APIs (not an event cursor) |
 
 - Task state and received events are committed to SQLite together.
-- A repeated operation key returns the saved acknowledgement. An operation whose outcome is unknown is marked `uncertain` and never replayed automatically.
+- New `tools/list` input schemas publish only `operation_id` for keyed state-changing actions and `pending_request_id` for `codex_respond` and `codex_review_request`. `codex_projects` selection and creation remain keyless. Older `request_id` inputs are still accepted where applicable for the matching role, and supplying both names together requires equal values.
+- A repeated operation key with unchanged arguments returns the saved acknowledgement. After uncertain delivery, inspect the original operation or request before acting. Reuse an `operation_id` only with unchanged arguments when safe. Expired keys remain reserved. An operation whose outcome is unknown is marked `uncertain` and never replayed automatically.
 - After a client reconnect, replay events from the saved cursor; nothing is lost.
 - After a broker or Codex restart, active tasks become `needs_resume` and pending requests expire. `codex_resume` reloads the conversation and reconciles its latest turn from Codex's history. Events that Codex streamed but the broker never received cannot be reconstructed; Codex's persisted history can be paged with `codex_history`.
 - Reading Codex's output and processing events are separate tasks. Handling a subagent event can therefore query Codex without blocking responses.
@@ -131,7 +137,8 @@ The server never calls the main agent's model itself. The main agent has to poll
 - `native_sessions.py` scopes each call to one authorized project directory with `register=False` during discovery. Only `_register` writes the project and task registry inside one SQLite transaction, with no `await` between the final ownership recheck and registration.
 - `operations.py` holds `admission_lock` only for short reservation and cleanup transactions and never across native I/O or a family lock. `submit` checks `operation_tombstones`, stored `operations` rows, shutdown state, and `admissions` before reserving a new key in one transaction, with no suspension before registering the worker task. Each control runs under its per-family lock (bypassed by `codex_interrupt` and `codex_worktrees`), and `_acknowledge` or `_failure` commits the receipt and `resources.finish` together in one transaction. Cleanup in `finally` reacquires `admission_lock` to delete the `admissions` row and pop `project_operations[key]` unless `managed_worktrees.retained(key)` retains it. `FamilyLocks` tracks active holders and queued waiters in a `Counter` (`_users`) before suspending on `asyncio.Lock`, because `Lock.locked()` can be `False` during handoff to a queued waiter. On normal exit, error, or cancellation, its `finally` block decrements `_users[lock]` and removes the entry from `_users` and the dict only when zero users remain and the stored lock matches, preventing per-operation or idle-family registry growth.
 - `lifecycle.py` separates observed turn identity from known progress, avoiding redundant task decodes. Claim reconciliation freezes a `ClaimObservation`, classifies it purely in `reconciliation.py` and applies updates synchronously only while revisions match.
-- `tools.py` shares review and project selector rules while keeping current aliases, keyless project registration and unchanged descriptors.
+- `tools.py` reads shared contract definitions from `operation_contracts.py` (stable operation families, choices, effects, defaults, and examples) and `trusted_inputs.py` (server-owned schemas only), publishes only `operation_id` and `pending_request_id` in new schemas while still accepting older `request_id` inputs where applicable, and keeps `codex_projects` selection and creation keyless. `catalog_guidance.py` and `catalog_routes.py` generate profile-appropriate guidance without rewriting arbitrary native payloads, and `result_contracts.py` defines output projections retaining `result_version`, `ok`, and recoverable error fields.
+- `operation_arguments.py` normalizes MCP and broker inputs into the internal `request_id` spelling so stored fingerprints and plan-node bindings remain independent of published field names. It drops literal defaults copied from other branches (including legacy `confirm_stopped: false` and `user_requested: false`) before computing the fingerprint, and keeps permissive wire decoding until the broker checks `operations` and `operation_tombstones`. For an existing keyed entry in `operations` or `operation_tombstones`, receipt lookup takes precedence over stricter closed-schema failures from `operation_arguments.check`, preserving existing receipts, conflicts, uncertainty records, and expired-key tombstones. `legacy_operation_arguments` restores legacy and contract defaults solely to compare historical fingerprints during replay, never for execution.
 - Starting work takes a short global lock, only to check the limits and record the operation key. Calls to Codex then run under one lock per task family. Interrupts and answers bypass that lock, so a slow call for one project does not delay stopping another.
 - On macOS and Linux, each frontend-to-broker Unix socket request shares one deadline across connecting, sending and waiting for the reply (90 seconds for tool calls, 2 seconds for internal `ping`), with at most 1 second to close. The broker allows 10 seconds to read a request, 5 seconds to deliver its response and 1 second to close, so a stalled client cannot block `stop` or shutdown.
 - `mcp.py` and `mcp_output.py` bound each stdio connection to `12` in-flight requests (`8` ordinary max, `10` ordinary plus review/list max, `2` urgent slots reserved for input, cancel, interrupt, and recovery). One ordered blocking writer thread (`mcp-stdout`) isolated from the event loop holds at most `12` response frames and `64 MiB` serialized bytes (including the active write), plus a separate reserve of `256` small protocol or error frames up to `2 MiB` combined (exhausting that reserve closes the session). Stalled output aborts after `5` seconds without progress, and closing gives a `1`-second EOF drain grace period (neither is a per-call deadline or delivery assurance). Pre-dispatch overload returns `frontend_overloaded` (JSON-RPC `-32050`, `retryable: true`, `uncertain: false`). A lost connection after dispatch requires inspecting task/events and the original operation rather than starting new work.
@@ -172,3 +179,12 @@ The app-server protocol is the only Codex interface with typed, two-way approval
 | The old `codex mcp-server` | Removed from current Codex versions |
 
 Request and response shapes are checked against the schema generated by the installed Codex (`scripts/check_protocol.py`). The messages that the bridge really sends are recorded by the tests and checked the same way. CI runs this check with the tested Codex on every push and pull request and before publishing, records a SHA-256 hash of the generated schema bundle, and runs it weekly with the newest Codex without blocking.
+
+## Historical compatibility and retirement policy
+
+- Receipt fingerprints, retained operation keys, and tombstones have a longer lifetime than discovery aliases. Preserve single-outcome replays for old retries, conflict errors when arguments change, uncertain-outcome inspection, and expiry semantics including rollback.
+- Retain SQLite migrations and all five supported MCP negotiation paths (`2024-11-05`, `2025-03-26`, `2025-06-18`, `2025-11-25`, and `2026-07-28`) until a deliberate compatibility-window change is backed by tests with historical installations, allowlists, upgrade and restore checks, and a documented migration.
+- Normalize native `guardian_subagent` to `auto_review` at ingress in `sessions.py`.
+- Keep Linux process and orphan verification (`procscan.py`, `workspace_processes.py`) and Windows transports (`windows.py`, `platforms.py`) until equivalent protection is demonstrated.
+- Presentation-only aliases and unused implementation details may retire separately once references and intentional re-exports are checked.
+- No fixed retirement date is set for these compatibility paths.

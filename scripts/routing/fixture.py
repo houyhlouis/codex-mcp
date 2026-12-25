@@ -16,7 +16,7 @@ from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from tests.helpers import ControlledService, install_fake_codex
 
-from .protocol import ARMS, VERSION, compact
+from .protocol import ARMS, DELEGATION, VERSION, compact
 
 WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
@@ -25,6 +25,56 @@ REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-11": ("RF1", "file_approval"),
 CHILDREN = {f"native-C{i}": i != 1 for i in range(1, 52)}
 PLAN_ID = "a" * 64
 HEAD = "b" * 40
+
+
+class ArmAdapter(mcp.MCP):
+    """Expose the selected study surface through the actual MCP request path."""
+
+    def __init__(self, config, arm):
+        super().__init__(config, "core" if arm.name in ("C", "candidate-core") else "full")
+        self.arm = arm
+
+    async def handle(self, message):
+        if message.get("method") in ("tools/list", "initialize"):
+            with (patch.object(mcp, "catalog_for", return_value=self.arm.tools),
+                  patch.object(mcp, "instructions_for", return_value=self.arm.instructions)):
+                return await super().handle(message)
+        return await super().handle(message)
+
+    async def result(self, request_id, value):
+        # Keep historical receipts and native text intact. Only this typed
+        # recovery instruction uses the experimental selector.
+        if self.arm.name == "D" and value.get("isError"):
+            body = value.get("structuredContent", {})
+            error = body.get("error", {})
+            if error.get("recovery_action") == "delegate_to_parent":
+                next_steps = [f'Use {DELEGATION.public} with mode="{DELEGATION.mode}" on its parent']
+                projected = {**body, "error": {**error, "next_steps": next_steps}}
+                value = {**value, **tools.tool_result(projected), "isError": True}
+        return await super().result(request_id, value)
+
+    async def call_tool(self, request_id, params):
+        name, arguments = params.get("name"), params.get("arguments", {})
+        arm = self.arm
+        if isinstance(arguments, dict) and arm.name in ARMS:
+            try:
+                if ((name == "codex_list" and "cursor" in arguments)
+                        or (name == "codex_events" and "tasks_cursor" in arguments)):
+                    raise BridgeError("Unknown scan cursor on frozen surface", code="invalid_arguments")
+                if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
+                    raise BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")
+                if arm.name == "D":
+                    if name == DELEGATION.broker:
+                        raise BridgeError("Unknown tool", code="invalid_arguments")
+                    if name == DELEGATION.public:
+                        descriptor = next(t for t in arm.tools if t["name"] == name)
+                        tools.validate(arguments, descriptor["inputSchema"])
+                        if arguments.get("mode") == DELEGATION.mode:
+                            params = {**params, "name": DELEGATION.broker,
+                                      "arguments": {k: v for k, v in arguments.items() if k != "mode"}}
+            except BridgeError as exc:
+                return await self.error(request_id, -32602, str(exc), tools.error_envelope(exc))
+        return await super().call_tool(request_id, params)
 
 
 class Fixture:
@@ -338,7 +388,7 @@ class Fixture:
                 "note": "With refresh=true, subagents is a local snapshot of verified descendants and can repeat children across discovery pages. Parent events include child requests."}
 
     async def execute(self, arm, name, arguments):
-        host = mcp.MCP(self.config, "core" if arm.name == "C" else "full")
+        host = ArmAdapter(self.config, arm)
         host.version, host.ready, host.capabilities = VERSION, True, {"elicitation": {"form": {}}}
         self.schema_valid = False
         frames = []
@@ -373,29 +423,8 @@ class Fixture:
 
         host.write = write
         params = {"name": name, "arguments": arguments}
-        if arm.name in ARMS and ((name == "codex_list" and "cursor" in arguments)
-                                 or (name == "codex_events" and "tasks_cursor" in arguments)):
-            exc = BridgeError("Unknown scan cursor on frozen surface", code="invalid_arguments")
-            await host.error(1, -32602, str(exc), tools.error_envelope(exc))
-        if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
-            # The frozen surface predates mode. Its script uses legacy selectors.
-            exc = BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")
-            await host.error(1, -32602, str(exc), tools.error_envelope(exc))
-        if arm.name == "D" and name in ("codex_send", "codex_delegate"):
-            # The prototype validates its public schema, then follows the same
-            # dispatch/idempotency path as the standalone canonical operation.
-            try:
-                if name == "codex_delegate":
-                    raise BridgeError("Unknown tool", code="invalid_arguments")
-                descriptor = next(t for t in arm.tools if t["name"] == name)
-                tools.validate(arguments, descriptor["inputSchema"])
-                if arguments.get("mode") == "delegate":
-                    params = {"name": "codex_delegate", "arguments": {k: v for k, v in arguments.items() if k != "mode"}}
-            except BridgeError as exc:
-                await host.error(1, -32602, str(exc), tools.error_envelope(exc))
-        if not frames:
-            with patch.object(mcp, "ensure_broker", connected), patch.object(mcp, "rpc", exchange):
-                await host.call_tool(1, params)
+        with patch.object(mcp, "ensure_broker", connected), patch.object(mcp, "rpc", exchange):
+            await host.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
         frame, = frames
         if "error" in frame:
             return {"ok": False, "rpc_error": frame["error"]}

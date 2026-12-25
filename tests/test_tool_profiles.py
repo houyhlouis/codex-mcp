@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp import __version__, cli, mcp_presentation, tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
 from codex_local_mcp.mcp import MCP
+from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_SERVER, META_VERSION
 from tests.mcp_wire import CATALOG_FIXTURE
 
@@ -25,20 +26,28 @@ RESTART = "Restart the MCP server with --tool-profile full (or without --tool-pr
 FIXTURES = Path(__file__).with_name("fixtures")
 
 
-def expected_core(full):
-    """Pin every field, allowing exactly four specific changes in client guidance."""
-    core = copy.deepcopy([t for t in full if t["name"] in CORE_NAMES])
-    by_name = {t["name"]: t for t in core}
-    for name in ("codex_start", "codex_send"):
-        skills = by_name[name]["inputSchema"]["properties"]["skills"]
-        skills["description"] = "Enabled project skill names. Discovery requires the full profile."
-    send = by_name["codex_send"]
-    send["description"] = (send["description"].removesuffix("Queue later work via codex_queue.")
-                           + "Queueing later work requires the full profile.")
-    review = by_name["codex_review_request"]
-    review["description"] = (review["description"].removesuffix("Start code reviews via codex_review.")
-                             + "Starting code reviews requires the full profile.")
-    return core
+def compare_profiles(test, full, core):
+    """Only the five sibling mentions pointing outside core may differ."""
+    expected = copy.deepcopy([t for t in full if t["name"] in CORE_NAMES])
+    by_name = {tool["name"]: tool for tool in core}
+    for descriptor in expected:
+        name = descriptor["name"]
+        other = by_name[name]
+        replacements = {"codex_send": ("codex_queue", "Queueing"),
+                        "codex_review_request": ("codex_review", "Code review"),
+                        "codex_list": ("codex_sessions", "Native discovery")}
+        if name in replacements:
+            sibling, feature = replacements[name]
+            test.assertIn(sibling, descriptor["description"])
+            test.assertIn(feature, other["description"])
+            test.assertIn("full profile", other["description"])
+            descriptor["description"] = other["description"]
+        if name in ("codex_start", "codex_send"):
+            skills = descriptor["inputSchema"]["properties"]["skills"]
+            test.assertIn("codex_skills", skills["description"])
+            skills["description"] = other["inputSchema"]["properties"]["skills"]["description"]
+            test.assertIn("Discovery needs full profile", skills["description"])
+    test.assertEqual(core, expected)
 
 
 class ProfileCLITest(unittest.TestCase):
@@ -88,8 +97,10 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
             reference = catalog["tools"]
             self.assertEqual(reference["$fixture"], CATALOG_FIXTURE)
             catalog["tools"] = [{k: v for k, v in t.items() if k not in reference.get("omit", [])} for t in pinned_tools]
-            full = tools.tool_catalog(version)
-            core = expected_core(full)
+            full, core = tools.tool_catalog(version), catalog_for(version, "core")
+            self.assertEqual(catalog["tools"], full)
+            self.assertEqual(handshake["instructions"], mcp_presentation.INSTRUCTIONS)
+            compare_profiles(self, full, core)
             self.assertEqual(len(full), 34)
             self.assertEqual({t["name"] for t in core}, CORE_NAMES)
             for options in ((), ("full",), ("core",)):
@@ -121,7 +132,6 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((error["code"], error["message"]), (-32602, "No tools/list cursor is available"))
 
     def test_filtered_list_is_separate_and_unknown_profiles_are_rejected(self):
-        from codex_local_mcp.profiles import catalog_for
         full = tools.tool_catalog(MCP_MODERN_VERSION)
         self.assertIs(catalog_for(MCP_MODERN_VERSION, "full"), full)
         core = catalog_for(MCP_MODERN_VERSION, "core")
@@ -134,20 +144,15 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 lookup()
 
-    def test_core_instructions_list_full_only_tools_in_one_restart_sentence(self):
+    def test_core_instructions_give_a_handoff_without_invoking_hidden_tools(self):
         text = " ".join(mcp_presentation.instructions_for("core").split())
-        self.assertLessEqual(set(re.findall(r"\bcodex_\w+\b", text)), set(tools.BY_NAME))
-        hidden = set(tools.BY_NAME) - CORE_NAMES
-        sentences = text.split(".")
-        full_only = [s for s in sentences if hidden.intersection(re.findall(r"\bcodex_\w+\b", s))]
-        self.assertEqual(len(full_only), 1)
-        self.assertCountEqual(re.findall(r"\bcodex_\w+\b", full_only[0]), hidden)
-        self.assertIn("restart the MCP server with --tool-profile full (or without --tool-profile)", full_only[0])
-        self.assertIn("reconnect the client", full_only[0])
-        self.assertIn("refresh its cached tools", full_only[0])
+        self.assertEqual(set(re.findall(r"\bcodex_\w+\b", text)), CORE_NAMES)
+        self.assertIn(RESTART, text)
+        self.assertIn("Refresh its cached tools", text)
+        self.assertIn("leave the requested operation pending", text)
         self.assertIn("Never infer approval from silence", text)
-        self.assertIn("Reuse request_id only for identical retries", text)
-        self.assertIn("codex_resume and inspect codex_history before sending more work", text)
+        self.assertIn("Reuse only with identical arguments", text)
+        self.assertIn("codex_resume and inspect codex_history before more work", text)
 
     async def test_visible_calls_keep_their_results_and_modern_tasks_route(self):
         args = {"task_id": "task", "mode": "follow_up", "prompt": "follow up", "operation_id": "continue"}

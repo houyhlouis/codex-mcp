@@ -173,7 +173,9 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 
 在后台，主代理会用 `codex_projects` 选择项目，用 `codex_start` 启动任务，并轮询 `codex_events` 直到本轮结束。它用 `codex_respond` 回答 Codex 的问题，用 `codex_get` 读取结果。完整流程和更多示例见[使用指南](docs/usage.zh-CN.md)。
 
-用 `codex_events` 全局轮询并指定 `view: "outcome"` 时，按 `tasks_next_offset` 翻页，逐页汇总各任务返回的 `cursors`，并用 `requests_cursor` 分页读取待处理请求。只跟踪一个任务时，请同时传入 `task_id` 和 `include_descendants: false`。客户端需要处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。若调用结果不确定，请先检查状态再重试。详见[工具参考](docs/tools.zh-CN.md)。
+用 `codex_events` 全局轮询并指定 `view: "outcome"` 时，请将 `tasks_next_cursor` 作为 `tasks_cursor` 传入，直到它变为 `null`。请让 `tasks_cursor`、各任务的 `cursors` 和收件箱的 `requests_cursor` 保持相互独立。进行大规模重复巡检时，先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 分页枚举（将 `next_cursor` 作为 `cursor` 传入），跳过空页，再对每个窗口调用 `codex_events` 的 `view: "outcome"` 并显式传入 `task_ids`。每个窗口只发送适用于这些 ID 的已存 `cursors`，再按任务 ID 合并返回值。详见[同时观察多个任务](docs/tools.zh-CN.md#同时观察多个任务)。只跟踪一个任务时，请同时传入 `task_id` 和 `include_descendants: false`。客户端需要处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。若调用结果不确定，请先检查状态再重试。
+
+需要操作标识的状态变更调用请使用 `operation_id`（`codex_projects` 的选择和创建无需操作标识）。仅在安全且参数未变时复用同一 `operation_id` 重试，投递结果不确定时先检查原始操作再行动，并从收件箱取 `pending_request_id` 传给 `codex_respond` 或 `codex_review_request`。详见[工具参考](docs/tools.zh-CN.md)中的 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)。
 
 ## 审批
 
@@ -207,7 +209,7 @@ git pull
 
 如果你是用 ZIP 安装的，请先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)**，解压后替换原文件夹。在 Windows 上，用 `py -3 server.py stop` 停止 broker。
 
-从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请先保留私有备份，并在替换文件前使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。更新后请**重启 MCP 客户端**并刷新工具缓存，先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作，再继续操作。`0.5.0` 正式版的存储结构尚未确定。
+从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请先保留私有备份，并在替换文件前使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。当前的 `0.5.0` 候选版本沿用存储结构版本 11 和可丢弃的证据索引。更新后请**重启 MCP 客户端**，刷新缓存的 schema，并在客户端调用中使用 `operation_id` 和 `pending_request_id`。适用情况下仍接受旧的 `request_id` 输入。继续操作前，请先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作。
 
 如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](docs/configuration.zh-CN.md#工具链路径)。
 

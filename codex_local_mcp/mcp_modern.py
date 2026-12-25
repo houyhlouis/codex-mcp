@@ -1,10 +1,12 @@
 """Stateless MCP 2026-07-28 stdio requests and the Tasks extension."""
 from . import __version__
 from .broker import ensure_broker, rpc
+from .catalog_routes import present_failure, present_result
 from .contract import MCP_MODERN_VERSION, MCP_VERSIONS, MCP_TASKS_EXTENSION, MCP_MODERN_CATALOG_BUDGET
 from .mcp_call import INVALID_PARAMS, has_form, invoke_tool
-from .mcp_presentation import INSTRUCTIONS, instructions_for
+from .mcp_presentation import instructions_for
 from .profiles import ToolProfile, catalog_for
+from .results import CatalogResult
 from .security import BridgeError, redact
 from .tools import error_envelope, result_envelope, tool_result, encoded_size, RESULT_BUDGET
 from .protocol_tasks import ProtocolTasks
@@ -26,14 +28,15 @@ class ModernMCP:
 
     async def result(self, request_id, value, *, catalog=False):
         value = {**value, "_meta": {**value.get("_meta", {}), META_SERVER: {"name": "codex-local-mcp", "version": __version__}}}
-        if catalog and encoded_size(value) > MCP_MODERN_CATALOG_BUDGET:
-            raise BridgeError(f"Modern MCP tool catalog exceeds {MCP_MODERN_CATALOG_BUDGET} bytes", code="result_too_large")
-        if encoded_size(value) > RESULT_BUDGET:
+        if catalog:
+            value = CatalogResult(value, MCP_MODERN_CATALOG_BUDGET, modern=True)
+        elif encoded_size(value) > RESULT_BUDGET:
             raise BridgeError("MCP result exceeds the response budget; use ordinary paged tools", code="result_too_large")
         await self.host.result(request_id, value)
 
     async def error(self, request_id, code, error, **data):
-        await self.host.error(request_id, code, str(error), redact({**error_envelope(error), **data}))
+        failure = present_failure(error_envelope(error), self.profile)
+        await self.host.error(request_id, code, failure["error"]["message"], redact({**failure, **data}))
 
     async def handle(self, message):
         request_id, method, params = message["id"], message["method"], message.get("params", {})
@@ -110,6 +113,7 @@ class ModernMCP:
             if has_tasks(capabilities) and ProtocolTasks.eligible(name, args):
                 return await rpc(self.config, "mcp_tasks", name="create", args={"name": name, "arguments": args})
             result = await rpc(self.config, "tool", name=name, args=args)
+            result = present_result(name, result, self.profile)
             return {"resultType": "complete", **tool_result(redact(result_envelope(result)), structured=True)}
 
         return await invoke_tool(self.config, self.profile, MCP_MODERN_VERSION, params, ensure_broker, execute)

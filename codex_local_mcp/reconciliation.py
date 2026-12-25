@@ -10,6 +10,7 @@ from itertools import chain
 from types import MappingProxyType
 from typing import Literal
 
+from .catalog_routes import step
 from .evidence import canonical
 from .lifecycle import TERMINAL
 from .security import BridgeError, redact
@@ -390,11 +391,11 @@ def report(service, task_id):
     if any(op["cached_result_omitted"] or op["requested_omitted"] for op in ops):
         unknown.append("operation_record_budget")
     expired = service.store.db.execute("SELECT COUNT(*) FROM requests WHERE task_id=? AND status='expired'", (task_id,)).fetchone()[0]
-    actions = [{"tool": "codex_events" if task.get("deleted") else "codex_history", "arguments": {"task_id": task_id},
-        "reason": "Inspect the retained audit journal" if task.get("deleted") else "Inspect retained native history before new work"}]
+    actions = [step("codex_events" if task.get("deleted") else "codex_history", {"task_id": task_id},
+        reason="Inspect the retained audit journal" if task.get("deleted") else "Inspect retained native history before new work")]
     if not task.get("deleted") and not task.get("archived"):
-        actions.append({"tool": "codex_resume", "arguments": {"task_id": task_id}, "requires_new_operation_id": True,
-                        "reason": "Re-check and rebuild available evidence; no prompt is replayed"})
+        actions.append(step("codex_resume", {"task_id": task_id},
+            reason="Re-check and rebuild available evidence; no prompt is replayed"))
     for claim in claims:
         owner = service.store.task_head(claim["task_id"])
         if workspace_processes.held(claim):
@@ -402,19 +403,18 @@ def report(service, task_id):
                 "reason": workspace_processes.message(claim)})
         elif (claim["data"].get("reason") in ("stored_state_unavailable", "native_state_unavailable")
                 and owner["id"] != task_id and not owner.get("deleted")):
-            actions.append({"tool": "codex_history", "arguments": {"task_id": owner["id"]},
-                "reason": "Inspect the family member whose native state could not be verified"})
+            actions.append(step("codex_history", {"task_id": owner["id"]},
+                reason="Inspect the family member whose native state could not be verified"))
             if not owner.get("archived"):
-                actions.append({"tool": "codex_resume", "arguments": {"task_id": owner["id"]},
-                    "requires_new_operation_id": True, "reason": "Re-check this family member before continuing"})
+                actions.append(step("codex_resume", {"task_id": owner["id"]},
+                    reason="Re-check this family member before continuing"))
         elif claim["data"].get("reason") == processes.REASON:
             if owner.get("archived"):
-                actions += [{"tool": "codex_archive", "arguments": {"task_id": owner["id"], "action": "unarchive"},
-                    "requires_new_operation_id": True, "reason": processes.archived_guidance(owner)},
-                    {"tool": "codex_delete", "arguments": {"task_id": owner["id"], "confirm_thread_id": owner["thread_id"]},
-                    "requires_new_operation_id": True, "reason": "Explicitly delete this archived conversation to free its project; its audit is retained"}]
-            actions.append({"tool": "codex_resume", "arguments": {"task_id": owner["id"]}, "requires_new_operation_id": True,
-                "reason": processes.warning(owner)})
+                actions += [step("codex_archive", {"task_id": owner["id"], "action": "unarchive"},
+                    reason=processes.archived_guidance(owner)),
+                    step("codex_delete", {"task_id": owner["id"], "confirm_thread_id": owner["thread_id"]},
+                        reason="Explicitly delete this archived conversation to free its project; its audit is retained")]
+            actions.append(step("codex_resume", {"task_id": owner["id"]}, reason=processes.warning(owner)))
     return {"format_version": 1, "task_id": task_id, "thread_id": task.get("thread_id"), "turn_id": task.get("turn_id"),
         "status": task["status"], "checked_at": row["created_at"] if row else None,
         "report_revision": row["revision"] if row else 0, "report_stale": stale,

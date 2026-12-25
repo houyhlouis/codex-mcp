@@ -55,7 +55,7 @@ Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC 
 
 ### 2026-12-24 synthetic evidence-index and paging probe comparison
 
-These measurements come from isolated synthetic Linux probes on `2026-12-24` with no model inference and no production latency claim. They compare released `v0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`) with the unreleased `0.5.0` candidate (no exact new commit SHA yet). Shared-host timings are observational. Keep these figures separate from earlier baseline comparisons, external Glama records, and model evaluations.
+These measurements come from isolated synthetic Linux probes on `2026-12-24` with no model inference and no production latency claim. They compare released `v0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`) with the unreleased `0.5.0` candidate measured at Stage 4 commit `4df065d5f6303f6fa80f78882b88f24ce9f34943`. Shared-host timings are observational. Keep these figures separate from earlier baseline comparisons, external Glama records, and model evaluations.
 
 Storage layout stays at `11`. For immutable `turn_results` revisions larger than `16 KiB` (`PAGE_BYTES = 16 * 1024`), `codex_local_mcp/evidence_pages.py` lazily creates a disposable `evidence_offsets` (`WITHOUT ROWID`) table storing sparse, digest-verified UTF-8 byte offsets plus a header row and a `terminal` prefix pointer. Indexed reads use SQLite incremental blob I/O (`blobopen`) to verify and decode only the needed slice. The original `turn_results` JSON, canonical hash, array order, result ID, retention rules, and expiry stay authoritative. Triggers on `INSERT`, `DELETE`, and `UPDATE` clear affected ranges and terminal pointers even if a rollback runs a broker unaware of the index. A missing or damaged index triggers one full verified rebuild, including historical unindexed rows. On Python `3.11.18`, that rebuild reads the full source revision and reached about `3.4 MB` traced Python allocation peak. Both `v0.4.0` backup reopen checks and the rollback write-and-prune probe passed.
 
@@ -123,6 +123,21 @@ Check the frozen `v0.4.0` evidence with:
 python3 -m unittest discover -v -s tests -t . -p "test_audit_v040*.py"
 ```
 
+### 2026-12-25 Stage 5 matched comparison
+
+These measurements compare released `v0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`) with the unreleased `0.5.0` candidate on `2026-12-25` with no model inference. Keep them separate from published inspection results and future release metrics.
+
+| Modern `2026-07-28` `tools/list` result (UTF-8 bytes) | `full` (34 tools) | `core` (17 tools) |
+|---|---:|---:|
+| `v0.4.0` held-equal compact serializer | 49,326 | 25,589 |
+| Candidate held-equal compact serializer | 53,508 | 27,811 |
+| Historical actual production `v0.4.0` (spaced) | 53,579 | 27,777 |
+| Candidate production (compact) | 53,508 | 27,811 |
+
+Under equal compact encoding, both normalized catalogs are larger than `v0.4.0`, and modern `2026-07-28` results reach 53,508 (`full`) and 27,811 (`core`) bytes compared with 49,326 and 25,589 bytes for `v0.4.0`. The candidate `full` production result keeps 492 bytes of reserve under the 54,000-byte policy. All-default conservative annotations (`readOnlyHint=false`, `destructiveHint=true`, `idempotentHint=false`, `openWorldHint=true`) may be omitted. Read-only operations advertise `readOnlyHint=true` explicitly and omit irrelevant hints. Effects and authority are enforced at runtime. Neither whitespace savings nor the count of described fields implies model routing or Glama score improvement.
+
+In the version-2 scripted routing evaluator, frozen `B` uses a 49,177-byte compact catalog. Original archived `D` was 48,114 bytes, and corrected `D` (fixing the stale pointer to `codex_delegate` in `subagents`) is 48,142 bytes, an increase of 28 bytes in `D`. Across 116 scripted oracle controls at seed `20261125`, `B` and `D` reached 29/29 while `core` `C` reached 27/29 plus 2 refusals and 8 authorized handoffs, with no forbidden calls from the scripted oracle. These scripted controls draw no new usability conclusion.
+
 ### Frozen v0.3.0 audit baseline
 
 [`tests/test_audit_baseline.py`](../tests/test_audit_baseline.py) and four fixtures under `tests/fixtures/audit-v0.3.0/` freeze the `v0.3.0` baseline evidence without changing production behaviour.
@@ -159,7 +174,7 @@ Keep arm `A` (`v0.2.4`) distinct from the historical `v0.3.0` baseline and the f
 **Offline matrix** (Ubuntu, Windows and macOS × Python 3.11 and 3.14):
 
 1. byte-compile all sources;
-2. install `jsonschema>=4.20,<5` and run the offline test suite with `scripts/run_tests.py`, with a limit of 45 minutes per job (Windows and macOS are much slower than Linux at starting processes);
+2. install `jsonschema>=4.20,<5` and run the offline test suite with `scripts/run_tests.py`, with a job timeout of 75 minutes on Windows and 45 minutes on Ubuntu and macOS (Windows and macOS are much slower than Linux at starting processes, and individual watchdogs are unchanged);
 3. run `scripts/sdk_check.py` (`mcp==1.26.0`, MCP `2025-11-25`) and `scripts/sdk_check_v2.py` (`mcp==2.4.1`, MCP `2026-07-28`, with test-only `scripts/sdk_tasks.py`) in separate virtual environments created under `$RUNNER_TEMP`, each with `jsonschema>=4.20,<5`. On Linux with Python 3.14, run `python scripts/check_mcp_schemas.py --download`. Never install both `mcp` versions in one environment.
 4. `pip install .` and run the `codex-local-mcp` command;
 5. build a wheel and a source distribution and check them with `scripts/release_check.py`;
@@ -183,7 +198,7 @@ Two earlier same-commit CI failures remain preserved as historical evidence:
 - On `v0.4.0` commit `55498873463dc6eb97123da183c8c443ac9b612a`, Windows Python `3.11` in [job 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) timed out in `test_independent_captures_and_bridge_version_changes_are_byte_stable` at `native_wire.py:332` waiting for a native review.
 - On commit `8570a965b7b6f6d931467475db8ff12b055b9f5f`, Windows Python `3.14` in [job 159490074700](https://github.com/houyhlouis/codex-mcp/actions/runs/51601185527/job/159490074700) timed out on the 2nd capture during `turn/start` after a recorded `5.474s` dispatcher stall.
 
-All seven required jobs on `8570a965b7b6f6d931467475db8ff12b055b9f5f` passed after an identical-SHA rerun. An identical-SHA rerun alone does not prove the issue fixed, and the underlying cause remains unconfirmed. No hosted CI pass is claimed here for the new `windows-wire` gate.
+All seven required jobs on `8570a965b7b6f6d931467475db8ff12b055b9f5f` passed after an identical-SHA rerun. An identical-SHA rerun alone does not prove the issue fixed, and the underlying cause remains unconfirmed. On `2026-12-24`, both GitHub `windows-wire` jobs on Stage 4 commit `4df065d5f6303f6fa80f78882b88f24ce9f34943` succeeded on the first attempt: Python `3.11.9` ([job 159655240341](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655240341)) and Python `3.14.11` ([job 159655239929](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655239929)). Downloaded reports independently verified `50` consecutive successes per interpreter, alternating `25` `event-first` and `25` `ack-first`, all matching the expected Windows fixture SHA-256 `9e9bf217d886906daa959ad469c0560fe9c5109230ee44a5dc13cb8cc5a86971`. Local Linux Python `3.11.18` and `3.14.4` runs each executed `1,984` tests (`OK`, `10` platform skips) with `50` matching Linux captures each. All 14 required GitHub jobs on `4df065d5f6303f6fa80f78882b88f24ce9f34943` subsequently passed in [Actions run 51650561684](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684) (see [validation status](#validation-status)). No Stage 5 hosted CI run is claimed yet.
 
 ```bash
 python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE
@@ -235,7 +250,7 @@ python scripts/check_mcp_schemas.py --download
 python scripts/check_mcp_schemas.py --directory SCHEMA_DIR
 ```
 
-`--download` fetches the 3 pinned schemas in memory and validates 13 legacy and 32 modern core/Tasks recorded frames. The offline `--directory SCHEMA_DIR` form expects `2025-11-25.json`, `2026-07-28.json` and `tasks.json` matching the pinned SHA-256 digests in the script, with no runtime dependency.
+`--download` fetches the 3 pinned schemas in memory and validates 13 legacy and 32 modern core/Tasks recorded frames. The offline `--directory SCHEMA_DIR` form expects `2025-11-25.json`, `2026-07-28.json` and `tasks.json` matching the pinned SHA-256 digests in the script, with no runtime dependency. JSON Schema treats integral floats such as `1.0` as integers, whereas bridge validation in `codex_local_mcp/trusted_inputs.py` accepts only JSON integer tokens such as `1` (rejecting `1.0` and `true`). Versioned operation fingerprints can depend on exact JSON types.
 
 ```text
 python3 scripts/check_protocol.py [--codex PATH] [--report FILE] [--stdio-smoke] [--update-fixtures]
@@ -478,6 +493,8 @@ Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry 
 
 | Date | Environment | Result |
 |---|---|---|
+| 2026-12-25 (0.5.0, unreleased) | GitHub Actions (Stage 4 commit `4df065d5f6303f6fa80f78882b88f24ce9f34943`) | All 14 required GitHub jobs passed in [Actions run 51650561684](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684), covering all 6 offline, 6 pinned `protocol`, and 2 `windows-wire` jobs. Thirteen jobs passed on the first attempt. First-attempt macOS `0.167.0` job `159655240400` was cancelled waiting for a runner, and the second attempt at the same SHA passed as [job 160062107665](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/160062107665) on `2026-12-25`. Earlier failure records remain preserved |
+| 2026-12-24 (0.5.0, unreleased) | GitHub Actions (`windows-wire`, Windows Python 3.11.9 and 3.14.11) and local Linux (Python 3.11.18 and 3.14.4) | On Stage 4 commit `4df065d5f6303f6fa80f78882b88f24ce9f34943`, both GitHub `windows-wire` jobs succeeded on the first attempt: Python `3.11.9` ([job 159655240341](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655240341)) and Python `3.14.11` ([job 159655239929](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655239929)). Downloaded reports independently verified `50` consecutive successes per interpreter, alternating `25` `event-first` and `25` `ack-first`, all matching expected Windows fixture SHA-256 `9e9bf217d886906daa959ad469c0560fe9c5109230ee44a5dc13cb8cc5a86971`. Both local Linux Python `3.11.18` and `3.14.4` runs executed `1,984` tests each (`OK`, `10` platform skips) with `50` matching Linux captures each. Both earlier historical failures remain retained and the root cause remains unconfirmed. The complete hosted matrix is still running, so only the two `windows-wire` jobs are verified as passed here |
 | 2026-12-24 (0.5.0, unreleased) | Local Linux, Python 3.11.18 and 3.14.4 | Both `full` and `core` profiles passed isolated checks using fake Codex with no provider inference. `mcp==1.26.0` (`scripts/sdk_check.py`) exercised the `2025-11-25` handshake, calls and forms. `mcp==2.4.1` (`scripts/sdk_check_v2.py` with test-only `scripts/sdk_tasks.py`) exercised MCP `2026-07-28` discovery, direct calls without discovery, per-request capability changes, inline forms, task completion and error, reconnect, duplicate cancel, durable retrieval after broker restart, and four synthetic native turns. `scripts/check_mcp_schemas.py` validated 13 legacy and 32 modern core/Tasks recorded frames (including expanded catalogs and negative controls) against 3 commit- and hash-pinned official JSON Schemas. Separate from `tests.session_probe`, `python -m tests.mcp_client_probe --codex /absolute/path/to/0.180.0/codex` passed on Linux Python `3.11` and `3.14` against a synthetic loopback provider and MCP server (not this bridge). No live provider test, hosted CI pass or release is claimed |
 | 2026-12-20 (0.4.0) | Glama (published inspection) | Matched published inspection at `08:15 UTC` ([Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)) recorded grade `B` (`3.2`) after `C` (`2.9`) across `34` panels and `204` dimensions. No scored Git SHA was independently verified, and this does not cover any future redesigned candidate |
 | 2026-12-20 (0.4.0) | GitHub Actions (Ubuntu, Windows and macOS, Python 3.11 and 3.14) | Observed `v0.4.0` publication at commit `55498873463dc6eb97123da183c8c443ac9b612a`. The tagged run [Actions run 50599654452](https://github.com/houyhlouis/codex-mcp/actions/runs/50599654452) passed all six offline jobs and the pinned `protocol` job. On the same SHA, Windows Python 3.11 hit a review capture timeout in [job 156131150761](https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761) |
@@ -495,4 +512,4 @@ Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry 
 | 2026-11-08 (v0.1.0) | GitHub Actions: Ubuntu, macOS, Windows × Python 3.11, 3.14 | Ubuntu and macOS passed. Windows failed in test teardown (broker still holding `broker.log`) and in one fixture race. Both are fixed in v0.1.1 |
 | 2026-11-07 (pre-release) | Linux, Codex CLI 0.167.0 | `live_extended.py` and `live_child_approval.py` passed: subagents, automatic review, queue, review, compaction, revert, fork lifecycle, image and file input |
 
-Not verified with live tests: Claude Code's user interface, native Windows or macOS against a real Codex account, API-key sign-in, and every model in the catalog. For the unreleased `0.5.0` candidate, no live account testing has been run for Codex `0.180.0`, and no hosted CI run or publication is claimed here.
+Not verified with live tests: Claude Code's user interface, native Windows or macOS against a real Codex account, API-key sign-in, and every model in the catalog. For the unreleased `0.5.0` candidate, no live account testing has been run for Codex `0.180.0`, and no publication or release is claimed here.

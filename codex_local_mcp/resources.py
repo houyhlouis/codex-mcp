@@ -5,6 +5,7 @@ import time
 import uuid
 from functools import wraps
 
+from .catalog_routes import recovery_guidance, step, tool_name
 from .lifecycle import TERMINAL
 from .security import BridgeError
 from .supervision import touch, STREAM_ONLY
@@ -273,8 +274,10 @@ class Resources:
         return now + max(0, (limit - measured["active"]) / measured["running"])
 
     def error(self, family, what, observed, limit):
-        return BridgeError(f"Family budget {what} reached: observed {observed}, limit {limit}. Use codex_settings on the root task to raise the limit or set budget={{}} to clear it", code="budget_exceeded",
-            ids={"task_id": family}, details={"what": what, "observed": observed, "limit": limit})
+        summary = f"Family budget {what} reached: observed {observed}, limit {limit}."
+        return BridgeError(f"{summary} Use {tool_name('codex_settings')} on the root task to raise the limit or set budget={{}} to clear it",
+            code="budget_exceeded", ids={"task_id": family}, details={"what": what, "observed": observed, "limit": limit,
+                **recovery_guidance("codex_settings", f"{summary} Review the root budget before more work.")})
 
     def breach(self, usage, budget):
         values = {"max_active_seconds": usage["active_seconds"], "max_tokens": (usage["tokens"] or {}).get("total"), "max_output_bytes": usage["output_bytes"]["total"]}
@@ -624,8 +627,8 @@ class Resources:
     def interrupt_detail(task_id, turn_id, state, attempts):
         detail = {"task_id": task_id, "turn_id": turn_id, "state": state, "attempts": attempts}
         if state in INTERRUPT_ALERTS:
-            detail["next_steps"] = [f"codex_get task_id={task_id}",
-                f"codex_interrupt task_id={task_id} expected_turn_id={turn_id}"]
+            detail["next_steps"] = [f"{tool_name('codex_get')} task_id={task_id}",
+                f"{tool_name('codex_interrupt')} task_id={task_id} expected_turn_id={turn_id} with a fresh operation_id"]
         return detail
 
     def last_interrupt_event(self, task_id, turn_id):
@@ -697,7 +700,7 @@ class Resources:
                 interrupt = self.interrupt_detail(*row, self.last_interrupt_event(row[0], row[1]).get("attempts", 1))
         stopped = {"reason": "budget", "what": what, "observed": observed, "limit": limit, "may_overshoot": True,
             "message": "Cooperative budget stop; may overshoot. Commands already executed are not rolled back", "at": time.time(), "active": True,
-            "evidence_ref": {"tool": "codex_get", "arguments": {"task_id": family, "view": "result"}},
+            "evidence_ref": step("codex_get", {"task_id": family, "view": "result"}),
             "stop_id": str(uuid.uuid4()), "interrupt": interrupt}
         self.db.execute("UPDATE resource_families SET stop=?,revision=revision+1 WHERE family_id=?", (json.dumps(stopped), family))
         self.store.event(family, "bridge/budget_stop", stopped)

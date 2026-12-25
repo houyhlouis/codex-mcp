@@ -12,16 +12,17 @@ import uuid
 
 from . import __version__, forms
 from .broker import ensure_broker, rpc
+from .catalog_routes import present_result
 from .mcp_call import has_form, invoke_tool
 from .mcp_output import CONTROL_REQUESTS, ORDINARY_REQUESTS, StdioOutput
 from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
 from .profiles import ToolProfile, catalog_for
+from .results import CatalogResult
 from .security import BridgeError, redact
 from .tools import (pending_review, tool_result, result_size, RESULT_BUDGET,
                     result_envelope, error_envelope, tool_failure)
 from .platforms import stdio_lines
-from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS
-from .backend import OptionalCapabilityUnavailable
+from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS, MCP_LEGACY_CATALOG_BUDGET, MCP_MODERN_CATALOG_BUDGET
 
 VERSIONS = MCP_VERSIONS
 PROMPT_TIMEOUT = 300
@@ -267,7 +268,8 @@ class MCP:
                 if params.get("cursor"):
                     await self.error(request_id, -32602, "No tools/list cursor is available")
                     return
-                await self.result(request_id, {"tools": catalog_for(self.version, self.profile)})
+                budget = MCP_MODERN_CATALOG_BUDGET if self.version >= "2025-06-18" else MCP_LEGACY_CATALOG_BUDGET
+                await self.result(request_id, CatalogResult({"tools": catalog_for(self.version, self.profile)}, budget))
             elif method == "tools/call":
                 await self.call_tool(request_id, params)
             else:
@@ -294,7 +296,7 @@ class MCP:
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
                         "params": {"progressToken": token, "progress": 1, "total": 1}})
             identity = {"pending_request_id": args["request_id"], "request_id_kind": "pending_request"} if name == "codex_review_request" else {}
-            result = redact(result_envelope(result, **identity))
+            result = redact(result_envelope(present_result(name, result, self.profile), **identity))
             if result_size(result) > RESULT_BUDGET:
                 raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
             return tool_result(result, structured=self.version >= "2025-06-18")

@@ -173,7 +173,9 @@ Continue the same Codex conversation: add a --json flag and run the tests again.
 
 Behind the scenes, the main agent selects a project with `codex_projects`, starts work with `codex_start`, and polls `codex_events` until the turn finishes. It answers Codex's questions with `codex_respond` and reads the result with `codex_get`. See the [usage guide](docs/usage.md) for the full workflow and more examples.
 
-For global `codex_events` polling with `view: "outcome"`, follow `tasks_next_offset`, accumulate returned per-task `cursors` across pages and page pending requests via `requests_cursor`. For one task, pass `task_id` with `include_descendants: false`. Handle both `isError: true` tool results and JSON-RPC errors, and inspect state before retrying uncertain calls. See the [tools reference](docs/tools.md).
+For global `codex_events` polling with `view: "outcome"`, pass `tasks_next_cursor` as `tasks_cursor` until it is `null`. Keep `tasks_cursor`, per-task `cursors`, and inbox `requests_cursor` independent. For large repeated sweeps, page `codex_list` with `view: "compact"` and `limit` up to `50` (`next_cursor` as `cursor`), skip empty pages, then call `codex_events` with `view: "outcome"` and explicit `task_ids` for each window. Send only the saved `cursors` that apply to those IDs and merge returned values by task ID. See [Watching several tasks](docs/tools.md#watching-several-tasks). For one task, pass `task_id` with `include_descendants: false`. Handle both `isError: true` tool results and JSON-RPC errors, and inspect state before retrying uncertain calls.
+
+Use `operation_id` for keyed state-changing calls (`codex_projects` selection and creation take no key). Reuse an `operation_id` only for an identical retry when safe, inspect uncertain deliveries before acting, and pass `pending_request_id` from the inbox to `codex_respond` or `codex_review_request`. See [Two kinds of `request_id`](docs/tools.md#two-kinds-of-request_id) in the [tools reference](docs/tools.md).
 
 ## Approvals
 
@@ -207,7 +209,7 @@ git pull
 
 For a ZIP installation, stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases). On Windows, use `py -3 server.py stop`.
 
-When moving from `v0.4.0` to the unreleased `0.5.0` candidate, back up privately and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. After updating, **restart your MCP client**, refresh cached tools, and inspect any uncertain work with `codex_get` and `codex_history` before proceeding. The final `0.5.0` storage layout is not yet fixed.
+When moving from `v0.4.0` to the unreleased `0.5.0` candidate, back up privately and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. This `0.5.0` candidate keeps storage layout 11 with a disposable evidence index. After updating, **restart your MCP client**, refresh cached schemas, and use `operation_id` and `pending_request_id` in client calls. Older `request_id` inputs are still accepted where applicable. Inspect any uncertain work with `codex_get` and `codex_history` before proceeding.
 
 If you are coming from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths) before starting the updated broker.
 

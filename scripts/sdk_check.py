@@ -28,7 +28,7 @@ async def check_invalid_arguments(session, name, args, field, ids):
     # A bad value must reach the caller as a CallToolResult. Only protocol
     # errors (such as an unknown or hidden name) should raise McpError.
     failed = await session.call_tool(name, args)
-    error = body(failed, failed=True)["error"]
+    error = body(failed, name, failed=True)["error"]
     assert error["code"] == "invalid_arguments" and field in error["message"] and error["next_steps"]
     assert error["ids"] == ids
     assert not error["uncertain"] and not error["retryable"]
@@ -52,7 +52,7 @@ async def check_review(session, task_id, reviewed, *, explicit):
     args = {"pending_request_id": request_id} if explicit else {"request_id": request_id}
     prior = len(reviewed)
     read = await session.call_tool(name, {**args, **({"mode": "details"} if explicit else {"offset": 0})})
-    page = body(read)
+    page = body(read, name)
     assert page["detail_offset"] == 0 and page["next_offset"] is None and page["detail_complete"]
     assert len(page["detail"]) == page["detail_total_chars"]
     assert hashlib.sha256(page["detail"].encode()).hexdigest() == page["detail_sha256"]
@@ -61,7 +61,7 @@ async def check_review(session, task_id, reviewed, *, explicit):
         args["mode"] = "prompt"
         await check_invalid_arguments(session, name, {**args, "offset": 0}, "offset", {})
     assert len(reviewed) == prior
-    response = body(await session.call_tool(name, args))
+    response = body(await session.call_tool(name, args), name)
     assert response["status"] == "sent"
     assert len(reviewed) == prior + 1 and request_id in reviewed[-1]
     assert response["receipt"]["decision_source"] == "host_elicitation"
@@ -109,8 +109,10 @@ async def main():
                 await check_lazy_start(session, config)
                 await check_tool_errors(session, "codex_unknown", "invalid_arguments")
                 body(await session.call_tool("codex_projects", {"action": "create", "path": str(project)}))
-                task = body(await session.call_tool("codex_start", {"workdir": str(project),
-                    "prompt": "approval", "request_id": "sdk-start"}))
+                start = {"workdir": str(project), "prompt": "approval"}
+                task = body(await session.call_tool("codex_start", {**start, "operation_id": "sdk-start"}), "codex_start")
+                replay = body(await session.call_tool("codex_start", {**start, "request_id": "sdk-start"}), "codex_start")
+                assert task == replay and task["operation_id"] == "sdk-start"
                 await check_review(session, task["id"], reviewed, explicit=False)
                 followup = body(await session.call_tool("codex_send", {"task_id": task["id"], "prompt": "approval",
                     "operation_id": "sdk-prompt"}))

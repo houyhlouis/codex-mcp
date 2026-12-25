@@ -5,9 +5,10 @@ from unittest.mock import patch
 
 from codex_local_mcp import plans
 from codex_local_mcp.backend import RpcError
+from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import arguments, dispatch, encoded_size, tool_catalog, validate, BY_NAME
+from codex_local_mcp.tools import arguments, dispatch, tool_catalog, validate, BY_NAME
 from tests.helpers import thread_wakeups
 from tests.test_service import ServiceHarness
 
@@ -669,8 +670,8 @@ class ExecutionPlanTest(ServiceHarness):
             {"action": "inspect", "plan_id": result["plan_id"]})
 
     async def test_catalog_stays_inside_the_existing_limits(self):
-        self.assertLessEqual(encoded_size({"tools": tool_catalog("2024-11-05")}), 40000)
-        self.assertLessEqual(encoded_size({"tools": tool_catalog("2025-06-18")}), 54000)
+        self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog("2024-11-05")})), 40000)
+        self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog("2025-06-18")})), 54000)
 
 
 class ManagedPlanTest(ServiceHarness):

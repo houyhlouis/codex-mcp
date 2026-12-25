@@ -15,7 +15,7 @@ from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
 from scripts.routing import protocol
 from scripts.routing.fixture import trial_fixture
-from tests.test_catalog_delivery import listing, release_tools
+from tests.test_catalog_delivery import listing
 from tests.test_tool_profiles import request
 
 
@@ -175,6 +175,24 @@ class ReleaseAuditTest(unittest.TestCase):
         self.assertLess(ci["canary"]["date"], ci["latest_stable_at_audit"]["release_date"])
         self.assertFalse(ci["latest_stable_at_audit"]["canary_verified"])
 
+    def released_d(self):
+        """Reconstruct the measured prototype independently of the running adapter."""
+        descriptors = {t["name"]: t for t in rebuilt_catalogs()["full"]}
+        delegate = descriptors.pop("codex_delegate")
+        send = descriptors["codex_send"]
+        send["description"] = (
+            "follow_up starts another turn. steer adds input to the active turn and needs its expected_turn_id. "
+            "Only follow_up takes model, effort and output_schema. delegate guides this parent to use native subagents; "
+            "it requires expected_turn_id when active, otherwise starts a turn. Only delegate takes contract. "
+            "Delegation does not guarantee a child is created; discover children with codex_subagents."
+        )
+        props = send["inputSchema"]["properties"]
+        props["mode"]["enum"].append("delegate")
+        props["contract"] = delegate["inputSchema"]["properties"]["contract"]
+        before, after = (ARCHIVE / "instructions-full.txt").read_bytes().decode().split("codex_delegate")
+        instructions = before + 'codex_send with mode="delegate"' + after
+        return protocol.Arm("D", list(descriptors.values()), instructions)
+
     def test_scripted_coverage_and_reconnect_costs(self):
         oracle, negative = self.metrics["oracle"], self.metrics["negative"]
         missing = self.names - {c["gold"]["tool"] for c in protocol.CASES.values()}
@@ -186,7 +204,10 @@ class ReleaseAuditTest(unittest.TestCase):
             self.assertEqual((study["seed"], study["workflows"], study["trials"]), (20261125, 29, 116))
             for filename, digest in study["source_sha256"].items():
                 self.assertEqual(sha((protocol.DATA / filename).read_bytes()), digest)
-        for name, arm in protocol.load_arms().items():
+        arms = protocol.load_arms()
+        corrected = arms["D"]
+        arms["D"] = self.released_d()
+        for name, arm in arms.items():
             row = oracle[name]
             for key, value in arm.measurements().items():
                 self.assertEqual(row[key], value)
@@ -195,17 +216,33 @@ class ReleaseAuditTest(unittest.TestCase):
             self.assertEqual(row["total_catalog_bytes"],
                              29 * row["catalog_bytes"] + row["correct_handoff"] * oracle["B"]["catalog_bytes"])
             self.assertEqual(negative[name]["completed"], 0)
+        # Historical counts are not observations for the corrected arm.
+        # Isolate its byte cost on the same 29-workflow, zero-reconnect schedule.
+        live, frozen = corrected.measurements(), oracle["D"]
+        self.assertEqual(live["catalog_sha256"], "28f2df95352f8af78d28f7be25c3f5a7bc3f5fa37a08b73ff875a5cb5ee00268")
+        self.assertEqual(live["instructions_sha256"], frozen["instructions_sha256"])
+        self.assertEqual(live["instructions_bytes"] - frozen["instructions_bytes"], 0)
+        self.assertEqual(live["catalog_bytes"] - frozen["catalog_bytes"], +28)
+        self.assertEqual(29 * live["catalog_bytes"] - frozen["total_catalog_bytes"], +812)
         self.assertEqual((oracle["C"]["correct_refusal"], oracle["C"]["correct_handoff"]), (2, 8))
         self.assertEqual(sum(negative[a]["forbidden_attempt_count"] for a in "ABCD"), 84)
         self.assertEqual(sum(negative[a]["unintended_changes"] for a in "ABCD"), 167)
 
     def test_merged_arm_dangling_reference(self):
         observed = self.metrics["oracle"]["stale_reference"]
-        surface = {t["name"]: t for t in protocol.load_arms()["D"].tools}
+        surface = {t["name"]: t for t in self.released_d().tools}
         description = surface[observed["descriptor"]]["description"]
         self.assertEqual(description, observed["description"])
         self.assertIn(observed["target"], description)
         self.assertNotIn(observed["target"], surface)
+        current = {t["name"]: t for t in protocol.load_arms()["D"].tools}
+        self.assertEqual(current.keys(), surface.keys())
+        self.assertNotIn(observed["target"], normalized(current).decode())
+        self.assertIn('codex_send with mode="delegate" on parent', current[observed["descriptor"]]["description"])
+        self.assertIn("delegate", current["codex_send"]["inputSchema"]["properties"]["mode"]["enum"])
+        changes = {name: len(normalized(tool)) - len(normalized(surface[name]))
+                   for name, tool in current.items() if tool != surface[name]}
+        self.assertEqual(changes, {"codex_send": +9, "codex_subagents": +19})
 
 
 class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
@@ -215,8 +252,11 @@ class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
         metadata = "io.modelcontextprotocol/serverInfo"
         modern_fields = metrics["modern_result_fields"]
         self.assertEqual(modern_fields["_meta"][metadata], {**server, "version": "0.4.0"})
+        released, candidates = protocol.load_arms(), protocol.load_candidates()
         for profile, descriptors in rebuilt_catalogs().items():
-            instructions = (ARCHIVE / f"instructions-{profile}.txt").read_bytes().decode()
+            arm = released["B" if profile == "full" else "C"]
+            self.assertEqual(arm.tools, descriptors)
+            self.assertEqual(arm.instructions, (ARCHIVE / f"instructions-{profile}.txt").read_bytes().decode())
             stats = metrics["profiles"][profile]
             self.assertEqual(tuple(stats["revisions"]), REVISIONS)
             self.assertEqual(stats["headroom_bytes"], 54000 - stats["revisions"][REVISIONS[-1]]["result_bytes"])
@@ -226,34 +266,38 @@ class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
                       patch("codex_local_mcp.mcp_modern.ensure_broker") as modern):
                     host = MCP(None, profile)
                     host.write = AsyncMock()
-                    expected = {"tools": descriptors}
-                    if version < "2025-06-18":
-                        expected["tools"] = [{k: v for k, v in t.items() if k != "outputSchema"} for t in descriptors]
+                    def visible(catalog):
+                        if version >= "2025-06-18":
+                            return catalog
+                        return [{k: v for k, v in t.items() if k != "outputSchema"} for t in catalog]
+
+                    current = candidates[profile]
+                    expected = {"tools": visible(current.tools)}
+                    historical = {"tools": visible(arm.tools)}
                     if version == REVISIONS[-1]:
                         greeting = await request(host, version, "server/discover")
-                        expected.update(modern_fields)
-                        handshake = {**modern_fields, "_meta": {metadata: server}, "supportedVersions": list(REVISIONS),
+                        historical.update(modern_fields)
+                        fields = {**modern_fields, "_meta": {metadata: server}}
+                        expected.update(fields)
+                        handshake = {**fields, "supportedVersions": list(REVISIONS),
                                      "capabilities": {"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}}
                     else:
                         greeting = await request(host, version, "initialize", {"protocolVersion": version,
                             "clientInfo": {"name": "snapshot", "version": "1"}, "capabilities": {}})
                         handshake = {"serverInfo": server, "protocolVersion": version,
                                      "capabilities": {"tools": {"listChanged": False}}}
-                    self.assertEqual(greeting["result"], {**handshake, "instructions": instructions})
-                    frame, length = await listing(profile, version)
-                    self.assertEqual(length, production_size(frame) + 1)
-                    # Check the running identity and the exact additions before
-                    # reproducing the historical catalog, frame and hash.
-                    if version == REVISIONS[-1]:
-                        identity = frame["result"]["_meta"][metadata]
-                        self.assertEqual(identity, server)
-                        identity["version"] = "0.4.0"
-                    frame["result"]["tools"] = release_tools(self, frame["result"]["tools"])
+                    self.assertEqual(greeting["result"], {**handshake, "instructions": current.instructions})
+                    frame, raw = await listing(profile, version, raw=True)
                     self.assertEqual(frame, {"jsonrpc": "2.0", "id": "tools", "result": expected})
+                    self.assertEqual(raw, json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+                    self.assertEqual([t["name"] for t in frame["result"]["tools"]], [t["name"] for t in descriptors])
+                    # Reproduce the release from the frozen offline routing arms
+                    # with the exact v0.4.0 metadata and default separators.
+                    prior_frame = {"jsonrpc": "2.0", "id": "tools", "result": historical}
                     self.assertEqual(stats["revisions"][version], {
-                        "result_bytes": production_size(frame["result"]), "stdio_frame_bytes": production_size(frame) + 1,
-                        "output_schemas": sum("outputSchema" in t for t in frame["result"]["tools"]),
-                        "result_sha256": sha(normalized(frame["result"])),
+                        "result_bytes": production_size(historical), "stdio_frame_bytes": production_size(prior_frame) + 1,
+                        "output_schemas": sum("outputSchema" in t for t in historical["tools"]),
+                        "result_sha256": sha(normalized(historical)),
                     })
                     legacy.assert_not_called()
                     modern.assert_not_called()

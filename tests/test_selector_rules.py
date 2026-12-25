@@ -4,6 +4,7 @@ import json
 import unittest
 
 from codex_local_mcp.contract import MCP_VERSIONS
+from codex_local_mcp.operation_contracts import effective_hints
 from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import SELECTORS, arguments, dispatch
@@ -27,11 +28,14 @@ class SelectorRulesTest(unittest.TestCase):
                         self.assertEqual(props[rule.field]["enum"], list(rule.choices))
                         self.assertEqual(props[rule.field]["default"], rule.default)
                         fields = set().union(*(choice.fields for choice in rule.choices.values()))
-                        self.assertEqual(fields, rule.properties.keys())
-                        keys = {"operation_id", "request_id"} if rule.operation_key else set()
+                        keys = {"operation_id"} if name == "codex_review" else set()
+                        self.assertEqual(fields, rule.properties.keys() - set(rule.common) - {rule.field} - keys)
                         self.assertEqual(set(props), fields | set(rule.common) | {rule.field} | keys)
-                        self.assertEqual(catalog[name]["annotations"], {"readOnlyHint": False,
-                            "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
+                        self.assertNotIn("request_id", props)
+                        self.assertTrue(all(c.keyed == bool(keys) for c in rule.choices.values()))
+                        hints = effective_hints(catalog[name].get("annotations"))
+                        self.assertEqual(hints, {"readOnlyHint": False, "destructiveHint": name == "codex_review",
+                                                 "idempotentHint": False, "openWorldHint": True})
 
     def test_project_defaults_apply_only_to_list_and_keys_are_never_accepted(self):
         self.assertEqual(arguments("codex_projects", {}), {"action": "list", "offset": 0, "limit": 100})

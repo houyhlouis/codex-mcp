@@ -9,7 +9,7 @@ import threading
 import time
 
 from .platforms import finish_stdio_worker, write_stdio_frame
-from .results import FRAME_LIMIT
+from .results import CatalogResult, FRAME_LIMIT, catalog_bytes
 from .security import BridgeError
 
 ORDINARY_REQUESTS = 8
@@ -25,7 +25,10 @@ DRAIN_TIMEOUT = 1.0
 
 
 def _encode(message):
-    frame = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
+    if isinstance(message.get("result"), CatalogResult):
+        frame = catalog_bytes(message) + b"\n"
+    else:
+        frame = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
     if len(frame) > FRAME_LIMIT:
         raise BridgeError("MCP response exceeds the transport frame limit", code="result_too_large")
     return frame

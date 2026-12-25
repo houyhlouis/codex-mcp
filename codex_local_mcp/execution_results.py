@@ -3,6 +3,7 @@
 import json
 import sqlite3
 
+from .catalog_routes import step
 from . import decisions
 from .evidence import canonical, preview
 from .security import BridgeError, redact
@@ -182,8 +183,8 @@ def terminal_projection(store, record):
             result["evidence_complete"] = False
             result["evidence_gaps"] = list(dict.fromkeys([*result["evidence_gaps"], "summary_unavailable"]))
         if result.get("summary_artifact_id") or result["artifacts_truncated"]:
-            result["next_steps"] = [{"tool": "codex_get", "arguments": {"task_id": identity["task_id"],
-                "turn_id": identity["turn_id"], "view": "result", "result_id": result["result_id"]}}]
+            result["next_steps"] = [step("codex_get", {"task_id": identity["task_id"],
+                "turn_id": identity["turn_id"], "view": "result", "result_id": result["result_id"]})]
         return redact(result)
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError, sqlite3.OperationalError) as exc:
         raise _invalid() from exc

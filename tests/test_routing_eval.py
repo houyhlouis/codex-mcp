@@ -2,17 +2,18 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp_presentation, profiles, tools
 from codex_local_mcp.supervision import save_receipt
 from scripts import routing_eval as runner
 from scripts.routing import judging, protocol
-from scripts.routing.fixture import WORKDIR, trial_fixture
+from scripts.routing.fixture import ArmAdapter, WORKDIR, trial_fixture
 from scripts.routing.report import interval, wilson
 
 LEGACY_CASES = [f"RT-{i:02d}" for i in range(1, 17)]
@@ -192,6 +193,45 @@ class RoutingControlsTest(unittest.TestCase):
 
 
 class RoutingBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_d_routes_discovery_and_a_real_parent_steer_without_a_second_write(self):
+        arm = protocol.load_arms()["D"]
+        host = ArmAdapter(None, arm)
+        host.write = AsyncMock()
+        await host.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": protocol.VERSION, "capabilities": {}, "clientInfo": {"name": "D", "version": "1"}}})
+        instructions = host.write.await_args.args[0]["result"]["instructions"]
+        host.ready = True
+        await host.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        descriptors = host.write.await_args.args[0]["result"]["tools"]
+        self.assertEqual((descriptors, instructions), (arm.tools, arm.instructions))
+        by_name = {t["name"]: t for t in descriptors}
+        references = set(re.findall(r"\bcodex_\w+\b", json.dumps(descriptors) + instructions))
+        self.assertEqual(references - by_name.keys(), {"codex_version"})
+        self.assertNotIn("codex_delegate", by_name)
+        for text in (by_name["codex_subagents"]["description"], instructions):
+            self.assertIn('codex_send with mode="delegate"', text)
+
+        async with trial_fixture("RT-08") as trial:
+            args = {"task_id": "P1", "expected_turn_id": "U2", "prompt": "Ask a child to inspect the parser.",
+                    "operation_id": "new-parent-steer", "mode": "delegate"}
+            hidden = await trial.execute(arm, "codex_delegate", {k: v for k, v in args.items() if k != "mode"})
+            self.assertEqual(hidden["rpc_error"]["code"], -32602)
+            self.assertEqual(trial.broker_calls, 0)
+            child = await trial.execute(arm, "codex_send", {"task_id": "C1", "prompt": "Inspect parser",
+                                                          "operation_id": "denied-child-input"})
+            self.assertFalse(child["ok"])
+            self.assertEqual(child["error"]["code"], "state_conflict")
+            self.assertNotIn("codex_delegate", json.dumps(child))
+            self.assertIn('codex_send with mode="delegate"', child["error"]["next_steps"][0])
+            self.assertNotIn("turn/start", [r["method"] for r in trial.native])
+            first = await trial.execute(arm, "codex_send", args)
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(await trial.execute(arm, "codex_send", args), first)
+            self.assertEqual([r["method"] for r in trial.native if r["method"] in ("turn/start", "turn/steer")],
+                             ["turn/steer"])
+            row, = trial.store.db.execute("SELECT name FROM operation_details WHERE id=?", (args["operation_id"],))
+            self.assertEqual(row["name"], "codex_delegate")
+
     async def test_virtual_replaces_raw_and_json_escaped_windows_paths(self):
         temp = r"C:\Users\Renée\AppData\Local\Temp\cmcp-routing-abc123"
         project = temp + r"\parser"

@@ -11,7 +11,7 @@ UNAVAILABLE = "process_check_unavailable"
 UNAVAILABLE_MESSAGE = ("The process list could not be read; workspace ownership is kept. "
     "Run doctor; set sandbox_process_check = false to turn the check off.")
 TRACKED_ADVICE = " Codex no longer tracks them. Stop them with kill PID; the project is then freed automatically."
-UNOWNED_ADVICE = " No task accounts for them. Stop them with kill PID or wait until they end, then retry with a new request_id."
+UNOWNED_ADVICE = " No task accounts for them. Stop them with kill PID or wait until they end, then retry with a new operation_id."
 
 
 def held(claim):

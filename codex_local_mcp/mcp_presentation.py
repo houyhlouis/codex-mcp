@@ -5,47 +5,75 @@ import json
 from . import forms
 from .authority import command_approval_limitation
 from .tools import RESULT_BUDGET, encoded_size
+from .catalog_routes import ToolNames, available, example
+from .operation_contracts import OPERATIONS
+from .security import FULL_PROFILE_RESTART
 
-INSTRUCTIONS = """Use codex_status for broker health and sign-in. Find registered task ids with codex_list.
-Use codex_projects to select or create an absolute directory without a key. Give codex_start
-its project_id or an existing absolute workdir. Access defaults to write. For inspection
-use access="read". Choose supported options with codex_models.
-Save the task id. For controls that take a retry key, give each new operation a fresh
-operation_id (alias request_id). Reuse the same key and arguments for an identical retry.
-For pending requests, request_id means pending_request_id. If you give both names, they must match.
-If uncertain, inspect the task and events before deciding what remains. Never replay blindly.
 
-For current state and workspace claims use codex_get {"task_id":"T","view":"compact"}.
-For turn evidence use codex_get {"task_id":"T","view":"result","turn_id":"U1"}. On later
-pages pass result.result_id as result_id and result.next_offset as offset until it is null.
-Poll codex_events {"view":"outcome","task_ids":["T"],"wait_seconds":25}
-until the turn completes. Pass the returned cursors unchanged on the next outcome poll.
-For detailed replay, save the journal cursor and use it as after on reconnect, for example
-codex_events {"task_id":"T","after":40,"wait_seconds":25}. Drain has_more. After a backend
-restart use codex_resume, then inspect the native transcript with codex_history before sending work.
+def _instructions(profile):
+    names = ToolNames(profile)
 
-Continue an idle task with codex_send {"task_id":"T","mode":"follow_up","prompt":"Add tests","operation_id":"K1"}.
-To change active work, read its turn_id, then use codex_send {"task_id":"T","mode":"steer","expected_turn_id":"U1","prompt":"Keep the API","operation_id":"K2"}.
-To queue later work use codex_queue {"task_id":"T","action":"add","prompt":"Write release notes","operation_id":"K3"}.
-A queued instruction may run immediately. Inspect the queue, task and history before editing
-or retrying. Queue updates and deletions take queued_id from the listed item's id. For reorder,
-pass a nonempty ordered_ids list of distinct ids.
-codex_delegate starts a parent turn or steers it with expected_turn_id. Codex decides whether
-to spawn children. Find them with codex_subagents. Respect can_accept_direct_input.
-Parent event polling includes child progress and requests by default. Check family_status
-and child statuses before treating delegated work as done.
+    def call(operation, selector=None, **fields):
+        return example("codex_" + operation, selector, profile=profile, **fields)
 
-Find the exact pending_request_id and kind in codex_requests. For ask_parent guidance use
-codex_respond {"pending_request_id":"R","response":{"text":"Use SQLite."}}. Ordinary user_input
-and approvals require a human or configured approval_relay. Read without prompting using
-codex_review_request {"pending_request_id":"R","mode":"details"}. Follow next_offset to null.
-For a human decision use codex_review_request {"pending_request_id":"R","mode":"prompt"}
-without offset or use the local review command.
-Never interpret silence as approval. File acceptance must match the reviewed proposal_hash.
-A person must review redacted file proposals. Native approval_mode="approve_for_me" uses
-Codex's reviewer within the sandbox. approval_relay separately governs bridge responses.
-codex_review starts a code review turn on an idle task. Poll codex_events for completion.
+    text = f"""{names["status"]} checks health and sign-in. Choose options via {names["models"]}.
+Give {names["start"]} a {names["projects"]} id or existing absolute workdir. Use access="read" to inspect (default write).
+Save id from {names["list"]} as task_id. thread_id is native. taskId polls one MCP execution.
+Use a fresh operation_id for each keyed change. Reuse only with identical arguments.
+On uncertain delivery inspect task and events before more work. Never replay blindly.
+requires_new_operation_id means decide again before supplying a new key.
+
+Check turn and claims with {call("get", "compact", task_id="T")}.
+Page inbox, children and claims independently. Check truncated_fields.
+Turn evidence via {call("get", "result", task_id="T", turn_id="U1")}.
+Pin result_id and follow result.next_offset to null. Current files via {names["diff"]}.
+Poll {call("events", "outcome", task_ids=["T"], wait_seconds=25)} to completion.
+Reuse cursors unchanged per task and scope. Replay via {call("events", "default", task_id="T", after=40, wait_seconds=25)}.
+Hold after and event_seq through next_event_offset until fragment_complete. Drain has_more.
+After restart use {names["resume"]} and inspect {names["history"]} before more work.
+
+Idle follow-up via {call("send", "follow_up", task_id="T", prompt="Add tests", operation_id="K1")}.
+Only follow_up takes model, effort and output_schema.
+Read active turn_id just before {names["interrupt"]} or {call("send", "steer", task_id="T", expected_turn_id="U1", prompt="Keep the API", operation_id="K2")}.
+Acknowledgement isn't completion. {names["delegate"]} needs expected_turn_id if active and may use quota without spawning.
+Respect can_accept_direct_input. Check {names["subagents"]}, family_status and child statuses. Parent events include child requests by default.
+
+Find pending_request_id and kind in {names["requests"]}, {names["events"]} or {names["status"]}.
+Answer parent_question (ask_parent) via {call("respond", pending_request_id="R", response={"text": "Use SQLite."})}.
+Read without prompting via {call("review_request", "details", pending_request_id="R", offset=0)}.
+Follow next_offset to null. Verify assembled text with detail_total_chars and detail_sha256.
+Ask a human via {call("review_request", "prompt", pending_request_id="R")} without offset or server.py review REQUEST_ID.
+Never infer approval from silence or timeout. Approvals and user_input need a human or configured approval_relay.
+File acceptance must match the reviewed proposal_hash. Redacted files require a person.
+approve_for_me uses the native sandbox reviewer. approval_relay governs bridge responses separately.
+Forms and delegation contracts cannot grant authority.
 """
+    if available("codex_queue", profile):
+        plan = OPERATIONS["codex_plans"].choices["submit"].example["spec"]
+        first, = plan["nodes"]
+        review = {"id": "review", "action": "review", "after": [first["id"]], "target": {"node": first["id"]}}
+        return text + f"""
+Queue via {call("queue", "add", task_id="T", prompt="Write release notes", operation_id="K3")}.
+Add may run immediately. Inspect queue, task and history before retrying. Queue start uses task settings.
+{names["review"]} may consume quota. Read findings via {names["get"]}.
+Submit only when ready to run. A dependent review uses
+{call("plans", "submit", spec={**plan, "nodes": [first, review]})}.
+Family budgets apply immediately and may overshoot. Goal changes require explicit user instruction.
+Confirm all clients stopped before import. Only a verified never-started task uses its own id for {names["delete"]}.
+{names["worktrees"]} never merges or pushes. {names["terminals"]} cannot send shell input.
+"""
+    return text + f"""
+For unavailable work leave the requested operation pending. {FULL_PROFILE_RESTART} Refresh its cached tools.
+"""
+
+
+INSTRUCTIONS = _instructions("full")
+CORE_INSTRUCTIONS = _instructions("core")
+
+
+def instructions_for(profile):
+    from .profiles import ToolProfile
+    return CORE_INSTRUCTIONS if ToolProfile(profile) is ToolProfile.CORE else INSTRUCTIONS
 
 
 def review_notice(req):
@@ -99,35 +127,3 @@ def _review_schema(req):
             return {"permissions": params["permissions"] if decision == "accept" else {}, "scope": "turn"}
         return {"decision": decision}
     return schema, convert
-
-
-CORE_INSTRUCTIONS = """Use codex_status for bridge health. Choose a project via codex_projects without a key.
-Check options via codex_models before codex_start. Save the task id
-and event cursor. Find tasks with codex_list and inspect one with codex_get.
-Poll codex_events (wait_seconds up to 25) until the turn finishes. Use codex_diff
-for the current turn's file changes. On reconnect, replay from the saved cursor.
-After a backend restart, use codex_resume and inspect codex_history before sending more work.
-Use codex_send for follow-up or steering and codex_interrupt to interrupt an
-active turn. Use a fresh operation_id (alias request_id) per keyed operation.
-Reuse request_id only for identical retries with the same arguments.
-For pending requests, request_id means pending_request_id. If you give both names, they must match.
-List pending requests with codex_requests. Answer ask_parent with codex_respond. For codex_review_request use
-mode=details to read or mode=prompt without offset to ask a human. Local review is also available.
-Never infer approval from silence or timeout.
-Relay a human approval with codex_respond only when approval_relay is configured.
-With approval_mode=approve_for_me, Codex uses its native reviewer.
-Use codex_delegate on a parent and codex_subagents to discover its children.
-Respect can_accept_direct_input. Check family_status and child statuses before
-treating delegated work as done.
-For codex_capabilities, codex_skills, codex_usage, codex_settings, codex_queue,
-codex_review, codex_terminals, codex_goal, codex_sessions, codex_plans,
-codex_worktrees, codex_fork, codex_rename, codex_archive, codex_delete,
-codex_compact or codex_revert, restart the MCP server with --tool-profile full
-(or without --tool-profile), reconnect the client and refresh its cached tools.
-Leave the requested operation pending until the full profile is available.
-"""
-
-
-def instructions_for(profile):
-    from .profiles import ToolProfile
-    return CORE_INSTRUCTIONS if ToolProfile(profile) is ToolProfile.CORE else INSTRUCTIONS

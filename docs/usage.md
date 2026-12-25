@@ -23,15 +23,15 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
    {"action": "create", "path": "/Users/me/projects/demo"}
    ```
 
-   Selecting or creating the same path again returns the same `project_id`, so `codex_projects` takes no `request_id`. An existing directory can also be passed directly as `workdir`. The home directory itself, filesystem roots and the server's private folders are refused.
+   Selecting or creating the same path again returns the same `project_id`, so `codex_projects` takes no `operation_id`. An existing directory can also be passed directly as `workdir`. The home directory itself, filesystem roots and the server's private folders are refused.
 
 2. **Start a task.** `codex_start` returns a task immediately, while Codex works in the background:
 
    ```json
-   {"project_id": "PROJECT_ID", "prompt": "Fix the failing parser tests and run them.", "request_id": "fix-parser-1"}
+   {"project_id": "PROJECT_ID", "prompt": "Fix the failing parser tests and run them.", "operation_id": "fix-parser-1"}
    ```
 
-   `request_id` is a unique key that you choose for this action. If the reply is lost, repeat the call with the same key and the same arguments: you get the saved result, and no second task is started. A key is tied to its arguments, so using it again with different arguments is an error. If the first attempt failed, or its outcome is unknown, repeating the call tells you so instead of trying again. [Which calls need a `request_id`](#which-calls-need-a-request_id) lists the tools that take a key.
+   `operation_id` is a unique key that you choose for this action. If the reply is lost, repeat the call with the same key and the same arguments when safe: you get the saved result, and no second task is started. A key is tied to its arguments, so using it again with different arguments is an error. If the first attempt failed, or its outcome is unknown, inspect the original before acting instead of trying again. [Which calls need an `operation_id`](#which-calls-need-an-operation_id) lists the tools that take a key and the legacy `request_id` migration rule.
 
 3. **Follow progress.** Call `codex_events` with the last cursor (start at `0`). `wait_seconds` (up to 25) makes the call wait for new events:
 
@@ -66,12 +66,12 @@ Pending requests appear in `codex_events`, `codex_get` and `codex_requests`. Eac
 | `user_input` | Answers to questions meant for the user | A human |
 | `elicitation` | A form from an external MCP tool | A human; the main agent may decline |
 
-To answer a request, pass its `id` as `pending_request_id` to `codex_respond` or `codex_review_request`. Both tools still accept `request_id` for that same ID. Neither accepts `operation_id`, which is reserved for other tools that take a per-action key. See [the two meanings of `request_id`](tools.md#two-kinds-of-request_id).
+To answer a request, pass its `id` as `pending_request_id` to `codex_respond` or `codex_review_request`. Neither accepts `operation_id`, which is reserved for keyed state-changing tools. New `tools/list` input schemas publish only `pending_request_id`, while legacy `request_id` stays accepted only as an unadvertised alias (if both names are supplied together, they must agree). See [the two meanings of `request_id`](tools.md#two-kinds-of-request_id).
 
 **Answering a parent question** (`codex_respond`):
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "Use the existing parser interface and run its unit tests."}}
+{"pending_request_id": "PENDING_ID", "response": {"text": "Use the existing parser interface and run its unit tests."}}
 ```
 
 **Getting a human decision.** The main agent calls `codex_review_request` with `pending_request_id` and `mode` set to `"prompt"` without `offset` (omitting both `mode` and `offset` also follows the prompt path). If the client supports MCP form prompts, you see the request and choose. Nothing is approved if you dismiss the prompt or it times out, and the agent can still deny the request with `codex_respond`. If the client has no prompt support, the request stays pending and you can answer it in a terminal with the command below.
@@ -83,7 +83,7 @@ python3 server.py review PENDING_ID
 **Denying** is always allowed without a human:
 
 ```json
-{"request_id": "PENDING_ID", "response": {"decision": "decline"}}
+{"pending_request_id": "PENDING_ID", "response": {"decision": "decline"}}
 ```
 
 Some commands offer only `accept` and `cancel`. Then use `cancel` to deny. For a `permissions` request, `{"permissions": {}, "scope": "turn"}` grants nothing.
@@ -107,16 +107,16 @@ Silence never means approval. Requests expire when the turn ends, when the Codex
 - **Follow-up** after a turn has finished, optionally with a different model:
 
   ```json
-  {"task_id": "TASK", "prompt": "Now add a --json flag and update the tests.", "request_id": "follow-1"}
+  {"task_id": "TASK", "prompt": "Now add a --json flag and update the tests.", "operation_id": "follow-1"}
   ```
 
 - **Steer** a running turn. Use the current `turn_id` from `codex_get`:
 
   ```json
-  {"task_id": "TASK", "prompt": "Skip the docs for now; focus on the failing test.", "mode": "steer", "expected_turn_id": "TURN", "request_id": "steer-1"}
+  {"task_id": "TASK", "prompt": "Skip the docs for now; focus on the failing test.", "mode": "steer", "expected_turn_id": "TURN", "operation_id": "steer-1"}
   ```
 
-- **Interrupt** with `codex_interrupt` (`task_id`, `expected_turn_id`, `request_id`). The task becomes `interrupting`, then `interrupted` once Codex confirms.
+- **Interrupt** with `codex_interrupt` (`task_id`, `expected_turn_id`, `operation_id`). The task becomes `interrupting`, then `interrupted` once Codex confirms.
 
 Only one independent task may be active in a directory (or a directory nested inside it) at a time. For parallel work, use separate directories, for example separate Git worktrees.
 
@@ -125,7 +125,7 @@ Only one independent task may be active in a directory (or a directory nested in
 Ask the parent task to delegate with `codex_delegate`. Codex spawns its own subagents; the bridge does not spawn them itself:
 
 ```json
-{"task_id": "TASK", "prompt": "Use one subagent to inspect the parser and another to inspect its tests. Report findings before editing.", "request_id": "delegate-1"}
+{"task_id": "TASK", "prompt": "Use one subagent to inspect the parser and another to inspect its tests. Report findings before editing.", "operation_id": "delegate-1"}
 ```
 
 For a parent that is currently running, also pass `expected_turn_id`.
@@ -144,12 +144,12 @@ For a parent that is currently running, also pass `expected_turn_id`.
 `codex_models` lists the available models, with their reasoning efforts and service tiers. Use only combinations it lists. `codex_settings` reads or changes a task's settings:
 
 ```json
-{"task_id": "TASK", "scope": "next", "collaboration_mode": "plan", "request_id": "plan-1"}
+{"task_id": "TASK", "scope": "next", "collaboration_mode": "plan", "operation_id": "plan-1"}
 ```
 
 | Scope | Effect |
 |---|---|
-| `get` | Read the current settings (no `request_id` needed) |
+| `get` | Read the current settings (no `operation_id` needed) |
 | `next` | Applies to future turns: `model`, `effort`, `approval_mode`, `collaboration_mode`, `service_tier`, `access` |
 | `current` | Applies to the running turn only (needs `expected_turn_id`): `model`, `effort`, `approval_mode`, `service_tier` |
 
@@ -160,10 +160,10 @@ Plan mode (`collaboration_mode: "plan"`) makes Codex propose a plan without impl
 `codex_start`, `codex_send` and `codex_queue` accept extra input. Paths are relative to the project:
 
 ```json
-{"task_id": "TASK", "prompt": "Use the spec and screenshot to propose a fix.", "context_files": ["docs/spec.md"], "images": ["screenshots/bug.png"], "request_id": "context-1"}
+{"task_id": "TASK", "prompt": "Use the spec and screenshot to propose a fix.", "context_files": ["docs/spec.md"], "images": ["screenshots/bug.png"], "operation_id": "context-1"}
 ```
 
-- `context_files`: up to 20 UTF-8 text files, at most 256 KiB (262,144 bytes) each and 512 KiB (524,288 bytes) in total, measured in bytes on disk (including any leading UTF-8 byte-order mark). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the path you gave); nothing is sent to Codex, no task is created and no workspace is reserved. Fix the file and send the call again with a new `request_id`.
+- `context_files`: up to 20 UTF-8 text files, at most 256 KiB (262,144 bytes) each and 512 KiB (524,288 bytes) in total, measured in bytes on disk (including any leading UTF-8 byte-order mark). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the path you gave); nothing is sent to Codex, no task is created and no workspace is reserved. Fix the file and send the call again with a new `operation_id`.
 - `images`: up to 10 PNG, JPEG, WebP or GIF files, 20 MiB each. They are copied to private storage before Codex reads them.
 - `skills`: names from `codex_skills`.
 - `output_schema` (start/send only): a JSON Schema for Codex's final answer.
@@ -197,18 +197,20 @@ For a passive-safe import, first confirm that the conversation is stopped in all
 
 `access` and `approval_mode` are rejected on `action: "list"`, and saved operation keys distinguish omission from explicit values.
 
-### Which calls need a `request_id`
+### Which calls need an `operation_id`
 
-A call that changes something takes a `request_id`: a unique key that you choose, so that a repeated call is recognised instead of being run twice.
+Keyed state-changing calls take an `operation_id`: a unique key that you choose so a repeated call is recognized instead of running twice. `codex_projects` selection and creation are deterministic and keyless.
 
-| Tool | Needs a `request_id` |
+| Tool | Needs an `operation_id` |
 |---|---|
 | `codex_start`, `codex_send`, `codex_resume`, `codex_interrupt`, `codex_delegate`, `codex_fork`, `codex_rename`, `codex_archive`, `codex_delete`, `codex_compact`, `codex_revert`, `codex_review` | Always |
 | `codex_settings` | When `scope` is `next` or `current` |
 | `codex_queue`, `codex_terminals`, `codex_sessions` | For every `action` except `list` |
 | `codex_goal` | For `set` and `clear` |
 | `codex_projects` and the tools that only read | Never |
-| `codex_respond`, `codex_review_request` | Here `request_id` is the `id` of the pending request, not a key |
+| `codex_respond`, `codex_review_request` | Use `pending_request_id` (the `id` of the pending request, never an operation key) |
+
+New `tools/list` input schemas publish only `operation_id` (for keyed state changes) or `pending_request_id` (for `codex_respond` and `codex_review_request`). Legacy `request_id` stays accepted only as an unadvertised alias for the matching role, and supplying both names together requires equal values. After uncertain delivery, inspect the original operation or request before acting instead of replaying blindly. Reuse an `operation_id` only with unchanged arguments when safe. Expired keys remain reserved.
 
 ## After a restart or disconnect
 
@@ -227,7 +229,7 @@ This example follows one task from start to hand-over, including a question, an 
 **1. Start.** The user asks for a change in an existing project and wants to decide approvals personally:
 
 ```json
-{"workdir": "/Users/me/projects/shop", "prompt": "Add input validation to the checkout form and run the tests.", "approval_mode": "ask", "request_id": "checkout-start-1"}
+{"workdir": "/Users/me/projects/shop", "prompt": "Add input validation to the checkout form and run the tests.", "approval_mode": "ask", "operation_id": "checkout-start-1"}
 ```
 
 `codex_start` returns at once with a `task_id` and the status `running`.
@@ -245,7 +247,7 @@ With several tasks running at once, one call can watch them all; see [watching s
 **3. Codex asks the main agent a question.** A page lists a pending request with `"kind": "parent_question"`. The main agent knows the answer and replies itself:
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "Validate on the server as well. The tests are run with npm test."}}
+{"pending_request_id": "PENDING_ID", "response": {"text": "Validate on the server as well. The tests are run with npm test."}}
 ```
 
 **4. Codex asks for an approval.** Later a request with `"kind": "command_approval"` appears, because `npm install` needs the network. The main agent must not decide this. It shows the request to the user:
@@ -263,13 +265,13 @@ python3 server.py review PENDING_ID
 If the user says no in the chat, the main agent may send the denial itself:
 
 ```json
-{"request_id": "PENDING_ID", "response": {"decision": "decline"}}
+{"pending_request_id": "PENDING_ID", "response": {"decision": "decline"}}
 ```
 
 **5. The computer restarts.** The next poll after the restart shows the status `needs_resume`. The approval from step 4 has expired, and nothing is repeated automatically. The main agent reloads the conversation and looks at what Codex saved:
 
 ```json
-{"task_id": "TASK", "request_id": "checkout-resume-1"}
+{"task_id": "TASK", "operation_id": "checkout-resume-1"}
 ```
 
 ```json
@@ -279,7 +281,7 @@ If the user says no in the chat, the main agent may send the denial itself:
 The first call is `codex_resume`, the second `codex_history`. The history shows that the turn was interrupted before the tests ran, so the main agent sends a follow-up in the same conversation:
 
 ```json
-{"task_id": "TASK", "prompt": "The machine restarted. Check the state of your changes, then finish and run the tests.", "request_id": "checkout-continue-1"}
+{"task_id": "TASK", "prompt": "The machine restarted. Check the state of your changes, then finish and run the tests.", "operation_id": "checkout-continue-1"}
 ```
 
 **6. Hand over.** When the status is `completed`, the main agent reads the result of the turn:
@@ -292,7 +294,7 @@ It reports to the user what Codex *said* it did, which commands and file changes
 
 What to remember from this example:
 
-- Choose a fresh operation key for each new action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4, use the ID of the pending request. The examples show both accepted names, `request_id` and `pending_request_id`.
+- Choose a fresh `operation_id` for each new keyed action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4, pass the ID of the pending request as `pending_request_id`. Legacy `request_id` stays accepted only as an unadvertised alias matching the same role.
 - The main agent answers questions addressed to it, and only the user approves.
 - After a restart: `codex_resume`, then `codex_history`, then decide. Never send the original prompt again blindly.
 

@@ -38,10 +38,10 @@ class SelectorExamplesTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(schema["properties"][rule.field]["default"], rule.default)
 
                 args = tools.arguments(name, supplied)
-                fields = args.keys() - rule.common.keys() - {rule.field, "request_id"}
+                fields = args.keys() - set(rule.common) - {rule.field, "request_id"}
                 self.assertLessEqual(set(choice.required), fields)
                 self.assertLessEqual(fields, choice.fields)
-                self.assertEqual("request_id" in args, rule.operation_key)
+                self.assertEqual("request_id" in args, choice.keyed)
 
                 async def run(key, tool_name, normalized, execute, *, legacy_args):
                     self.assertNotIn(key, operations)
@@ -51,7 +51,7 @@ class SelectorExamplesTest(unittest.IsolatedAsyncioTestCase):
 
                 service = Mock()
                 service.operation = AsyncMock(side_effect=run)
-                service.review = AsyncMock(return_value={"id": "T", "status": "running"})
+                service.review = AsyncMock(return_value={"id": "T", "status": "running", "thread_id": "H", "turn_id": "U"})
                 service.projects.return_value = {"projects": []} if selector == "list" else {"id": "P", "path": args.get("path")}
                 result = await tools.dispatch(service, name, supplied)
                 tools.validate(result, tools.BY_NAME[name]["outputSchema"])

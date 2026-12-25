@@ -36,8 +36,13 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`approvals.py`](../codex_local_mcp/approvals.py) | 从 `service.py` 拆分的原生审批接收、文件提案跟踪与修订号更新、路径和权限校验以及一次性投递 |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | 服务器指令，以及两个 MCP 适配器和 `review` 共用的人工审核提示、表单和 schema |
 | [`profiles.py`](../codex_local_mcp/profiles.py) | 前端静态工具集配置（`full` 和 `core`）。broker 始终提供全部 34 个工具 |
-| [`tools.py`](../codex_local_mcp/tools.py) | 34 个工具的 schema、参数规范化与校验、错误标注和允许分派的工具列表（结果封装和大小限制在 `results.py` 中） |
-| [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断以及响应和帧的大小限制 |
+| [`operation_contracts.py`](../codex_local_mcp/operation_contracts.py) | 稳定的操作族、选项、副作用、默认值与示例，用于驱动公开的工具契约 |
+| [`operation_arguments.py`](../codex_local_mcp/operation_arguments.py) | 将 MCP 与 broker 输入规范化为内部 `request_id` 解码以服务指纹和计划节点绑定，仅在比较历史指纹时恢复旧版默认值，并校验所选的公开契约 |
+| [`trusted_inputs.py`](../codex_local_mcp/trusted_inputs.py) | 仅针对服务器自有定义的 Schema 子集校验。外部原生表单继续保持受限 |
+| [`catalog_guidance.py`](../codex_local_mcp/catalog_guidance.py)、[`catalog_routes.py`](../codex_local_mcp/catalog_routes.py) | 生成符合当前工具集配置的引用与路由指引，不改写任意原生载荷 |
+| [`result_contracts.py`](../codex_local_mcp/result_contracts.py) | 定义在线传输和展开后的输出投影，保留必需的 `result_version`、`ok` 及可恢复错误字段 |
+| [`tools.py`](../codex_local_mcp/tools.py) | 全部 34 个工具的参数规范化、broker 分派、旧版重放、错误标注与允许分派列表 |
+| [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断、紧凑单帧 `tools/list` 封装以及响应大小限制（无关结果预算保持不变） |
 | [`broker.py`](../codex_local_mcp/broker.py) | 启动、查找和停止 broker，提供私有的进程间通信通道 |
 | [`service.py`](../codex_local_mcp/service.py) | 后台 broker 门面模块，持有实时状态映射和后台任务，并在各拆分模块间协调任务与控制操作 |
 | [`event_processor.py`](../codex_local_mcp/event_processor.py) | 在 broker 事件循环上有序处理入站原生消息和断开连接（格式错误处理、逻辑回合投影、进度缺口和断连清理），独立于 `queries.py` 中的只读查询与日志重放 |
@@ -95,7 +100,7 @@ sequenceDiagram
     Note over Bridge: 保存待处理请求
     Main->>Bridge: codex_events(task_id, cursor)
     Bridge-->>Main: 事件和待处理请求
-    Main->>Bridge: codex_respond(request_id, text)
+    Main->>Bridge: codex_respond(pending_request_id, text)
     Bridge-->>Codex: 原工具调用的结果
     Codex->>Bridge: 进度、改动和最终消息
     Main->>Bridge: codex_get(task_id)
@@ -113,13 +118,14 @@ sequenceDiagram
 | `task_id` | 桥接服务用于指代一个对话的句柄（也适用于已验证的子代理和导入的会话） |
 | `thread_id` | Codex 自己的对话 ID |
 | `turn_id` | 对话中的一个工作回合 |
-| 操作的 `request_id` | 防止重复执行状态变更操作的标识 |
-| 待处理请求的 `request_id` | 指向一个仍待回答的问题或待审批请求的句柄 |
+| `operation_id` | 需要操作标识的状态变更操作的防重复标识（`codex_projects` 无需操作标识）。适用情况下仍接受旧的 `request_id` 输入 |
+| `pending_request_id` | 在 `codex_respond` 和 `codex_review_request` 中指向单个实时问题或审批的句柄。适用情况下仍接受旧的 `request_id` 输入 |
 | 事件的 `cursor` | 当前 broker 事件日志中的位置，从该位置之后开始读取 |
 | 历史记录的 `cursor` | Codex 历史记录 API 返回的不透明分页令牌，与事件游标不同 |
 
 - 任务状态和收到的事件会一起提交到 SQLite。
-- 重复使用同一个操作标识时，服务器会返回已保存的确认消息。结果未知的操作会标为 `uncertain`，绝不会自动重放。
+- 新版 `tools/list` 输入 Schema 对需要操作标识的状态变更操作只公开 `operation_id`，对 `codex_respond` 和 `codex_review_request` 只公开 `pending_request_id`。`codex_projects` 的选择和创建仍无需操作标识。适用情况下仍接受旧的 `request_id` 输入，同时传入两个名称时值必须相等。
+- 参数未变时重复使用同一个操作标识会返回已保存的确认消息。投递结果不确定时，先检查原始操作或请求再行动。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态。结果未知的操作会标为 `uncertain`，绝不会自动重放。
 - 客户端重新连接后，从保存的游标继续重放事件就不会遗漏任何内容。
 - broker 或 Codex 重启后，活动任务会变为 `needs_resume`，待处理请求会过期。`codex_resume` 会重新加载对话，并根据 Codex 的历史记录核对最近一个回合。Codex 以流式方式发出但 broker 从未收到的事件无法重建。可以用 `codex_history` 分页读取 Codex 保存的历史记录。
 - 读取 Codex 输出和处理事件由两个独立的任务负责。因此，处理子代理事件时可以查询 Codex，不会阻塞响应。
@@ -131,7 +137,8 @@ sequenceDiagram
 - `native_sessions.py` 每次调用仅针对一个已授权的项目目录，发现阶段始终传入 `register=False`。只有 `_register` 会在单个 SQLite 事务中写入项目和任务登记记录，最终归属复核与登记之间不包含任何 `await`。
 - `operations.py` 仅在简短的预留和清理事务中持有 `admission_lock`，绝不跨越原生 I/O 或任务组锁。`submit` 在单个事务中检查 `operation_tombstones`、已存 `operations` 行、关停状态和 `admissions` 后再预留新键，释放锁与登记工作任务之间没有挂起点。控制操作在各自的任务组锁下运行（`codex_interrupt` 和 `codex_worktrees` 除外），`_acknowledge` 和 `_failure` 会在单个事务中一并提交回执和 `resources.finish`。`finally` 阶段会重新获取 `admission_lock`，除非 `managed_worktrees.retained(key)` 仍需保留，否则删除 `admissions` 行并移除 `project_operations[key]`。`FamilyLocks` 在挂起等待 `asyncio.Lock` 之前，会先在 `Counter`（`_users`）中登记活跃持有者和排队等待者，因为锁从持有者移交给首个等待者期间 `Lock.locked()` 可能为 `False`。在正常退出、异常或取消时，`finally` 块都会递减 `_users[lock]`，仅当计数归零且字典中的条目仍为同一把锁时才删除该锁，避免按操作或空闲任务组持续累积登记项。
 - `lifecycle.py` 将观测到的回合标识和已知进度分开处理，避免重复解码任务。核对占用记录时，先将观测结果保存为不可变的 `ClaimObservation` 快照，再由 `reconciliation.py` 中的纯函数进行分类。只有修订号仍然匹配时才会同步应用更新。
-- `tools.py` 统一了选择代码审查目标和项目的规则，保留了现有别名。注册项目仍无需操作标识，工具描述符也保持不变。
+- `tools.py` 从 `operation_contracts.py`（稳定的操作族、选项、副作用、默认值与示例）和 `trusted_inputs.py`（仅服务器自有 Schema）读取共享契约定义，新版 Schema 仅公开 `operation_id` 和 `pending_request_id`，适用情况下仍接受旧的 `request_id` 输入，`codex_projects` 的选择和创建仍无需操作标识。`catalog_guidance.py` 和 `catalog_routes.py` 生成符合当前工具集配置的指引而不改写任意原生载荷，`result_contracts.py` 定义保留 `result_version`、`ok` 及可恢复错误字段的输出投影。
+- `operation_arguments.py` 将 MCP 和 broker 输入规范化为内部 `request_id` 字段名，使已存指纹和计划节点绑定独立于公开字段名。计算指纹前，它会丢弃从其他分支复制的字面量默认值（含旧版默认值 `confirm_stopped: false` 和 `user_requested: false`），并沿用宽松的线上类型解码，直到 broker 检查完 `operations` 和 `operation_tombstones`。若操作标识已存在于 `operations` 或 `operation_tombstones` 中，回执查找会优先于 `operation_arguments.check` 的严格封闭 Schema 报错执行，使已有回执、冲突、不确定记录和过期标识墓碑继续生效。`legacy_operation_arguments` 仅在重放时用于比较历史指纹而恢复旧版和契约默认值，绝不用于执行。
 - 启动工作时只会短暂持有全局锁，用于检查各项限制并记录操作标识。随后调用 Codex 时，每个任务组各用一把锁。中断和回答无需等待这把锁，因此一个项目中耗时较长的调用不会耽误停止另一个项目的工作。
 - 在 macOS 和 Linux 上，前端通过 Unix 套接字向 broker 发出请求时，建立连接、发送请求和等待回复共用一个时限（工具调用为 90 秒，内部 `ping` 为 2 秒），关闭连接最多等待 1 秒。broker 读取请求限时 10 秒，发送回复限时 5 秒，关闭连接限时 1 秒。因此，即使客户端卡住，也无法阻塞 `stop` 或关停流程。
 - `mcp.py` 和 `mcp_output.py` 将每个 stdio 连接限制为最多 `12` 个在途请求（普通最多 `8` 个，普通加审核/列表最多 `10` 个，预留 `2` 个槽位给紧急输入、取消、中断和恢复）。单个与事件循环隔离的有序阻塞写入线程（`mcp-stdout`）最多缓冲 `12` 帧响应和 `64 MiB` 序列化字节（含正在写入的帧），并另设 `256` 个小型协议或错误帧、合计最多 `2 MiB` 的独立保留区（耗尽该保留区会关闭会话）。输出无进展 `5` 秒会中止会话，关闭时提供 `1` 秒 EOF 排空宽限期（两者均非单次调用超时或送达保证）。派发前过载会返回 `frontend_overloaded`（JSON-RPC `-32050`，`retryable: true`，`uncertain: false`）。派发后断连则须检查任务、事件和原始操作，不可直接发起新工作。
@@ -172,3 +179,12 @@ sequenceDiagram
 | 旧版 `codex mcp-server` | 当前版本的 Codex 已移除该命令 |
 
 `scripts/check_protocol.py` 会对照本机安装的 Codex 生成的 schema 检查请求和响应的结构。测试还会记录桥接服务实际发出的消息，并用相同的方式检查。每次推送、提交拉取请求以及发布前，CI 都会使用已测试的 Codex 版本运行这项检查，并记录所生成的 schema 包的 SHA-256 哈希值。CI 还会每周用最新版 Codex 运行一次检查，这项检查不会阻塞流程。
+
+## 历史兼容性与退役策略
+
+- 操作回执指纹、保留的操作标识及墓碑记录的生命周期长于发现阶段的别名。必须保留旧请求重试时的单一结果语义、参数变更时的冲突报错、结果不确定时的检查流程，以及包括回滚场景在内的过期语义。
+- 保留 SQLite 迁移逻辑和全部五条受支持的 MCP 协商路径（`2024-11-05`、`2025-03-26`、`2025-06-18`、`2025-11-25` 和 `2026-07-28`），直到明确调整兼容窗口，并完成历史安装环境测试、允许列表校验、升级与恢复测试以及文档化的迁移说明。
+- 在 `sessions.py` 的入口处将原生 `guardian_subagent` 规范化为 `auto_review`。
+- 在证明存在等效保护机制之前，保留 Linux 进程与孤儿进程检查（`procscan.py`、`workspace_processes.py`）和 Windows 传输实现（`windows.py`、`platforms.py`）。
+- 仅用于展示的别名和未使用的实现细节，在确认引用关系及有意保留的重新导出后，可以单独退役。
+- 以上兼容性路径均未设定固定的退役日期。

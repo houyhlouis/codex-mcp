@@ -1,5 +1,6 @@
 """Shared tools/call boundary for negotiated and per-request MCP clients."""
 
+from .catalog_routes import present_failure
 from .contract import MCP_MODERN_VERSION
 from .security import BridgeError
 from .tools import BY_NAME, arguments, tool_failure, tool_result
@@ -40,7 +41,8 @@ def _identify(profile, version, params):
     return name, values, responding
 
 
-def _error_result(version, failure):
+def _error_result(version, profile, failure):
+    failure = present_failure(failure, profile)
     result = tool_result(failure, structured=version >= "2025-06-18")
     result["isError"] = True
     if version == MCP_MODERN_VERSION:
@@ -60,7 +62,7 @@ async def invoke_tool(config, profile, version, params, ensure_broker, execute):
         if version < "2025-11-25" or responding:
             raise
         # No identity, alias or other field is trusted until normalization succeeds.
-        return _error_result(version, tool_failure(exc, name, {}))
+        return _error_result(version, profile, tool_failure(exc, name, {}))
 
     try:
         await ensure_broker(config)
@@ -73,7 +75,7 @@ async def invoke_tool(config, profile, version, params, ensure_broker, execute):
                 error.update(uncertain=False, retryable=False, next_steps=["Check broker access before retrying"])
             else:
                 error.update(uncertain=False, retryable=True, next_steps=["Reconnect and retry the same request"])
-        return _error_result(version, failure)
+        return _error_result(version, profile, failure)
 
     try:
         return await execute(name, args)
@@ -82,4 +84,4 @@ async def invoke_tool(config, profile, version, params, ensure_broker, execute):
         # acknowledgement still has a potentially applied outcome.
         if responding and isinstance(exc, BridgeError) and exc.code in INVALID_PARAMS:
             raise
-        return _error_result(version, tool_failure(exc, name, args))
+        return _error_result(version, profile, tool_failure(exc, name, args))

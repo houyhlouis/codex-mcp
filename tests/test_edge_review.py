@@ -15,10 +15,11 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp import diagnostics, windows
 from codex_local_mcp.incidents import export_incident, preview, write_export
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
+from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.retention import backup
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store, SCHEMA_VERSION
-from codex_local_mcp.tools import dispatch, encoded_size
+from codex_local_mcp.tools import dispatch
 from tests import test_mcp_modern as modern
 from tests import test_diagnostics as doctor
 from tests.helpers import temp_root
@@ -83,7 +84,7 @@ class TaskReviewTest(ServiceHarness):
     async def test_modern_catalog_budget_includes_required_server_metadata(self):
         catalog = (await self.request("tools/list", caps={}))["result"]
         without_metadata = {key: value for key, value in catalog.items() if key != "_meta"}
-        with patch("codex_local_mcp.mcp_modern.MCP_MODERN_CATALOG_BUDGET", encoded_size(without_metadata)):
+        with patch("codex_local_mcp.mcp_modern.MCP_MODERN_CATALOG_BUDGET", len(catalog_bytes(without_metadata))):
             response = await self.request("tools/list", caps={})
         self.assertEqual(self.code(response), "result_too_large")
 

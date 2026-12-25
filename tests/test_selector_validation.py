@@ -1,5 +1,6 @@
 """Reject conflicting selectors before service work, preserving stored outcomes."""
 
+import hashlib
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -140,7 +141,7 @@ class SelectorValidationTest(ServiceHarness):
             changes = db.total_changes
             with self.assertRaises(BridgeError) as previous_error:
                 await dispatch(self.service, "codex_start", fields)
-            self.assertIn("Previous operation with this request_id is uncertain", str(previous_error.exception))
+            self.assertIn("Previous operation with this operation_id is uncertain", str(previous_error.exception))
             with self.assertRaises(BridgeError) as conflict:
                 await dispatch(self.service, "codex_start", {**fields, "prompt": "Different"})
             self.assertEqual(conflict.exception.code, "operation_conflict")
@@ -156,17 +157,58 @@ class SelectorValidationTest(ServiceHarness):
     async def test_accepted_steer_and_follow_up_options(self):
         task = await self.start_task("hold")
         fields = {"task_id": task["id"], "prompt": "Continue"}
+        steering = {**fields, "mode": "steer", "expected_turn_id": task["turn_id"], "operation_id": "steer"}
+        await self.check_refusal("codex_send", {**steering, "output_schema": {}},
+            "Change model/effort on a follow-up turn, not during steering", "state_conflict")
         with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as native:
-            steer = await dispatch(self.service, "codex_send", {**fields, "mode": "steer",
-                "expected_turn_id": task["turn_id"], "output_schema": {}, "operation_id": "steer"})
+            steer = await dispatch(self.service, "codex_send", steering)
+            self.assertEqual(await dispatch(self.service, "codex_send", steering), steer)
             self.assertEqual(steer["turn_id"], task["turn_id"])
             params, = [call.args[1] for call in native.await_args_list if call.args[0] == "turn/steer"]
             self.assertNotIn("outputSchema", params)
         await self.service.interrupt(task["id"], task["turn_id"])
         await self.until(task["id"], ("interrupted",))
-        follow = await dispatch(self.service, "codex_send", {**fields, "mode": "follow_up",
-            "expected_turn_id": "ignored", "operation_id": "follow"})
+        following = {**fields, "mode": "follow_up", "operation_id": "follow"}
+        await self.check_refusal("codex_send", {**following, "expected_turn_id": "ignored"},
+            "codex_send mode=follow_up: argument expected_turn_id does not apply")
+        follow = await dispatch(self.service, "codex_send", following)
         self.assertNotEqual(follow["turn_id"], task["turn_id"])
+
+    async def test_previously_ignored_send_options_replay_the_original_native_receipt(self):
+        task = await self.start_task("hold")
+        fields = {"task_id": task["id"], "prompt": "Continue"}
+
+        async def original(key, **options):
+            # Exercise the exact service boundary used before static selector
+            # checks. The redundant option must still participate in identity.
+            control = {**fields, **options}
+            private = {**control, "request_id": key}
+            saved = await self.service.operation(key, "codex_send", private, lambda: self.service.send(**control))
+            row = self.store.db.execute("SELECT * FROM operations WHERE id=?", (key,)).fetchone()
+            expected = hashlib.sha256(json.dumps(["codex_send", private], sort_keys=True).encode()).hexdigest()
+            self.assertEqual((row["state"], row["fingerprint"]), ("done", expected))
+            with (patch.object(self.service, "_admit", side_effect=AssertionError("retry admitted")),
+                  patch.object(self.service, "send", side_effect=AssertionError("send repeated"))):
+                for alias in ("operation_id", "request_id"):
+                    retry = {**control, alias: key}
+                    replay = await dispatch(self.service, "codex_send", retry)
+                    self.assertEqual((replay["id"], replay["turn_id"], replay["operation_id"]),
+                                     (task["id"], saved["turn_id"], key))
+                    with self.assertRaises(BridgeError) as changed:
+                        await dispatch(self.service, "codex_send", {**retry, "prompt": "Different"})
+                    self.assertEqual(changed.exception.code, "operation_conflict")
+            return saved
+
+        with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as native:
+            steer = await original("legacy-steer", mode="steer", expected_turn_id=task["turn_id"], output_schema={})
+            self.assertEqual(steer["turn_id"], task["turn_id"])
+            params, = [call.args[1] for call in native.await_args_list if call.args[0] == "turn/steer"]
+            self.assertNotIn("outputSchema", params)
+            await self.service.interrupt(task["id"], task["turn_id"])
+            await self.until(task["id"], ("interrupted",))
+            follow = await original("legacy-follow", mode="follow_up", expected_turn_id="ignored")
+            self.assertNotEqual(follow["turn_id"], task["turn_id"])
+            self.assertEqual(sum(call.args[0] == "turn/start" for call in native.await_args_list), 1)
 
     async def test_request_paging_and_extra_proposal_hash_remain_accepted(self):
         task = await self.start_task("parent")

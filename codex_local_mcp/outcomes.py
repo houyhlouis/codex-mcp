@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 
+from .catalog_routes import step
 from .lifecycle import TERMINAL
 from .pagination import Continuation, TaskScan, signed, verified
 from .security import BridgeError
@@ -210,8 +211,9 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
             ref = None
             if head["id"] in references:
                 stored = references[head["id"]]
-                ref = {"tool": "codex_get", "arguments": {"task_id": head["id"], "view": "result", "turn_id": head["turn_id"]},
-                       "available": not bool(stored["expired"]), "lazy": stored["result_id"] is None and not stored["expired"]}
+                ref = step("codex_get", {"task_id": head["id"], "view": "result", "turn_id": head["turn_id"]},
+                    available=not bool(stored["expired"]),
+                    lazy=stored["result_id"] is None and not stored["expired"])
                 if stored["result_id"] and not stored["expired"]:
                     ref["captured_result_id"] = stored["result_id"]
             gaps = head.get("evidence_gaps", [])

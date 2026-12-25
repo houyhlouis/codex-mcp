@@ -1,115 +1,100 @@
-"""Full-catalog routing, executable examples and description coverage."""
+"""Decision guidance, sibling routing and executable server examples."""
 
 import json
 import re
 import unittest
 
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import INSTRUCTIONS
-from codex_local_mcp.tools import arguments, tool_catalog
+from codex_local_mcp.mcp_presentation import INSTRUCTIONS, instructions_for
+from codex_local_mcp.profiles import catalog_for
+from codex_local_mcp.tools import arguments, tool_catalog, validate
 
 
-# The top-level arguments described at c739871, before the routing edits.
-DESCRIBED = {
-    "codex_plans": "spec request_id operation_id",
-    "codex_status": "requests_cursor",
-    "codex_projects": "path",
-    "codex_worktrees": "repo project_id plan_id task_id request_id keep_branch operation_id",
-    "codex_models": "cursor",
-    "codex_start": "workdir project_id request_id access approval_mode images context_files skills output_schema operation_id",
-    "codex_list": "view",
-    "codex_get": "task_id requests_cursor view turn_id artifact_id result_id",
-    "codex_events": "task_id requests_cursor view",
-    "codex_send": "task_id request_id images context_files skills output_schema operation_id",
-    "codex_resume": "task_id request_id operation_id",
-    "codex_interrupt": "task_id request_id operation_id",
-    "codex_history": "task_id cursor",
-    "codex_requests": "task_id cursor",
-    "codex_respond": "request_id proposal_hash response pending_request_id",
-    "codex_review_request": "request_id pending_request_id",
-    "codex_capabilities": "task_id",
-    "codex_settings": "task_id budget request_id operation_id",
-    "codex_subagents": "task_id cursor",
-    "codex_delegate": "task_id request_id contract operation_id",
-    "codex_fork": "task_id request_id operation_id",
-    "codex_rename": "task_id request_id operation_id",
-    "codex_archive": "task_id request_id operation_id",
-    "codex_delete": "task_id request_id operation_id",
-    "codex_compact": "task_id request_id operation_id",
-    "codex_revert": "task_id before_turn_id confirm_history_only request_id operation_id",
-    "codex_queue": "task_id cursor request_id images context_files skills operation_id",
-    "codex_review": "task_id request_id operation_id",
-    "codex_terminals": "task_id cursor request_id operation_id",
-    "codex_goal": "task_id request_id operation_id",
-    "codex_skills": "task_id",
-    "codex_diff": "task_id",
-    "codex_usage": "",
-    "codex_sessions": "workdir project_id cursor confirm_stopped request_id operation_id",
-}
+def calls(text):
+    for match in re.finditer(r"(codex_\w+) (?=\{)", text):
+        supplied, _ = json.JSONDecoder().raw_decode(text[match.end():])
+        yield match.group(1), supplied
 
 
 class CatalogClarityTest(unittest.TestCase):
-    def test_every_previously_described_argument_keeps_a_description(self):
-        for version in MCP_VERSIONS:
-            catalog = tool_catalog(version)
-            self.assertEqual({t["name"] for t in catalog}, DESCRIBED.keys())
-            count = 0
-            for tool in catalog:
-                name = tool["name"]
-                described = {k for k, v in tool["inputSchema"]["properties"].items()
-                             if v.get("description", "").strip()}
-                with self.subTest(version=version, tool=name):
-                    self.assertLessEqual(set(DESCRIBED[name].split()), described)
-                count += len(described)
-            self.assertGreaterEqual(count, 124)
+    def test_every_input_has_meaning_beyond_the_field_name(self):
+        for profile, count in (("full", 189), ("core", 97)):
+            for version in MCP_VERSIONS:
+                described = 0
+                for tool in catalog_for(version, profile):
+                    for key, field in tool["inputSchema"]["properties"].items():
+                        with self.subTest(version=version, profile=profile, tool=tool["name"], key=key):
+                            text = field.get("description", "").strip()
+                            self.assertTrue(text)
+                            self.assertNotEqual(text.lower().replace(" ", "_"), key)
+                            self.assertNotIn(text, ("Task ID", "Retry key", "Or request_id", "nextCursor"))
+                            self.assertNotRegex(text, r"\brequest_id\b")
+                            self.assertNotEqual(key, "request_id")
+                            described += 1
+                self.assertEqual(described, count)
 
-    def test_routes_and_argument_examples_in_full_descriptions(self):
+    def test_routing_and_consequences_across_every_full_descriptor(self):
+        # Inspect the tool and its fields together. Conditions and defaults
+        # belong in the schema, identities and consequences in the guidance.
         routes = {
-            "status": ("broker health", "sign-in type", "one task use codex_get"),
-            "models": ("model ids", "reasoning efforts", "guarantee access"),
-            "start": ("new persistent conversation", "default write", "codex_send", "identical arguments and key"),
-            "list": ("bridge task ids", "newest first", "offset/limit", "codex_get"),
-            "get": ("task state", "usage", "view=compact", "workspace claims", "view=result", "turn evidence",
-                    "truncated_fields", "codex_events"),
-            "events": ("Wait up to 25 seconds", "bridge changes", "descendants by default", "Replay journal from after",
-                       "Finish fragments then use cursor as after", "Drain has_more"),
-            "send": ("idle task", "active turn", "follow_up", "steer", "Queue later work via codex_queue",
-                     "Answer requests via codex_respond"),
-            "resume": ("reconnect after restart", "reconcile local task state", "execution intent", "workspace claims",
-                       "No prompt or command replay",
-                       "Check codex_history before idle follow-up"),
-            "history": ("native history", "codex_events", "codex_review_request", "truncated_fields"),
-            "requests": ("List pending IDs and kinds", "codex_review_request before approval", "Silence never grants consent"),
-            "respond": ("codex_requests", "response.text for ask_parent", "human/relay", "user_input"),
-            "review_request": ("pending proposal", "relay a human decision", "Without mode", "pass offset to read",
-                               "omit it for a form", "complete assembled text", "Start code reviews via codex_review"),
-            "review": ("Start a native code review turn on an idle task", "May use quota", "Poll codex_events",
-                       "Read findings via codex_get", "For approvals use codex_review_request"),
-            "subagents": ("Discover native descendants", "refresh=true", "refresh=false", "can_accept_direct_input=false", "codex_delegate"),
-            "delegate": ("existing parent", "Starts a turn if idle", "steers with expected_turn_id if active",
-                         "May use quota", "No child guaranteed", "Check codex_subagents"),
-            "rename": ("owned native conversation", "Updates local metadata", "keeps IDs", "Reuse key on exact retry",
-                       "Copy via codex_fork"),
-            "interrupt": ("Request interruption", "active turn", "Poll for interrupted/completed after acknowledgement"),
-            "queue": ("Queue prompts", "codex_send to steer or follow up now", "list(cursor,limit)",
-                      "add(prompt) may run immediately", "update needs prompt", "start uses conversation settings",
-                      "Only add/update take images/context_files/skills", "Changes need a key"),
-            "diff": ("current native turn", "reported file changes", "Old diffs", "no Git hooks or shell"),
+            "status": ("Broker health", "sign-in", "version", "inbox", "codex_get"),
+            "projects": ("register", "create", "Absolute", "codex_start"),
+            "models": ("Models", "efforts", "Access", "codex_start"),
+            "start": ("persistent", "default write", "codex_send", "exact retry"),
+            "list": ("bridge tasks", "newest first", "cursor", "codex_get", "codex_sessions"),
+            "get": ("state", "usage", "Compact", "claims", "result", "budget", "codex_events"),
+            "events": ("Wait", "replay", "children", "fragments", "after=cursor", "outcome"),
+            "send": ("idle", "active", "follow_up", "steer", "codex_queue", "codex_respond"),
+            "resume": ("Reconnect", "reconcile intent", "claims", "without replay", "codex_history"),
+            "history": ("saved native", "items", "IDs", "codex_events", "nextCursor"),
+            "requests": ("pending IDs and kinds", "codex_review_request"),
+            "respond": ("codex_requests", "ask_parent", "text", "human or relay", "user_input"),
+            "review_request": ("proposal", "human", "mode", "offset", "prompt", "codex_review"),
+            "review": ("code review turn", "idle task", "codex_events", "codex_review_request"),
+            "subagents": ("children", "refresh=true", "refresh=false", "adopt", "resume", "can_accept_direct_input=false", "codex_delegate"),
+            "delegate": ("parent", "Starts or steers", "active", "codex_subagents", "no authority"),
+            "rename": ("Rename", "IDs stay", "exact retry", "codex_fork"),
+            "interrupt": ("Request", "active turn", "Verify", "codex_events"),
+            "queue": ("Schedule", "codex_send", "may run now", "add/update", "Listed id", "new order"),
+            "diff": ("current turn", "files", "Past", "codex_get"),
+            "plans": ("graph", "start work immediately", "Cancel", "interrupts", "dependencies", "codex_queue"),
+            "worktrees": ("Git", "register", "reconcile", "patch", "removes checkout", "cleanup"),
+            "capabilities": ("input", "collaboration", "permissions", "codex_subagents"),
+            "settings": ("current", "next", "Pending approvals", "reviewer"),
+            "fork": ("Copy", "idle", "without work", "codex_history"),
+            "archive": ("Hide", "idle family", "Keeps history", "codex_delete"),
+            "delete": ("Permanently", "idle family", "Audit", "Exact", "codex_archive"),
+            "compact": ("idle", "quota", "codex_events"),
+            "revert": ("logical root", "all later", "Idle family", "Files", "audit", "codex_fork", "codex_history"),
+            "terminals": ("background processes", "terminate one", "clean all"),
+            "goal": ("continue work", "quota", "Explicit human", "codex_settings"),
+            "skills": ("existing task", "project", "Refresh", "codex_start", "codex_send"),
+            "usage": ("Account limits", "Task usage", "codex_get"),
+            "sessions": ("Native CLI", "codex_list", "ownership", "stopped root"),
         }
         for version in MCP_VERSIONS:
-            descriptions = {t["name"]: t["description"] for t in tool_catalog(version)}
-            for name, phrases in routes.items():
+            catalog = tool_catalog(version)
+            self.assertEqual({t["name"] for t in catalog}, {"codex_" + key for key in routes})
+            for tool in catalog:
+                name = tool["name"]
+                text = " ".join([tool["description"], *(prop["description"] for prop in tool["inputSchema"]["properties"].values())])
                 with self.subTest(version=version, name=name):
-                    for phrase in phrases:
-                        self.assertIn(phrase, descriptions["codex_" + name])
+                    for phrase in routes[name.removeprefix("codex_")]:
+                        self.assertIn(phrase, text)
 
-    def test_full_instruction_examples_parse_with_the_advertised_selectors(self):
+    def test_examples_match_the_advertised_selectors_and_canonical_identities(self):
+        for profile in ("full", "core"):
+            instructions = instructions_for(profile)
+            for version in MCP_VERSIONS:
+                descriptors = {t["name"]: t for t in catalog_for(version, profile)}
+                for name, supplied in calls(instructions):
+                    with self.subTest(profile=profile, version=version, name=name):
+                        self.assertNotIn("request_id", supplied)
+                        validate(supplied, descriptors[name]["inputSchema"])
+                        arguments(name, supplied)
         examples = {}
-        for match in re.finditer(r"(codex_\w+) (?=\{)", INSTRUCTIONS):
-            supplied, _ = json.JSONDecoder().raw_decode(INSTRUCTIONS[match.end():])
-            name = match.group(1)
+        for name, supplied in calls(INSTRUCTIONS):
             examples.setdefault(name, []).append(arguments(name, supplied))
-
         self.assertEqual([args["view"] for args in examples["codex_get"]], ["compact", "result"])
         outcome, replay = examples["codex_events"]
         self.assertEqual((outcome["view"], outcome["task_ids"]), ("outcome", ["T"]))

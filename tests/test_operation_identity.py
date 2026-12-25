@@ -2,17 +2,25 @@ import asyncio
 import hashlib
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import plans, tools
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
+from tests.test_result_contract import check_result
 from tests.test_service import ServiceHarness
+
+
+_ARCHIVE = Path(__file__).with_name("fixtures") / "audit-v0.4.0" / "tools-list-full.json"
+_RELEASE_PROPS = {t["name"]: t["inputSchema"]["properties"] for t in json.loads(_ARCHIVE.read_bytes())["tools"]}
 
 
 def old_legacy_arguments(name, args):
     legacy_args = dict(args)
-    for field, schema in tools.BY_NAME[name]["inputSchema"]["properties"].items():
+    # The old broker copied defaults even from inapplicable branches. In
+    # particular two false confirmations have disappeared from discovery.
+    for field, schema in _RELEASE_PROPS[name].items():
         if "default" in schema:
             legacy_args.setdefault(field, schema["default"])
     return legacy_args
@@ -75,11 +83,17 @@ class LegacyArgumentsTest(unittest.TestCase):
             "codex_sessions": [project,
                 {**project, **key, "action": "import", "thread_id": "thread", "confirm_stopped": True}],
         }
+        self.assertEqual(set(cases), {name for name, props in _RELEASE_PROPS.items() if "request_id" in props})
+        identities = {"operation_id", "pending_request_id"}
         self.assertEqual(set(cases), {name for name, descriptor in tools.BY_NAME.items()
-            if "request_id" in descriptor["inputSchema"]["properties"]})
+            if identities.intersection(descriptor["inputSchema"]["properties"])})
         for name, samples in cases.items():
             normalized = [tools.arguments(name, raw) for raw in samples]
-            properties = tools.BY_NAME[name]["inputSchema"]["properties"]
+            schema = tools.BY_NAME[name]["inputSchema"]
+            properties = schema["properties"]
+            self.assertNotIn("request_id", properties)
+            identity = "pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id"
+            self.assertEqual(identities.intersection(properties), {identity})
             for selector in ("action", "mode", "scope", "target"):
                 if selector in properties:
                     if (name, selector) == ("codex_review_request", "mode"):
@@ -94,6 +108,20 @@ class LegacyArgumentsTest(unittest.TestCase):
                     self.assertEqual({args[selector] for args in choices}, set(properties[selector]["enum"]), name)
             for args in normalized:
                 with self.subTest(tool=name, args=args):
+                    canonical = dict(args)
+                    if "request_id" in canonical:
+                        canonical[identity] = canonical.pop("request_id")
+                        with self.assertRaises(BridgeError):
+                            tools.validate(args, schema)
+                        self.assertEqual(tools.arguments(name, args), args)
+                        self.assertEqual(tools.arguments(name, {**args, **canonical}), args)
+                        with self.assertRaisesRegex(BridgeError, identity + " and request_id must match"):
+                            tools.arguments(name, {**canonical, "request_id": "different"})
+                        other, = identities - {identity}
+                        with self.assertRaises(BridgeError):
+                            tools.arguments(name, {**args, other: args["request_id"]})
+                    tools.validate(canonical, schema)
+                    self.assertEqual(tools.arguments(name, canonical), args)
                     original = dict(args)
                     expected = old_legacy_arguments(name, args)
                     actual = tools.legacy_operation_arguments(name, args)
@@ -108,7 +136,7 @@ class StoredOperationTest(ServiceHarness):
         args = tools.arguments(name, values)
         fingerprint = old_fingerprint(name, old_legacy_arguments(name, args))
         self.store.db.execute("INSERT INTO operations(id,fingerprint,state,result,task_id) VALUES (?,?,'done',?,?)",
-            (args["request_id"], fingerprint, json.dumps(result), args.get("task_id")))
+            (args["request_id"], fingerprint, json.dumps(result), args.get("task_id", result.get("id"))))
         return self.store.db.execute("SELECT * FROM operations WHERE id=?", (args["request_id"],)).fetchone()
 
     async def test_distinct_legacy_fingerprint_replays_once_and_conflicts_on_changed_arguments(self):
@@ -126,6 +154,7 @@ class StoredOperationTest(ServiceHarness):
             normalize.assert_called_once_with(name, values)
             self.assertEqual(replay, {**saved, "ok": True, "result_version": 1,
                 "operation_id": "retry", "request_id_kind": "operation"})
+            check_result(name, replay)
             with self.assertRaises(BridgeError) as conflict:
                 await tools.dispatch(self.service, name, {**values, "prompt": "Different"})
             self.assertEqual(conflict.exception.code, "operation_conflict")
@@ -138,7 +167,8 @@ class StoredOperationTest(ServiceHarness):
             {"id": "first", "action": "start", "target": target, "prompt": "Inspect"}]}
         key = f"plan:{plans.plan_id(plans.validate(spec))}:first:0"
         values = {**target, "prompt": "Inspect", "request_id": key}
-        operation = self.store_legacy_result("codex_start", values, {"id": "stored-task", "status": "completed"})
+        saved = {"id": "stored-task", "status": "completed", "thread_id": "stored-thread", "turn_id": "stored-turn"}
+        operation = self.store_legacy_result("codex_start", values, saved)
         scheduler = self.service.scheduler
         with patch.object(self.service.backend, "call") as native:
             plan = scheduler.submit(spec)
@@ -147,5 +177,7 @@ class StoredOperationTest(ServiceHarness):
             self.assertEqual(node["operation_id"], key)
             self.assertTrue(scheduler.matches_operation(node, operation))
             replay = await tools.dispatch(self.service, "codex_start", values)
-            self.assertEqual(replay["id"], "stored-task")
+            self.assertEqual(replay, {**saved, "ok": True, "result_version": 1,
+                "operation_id": key, "request_id_kind": "operation"})
+            check_result("codex_start", replay)
             native.assert_not_called()

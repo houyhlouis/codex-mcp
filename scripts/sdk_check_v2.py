@@ -168,7 +168,7 @@ async def finish(client, probe, handle, key):
 
 async def check_terminal_result(client, task, done):
     await client.session.validate_tool_result("codex_start", done.result)
-    result = body(done.result)
+    result = body(done.result, "codex_start")
     assert result["operation_id"] == "sdk-start"
     assert result["native_execution"] == {"status": "completed", "task_id": task["id"],
                                           "thread_id": task["thread_id"], "turn_id": task["turn_id"]}
@@ -176,7 +176,7 @@ async def check_terminal_result(client, task, done):
     assert all(result[key] == task[key] for key in ("id", "thread_id", "turn_id"))
     assert result["summary"] == "Fixture summary: approval" and not result["summary_truncated"]
     pinned = body(await client.call_tool("codex_get", {"task_id": task["id"], "view": "result",
-        "turn_id": task["turn_id"], "result_id": result["result_id"]}))["result"]
+        "turn_id": task["turn_id"], "result_id": result["result_id"]}), "codex_get")["result"]
     assert pinned["status"] == "completed" and pinned["revision"] == result["result_revision"]
     assert pinned["agent_claims"][-1]["reported"]["text"] == result["summary"]
     assert pinned["evidence_completeness"]["complete"] == result["evidence_complete"]
@@ -194,7 +194,7 @@ async def inline_review(client, probe, task_id):
     args = {"pending_request_id": request_id, "mode": "prompt"}
     name = "codex_review_request"
     prior = len(probe.reviewed)
-    passive = body(await client.call_tool(name, args))
+    passive = body(await client.call_tool(name, args), name)
     assert passive["status"] == "pending" and passive["next_step"] and len(probe.reviewed) == prior
 
     probe.capabilities = FORMS
@@ -211,7 +211,7 @@ async def inline_review(client, probe, task_id):
 
     # Let the SDK drive the complete form exchange, including the retry, itself.
     start = len(probe.sent)
-    response = body(await client.call_tool(name, args))
+    response = body(await client.call_tool(name, args), name)
     first, second = probe.sent[start:]
     assert first.params["arguments"] == second.params["arguments"] == args
     assert "requestState" not in first.params and second.params["requestState"] != issued.request_state
@@ -233,7 +233,7 @@ async def failure_and_cancel(client, probe, task_id):
                                                     "operation_id": "sdk-failure"})
     failure, = probe.tasks.resolved
     assert failure.result == result
-    failed = body(result, failed=True)
+    failed = body(result, "codex_send", failed=True)
     assert failed["native_execution"]["status"] == "failed" and failed["error"]["code"] == "native_rejected"
     assert failed["native_execution"]["task_id"] == task_id and failed["operation_id"] == "sdk-failure"
     assert failed["status"] == failed["turn_status"] == "failed" and failed["native_error"]["message"] == "Fixture failure"

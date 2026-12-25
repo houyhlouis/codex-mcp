@@ -89,8 +89,8 @@ class ToolErrorTest(ServiceHarness):
                                        retryable=name == "codex_skills", uncertain=True)
                     repeat = expected
                     if name == "codex_rename":
-                        cached = (f"Previous operation with this request_id is uncertain (it failed with: {message}). "
-                                  f"Inspect task {self.task_id} and its events, then use a new request_id if more work is needed")
+                        cached = (f"Previous operation with this operation_id is uncertain (it failed with: {message}). "
+                                  f"Inspect task {self.task_id} and its events, then use a new operation_id if more work is needed")
                         repeat = failure("native_timeout", cached, step, ids, uncertain=True)
                     await self.check_native_retry(name, args, expected, repeat)
 
@@ -103,9 +103,22 @@ class ToolErrorTest(ServiceHarness):
         ids.update(before_turn_id="earlier", operation_id="refused-revert")
         expected = failure("invalid_arguments", "Confirm that this removes conversation history, not filesystem changes",
                            step, ids)
+        args = {**ids, "confirm_history_only": False}
         with patch.object(self.service, "revert", wraps=self.service.revert) as revert:
             for _ in range(2):
-                await self.check_failure("codex_revert", {**ids, "confirm_history_only": False}, expected)
+                await self.check_failure("codex_revert", args, expected)
+            revert.assert_not_awaited()
+            key = ids["operation_id"]
+            self.assertIsNone(self.store.db.execute("SELECT 1 FROM operations WHERE id=?", (key,)).fetchone())
+            # An older broker could reach the service guard and save a
+            # rejection. Replay that exact error without a second control.
+            private = arguments("codex_revert", args)
+            with self.assertRaises(BridgeError) as old:
+                await self.service.operation(key, "codex_revert", private, lambda: self.service.revert(
+                    self.task_id, ids["before_turn_id"], False))
+            self.assertEqual(str(old.exception), expected["error"]["message"])
+            for _ in range(2):
+                await self.check_failure("codex_revert", args, expected)
         revert.assert_awaited_once()
 
     async def test_optional_method_unavailable(self):

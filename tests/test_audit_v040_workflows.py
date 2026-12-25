@@ -17,6 +17,7 @@ from codex_local_mcp import mcp
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.mcp_call import invoke_tool
 from codex_local_mcp.mcp_presentation import review_form
+from codex_local_mcp.operation_contracts import OPERATIONS, effective_hints
 from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size
 from codex_local_mcp.security import BridgeError
@@ -67,6 +68,15 @@ class AuditCorpusTest(unittest.TestCase):
                                    if s == {"type": "object", "properties": {"ok": {"const": True}}}),
             "generic_error_objects": failures.count({"type": "object"}),
         }, FINDINGS["F17"]["observed"])
+        current = [field for tool in BY_NAME.values() for field in tool["inputSchema"]["properties"].values()]
+        self.assertGreaterEqual(sum(bool(field.get("description")) for field in current) * 10, len(current) * 9)
+        for name, tool in BY_NAME.items():
+            with self.subTest(tool=name):
+                self.assertNotIn("request_id", tool["inputSchema"]["properties"])
+                success, error = tool["outputSchema"]["anyOf"]
+                self.assertGreater(len(success["properties"].keys() - {"ok"}), 0)
+                self.assertLessEqual({"code", "message", "retryable", "uncertain", "next_steps", "ids"},
+                                     set(error["properties"]["error"]["required"]))
 
 
 class AuditFrontendTest(unittest.IsolatedAsyncioTestCase):
@@ -198,6 +208,12 @@ class AuditWorkflowTest(ServiceHarness):
         await self.service.backend.close()
         self.service.backend.frames.clear()
         loaded_before = len(self.service.loaded)
+        self.assertTrue(FINDINGS["F11"]["observed"]["readOnlyHint"])
+        self.assertTrue(OPERATIONS["codex_subagents"].choices[False].passive)
+        cached = await dispatch(self.service, "codex_subagents", {"task_id": parent["id"], "refresh": False})
+        self.assertEqual([child["id"] for child in cached["subagents"]], ids)
+        self.assertFalse(self.service.backend.frames)
+        self.assertEqual(len(self.service.loaded), loaded_before)
         step = {"tool": "codex_subagents", "arguments": {"task_id": parent["id"], "limit": 1}}
         refresh, delivered = [], []
         with patch.object(self.service, "get", wraps=self.service.get) as get:
@@ -215,9 +231,9 @@ class AuditWorkflowTest(ServiceHarness):
         resumes = self.outbound("thread/resume")
         self.assertCountEqual([m["params"]["threadId"] for m in resumes], [c["thread_id"] for c in children])
         self.assertEqual({
-            "readOnlyHint": BY_NAME["codex_subagents"]["annotations"]["readOnlyHint"],
+            "readOnlyHint": effective_hints(BY_NAME["codex_subagents"].get("annotations"))["readOnlyHint"],
             "loaded_before": loaded_before, "thread_resume_calls": len(resumes), "loaded_after": len(self.service.loaded),
-        }, FINDINGS["F11"]["observed"])
+        }, {**FINDINGS["F11"]["observed"], "readOnlyHint": False})
         get.assert_not_called()
         self.assertEqual([m["params"]["cursor"] for m in self.outbound("thread/list")],
                          FINDINGS["F22"]["observed"]["native_cursors"])
@@ -244,13 +260,18 @@ class AuditWorkflowTest(ServiceHarness):
                 for case in cases:
                     name, args = case["tool"], case["arguments"]
                     with self.subTest(profile=profile, revision=revision, tool=name, args=args):
-                        for target, schema in ((matrix, released[name]), (live, schemas[name])):
-                            target.append([profile, revision, name, args, schema])
-                            validate(args, schema)
-                            if Draft202012Validator is not None:
-                                validator = Draft202012Validator(schema)
-                                validator.validate(args)
-                                self.assertFalse(validator.is_valid({**args, "unknown_field": True}))
+                        matrix.append([profile, revision, name, args, released[name]])
+                        live.append([profile, revision, name, args, schemas[name]])
+                        validate(args, released[name])
+                        with self.assertRaises(BridgeError):
+                            validate(args, schemas[name])
+                        if Draft202012Validator is not None:
+                            previous = Draft202012Validator(released[name])
+                            previous.validate(args)
+                            self.assertFalse(previous.is_valid({**args, "unknown_field": True}))
+                            current = Draft202012Validator(schemas[name])
+                            self.assertFalse(current.is_valid(args))
+                            self.assertFalse(current.is_valid({**args, "unknown_field": True}))
                         params = {"name": name, "arguments": args}
                         try:
                             reply = await invoke_tool(self.cfg, ToolProfile(profile), revision, params,
@@ -270,17 +291,32 @@ class AuditWorkflowTest(ServiceHarness):
         raw = json.dumps(matrix, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), expected["matrix_sha256"])
         self.assertEqual(len(matrix), expected["schema_acceptances"])
-        # Verify the additive field separately, then reconstruct the exact
-        # previous working matrix without changing a frozen schema or case.
-        previous = json.loads(json.dumps(live))
+        # Preserve the pre-contract matrix digest after enum compaction and
+        # the import-settings addition, independently of today's descriptions.
+        previous = json.loads(json.dumps(matrix))
         for _, _, name, _, schema in previous:
-            if name == "codex_events":
-                self.assertEqual(schema["properties"].pop("tasks_cursor"), {
-                    "type": "string", "minLength": 1, "maxLength": 2048, "description": "Global tasks_next_cursor"})
+            for field in schema["properties"].values():
+                if "enum" in field and "minLength" in field:
+                    self.assertEqual((field.pop("minLength"), field.pop("maxLength")), (1, 100000))
+            if name == "codex_sessions":
+                schema["properties"].update({
+                    "access": {"type": "string", "enum": ["read", "write"],
+                               "description": "Import only. New tasks default to write. Must match existing access."},
+                    "approval_mode": {"type": "string", "enum": ["inherit", "ask", "approve_for_me"],
+                        "description": "Import only. New tasks inherit by default. Use ask for human review or "
+                                       "approve_for_me for native auto_review. Must match the registered preference."}})
+                schema["anyOf"] = [{"required": ["action"], "properties": {"action": {"const": "import"}}},
+                                   {"properties": {"access": False, "approval_mode": False}}]
         previous_raw = json.dumps(previous, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
         self.assertEqual(hashlib.sha256(previous_raw).hexdigest(),
                          "ef78d96ba33413e0200783f47f53e7057701bfc758bc193bb3ed827f09ad47cd")
         self.assertEqual(len(live), expected["schema_acceptances"])
+        self.assertTrue(all(a[:4] == b[:4] and a[4] != b[4] for a, b in zip(matrix, live, strict=True)))
+        for _, _, name, _, schema in live:
+            if name == "codex_events":
+                cursor = schema["properties"]["tasks_cursor"]
+                self.assertEqual((cursor["type"], cursor["minLength"], cursor["maxLength"]), ("string", 1, 2048))
+                self.assertIn("tasks_next_cursor", cursor["description"])
         self.assertEqual(rejected, expected["bridge_rejections"])
         self.assertIsNone(self.store.db.execute("SELECT 1 FROM operations").fetchone())
         self.assertFalse(self.service.backend.frames)
@@ -290,8 +326,15 @@ class AuditWorkflowTest(ServiceHarness):
         await self.until(task["id"], ("completed",))
         self.service.backend.frames.clear()
         wrong = "nonmatching-turn"
-        result = await dispatch(self.service, "codex_history", {
-            "task_id": task["id"], "kind": "turns", "turn_id": wrong})
+        for options in ({}, {"kind": "turns"}):
+            with self.assertRaisesRegex(BridgeError, "turn_id does not apply") as invalid:
+                await dispatch(self.service, "codex_history", {"task_id": task["id"], **options, "turn_id": wrong})
+            self.assertEqual(invalid.exception.code, "invalid_arguments")
+            with self.assertRaisesRegex(BridgeError, "turn_id does not apply") as direct:
+                await self.service.history(task["id"], **options, turn_id=wrong)
+            self.assertEqual(direct.exception.code, "invalid_arguments")
+        self.assertFalse(self.outbound("thread/turns/list"))
+        result = await dispatch(self.service, "codex_history", {"task_id": task["id"], "kind": "turns"})
         turns, = self.outbound("thread/turns/list")
         self.assertEqual(turns["params"]["threadId"], task["thread_id"])
         self.assertEqual([turn["id"] for turn in result["data"]], [task["turn_id"]])
@@ -411,6 +454,18 @@ class AuditWorkflowTest(ServiceHarness):
                     "spec": {"version": 1, "name": "empty", "nodes": []}})
             self.assertEqual((refused.exception.code, refused.exception.details["plan_error"]),
                              ("invalid_arguments", "invalid_plan"))
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM operations").fetchone())
+        # The old empty graph now fails before admission. Exercise the very
+        # same 40 locks and receipts with a shape-valid cyclic dependency.
+        cycle = {"version": 1, "name": "cycle", "nodes": [{"id": "a", "action": "start",
+            "target": {"project_id": "P1"}, "prompt": "Check", "after": ["a"]}]}
+        for key in sorted(keys):
+            args = {"action": "submit", "operation_id": key, "spec": cycle}
+            validate(args, BY_NAME["codex_plans"]["inputSchema"])
+            with self.assertRaises(BridgeError) as refused:
+                await dispatch(self.service, "codex_plans", args)
+            self.assertEqual((refused.exception.code, refused.exception.details["plan_error"]),
+                             ("invalid_arguments", "cycle"))
         await asyncio.sleep(0)  # Allow any queued completion callbacks to run.
         rejected = {row["id"] for row in self.store.db.execute("SELECT * FROM operations WHERE state='done'")
                     if json.loads(row["result"]).get("operation_rejected") is True}

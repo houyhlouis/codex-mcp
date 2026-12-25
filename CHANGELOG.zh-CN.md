@@ -24,6 +24,10 @@
 - 当队列中仍有待处理事件时，在 `AppServer._dispatch_events`（`codex_local_mcp/backend.py`）中每连续处理 `16` 个事件（`EVENT_DISPATCH_BATCH`）或达到 `10 ms`（`EVENT_DISPATCH_SECONDS`）后让出事件循环，使 RPC 响应在持续积压就绪回调时仍可继续投递。早先 Windows 协议捕获超时的根本原因仍未确认。
 - 在 `FamilyLocks`（`codex_local_mcp/operations.py`）中于挂起等待 `asyncio.Lock` 前同时记录活跃持有者和排队等待者，并在正常退出、异常或取消时于 `finally` 块中移除空闲条目，避免按操作或空闲任务组累积登记项。
 
+### 变更
+
+- 将工具目录定义迁至共享契约（`operation_contracts.py`、`trusted_inputs.py`、`catalog_guidance.py`、`catalog_routes.py`、`result_contracts.py`），保持现有工具名称与数量不变（`full` 为 `34` 个，`core` 为 `17` 个，暂未重命名）。`tools/list` 仅公开规范输入字段名（需标识的状态变更使用 `operation_id`，`codex_respond` 和 `codex_review_request` 使用 `pending_request_id`），未公开的旧名 `request_id` 解析逻辑继续保留（相等时规范化，不匹配时报错）。在 `results.py` 中增加紧凑单帧 `tools/list` 封装（无关结果预算保持不变），对新调用拒绝 `11` 项此前放行的无效参数组合（已有回执重放仍优先执行），在 `codex_history` 的 `kind: "turns"` 模式下拒绝传入 `turn_id`，发布保守且如实的副作用提示及按工具集配置生成的指引（不改写任意原生载荷），并仅在 MCP `2025-06-18` 及更新版本提供输出 Schema，更早的客户端保持纯文本结果。此处不声明最终目标目录字节数、覆盖率或其他测试结果。
+
 ### 新增功能
 
 - 新增仅用于测试的 MCP SDK v2 和固定上游 Schema 校验脚本（不属于运行时依赖）。在 Linux Python `3.11.18` 和 `3.14.4` 上，隔离的 `mcp==1.26.0`（`scripts/sdk_check.py`，MCP `2025-11-25` 握手、调用和表单）和 `mcp==2.4.1`（`scripts/sdk_check_v2.py`，MCP `2026-07-28`，配合仅用于测试的类型化 Tasks 扩展 `scripts/sdk_tasks.py`）使用模拟 Codex 在无模型提供方推理条件下覆盖了 `full` 和 `core` 两种工具集配置。v2 检查覆盖能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重连、重复取消、broker 重启后的持久结果检索，以及四个合成原生回合。`scripts/check_mcp_schemas.py` 支持通过 `--download` 或离线 `--directory SCHEMA_DIR`（含 `2025-11-25.json`、`2026-07-28.json` 和 `tasks.json`），对照 3 份按提交和哈希固定的官方 JSON Schema 校验 13 条旧版帧和 32 条新版核心与 Tasks 记录帧（含扩展工具目录和负向对照）。此处不声明真实模型提供方测试、托管 CI 通过或已发布。
@@ -33,7 +37,7 @@
 - 将 `codex_subagents` 统一为单一不透明 `nextCursor` 传回 `cursor` 的续查流程（也可原样跟随 `next_steps` 直至 `null`），返回 `discovery_complete`，允许原生同步阶段出现空页，并要求保持 `task_id`、`refresh` 和 `archived` 不变。
 - 在存储结构版本 11 上新增可选且可重建的 `evidence_offsets` 索引（`codex_local_mcp/evidence_pages.py`），用于大型不可变回合结果。读取时基于带摘要校验的稀疏 UTF-8 字节偏移量执行 SQLite 增量读取，同时保持原始 JSON、哈希、顺序、结果 ID、保留规则和过期机制作为权威依据。索引缺失或损坏时会经过校验重建一次（含历史未建索引旧行），两次 `v0.4.0` 备份和回滚探测均已通过。合成测量数据与复现命令见[开发](docs/development.zh-CN.md#2026-12-24-证据索引与分页合成探测对比)。
 - 新增 stdio 前端流控（`codex_local_mcp/mcp.py`、`codex_local_mcp/mcp_output.py`），将每个连接限制为最多 `12` 个在途请求（普通最多 `8` 个，普通加提示/列表最多 `10` 个，预留 `2` 个紧急槽位），使用单个隔离的有序阻塞写入线程（`12` 帧 / `64 MiB` 响应队列，含正在写入的帧，另有 `256` 帧 / `2 MiB` 独立错误保留区、`5` 秒停顿看门狗和 `1` 秒 EOF 排空宽限期），并在确认派发前拒绝时返回 `frontend_overloaded`（JSON-RPC `-32050`，`retryable: true`，`uncertain: false`）。见[前端流控](docs/tools.zh-CN.md#前端流控)。
-- 新增 `windows-wire` CI 作业（`.github/workflows/tests.yml`）和 `scripts/stress_native_wire.py`，在 Windows Python `3.11` 和 `3.14` 作业上各连续执行 50 次离线捕获，配备完整样本比对、75 秒挂钟看门狗、脱敏失败快照且失败后不自动重试。历史失败与验证范围见[持续集成](docs/development.zh-CN.md#持续集成)。此处不声明新检查已在托管 CI 上通过。
+- 新增 `windows-wire` CI 作业（`.github/workflows/tests.yml`）和 `scripts/stress_native_wire.py`，在 Windows Python `3.11` 和 `3.14` 作业上各连续执行 50 次离线捕获，配备完整样本比对、75 秒挂钟看门狗、脱敏失败快照且失败后不自动重试。历史失败与验证范围见[持续集成](docs/development.zh-CN.md#持续集成)。`2026-12-24`，Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上的两项 GitHub `windows-wire` 作业均在首次运行时通过，分别为 Python `3.11.9`（[作业 159655240341](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655240341)）和 Python `3.14.11`（[作业 159655239929](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684/job/159655239929)）。下载的报告独立核验了每个解释器各 `50` 次连续成功，交替执行 `25` 次 `event-first` 和 `25` 次 `ack-first`，全部匹配预期的 Windows 样本 SHA-256 `9e9bf217d886906daa959ad469c0560fe9c5109230ee44a5dc13cb8cc5a86971`。本地 Linux 的 Python `3.11.18` 和 `3.14.4` 各自运行了 `1,984` 项测试（`OK`，跳过 `10` 项特定平台测试），并各自完成 `50` 次匹配的 Linux 捕获。两次历史失败及根本原因未确认的说明均予保留。`2026-12-25`，提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上的全部 14 项必需作业在 [Actions 运行 51650561684](https://github.com/houyhlouis/codex-mcp/actions/runs/51650561684) 中通过（此前一项未分配到运行器的 macOS 作业在同一 SHA 上重新运行后通过）。
 
 ## 0.4.0
 

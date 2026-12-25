@@ -2,7 +2,7 @@
 
 English | [简体中文](tools.zh-CN.md) · [Back to README](../README.md) · [Usage guide](usage.md)
 
-The server exposes 34 tools by default (`--tool-profile full`). A server started with `--tool-profile core` lists 17 of them; see [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`; see [Results and errors](#results-and-errors).
+The server exposes 34 tools by default (`--tool-profile full`). A server started with `--tool-profile core` lists 17 of them; see [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. JSON Schema accepts integral floats such as `1.0` for integer fields, whereas bridge arguments and plan integer fields require actual JSON integer syntax such as `1` instead of `1.0` or `true`. Use decimal integer tokens for paging limits, priority, and other integer fields, because versioned operation fingerprints can depend on exact JSON types. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`; see [Results and errors](#results-and-errors).
 
 There is deliberately no tool for arbitrary shell commands, file reads, configuration changes, login/logout, tokens or raw Codex protocol calls.
 
@@ -24,23 +24,31 @@ There is deliberately no tool for arbitrary shell commands, file reads, configur
 
 ## Two kinds of `request_id`
 
-| Where | Meaning |
-|---|---|
-| Keyed state-changing actions (`codex_start`, `codex_send`, `codex_fork`, …) | An **operation key** (`operation_id` or `request_id`) that you choose. Repeating a call with the same key and identical arguments returns the saved response and never dispatches again. The same key with different arguments is rejected. A definite pre-dispatch rejection sets `uncertain: false`. An explicit native refusal with no partial effects also sets `uncertain: false` and retains its known failure on an identical retry. After uncertain or partial effects (`uncertain: true`), inspect and reconcile task state before deciding whether a new `operation_id` is needed. |
-| `codex_respond`, `codex_review_request` | The **pending request ID** that the server returned for a question or approval. |
+New clients should use only the two canonical identity fields. `tools/list` advertises only the applicable canonical input spelling for each tool.
 
-Because one name for two things is easy to mix up, each kind also has a name of its own:
-
-| Clear name | Same as | Used by |
+| Canonical input | Role | Used by |
 |---|---|---|
-| `operation_id` | `request_id` as an operation key | keyed state-changing actions (`codex_projects` does not take a key) |
-| `pending_request_id` | `request_id` as a pending request ID | `codex_respond`, `codex_review_request` |
+| `operation_id` | Caller-chosen duplicate-protection key for a keyed state-changing action | Keyed state-changing actions (`codex_projects` `select` and `create` are deterministic and keyless) |
+| `pending_request_id` | Server-issued handle for one live question or approval | `codex_respond`, `codex_review_request` |
 
-Use either name. `request_id` keeps working. If you send both, they must be equal. Results repeat the value under the clear name and add `request_id_kind`, which is `"operation"` or `"pending_request"`.
+Legacy `request_id` stays accepted only as an unadvertised alias for the matching role. Supplying both `request_id` and the canonical name with equal values normalizes cleanly, and mismatched values fail with `invalid_arguments`. Responses preserve actual returned keys, including `pending_request_id` or `operation_id` and `request_id_kind` (`"operation"` or `"pending_request"`).
 
-Among multi-action tools, `codex_settings`, `codex_queue`, `codex_terminals`, `codex_goal`, and `codex_sessions` require an operation key only for their keyed state-changing actions, while `codex_projects` is deterministic and takes no operation key for any action. Each action accepts only its own arguments. An argument that belongs to a different action is rejected with a message such as `codex_queue action=delete: argument prompt does not apply`, so a mistake is never silently ignored. The one exception is an argument that only repeats its default value, which some clients add to every call, and the server ignores it.
+Keep these six identifiers distinct:
 
-A call refused because of invalid or conflicting arguments is not recorded under its operation key, so that key stays unused and the corrected call may use it (a key already recorded by an earlier call still returns its stored result, conflict or refusal).
+| Identifier | Scope and meaning |
+|---|---|
+| MCP `taskId` | MCP 2026-07-28 Tasks handle representing one turn |
+| bridge `task_id` | Handle for a persistent Codex conversation inside this bridge (returned as a task record's `id` field) |
+| `thread_id` | Codex's own native conversation ID |
+| `turn_id` | One round of work inside a conversation |
+| `operation_id` | Caller-chosen duplicate-protection key for one keyed state-changing action |
+| `pending_request_id` | Server-issued handle for one pending question or approval |
+
+**Replay, checks, and recovery.** Repeating a call with the same `operation_id` and identical arguments returns the saved response and never dispatches again. The same key with different arguments is rejected. Receipt lookup runs before stricter new static checks when a key already exists in stored `operations` or `operation_tombstones`, so existing receipts, conflicts, uncertainty records, and expired-key tombstones are still returned. A definite pre-dispatch rejection sets `uncertain: false`. An explicit native refusal with no partial effects also sets `uncertain: false` and retains its known failure on an identical retry. After uncertain or partial effects (`uncertain: true`), inspect `codex_get`, `codex_events`, and `codex_history` before acting. Never replay blindly. Reuse an `operation_id` only with unchanged arguments when safe. Expired keys remain reserved, and new work needs a new `operation_id`.
+
+Among multi-action tools, `codex_settings`, `codex_queue`, `codex_terminals`, `codex_goal`, `codex_sessions`, `codex_worktrees`, and `codex_plans` require `operation_id` only for their keyed state-changing actions. `codex_projects` `select` and `create` are deterministic and take no key for any action. Each action accepts only its own arguments. An argument that belongs to a different action is rejected with a message such as `codex_queue action=delete: argument prompt does not apply`, so a mistake is never silently ignored. The one exception is an argument that only repeats its default value, which some clients add to every call, and the server ignores it.
+
+A new call refused during argument validation is not recorded under its `operation_id`, so that key stays unused and the corrected call may use it. A key already recorded by an earlier call still returns its stored result, conflict, or refusal.
 
 ## Results and errors
 
@@ -128,7 +136,7 @@ Some errors add fields, for example `native_code` when Codex itself refused the 
 | `operation_uncertain` | An earlier attempt with this key may or may not have taken effect | Inspect with `codex_get` and `codex_events`, then use a new key if work is still needed |
 | `native_timeout` | Sending a message to Codex or waiting for its reply exceeded the 30-second limit (`uncertain: false` if nothing was sent yet; otherwise `uncertain: true`), or the broker's reply did not arrive in time (always `uncertain: true`) | See [Timeouts talking to Codex](#timeouts-talking-to-codex) and [Timeouts talking to the broker](#timeouts-talking-to-the-broker). Read-only tools stay retryable |
 | `transport_unavailable` | The connection to the broker or to Codex was lost, or a broker request timed out before it was sent (`uncertain: false`, `retryable: true` when nothing reached the broker) | Reconnect; inspect the task before retrying if `uncertain: true`, then `codex_resume` if Codex disconnected. See [Timeouts talking to the broker](#timeouts-talking-to-the-broker) |
-| `native_protocol_incompatible` | Codex sent a message this version cannot handle safely, or a reply without the expected shape (for example to `thread/read` during `codex_resume`). The task's folder stays held until a later check succeeds | Check `codex_status` and `codex_history`, then retry `codex_resume` with a new `request_id` |
+| `native_protocol_incompatible` | Codex sent a message this version cannot handle safely, or a reply without the expected shape (for example to `thread/read` during `codex_resume`). The task's folder stays held until a later check succeeds | Check `codex_status` and `codex_history`, then retry `codex_resume` with a new `operation_id` |
 | `internal_error` | An unexpected failure inside the server | Inspect the task before repeating anything; look at `broker.log` |
 
 **Codex refused or lacks a feature**
@@ -172,12 +180,12 @@ Read-only tools stay retryable as before. When the connection fails or changes w
 
 On macOS and Linux, the MCP frontend talks to the broker over a private Unix socket (Windows uses named pipes and is unchanged). One deadline covers connecting, sending the request and waiting for the reply: 90 seconds for tool calls and 2 seconds for the internal `ping`. Closing a connection waits at most 1 second, then the connection is cut. On the broker side, reading a request has a 10-second limit, delivering the response has a 5-second limit, and closing has a 1-second limit, so a client that stops reading its response cannot block `stop` or shutdown.
 
-Work the broker has already accepted keeps running when the client gives up waiting. Repeating the same call with the same `request_id`/`operation_id` returns the stored result instead of running it twice.
+Work the broker has already accepted keeps running when the client gives up waiting. Repeating the same call with the same `operation_id` returns the stored result instead of running it twice (legacy `request_id` remains accepted unadvertised).
 
 | When the limit is reached | Error code and message | What it means |
 |---|---|---|
 | Before the request was sent | `transport_unavailable`: `Broker request timed out before it was sent` | Nothing reached the broker. `retryable: true`, `uncertain: false`, `next_steps: ["Reconnect and retry the same request"]` |
-| Waiting for the broker's reply | `native_timeout`: `Timed out waiting for the broker reply. Inspect task state before retrying.` | The request may have run (`uncertain: true`). `retryable` is `false` for tools that change something and `true` for read-only tools. Inspect the task (`codex_get`, `codex_events`) before repeating, or repeat with the same `request_id` to get the stored result |
+| Waiting for the broker's reply | `native_timeout`: `Timed out waiting for the broker reply. Inspect task state before retrying.` | The request may have run (`uncertain: true`). `retryable` is `false` for tools that change something and `true` for read-only tools. Inspect the task (`codex_get`, `codex_events`) before repeating, or repeat with the same `operation_id` to get the stored result |
 | Broker disconnected or reply cut off | `transport_unavailable`: `Broker disconnected; reconnect and inspect task state before retrying` | Covers both a lost connection and a reply that was cut off before it was complete |
 
 For human review through an MCP form (`codex_review_request` with `mode` set to `"prompt"` and no `offset`, or a legacy call with both `mode` and `offset` omitted), if the broker's reply is lost after the human's decision was submitted, the call fails with the uncertain broker timeout above. `Review timed out; no approval was sent` is returned only when the human did not answer the form within 300 seconds (nothing was sent). On MCP 2026-07-28 task handles, a broker reply timeout carries the error code `native_timeout` (the JSON-RPC error code stays `-32603`).
@@ -198,14 +206,15 @@ To avoid saturation, keep client stdout drained, cancel superseded polls, avoid 
 
 #### Conflicting arguments refused early
 
-The bridge refuses these conflicting or incomplete argument combinations before admission, new native work or recording new receipts, while still checking existing operation keys first for `codex_review`.
+The bridge refuses these conflicting or incomplete argument combinations before admission, new native work, or recording new receipts. For keyed actions, receipt lookup runs before stricter new static checks when a key already exists in stored `operations` or `operation_tombstones`, so existing receipts, conflicts, uncertainty records, and expired-key tombstones are still served.
 
 | Combination | Code | Message |
 |---|---|---|
 | `codex_start` or `codex_sessions` with both or neither of `workdir` and `project_id` | `invalid_arguments` | `Supply exactly one existing workdir or selected project_id` |
 | `codex_sessions` `action: "import"` without `confirm_stopped: true` | `invalid_arguments` | `Confirm that this conversation is stopped in other Codex clients before importing it` |
 | `codex_send` `mode: "steer"` without `expected_turn_id` | `stale_turn` | `Steering requires the current active expected_turn_id` |
-| `codex_send` `mode: "steer"` with `model`, `effort` or a non-empty `output_schema` | `state_conflict` | `Change model/effort on a follow-up turn, not during steering` |
+| `codex_send` `mode: "steer"` with `model`, `effort` or `output_schema` (including `{}`) | `state_conflict` | `Change model/effort on a follow-up turn, not during steering` |
+| `codex_send` `mode: "follow_up"` with `expected_turn_id` | `invalid_arguments` | `codex_send mode=follow_up: argument expected_turn_id does not apply` |
 | `codex_events` `view: "outcome"` with both `task_id` and `task_ids` | `invalid_arguments` | `Use task_id or between 1 and 50 task_ids for outcome observation` |
 | `codex_events` `view: "outcome"` with `task_id`/`task_ids` and a non-zero `tasks_offset` | `invalid_arguments` | `tasks_offset applies only to outcome observation without task_id or task_ids` |
 | `codex_events` `view: "outcome"` with `cursors` for a task that is not selected | `invalid_arguments` | `Outcome cursors must name only the selected task_ids` |
@@ -217,7 +226,7 @@ The bridge refuses these conflicting or incomplete argument combinations before 
 | `codex_review` new `operation_id` with fields from another `target` | `invalid_arguments` | `codex_review target=<target>: argument <field> does not apply` |
 | `codex_queue` `action: "reorder"` with an empty `ordered_ids` or repeated ids | `invalid_arguments` | `Provide a nonempty list of unique ordered_ids` |
 
-Because the refusal happens during argument validation, the call is not recorded under its `request_id`/`operation_id`, and the corrected call may reuse that key (a key already recorded by an earlier call still returns its stored result, conflict or refusal). When a call has more than one problem, one of these argument errors may be reported before a later error such as a missing task.
+Because the refusal happens during argument validation, a new call is not recorded under its `operation_id`, and the corrected call may reuse that key. A key already recorded by an earlier call still returns its stored result, conflict, or refusal. When a call has more than one problem, one of these argument errors may be reported before a later error such as a missing task.
 
 ## Tool profiles
 
@@ -233,7 +242,7 @@ To configure a client with `core`, add `"--tool-profile", "core"` right after `"
 - **Only in `full` (17 full-only tools):**
   `codex_capabilities`, `codex_skills`, `codex_usage`, `codex_settings`, `codex_queue`, `codex_review`, `codex_terminals`, `codex_goal`, `codex_sessions`, `codex_plans`, `codex_worktrees`, `codex_fork`, `codex_rename`, `codex_archive`, `codex_delete`, `codex_compact`, `codex_revert`.
 
-**Server instructions.** The instructions sent when the client connects (`initialize` and `server/discover`) match the profile. `core` sends shorter text that names hidden tools only to explain that the 17 full-only tools require restarting the MCP server with `--tool-profile full` (or without `--tool-profile`), reconnecting the client, and refreshing its cached tools, while shared `core` tool descriptors give no hidden tool calls. Both profiles keep the same safety rules, requiring clients to never infer approval from silence or a timeout, reuse `request_id` only for an identical retry, and after a restart use `codex_resume` and read `codex_history` before sending more work.
+**Server instructions.** The instructions sent when the client connects (`initialize` and `server/discover`) match the profile. `core` sends shorter text that does not name hidden tools. For unavailable work, it leaves the requested operation pending, provides a `full`-profile handoff, and explains how to restart the MCP server with `--tool-profile full` (or without `--tool-profile`), reconnect the client, and refresh cached schemas, while shared `core` tool descriptors give no hidden tool calls. On a `core` connection, server-owned failure guidance (`budget_exceeded`, `worktree_plan_mismatch`, `worktree_interrupted`, and broker-tagged `recovery_profile: "full"`) and `reconciliation.next_steps` on `codex_get` and `codex_resume` redirect `full`-only actions (including `codex_resume` for an archived task requiring `codex_archive`) into a `full` handoff with restart instructions, leaving arbitrary native data, evidence, and error text untouched. Both profiles keep the same safety rules, requiring clients to never infer approval from silence or a timeout, reuse `operation_id` only for an identical retry when safe, and after a restart use `codex_resume` and read `codex_history` before sending more work.
 
 **Calling a hidden tool.** Calling one of the 17 full-only tools on a `core` server is refused **before anything is sent to the broker or Codex**, with JSON-RPC error code `-32602` (the same code as for an unknown tool name). The error data carries `error.code`: `tool_not_in_profile`, `retryable: false`, `uncertain: false` and `next_steps`: `["Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."]`. Example message:
 
@@ -245,15 +254,17 @@ The server never substitutes another tool. A tool name that is unknown in `full`
 
 **Fixed per connection, and not a security boundary.** The profile cannot be switched while connected: update the client configuration, let the client restart the MCP server, reconnect, and refresh the client's cached tool list. The profile is **not a security boundary** — it only limits which tools this connection lists. It is not stored in the settings file and does not change the broker identity, so a `core` frontend and a `full` frontend with the same settings share one broker and see the same tasks.
 
-**Catalog size (UTF-8 bytes):**
+**Catalog size (UTF-8 bytes, 34 `full` and 17 `core` tools with identical applicable shapes)**
 
-| MCP revision | `full` compact `{"tools":[...]}` | `core` compact `{"tools":[...]}` | `full` `tools/list` result | `core` `tools/list` result |
+`tools/list` uses compact JSON separators only, leaving other JSON framing unchanged.
+
+| MCP revision | `full` normalized compact | `core` normalized compact | `full` `tools/list` result | `core` `tools/list` result |
 |---|---:|---:|---:|---:|
-| `2024-11-05, 2025-03-26` | 34,537 | 17,394 | 37,233 | 18,739 |
-| `2025-06-18, 2025-11-25` | 49,225 | 25,410 | 53,437 | 27,580 |
-| `2026-07-28` | 49,225 | 25,410 | 53,598 | 27,741 |
+| `2024-11-05, 2025-03-26` | 36,759 | 18,487 | 36,759 | 18,487 |
+| `2025-06-18, 2025-11-25` | 53,359 | 27,662 | 53,359 | 27,662 |
+| `2026-07-28` | 53,359 | 27,662 | 53,508 | 27,811 |
 
-Compact `core` lists about 48% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately at 3,246 bytes for `full` and 1,864 bytes for `core`. Fewer bytes alone do not show that a model picks the right tool more often. Only a paired evaluation with a real model can measure tool-selection quality.
+The `2026-07-28` result columns include response metadata. Compact `core` lists about 48.2% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately across the supported revisions at 3,553 UTF-8 bytes for `full` and 2,857 UTF-8 bytes for `core`. Published input descriptions cover 189/189 fields in `full` and 97/97 in `core` (compared with 124/206 and 60/102 in `v0.4.0`, which included aliases). No current published TDQS score exists. Byte counts stay separate from model measurements, and only a paired evaluation with a real model can measure tool-selection quality.
 
 ## Projects, status and models
 
@@ -297,10 +308,10 @@ The protocol checker report adds `checks.optional_fields_missing`, `checks.optio
 
 | Tool | Required | Optional (default) | What it does |
 |---|---|---|---|
-| `codex_start` | `prompt`, `request_id`, and exactly one of `workdir` or `project_id` | `model`, `effort`, `access` (`read` or `write`, default `write`), `approval_mode` (`inherit`), `collaboration_mode` (`default`), `service_tier`, `name`, [rich input](#rich-input) | Creates a persistent conversation with `read` or `write` project access and starts the first turn. Returns immediately |
-| `codex_send` | `task_id`, `prompt`, `request_id` | `mode` (`follow_up`), `expected_turn_id`, `model`, `effort`, [rich input](#rich-input) | With `mode: "follow_up"` (default), starts another turn. With `mode: "steer"`, adds input to the running turn (needs `expected_turn_id`; refuses `model`, `effort` and a non-empty `output_schema`) |
-| `codex_interrupt` | `task_id`, `expected_turn_id`, `request_id` | none | Asks Codex to stop the turn. Poll until the status is `interrupted` |
-| `codex_resume` | `task_id`, `request_id` | none | Reloads a saved conversation after a restart. Never replays a prompt |
+| `codex_start` | `prompt`, `operation_id`, and exactly one of `workdir` or `project_id` | `model`, `effort`, `access` (`read` or `write`, default `write`), `approval_mode` (`inherit`), `collaboration_mode` (`default`), `service_tier`, `name`, [rich input](#rich-input) | Creates a persistent conversation with `read` or `write` project access and starts the first turn. Returns immediately |
+| `codex_send` | `task_id`, `prompt`, `operation_id` | `mode` (`follow_up`), `expected_turn_id`, `model`, `effort`, [rich input](#rich-input) | With `mode: "follow_up"` (default), starts another turn and refuses `expected_turn_id`. With `mode: "steer"`, adds input to the running turn, requires `expected_turn_id`, and refuses `model`, `effort`, and `output_schema` (including `{}`) |
+| `codex_interrupt` | `task_id`, `expected_turn_id`, `operation_id` | none | Asks Codex to stop the turn. Poll until the status is `interrupted` |
+| `codex_resume` | `task_id`, `operation_id` | none | Reloads a saved conversation after a restart. Never replays a prompt |
 | `codex_list` | none | `cursor`, `offset` (0), `limit` (50), `view` (`default`) | Tasks, newest first, returning `tasks`, `next_cursor`, and `next_offset` |
 | `codex_get` | `task_id` | `view` (`default`, `compact`, `result`, `artifact`, `reconciliation` or `permissions`), `turn_id`, `result_id`, `artifact_id`, `offset`, `limit`, `requests_cursor`, `requests_limit` (50), `subagents_offset` (0), `subagents_limit` (50), `claims_offset` (0), `claims_limit` (100) | Status, latest summary, changed files, last 100 commands with exit codes, plan, usage, pending requests, subagents, and what still reserves the project |
 
@@ -308,7 +319,7 @@ The protocol checker report adds `checks.optional_fields_missing`, `checks.optio
 
 **`codex_list` paging.** Pass `next_cursor` back as `cursor` (up to 2,048 characters) until it is `null`. Legacy numeric `offset` remains supported to enter a scan without `cursor`, and combining `cursor` with a nonzero `offset` fails with `invalid_arguments`. Each signed `page:` token binds to the database identity, retention epoch, `rowid-desc` order, and `view`. Changing `view`, advancing the retention epoch during maintenance (`VACUUM`), or sending an invalid token fails with `cursor_expired` (`Restart codex_list without cursor or offset`). New tasks inserted above the watermark do not shift active pages, deletions leave tombstones so positions remain stable, and project and protected-path access is rechecked on every page.
 
-**Steering (`codex_send` with `mode: "steer"`).** Pass the running turn's ID as `expected_turn_id`. Without it, the call fails with `stale_turn` (`Steering requires the current active expected_turn_id`). `model`, `effort` and a non-empty `output_schema` are refused when steering (`state_conflict`: `Change model/effort on a follow-up turn, not during steering`). An empty `{}` schema is ignored.
+**Steering (`codex_send` with `mode: "steer"`).** Pass the running turn's ID as `expected_turn_id`. Without it, the call fails with `stale_turn` (`Steering requires the current active expected_turn_id`). For new calls, `mode: "steer"` refuses `model`, `effort`, and `output_schema` (including `{}`) with `state_conflict` (`Change model/effort on a follow-up turn, not during steering`), and `mode: "follow_up"` refuses `expected_turn_id` with `invalid_arguments` (`codex_send mode=follow_up: argument expected_turn_id does not apply`). Already stored outcomes keep the historical matching path, recognizing earlier ignored fields including `{}` on `steer` and redundant `expected_turn_id` on `follow_up`.
 
 **`codex_get` views and paging.** `default` and `compact` read the task record (see [Compact view](#compact-view)). `result` reads one turn's evidence (`turn_id` or the current turn, kept on the same revision across pages with `result_id`). `permissions` returns `decision_receipts`, `permission_view` and `receipts_next_offset`. For both `result` and `permissions`, `offset` and `limit` count records (default 50, at most 200). `artifact` needs `artifact_id`, and there `offset` and `limit` count bytes (default 65,536, at most 262,144). `reconciliation` reads the [recovery report](#the-reconciliation-report). Pending requests, children and project reservations have their own paging controls: `requests_cursor` / `requests_limit`, `subagents_offset` / `subagents_limit` and `claims_offset` / `claims_limit`, continued with `pending_requests_next_cursor`, `subagents_next_offset` and `workspace_claims_next_offset`.
 
@@ -405,7 +416,7 @@ Read it this way:
 | Tool | Required | Optional (default) | Returns |
 |---|---|---|---|
 | `codex_events` | none | `task_id`, `after` (0), `limit` (100), `wait_seconds` (0, max 25), `view` (`default`, `compact` or `outcome`), `task_ids`, `cursors`, `tasks_cursor`, `tasks_offset`, `include_descendants` (true), `requests_cursor`, `requests_limit` (50), `event_seq`, `event_offset` | Journal events after the cursor, the next `cursor`, `has_more`, and the current pending requests |
-| `codex_history` | `task_id` | `kind` (`turns` or `items`, default `turns`), `cursor`, `limit` (50), `turn_id` | Codex's own persisted history, for recovery after an outage. `kind: "turns"` lists turn summaries; `kind: "items"` lists the items of one turn, chosen with `turn_id` set to a row's `id` from a `turns` page |
+| `codex_history` | `task_id` | `kind` (`turns` or `items`, default `turns`), `cursor`, `limit` (50), `turn_id` | Codex's own persisted history, for recovery after an outage. `kind: "turns"` lists turn summaries and rejects `turn_id`. `kind: "items"` lists the items of one turn, chosen with `turn_id` set to a row's `id` from a `turns` page |
 | `codex_diff` | `task_id` | none | The diff and file list that Codex reported for the current turn, with `diff_turn_id` (not an independent Git diff). A diff from an earlier turn is never shown as the current one |
 
 **Turns inside a turn.** Codex runs an inline code review as a turn inside the turn that asked for it. The task, its results and artifacts, plan steps and budgets always use the outer turn, so a review counts as one turn and finishes when the outer turn finishes. In `codex_history`, each turn keeps Codex's own `id` and `rootTurnId` and adds `logical_turn_id`: the outer turn's ID when that turn belongs to the same task, otherwise the turn's own `id`. Pass `logical_turn_id` to `codex_revert`.
@@ -420,8 +431,8 @@ How to use event cursors:
 - Events include Codex's messages, completed items, command output, file changes, plans, usage, automatic-review results and `bridge/*` lifecycle events. Raw private reasoning is never included.
 - Pending requests are part of every page, so missed notifications cannot hide them. At most `requests_limit` are included. If `pending_requests_has_more` is true, call again with `requests_cursor` set to `pending_requests_next_cursor`. Only `codex_events` takes `include_descendants` (`false` with `task_id` for exact scope), and standalone `codex_requests` retains family behavior. Changing `include_descendants` invalidates both embedded `requests_cursor` and returned outcome `cursors` (raising `cursor_expired`), so restart without incompatible cursors.
 - If Codex produces output faster than it can be stored, some streamed text and output deltas are skipped, and a `bridge/event_gap` event says how many (`dropped_events`). Approvals, completed items and final results are never skipped. `codex_history` has the complete output.
-- A `bridge/protocol_error` event means that Codex sent a message this version does not understand. The affected task becomes `needs_resume`; call `codex_resume` and check `codex_history` before continuing. An event from a failed recovery check (with `"scope": "task"` and a `recovery` hint such as `Inspect codex_history and retry codex_resume with a new operation_id`) does not change the task's status and keeps every workspace claim unchanged; inspect `codex_history` and retry `codex_resume` with a new `request_id`.
-- An event that is too large for one page arrives in pieces. The page then contains `fragment`, `fragment_complete: false`, `event_seq` and `next_event_offset`. Keep `after` and `event_seq` the same and pass the returned `next_event_offset` as the argument `event_offset`, until `fragment_complete` is `true`. Only then use the new `cursor`.
+- A `bridge/protocol_error` event means that Codex sent a message this version does not understand. The affected task becomes `needs_resume`; call `codex_resume` and check `codex_history` before continuing. An event from a failed recovery check (with `"scope": "task"` and a `recovery` hint such as `Inspect codex_history and retry codex_resume with a new operation_id`) does not change the task's status and keeps every workspace claim unchanged; inspect `codex_history` and retry `codex_resume` with a new `operation_id`.
+- An event that is too large for one page arrives in pieces. The page then contains `fragment`, `fragment_complete: false`, `event_seq` and `next_event_offset`. Keep `after` and `event_seq` the same and pass the returned `next_event_offset` as the argument `event_offset`, until `fragment_complete` is `true`. Only then use the new `cursor`. A positive `event_offset` requires a positive `event_seq`.
 
 ### Compact view
 
@@ -464,10 +475,10 @@ The result returns a coalesced state for `task_ids` in `outcomes` (status, turn,
 | Tool | Required | Optional (default) | What it does |
 |---|---|---|---|
 | `codex_requests` | none | `task_id`, `cursor`, `limit` (50) | Lists pending questions and approvals, including those from subagents. Returns `requests`, `next_cursor`, `has_more` and `total` |
-| `codex_respond` | `request_id`, `response` | `proposal_hash` | Sends a validated answer to a pending guidance or review request; `response` must match the request kind, and no answer form grants authority. See [response formats](#response-formats-for-codex_respond). `proposal_hash` is needed only to accept a file approval |
-| `codex_review_request` | `request_id` (or `pending_request_id`, a pending proposal ID separate from `operation_id`) | `mode` (`"details"` or `"prompt"`), `offset`, `limit` (65536, max 262144) | With `mode` set to `"details"`, only reads the request's details in pages starting at `offset` `0` and never opens a prompt. With `mode` set to `"prompt"` (forbids `offset`, even `0`), asks the client to show a human-review form and may relay that person's decision. When `mode` is omitted, passing `offset` reads passively and omitting `offset` follows the form path. Without form support, the request stays `pending` (review with `server.py review REQUEST_ID`, or deny with `codex_respond`). See [Large requests](#large-requests) |
+| `codex_respond` | `pending_request_id`, `response` | `proposal_hash` | Sends a validated answer to a pending guidance or review request. `response` must match the request kind, and no answer form grants authority. See [response formats](#response-formats-for-codex_respond). `proposal_hash` is needed only to accept a file approval |
+| `codex_review_request` | `pending_request_id` (a pending proposal ID separate from `operation_id`) | `mode` (`"details"` or `"prompt"`), `offset`, `limit` (65536, max 262144) | With `mode` set to `"details"`, only reads the request's details in pages starting at `offset` `0` and never opens a prompt. With `mode` set to `"prompt"` (forbids `offset`, even `0`), asks the client to show a human-review form and may relay that person's decision. When `mode` is omitted, passing `offset` reads passively and omitting `offset` follows the form path. Without form support, the request stays `pending` (review with `server.py review PENDING_ID`, or deny with `codex_respond`). See [Large requests](#large-requests) |
 
-In `codex_respond` and `codex_review_request`, `request_id` (or `pending_request_id`) is the pending request's ID from `codex_requests`, `codex_events` or `codex_status`. Each pending request also carries `pending_request_id` (the same value as `id`), `content_redacted` and `redaction_count`. `content_redacted: true` means that the server replaced something that looked like a credential with `[REDACTED]` before showing the request; `redaction_count` says how many values were replaced. The request that Codex acts on is not changed.
+In `codex_respond` and `codex_review_request`, pass the pending request's ID from `codex_requests`, `codex_events`, or `codex_status` as `pending_request_id`. Legacy `request_id` stays accepted only as an unadvertised alias (if both names are supplied together, they must agree). Each pending request also carries `pending_request_id` (the same value as `id`), `content_redacted` and `redaction_count`. `content_redacted: true` means that the server replaced something that looked like a credential with `[REDACTED]` before showing the request; `redaction_count` says how many values were replaced. The request that Codex acts on is not changed.
 
 ### What a request would allow, and who decided
 
@@ -514,16 +525,16 @@ A receipt contains no answer text and no file content. It applies to that one re
 
 **File changes with hidden values.** When something in a patch looked like a credential, the copy shown for review has `[REDACTED]` in its place, and the request is marked with `content_redacted`, `person_review_required: true` and a `review_warning`. Such a patch can be accepted only by a person, in the client's prompt or with `server.py review`. Both show the warning and the number of hidden values. The main agent cannot accept it, even with `approval_relay` enabled; the call fails with `person_review_required`. It can still deny it.
 
-Positive approvals need the human prompt, the terminal (`server.py review REQUEST_ID`) or the operator setting `approval_relay = true`. Denials and answers to `parent_question` can always be sent by the main agent. The bridge does not advertise experimental `requiredHumanApproval`. Managed `humanCommand` checkpoints require a supporting native client and cannot use automatic review, `approval_relay`, saved grants or ordinary forms. See [approvals](security.md#approvals).
+Positive approvals need the human prompt, the terminal (`server.py review PENDING_ID`) or the operator setting `approval_relay = true`. Denials and answers to `parent_question` can always be sent by the main agent. The bridge does not advertise experimental `requiredHumanApproval`. Managed `humanCommand` checkpoints require a supporting native client and cannot use automatic review, `approval_relay`, saved grants or ordinary forms. See [approvals](security.md#approvals).
 
 ### Large requests
 
 A small request is returned in full. A request larger than 4 KiB, such as a big patch, is returned as a summary: its ID, kind, sizes, a 512-character `preview`, `details_truncated: true` and, for file approvals, `proposal_revision` and `proposal_hash`.
 
-`codex_review_request` handles an existing pending approval proposal via `request_id` (or `pending_request_id`, separate from `operation_id`), whereas `codex_review` starts a new code review. Use optional `mode` to select passive reading or a human prompt.
+`codex_review_request` handles an existing pending approval proposal via `pending_request_id` (separate from `operation_id`, with legacy `request_id` accepted unadvertised), whereas `codex_review` starts a new code review. Use optional `mode` to select passive reading or a human prompt.
 
 - **Read details (`mode` `"details"`, or legacy call without `mode` and with explicit `offset`).** Call `codex_review_request {"pending_request_id":"R","mode":"details"}`. Explicit `"details"` defaults `offset` to `0` and never prompts, while legacy passive reads require an explicit `offset` starting at `0`. Pages return up to `limit` characters (default 65,536, max 262,144) with `detail`, `next_offset`, `detail_total_chars`, `detail_sha256`, and `detail_complete`. Follow `next_offset` to `null`, join `detail` pieces in order, and verify `detail_total_chars` and UTF-8 SHA-256 against `detail_sha256`. `detail_complete` is `true` only when one page holds the whole request, so never wait for it on longer ones.
-- **Human review (`mode` `"prompt"`, or legacy call omitting `mode` and `offset`).** Call `codex_review_request {"pending_request_id":"R","mode":"prompt"}` without `offset` (even `0` is forbidden). Only `2025-06-18` and `2025-11-25` legacy clients with form support show an `elicitation/create` form, while earlier clients leave `pending`. MCP `2026-07-28` clients with form support receive `resultType` `"input_required"` with issued state. Approvals require a human decision or `approval_relay`, with no bypass or replay. Without form support, the request stays `pending` for `server.py review REQUEST_ID` or denial via `codex_respond`.
+- **Human review (`mode` `"prompt"`, or legacy call omitting `mode` and `offset`).** Call `codex_review_request {"pending_request_id":"R","mode":"prompt"}` without `offset` (even `0` is forbidden). Only `2025-06-18` and `2025-11-25` legacy clients with form support show an `elicitation/create` form, while earlier clients leave `pending`. MCP `2026-07-28` clients with form support receive `resultType` `"input_required"` with issued state. Approvals require a human decision or `approval_relay`, with no bypass or replay. Without form support, the request stays `pending` for `server.py review PENDING_ID` or denial via `codex_respond`.
 
 The human prompt and the terminal review always load and verify the complete request first. If that check fails during a human review, acceptance is refused with `invalid_response` (`Request detail integrity check failed; acceptance is disabled`). If the request is too large to show in the client's prompt, the prompt offers no way to accept, and the request must be reviewed in a terminal.
 
@@ -531,8 +542,8 @@ The human prompt and the terminal review always load and verify the complete req
 
 | Tool | Required | Optional (default) | What it does |
 |---|---|---|---|
-| `codex_settings` | `task_id`; `request_id` for changes | `scope` (`get`, `next`, `current`), `expected_turn_id`, `model`, `effort`, `approval_mode` (`ask`/`approve_for_me`), `collaboration_mode` (`default`/`plan`), `service_tier`, `access` (`read`/`write`), `budget` | Reads or changes settings (`model`, `effort` and `service_tier` come from `codex_models`). `current` applies to the running turn only (needs `expected_turn_id`) and cannot change access, collaboration mode or budget; `next` applies to future turns. Existing pending approvals keep their reviewer. `budget` sets the [family budget](#family-usage-and-budgets) (root task, `scope: "next"`) and applies at once |
-| `codex_delegate` | `task_id`, `prompt`, `request_id` | `expected_turn_id` (required if the parent is `running` or `waiting`; refused with `stale_turn` if that turn has ended), `contract` | Asks the parent to spawn or control its native subagents; the parent decides whether to use them, and children are found with `codex_subagents`. `contract` is described under [structured questions and delegation contracts](#structured-questions-and-delegation-contracts) |
+| `codex_settings` | `task_id`, plus `operation_id` for changes | `scope` (`get`, `next`, `current`), `expected_turn_id`, `model`, `effort`, `approval_mode` (`ask`/`approve_for_me`), `collaboration_mode` (`default`/`plan`), `service_tier`, `access` (`read`/`write`), `budget` | Reads or changes settings (`model`, `effort` and `service_tier` come from `codex_models`). `current` applies to the running turn only (needs `expected_turn_id`) and cannot change access, collaboration mode or budget; `next` applies to future turns. Existing pending approvals keep their reviewer. `budget` sets the [family budget](#family-usage-and-budgets) (root task, `scope: "next"`) and applies at once |
+| `codex_delegate` | `task_id`, `prompt`, `operation_id` | `expected_turn_id` (required if the parent is `running` or `waiting`; refused with `stale_turn` if that turn has ended), `contract` | Asks the parent to spawn or control its native subagents; the parent decides whether to use them, and children are found with `codex_subagents`. `contract` is described under [structured questions and delegation contracts](#structured-questions-and-delegation-contracts) |
 | `codex_subagents` | `task_id` | `cursor` (leave out on the first call), `limit` (50, 1–200), `refresh` (true), `archived` (false), `offset` (0) | Discovers and lists verified native descendants of the parent task. Returns `subagents`, `nextCursor`, `next_offset`, `next_steps`, `refresh`, `discovery_complete`, and `note` |
 
 **Paging `codex_subagents`** uses one opaque cursor until `nextCursor` is `null` (or follow `next_steps` unchanged until it is `[]`). Keep `task_id`, `refresh`, and `archived` identical across continuation calls.
@@ -566,7 +577,7 @@ The server adds where the structure belongs (task, turn, request) and a `context
 **A delegation with a contract** uses `contract` on `codex_delegate`:
 
 ```json
-{"task_id": "TASK", "prompt": "Review the parser changes.", "request_id": "delegate-review-1", "contract": {"version": 1, "id": "parser-review", "goal": "Find defects in the parser changes", "deliverables": ["A list of defects with file and line"], "verification": ["Each defect has a failing test or a reproduction"], "ttl_seconds": 3600}}
+{"task_id": "TASK", "prompt": "Review the parser changes.", "operation_id": "delegate-review-1", "contract": {"version": 1, "id": "parser-review", "goal": "Find defects in the parser changes", "deliverables": ["A list of defects with file and line"], "verification": ["Each defect has a failing test or a reproduction"], "ttl_seconds": 3600}}
 ```
 
 The task record then shows `delegation_contract` with its `delivery` state (`acknowledged` with the turn it was sent to, `rejected`, `uncertain`, ...). If the contract has expired before it could be sent, the call fails with `decision_expired` and nothing is sent. A contract that expires later does not stop work that is already running; it is only reported as expired. A contract belongs to the subagent it was sent to. Other subagents that Codex starts on its own, and that the server adopts later, have none.
@@ -574,7 +585,7 @@ The task record then shows `delegation_contract` with its `delivery` state (`ack
 **A question with options.** When Codex attaches a structure to a question, the pending request has a `decision_summary` (its `id`, `context_hash`, a preview of the goal, `expired` and `typed_response_allowed`). The full structure is in `decision_envelope` of the complete request. The main agent can answer in plain text as before, or choose an option:
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "Use option B; it keeps the public API.", "decision": {"version": 1, "id": "ID_FROM_THE_REQUEST", "context_hash": "HASH_FROM_THE_REQUEST", "option_id": "b"}}}
+{"pending_request_id": "PENDING_ID", "response": {"text": "Use option B; it keeps the public API.", "decision": {"version": 1, "id": "ID_FROM_THE_REQUEST", "context_hash": "HASH_FROM_THE_REQUEST", "option_id": "b"}}}
 ```
 
 - `id` and `context_hash` must be the ones from the request, and `option_id` one of the offered options; `rationale` is optional. Otherwise the answer is refused with `decision_mismatch` and the question stays open.
@@ -600,7 +611,7 @@ The reasons in `gaps` say what is missing, for example `not_counted_before_upgra
 **A budget** limits a family. Set it on the root task:
 
 ```json
-{"task_id": "TASK", "scope": "next", "request_id": "budget-1", "budget": {"max_turns": 20, "max_active_seconds": 3600, "max_tokens": 2000000}}
+{"task_id": "TASK", "scope": "next", "operation_id": "budget-1", "budget": {"max_turns": 20, "max_active_seconds": 3600, "max_tokens": 2000000}}
 ```
 
 A budget sets lifetime caps for the family and applies at once. `{}` removes the budget, and `scope: "get"` shows it. The settings file can give every new family a default budget (see [configuration](configuration.md)), which is also how a family gets a budget for its very first turn.
@@ -640,7 +651,7 @@ If an interrupt could definitely not be sent (for example `Codex native message 
 | `unknown` | Delivery or answer is uncertain |
 | `skipped` | The turn, the connection or the stop changed before the attempt |
 
-For `failed`, `unknown` and `skipped`, `interrupt.next_steps` names the exact manual steps, for example `codex_get task_id=T1` and `codex_interrupt task_id=T1 expected_turn_id=U1`. Call `codex_interrupt` with a new `request_id`/`operation_id`. Each state change is also recorded in `codex_events` as a `bridge/budget_interrupt` event with `state`, `task_id`, `turn_id`, `attempts` and `budget_stop_id`.
+For `failed`, `unknown` and `skipped`, `interrupt.next_steps` names the exact manual steps, for example `codex_get task_id=T1` and `codex_interrupt task_id=T1 expected_turn_id=U1`. Call `codex_interrupt` with a new `operation_id`. Each state change is also recorded in `codex_events` as a `bridge/budget_interrupt` event with `state`, `task_id`, `turn_id`, `attempts` and `budget_stop_id`.
 
 A soft limit is checked at certain points, so the family can go beyond it before the stop takes effect. Output that arrives in one large piece, for example, is counted only once it has arrived. Nothing that was done is undone. After a stop, new work in the family is refused with `budget_exceeded`. Everything needed to look and recover still works: reading, `codex_resume`, interrupting, answering or denying pending requests, stopping background terminals, archiving, deleting, and changing the budget. Raising or removing the limit lifts the stop.
 
@@ -648,7 +659,7 @@ Turns that Codex starts by itself to continue an active goal are not admitted by
 
 ## Conversation controls
 
-All of these need `task_id` and `request_id`. Most require the task family to be idle.
+Keyed actions below need `task_id` (or `workdir`/`project_id` for `codex_sessions`) and `operation_id`. Most require the task family to be idle.
 
 | Tool | Extra arguments | What it does |
 |---|---|---|
@@ -658,10 +669,10 @@ All of these need `task_id` and `request_id`. Most require the task family to be
 | `codex_archive` | `action` (`archive` or `unarchive`) | Archives or restores the conversation and its subagents |
 | `codex_delete` | `confirm_thread_id` (must equal the task's `thread_id`; for a task that [never reached Codex](#a-task-that-never-reached-codex), its task ID) | Permanently deletes the native conversation and subagents. The bridge's audit records remain. Also removes a task whose conversation [no longer exists in Codex](#a-task-whose-conversation-is-gone) |
 | `codex_compact` | none | Compacts the conversation history. May use model quota |
-| `codex_revert` | `before_turn_id` (a `logical_turn_id` from `codex_history`), `confirm_history_only: true` | Removes that turn and all later turns from the conversation. **Does not revert files**; the bridge's local event audit stays. With `confirm_history_only: false`, fails with `invalid_arguments`: `Confirm that this removes conversation history, not filesystem changes` |
-| `codex_queue` | `action` (`list`, `add`, `update`, `delete`, `reorder`, `start`), `prompt`, `queued_id`, `ordered_ids`, `cursor`, `limit`, [rich input](#rich-input) | Manages Codex's native queued instructions (`list` needs no `request_id`). An added entry may run immediately. `start` uses the conversation's settings. `update` needs `prompt` as well as `queued_id` (otherwise `invalid_arguments`: `codex_queue action=update: argument prompt is required`) |
-| `codex_terminals` | `action` (`list`, `terminate`, `clean`), `process_id`, `cursor`, `limit` | Lists or stops the task's background processes: `terminate` stops one `process_id`, and `clean` stops all of that task's background processes. No shell execution or stdin input. `list` needs no `request_id` |
-| `codex_goal` | `action` (`get`, `set`, `clear`), `objective`, `status`, `token_budget`, `user_requested` | Native persistent goal: `get` reads it (no `request_id` needed), `set` takes `objective`, `status` or `token_budget`, and `clear` removes it. An active goal can keep Codex working and consume usage. `token_budget` is the native goal's own budget, separate from the [family budget](#family-usage-and-budgets) set with `codex_settings`. Neither is a cap on total cost. `set` and `clear` need an explicit human instruction, `user_requested: true` and `request_id` (otherwise `user_request_required`: `Goal mutations require an explicit user request; do not infer one from a coding task`) |
+| `codex_revert` | `before_turn_id` (a `logical_turn_id` from `codex_history`), `confirm_history_only: true` | Removes the selected logical root turn itself and every later turn from native conversation history. Only allowed with an idle task family and explicit confirmation. Leaves files and local bridge audit records untouched. Preview the boundary with `codex_history` first and use `codex_fork` if you want to preserve the current history. With `confirm_history_only: false`, fails with `invalid_arguments`: `Confirm that this removes conversation history, not filesystem changes` |
+| `codex_queue` | `action` (`list`, `add`, `update`, `delete`, `reorder`, `start`), `prompt`, `queued_id`, `ordered_ids`, `cursor`, `limit`, [rich input](#rich-input) | Manages Codex's native queued instructions (`list` needs no `operation_id`). An added entry may run immediately. `start` uses the conversation's settings. `update` needs `prompt` as well as `queued_id` (otherwise `invalid_arguments`: `codex_queue action=update: argument prompt is required`) |
+| `codex_terminals` | `action` (`list`, `terminate`, `clean`), `process_id`, `cursor`, `limit` | Lists or stops the task's background processes: `terminate` stops one `process_id`, and `clean` stops all of that task's background processes. No shell execution or stdin input. `list` needs no `operation_id` |
+| `codex_goal` | `action` (`get`, `set`, `clear`), `objective`, `status`, `token_budget`, `user_requested` | Native persistent goal: `get` reads it (no `operation_id` needed), `set` takes `objective`, `status` or `token_budget`, and `clear` removes it. An active goal can keep Codex working and consume usage. `token_budget` is the native goal's own budget, separate from the [family budget](#family-usage-and-budgets) set with `codex_settings`. Neither is a cap on total cost. `set` and `clear` need an explicit human instruction, `user_requested: true` and `operation_id` (otherwise `user_request_required`: `Goal mutations require an explicit user request; do not infer one from a coding task`) |
 | `codex_sessions` | `workdir` or `project_id`, plus `action` (`list`, `import`), `thread_id`, `confirm_stopped`, `access`, `approval_mode`, `cursor`, `limit`, `archived` | Passively lists or explicitly imports native Codex root conversations (CLI, VS Code extension, `codex exec`, or app-server client) started in the exact project directory. `access` and `approval_mode` apply to `import` only. See details below |
 
 The four explicit target forms for `codex_review` each use a fresh `operation_id` and only the matching target selector field.
@@ -700,10 +711,10 @@ All actions except `inspect` are off by default. `inspect` stays available when 
 | `action` | Arguments | What it does |
 |---|---|---|
 | `plan` | `repo` (absolute path) or `project_id`; `name` (1–64 letters, digits, `.`, `_` or `-`; not starting with `.` or `-`, without `..`, not ending with `.` or `.lock`); `base` (`HEAD`) | Shows what would be created: folder, branch `codex/NAME`, base commit, shared Git directory, and a `plan_id`. Changes nothing |
-| `create` | the same as `plan`, plus `plan_id` and `request_id` | Creates the worktree if nothing has changed since the plan, and returns its `project_id` |
+| `create` | the same as `plan`, plus `plan_id` and `operation_id` | Creates the worktree if nothing has changed since the plan, and returns its `project_id` |
 | `inspect` | `project_id` or `path`; `offset` (0), `limit` (50) | State of the worktree: branch, head, unsaved changes, the tasks using it, unfinished operations |
 | `handoff` | `task_id` of a task in the worktree whose turn has finished | Stores the changes since the base as a patch artifact and returns a reference to it |
-| `cleanup` | `project_id`, `request_id`; `keep_branch` (false) | Removes the managed worktree folder and its branch (set `keep_branch: true` to keep the branch) |
+| `cleanup` | `project_id`, `operation_id`; `keep_branch` (false) | Removes the managed worktree folder and its branch (set `keep_branch: true` to keep the branch) |
 
 The folder is created next to the repository, as `REPO.worktrees/NAME`, unless `worktree_root` names another place. The new project is used like any other: `codex_start` with its `project_id`. Two worktrees of the same repository are different projects and can run at the same time.
 
@@ -731,15 +742,15 @@ A plan lets the main agent describe a few steps and their order once, for exampl
 
 | `action` | Arguments | What it does |
 |---|---|---|
-| `submit` | `spec`, `request_id` | Checks the plan, stores it, and can start real Codex work through normal task admission |
+| `submit` | `spec`, `operation_id` | Checks the plan, stores it, and can start real Codex work through normal task admission |
 | `inspect` | `plan_id` | State of every step, what blocks it, and what to do next |
 | `list` | `offset` (0), `limit` (20) | Plans, newest first |
-| `cancel` | `plan_id`, `request_id` | Stops new steps from starting and asks running steps to interrupt. Running steps can still be finishing when `cancel` returns |
+| `cancel` | `plan_id`, `operation_id` | Stops new steps from starting and asks running steps to interrupt. Running steps can still be finishing when `cancel` returns |
 
 A plan (`spec`) requires `version: 1`, a `name` and 1 to 16 `nodes`, plus optional `max_parallel` (how many steps may run at once, 1 to 4, default 2):
 
 ```json
-{"action": "submit", "request_id": "plan-1", "spec": {"version": 1, "name": "parser-fix", "max_parallel": 2, "nodes": [
+{"action": "submit", "operation_id": "plan-1", "spec": {"version": 1, "name": "parser-fix", "max_parallel": 2, "nodes": [
   {"id": "a", "action": "start", "target": {"project_id": "WORKTREE_A"}, "prompt": "Fix the parser bug with approach A and add tests."},
   {"id": "b", "action": "start", "target": {"project_id": "WORKTREE_B"}, "prompt": "Fix the parser bug with approach B and add tests."},
   {"id": "review", "action": "review", "target": {"node": "a"}, "after": ["a", "b"], "prompt": "Compare with the other approach before you review."}
@@ -788,10 +799,10 @@ Accepted by `codex_start`, `codex_send` and `codex_queue` (`add`/`update`):
 
 | Field | Meaning and limits |
 |---|---|
-| `context_files` | Up to 20 project-relative UTF-8 text files whose contents are added to the prompt as context; at most 262,144 bytes (256 KiB) each and 524,288 bytes (512 KiB) in total, both inclusive, measured in bytes on disk (a leading UTF-8 byte-order mark counts toward the limits and is kept). Exceeding the total fails with `invalid_arguments` (`Combined context files exceed 512 KiB`). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the given project-relative path; file content is never shown; `retryable: false`, `uncertain: false`): nothing is sent to Codex, no task is created, no workspace is reserved and task status is unchanged. Refusals are recorded under their `request_id`/`operation_id`, so send the corrected call with a new key (`codex_delegate` has no `context_files` argument) |
+| `context_files` | Up to 20 project-relative UTF-8 text files whose contents are added to the prompt as context; at most 262,144 bytes (256 KiB) each and 524,288 bytes (512 KiB) in total, both inclusive, measured in bytes on disk (a leading UTF-8 byte-order mark counts toward the limits and is kept). Exceeding the total fails with `invalid_arguments` (`Combined context files exceed 512 KiB`). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the given project-relative path; file content is never shown; `retryable: false`, `uncertain: false`): nothing is sent to Codex, no task is created, no workspace is reserved and task status is unchanged. Refusals are recorded under their `operation_id`, so send the corrected call with a new key (`codex_delegate` has no `context_files` argument) |
 | `images` | Up to 10 project-relative paths with extension `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (any letter case), 20 MiB each. Not URLs or image data. Copied to private storage before Codex reads them |
 | `skills` | Up to 10 names of enabled skills from `codex_skills` (not paths). Each name must identify one enabled skill |
-| `output_schema` | A JSON Schema for the final answer (`codex_start` and follow-up `codex_send` only; a non-empty schema is refused when steering) |
+| `output_schema` | A JSON Schema for the final answer (`codex_start` and follow-up `codex_send` only. New `mode: "steer"` calls refuse `output_schema`, including `{}`) |
 
 Paths must stay inside the project. Symbolic links are refused.
 
@@ -832,7 +843,7 @@ You normally do not have to do anything about claims. When a turn ends, the serv
 While a claim is held, a second independent task in the same folder, or in a folder inside or around it, is refused. If a check is still running, the call first waits up to 5 seconds for it. A refusal names what blocks the project:
 
 ```text
-Another task is active in this project. Use a separate project/worktree or finish it first. Blocking workspace claims: task TASK_ID [background=active]. Inspect codex_get for workspace_claims. For task TASK_ID, use codex_terminals to list, then terminate each process_id or clean. Use codex_resume with a new request_id to re-check native state.
+Another task is active in this project. Use a separate project/worktree or finish it first. Blocking workspace claims: task TASK_ID [background=active]. Inspect codex_get for workspace_claims. For task TASK_ID, use codex_terminals to list, then terminate each process_id or clean. Use codex_resume with a new operation_id to re-check native state.
 ```
 
 The message names the tool that clears each kind of claim: `codex_terminals` for `background`, `codex_goal` for `goal` (change a goal only when the user asks) and `codex_queue` for `queue`. Once the cause is gone, the project is freed without further action.
@@ -946,21 +957,21 @@ The audit records of the task remain until a [cleanup](installation.md#backing-u
 **`parent_question`**
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "Use the existing parser interface."}}
+{"pending_request_id": "PENDING_ID", "response": {"text": "Use the existing parser interface."}}
 ```
 
-If the question came with options, `response` can also carry a `decision`; see [structured questions](#structured-questions-and-delegation-contracts).
+If the question came with options, `response` can also carry a `decision` object. Structured `response.decision` objects apply only to `ask_parent` questions, require nonblank `response.text`, never grant authority, and cannot be used as approval answers. Do not mix different kinds of answer in one `response` object, such as combining a command approval with `text` or combining `text` with `permissions`. See [structured questions](#structured-questions-and-delegation-contracts).
 
 **`command_approval` and `file_approval`.** One of `accept`, `decline` or `cancel`, and only if Codex offered it in `availableDecisions`. If `decline` is not offered, use `cancel` to deny (this may interrupt the turn). Session-wide approvals and rule changes are not supported. File approvals are refused if the patch would touch anything outside the project.
 
 ```json
-{"request_id": "PENDING_ID", "response": {"decision": "accept"}}
+{"pending_request_id": "PENDING_ID", "response": {"decision": "accept"}}
 ```
 
 Accepting a **file approval** also needs `proposal_hash`, copied from the pending request. It identifies the exact patch that was reviewed. If Codex has changed the patch since then, the answer is rejected with `File approval proposal is stale or unknown; refresh codex_review_request and review its proposal_hash`, and the request stays pending for a new review. `decline` and `cancel` need no hash. The human prompt and the terminal review send the hash for you.
 
 ```json
-{"request_id": "PENDING_ID", "response": {"decision": "accept"}, "proposal_hash": "HASH_FROM_THE_REQUEST"}
+{"pending_request_id": "PENDING_ID", "response": {"decision": "accept"}, "proposal_hash": "HASH_FROM_THE_REQUEST"}
 ```
 
 Every path in the patch must be inside the project: the changed file, the destination of a rename, and a requested `grantRoot`. Symbolic links are resolved first. A patch in a shape that the server does not recognise cannot be accepted.
@@ -968,19 +979,19 @@ Every path in the patch must be inside the project: the changed file, the destin
 **`user_input`.** Answer every question ID. Unsupported, secret, or sensitive ordinary questions (including credential or payment terms and `isSecret: true`) are refused. The bridge can keep a sanitized pending placeholder with a warning so the block stays visible without retaining prompt content. Never submit credentials or payment details through the bridge. Direct people to native Codex or the provider's authentication or payment workflow.
 
 ```json
-{"request_id": "PENDING_ID", "response": {"answers": {"choice": {"answers": ["Use the current schema."]}}}}
+{"pending_request_id": "PENDING_ID", "response": {"answers": {"choice": {"answers": ["Use the current schema."]}}}}
 ```
 
 **`permissions`.** Grant a subset of what was requested, for this turn only. `{}` grants nothing. Any answer that grants nothing, such as `{"network": {"enabled": false}}`, counts as a denial and needs no human. Filesystem paths must be inside the project (relative paths are relative to the project); glob and special paths are refused.
 
 ```json
-{"request_id": "PENDING_ID", "response": {"permissions": {"network": {"enabled": true}}, "scope": "turn"}}
+{"pending_request_id": "PENDING_ID", "response": {"permissions": {"network": {"enabled": true}}, "scope": "turn"}}
 ```
 
 **`elicitation`** (forms from external MCP tools):
 
 ```json
-{"request_id": "PENDING_ID", "response": {"action": "accept", "content": {"choice": "yes"}}}
+{"pending_request_id": "PENDING_ID", "response": {"action": "accept", "content": {"choice": "yes"}}}
 ```
 
 `decline` and `cancel` send no content (`{"action": "decline", "content": null}` or `{"action": "cancel", "content": null}`). Only closed scalar `form` and `openai/form` schemas within bridge limits (up to 128 fields, 256 unique choices, and 256 KiB) are supported. Positive acceptance for URL-mode requests through the bridge is unsupported. Unsupported, secret, sensitive, or changed ordinary forms (including credential or payment terms, credential URLs, and nested or open schemas) are refused. The bridge can keep a sanitized pending placeholder with a warning and safe `decline` or `cancel` paths. Never submit credentials or payment details through the bridge. Direct people to native Codex or the provider's authentication or payment workflow.
@@ -1000,13 +1011,13 @@ A client that speaks MCP 2026-07-28 gets the same 34 tools (or the same 17 core 
 | `tasks/get` state | What to inspect | Next action |
 |---|---|---|
 | `working` | `statusMessage` when present | Keep polling until the state changes. If recovery is noted, call `codex_resume` and inspect history |
-| `input_required` | `inputRequests` and `_meta["codex-local-mcp/pendingRequests"]` (at most 32 visible entries total, including passive entries) | When forms are issued, review them with a person and send `tasks/update` with those task-specific keys. For `parent_question`, call `codex_respond` with the exact owner's `pending_request_id`. For passive or external review, use `codex_requests`, `codex_review_request` `mode: "details"`, or `server.py review REQUEST_ID` |
+| `input_required` | `inputRequests` and `_meta["codex-local-mcp/pendingRequests"]` (at most 32 visible entries total, including passive entries) | When forms are issued, review them with a person and send `tasks/update` with those task-specific keys. For `parent_question`, call `codex_respond` with the exact owner's `pending_request_id`. For passive or external review, use `codex_requests`, `codex_review_request` `mode: "details"`, or `server.py review PENDING_ID` |
 | `completed` (`result.isError` is `false`) | `result.structuredContent.summary`, `native_execution`, `result_id`, `result_revision`, `summary_artifact_id` (when retained), `artifacts` (up to 32), `evidence_complete`, `evidence_gaps`, `summary_truncated`, `artifacts_truncated` | Use `task_id` from `result.structuredContent.native_execution.task_id` (or `id`). Fetch `summary_artifact_id` via `codex_get` `view: "artifact"` when present, and follow `result.structuredContent.next_steps[0]` when present to page with `codex_get` `view: "result"` |
 | `completed` (`result.isError` is `true`) | `result.structuredContent.ok: false`, error code `native_rejected`, and redacted `result.structuredContent.native_error` (4,096-byte cap) | Report the failure and inspect history on the bound `task_id` and `turn_id` |
 | `cancelled` | Terminal status only (no `result` payload) | Report the interruption and inspect the conversation if needed |
 
 - **Result fields and paging.** `result.structuredContent.summary` is bounded (16 KiB after redaction and JSON escaping). `evidence_complete` and `evidence_gaps` report capture quality, while `summary_truncated` and `artifacts_truncated` report presentation limits. When `summary_truncated` is `true` and the full answer was retained, `result.structuredContent.summary_artifact_id` names that captured answer. Fetch it on the original `task_id` (from `result.structuredContent.native_execution.task_id` or `result.structuredContent.id`) with `codex_get` `view: "artifact"`, concatenate the decoded bytes from all pages before decoding UTF-8 JSON, and read its `text` field. When a summary artifact is retained or extra artifact references are omitted, `result.structuredContent.next_steps[0]` pins `codex_get` `view: "result"` with `task_id`, `turn_id`, and `result_id` for stable record paging. When the full answer was not retained, `summary_artifact_id` is absent, `evidence_complete` is `false`, and `evidence_gaps` includes `summary_unavailable`. Paging cannot reconstruct missing data. Read any other artifact bytes by byte offset on that `task_id` with `codex_get` `view: "artifact"` and `artifact_id`. Results for `codex_delegate` retain that original turn's delegation contract and recompute time-based expiry at read time, never later task state.
-- **Poll vs. retry.** Polling `tasks/get` returns the bounded terminal result of the original turn across follow-ups and broker restarts. Retrying a task-augmented `tools/call` reuses the original task handle while it is retained. Ordinary operation retries with the same `request_id`/`operation_id` return their stored acknowledgement. Keep MCP `taskId` distinct from bridge `id` and `task_id`.
+- **Poll vs. retry.** Polling `tasks/get` returns the bounded terminal result of the original turn across follow-ups and broker restarts. Retrying a task-augmented `tools/call` reuses the original task handle while it is retained. Ordinary operation retries with the same `operation_id` return their stored acknowledgement (legacy `request_id` stays accepted unadvertised). Keep MCP `taskId` distinct from bridge `id` and `task_id`.
 - **Failures and expiry.** A finished MCP task stays finished. A follow-up turn gets a new `taskId`. A completed MCP task returns `result_expired` if its result expired under operator retention policy, or `not_found` if the original receipt is no longer retained.
 - **Related descendant blockers.** Only verified related work can appear in the parent's `input_required` view. Ancestry alone grants no visibility or authority, and the child retains ownership and authority. Scope filtering runs before the 32-entry total cap (including passive entries). Without client form capability, no forms are issued. A denial-only form can appear only when forms are supported, and external inspection stays available via `codex_requests` or passive review. Related work without live authority can appear passively, and only a verified current owner can issue a form. Thread-scoped `elicitation` requests without a `turnId` stay pending for ordinary `codex_review_request` review.
 - **Mixed `tasks/update` and partial delivery.** Tasks updates may skip safely identified obsolete keys (already consumed, superseded, resolved requests, unknown 32-hex keys, or form keys whose deadline had already passed at receipt) when another live key is valid, letting valid live responses go through. A changed proposal or revision must be polled again. Malformed unknown keys on `accept`, or wholly stale batches with no live keys left (including expired-only batches or an `accept` with no live keys), fail with `stale_request`. Active inputs still require current identity, authority, expiry, and one-shot checks. Inline `codex_review_request` continuations require their exact single issued key. If a batch fails after dispatching at least one answer, it returns `uncertain: true` and `retryable: false` with `mcp_task_id` and `task_id`. Call `tasks/get` and inspect `codex_requests` and `codex_events` instead of resending the batch.

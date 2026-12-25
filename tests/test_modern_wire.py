@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_MODERN_CATALOG_BUDGET
-from codex_local_mcp.tools import encoded_size
+from codex_local_mcp.results import catalog_bytes
 from tests.mcp_wire import capture_mcp_wire, revision_fixture, message_shape
 
 
@@ -15,7 +15,7 @@ class ModernWireTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message_shape(revision_fixture(current)), message_shape(recorded))
         results = {frame["message"]["id"]: frame["message"]["result"] for frame in current["messages"]
             if frame["direction"] == "outbound" and "result" in frame["message"]}
-        self.assertLessEqual(encoded_size(results["tools"]), MCP_MODERN_CATALOG_BUDGET)
+        self.assertLessEqual(len(catalog_bytes(results["tools"])), MCP_MODERN_CATALOG_BUDGET)
         self.assertEqual(results["create"]["resultType"], "task")
         self.assertEqual(results["pending"]["status"], "input_required")
         self.assertEqual(results["cancel-pending"]["status"], "working")

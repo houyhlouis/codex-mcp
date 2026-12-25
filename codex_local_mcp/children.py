@@ -8,6 +8,7 @@ and descendants adopted between pages cannot move the delivery position.
 
 import hashlib
 
+from .catalog_routes import step
 from .backend import OptionalCapabilityUnavailable
 from .pagination import Continuation
 from .results import bounded_result, result_size
@@ -142,8 +143,8 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
 
     steps = []
     if token is not None:
-        steps.append({"tool": "codex_subagents", "arguments": {
-            "task_id": task_id, "cursor": token, "refresh": refresh, "archived": archived, "limit": limit}})
+        steps.append(step("codex_subagents", {
+            "task_id": task_id, "cursor": token, "refresh": refresh, "archived": archived, "limit": limit}))
     return {"subagents": records, "nextCursor": token, "next_offset": next_offset, "next_steps": steps,
             "refresh": refresh, "discovery_complete": phase == "deliver",
             "note": "Follow nextCursor until null. Inspect a child with codex_get. Parent events include child requests."}

@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import random
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +35,36 @@ MERGED_DESCRIPTION = (
     "it requires expected_turn_id when active, otherwise starts a turn. Only delegate takes contract. "
     "Delegation does not guarantee a child is created; discover children with codex_subagents."
 )
+
+
+@dataclass(frozen=True)
+class DelegationRoute:
+    """D varies one public route, keeping the broker's original receipt identity."""
+
+    broker: str = "codex_delegate"
+    public: str = "codex_send"
+    mode: str = "delegate"
+
+    def references(self, text):
+        """Render only verified, frozen discovery prose. No result or caller payloads."""
+        reference = f'{self.public} with mode="{self.mode}"'
+        return re.sub(r"\bcodex_\w+\b", lambda m: reference if m[0] == self.broker else m[0], text)
+
+    def surface(self, baseline):
+        descriptors = {t["name"]: copy.deepcopy(t) for t in baseline.tools}
+        delegate = descriptors.pop(self.broker)
+        send = descriptors[self.public]
+        send["description"] = MERGED_DESCRIPTION
+        properties = send["inputSchema"]["properties"]
+        properties["mode"]["enum"].append(self.mode)
+        properties["expected_turn_id"]["description"] = "Required to steer or delegate on an active parent."
+        properties["contract"] = delegate["inputSchema"]["properties"]["contract"]
+        for tool in descriptors.values():
+            tool["description"] = self.references(tool["description"])
+        return Arm("D", list(descriptors.values()), self.references(baseline.instructions))
+
+
+DELEGATION = DelegationRoute()
 
 
 def extended_case(case):
@@ -116,14 +147,7 @@ def load_arms():
     baseline = json.loads(_verified(DATA / "unchanged_full.json", CATALOG_SHA256))["tools"]
     a = Arm("A", baseline, _verified(DATA / "baseline-instructions.txt", INSTRUCTIONS_SHA256).decode("utf-8"))
     b, c = _released_arm("B", "full"), _released_arm("C", "core")
-    merged = copy.deepcopy([tool for tool in b.tools if tool["name"] != "codex_delegate"])
-    send = next(tool for tool in merged if tool["name"] == "codex_send")
-    delegate = next(tool for tool in b.tools if tool["name"] == "codex_delegate")
-    send["description"] = MERGED_DESCRIPTION
-    properties = send["inputSchema"]["properties"]
-    properties["mode"]["enum"].append("delegate")
-    properties["contract"] = copy.deepcopy(delegate["inputSchema"]["properties"]["contract"])
-    d = Arm("D", merged, b.instructions.replace("codex_delegate", 'codex_send with mode="delegate"'))
+    d = DELEGATION.surface(b)
     return {arm.name: arm for arm in (a, b, c, d)}
 
 

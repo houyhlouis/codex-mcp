@@ -23,15 +23,15 @@
    {"action": "create", "path": "/Users/me/projects/demo"}
    ```
 
-   对同一路径再次选择或创建，会返回同一个 `project_id`，所以 `codex_projects` 不需要 `request_id`。也可以把已有目录直接作为 `workdir` 传入。主目录本身、文件系统根目录以及服务器的私有文件夹会被拒绝。
+   对同一路径再次选择或创建，会返回同一个 `project_id`，所以 `codex_projects` 不需要 `operation_id`。也可以把已有目录直接作为 `workdir` 传入。主目录本身、文件系统根目录以及服务器的私有文件夹会被拒绝。
 
 2. **启动任务。** `codex_start` 会立即返回任务，Codex 在后台工作：
 
    ```json
-   {"project_id": "PROJECT_ID", "prompt": "修复解析器测试失败的问题并重新运行这些测试。", "request_id": "fix-parser-1"}
+   {"project_id": "PROJECT_ID", "prompt": "修复解析器测试失败的问题并重新运行这些测试。", "operation_id": "fix-parser-1"}
    ```
 
-   `request_id` 是你为这次操作自己起的唯一标识。如果回复丢失，用相同的标识和相同的参数再调用一次，就会得到已保存的结果，不会启动第二个任务。一个标识只对应一组参数，换了参数再用同一个标识会报错。如果第一次调用失败了，或者无法确定它是否成功，重复调用只会告诉你这一状态，而不会再执行一遍。哪些工具需要这个标识，见[哪些调用需要 `request_id`](#哪些调用需要-request_id)。
+   `operation_id` 是你为这次操作自己起的唯一标识。如果回复丢失，在安全且参数未变的情况下重复调用会得到已保存的结果，不会启动第二个任务。一个标识只对应一组参数，换了参数再用同一个标识会报错。如果第一次调用失败了，或者无法确定它是否成功，请先检查原始操作再决定下一步，不要再次盲目执行。哪些工具需要这个标识以及旧名 `request_id` 的迁移说明，见[哪些调用需要 `operation_id`](#哪些调用需要-operation_id)。
 
 3. **跟踪进度。** 用上一次的游标调用 `codex_events`（从 `0` 开始）。`wait_seconds`（最多 25）会让调用等待新事件：
 
@@ -66,12 +66,12 @@
 | `user_input` | 需要用户回答的问题 | 人工 |
 | `elicitation` | 外部 MCP 工具的表单 | 人工；主代理可以拒绝 |
 
-回答请求时，把它的 `id` 作为 `pending_request_id` 传给 `codex_respond` 或 `codex_review_request`。这两个工具仍允许用 `request_id` 传入同一个 ID，但都不接受 `operation_id`。只有其他需要操作标识的工具才使用这个参数。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)。
+回答请求时，把它的 `id` 作为 `pending_request_id` 传给 `codex_respond` 或 `codex_review_request`。这两个工具不接受 `operation_id`，后者仅用于需要操作标识的状态变更工具。新版 `tools/list` 输入 Schema 只公开 `pending_request_id`，旧名 `request_id` 仅作为未公开的兼容别名保留（同时传入两个名称时值必须相等）。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)。
 
 **主代理用 `codex_respond` 回答 Codex 的提问。**
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "沿用现有的解析器接口，并运行它的单元测试。"}}
+{"pending_request_id": "PENDING_ID", "response": {"text": "沿用现有的解析器接口，并运行它的单元测试。"}}
 ```
 
 **需要人工决定时**，主代理调用 `codex_review_request`，传入 `pending_request_id`，将 `mode` 设为 `"prompt"`，并省略 `offset`（同时省略 `mode` 和 `offset` 也会进入表单审核流程）。如果客户端支持 MCP 表单提示，你会看到请求并做出选择。关闭提示框或超时都不会批准任何操作，主代理仍可用 `codex_respond` 拒绝请求。如果客户端不支持表单提示，请求会保持待处理状态，你可以用以下命令在终端中回答。
@@ -83,7 +83,7 @@ python3 server.py review PENDING_ID
 **拒绝**随时都可以，不需要人工：
 
 ```json
-{"request_id": "PENDING_ID", "response": {"decision": "decline"}}
+{"pending_request_id": "PENDING_ID", "response": {"decision": "decline"}}
 ```
 
 有些命令只提供 `accept` 和 `cancel`，这时用 `cancel` 表示拒绝。对于 `permissions` 请求，`{"permissions": {}, "scope": "turn"}` 表示不授予任何权限。
@@ -107,16 +107,16 @@ python3 server.py review PENDING_ID
 - **后续指令**：在本轮结束后发送，可以同时更换模型：
 
   ```json
-  {"task_id": "TASK", "prompt": "接下来增加 --json 参数并更新测试。", "request_id": "follow-1"}
+  {"task_id": "TASK", "prompt": "接下来增加 --json 参数并更新测试。", "operation_id": "follow-1"}
   ```
 
 - **引导**正在进行的一轮。使用 `codex_get` 返回的当前 `turn_id`：
 
   ```json
-  {"task_id": "TASK", "prompt": "先不要管文档，专注于失败的测试。", "mode": "steer", "expected_turn_id": "TURN", "request_id": "steer-1"}
+  {"task_id": "TASK", "prompt": "先不要管文档，专注于失败的测试。", "mode": "steer", "expected_turn_id": "TURN", "operation_id": "steer-1"}
   ```
 
-- **中断**：使用 `codex_interrupt`（`task_id`、`expected_turn_id`、`request_id`）。任务先变为 `interrupting`，Codex 确认后变为 `interrupted`。
+- **中断**：使用 `codex_interrupt`（`task_id`、`expected_turn_id`、`operation_id`）。任务先变为 `interrupting`，Codex 确认后变为 `interrupted`。
 
 同一目录（或其子目录）中同一时间只能有一个独立任务在运行。如需并行工作，请使用不同的目录，例如不同的 Git 工作树。
 
@@ -125,7 +125,7 @@ python3 server.py review PENDING_ID
 用 `codex_delegate` 让父任务委派工作。子代理由 Codex 自己创建，桥接服务不会直接创建它们：
 
 ```json
-{"task_id": "TASK", "prompt": "用一个子代理检查解析器，另一个检查它的测试。修改文件前先汇报发现。", "request_id": "delegate-1"}
+{"task_id": "TASK", "prompt": "用一个子代理检查解析器，另一个检查它的测试。修改文件前先汇报发现。", "operation_id": "delegate-1"}
 ```
 
 如果父任务正在运行，还要传入 `expected_turn_id`。
@@ -144,12 +144,12 @@ python3 server.py review PENDING_ID
 `codex_models` 列出可用的模型及其推理强度和服务等级，请只使用其中列出的组合。`codex_settings` 读取或修改任务设置：
 
 ```json
-{"task_id": "TASK", "scope": "next", "collaboration_mode": "plan", "request_id": "plan-1"}
+{"task_id": "TASK", "scope": "next", "collaboration_mode": "plan", "operation_id": "plan-1"}
 ```
 
 | 范围 | 作用 |
 |---|---|
-| `get` | 读取当前设置（不需要 `request_id`） |
+| `get` | 读取当前设置（不需要 `operation_id`） |
 | `next` | 作用于之后的各轮：`model`、`effort`、`approval_mode`、`collaboration_mode`、`service_tier`、`access` |
 | `current` | 只作用于正在进行的一轮（需要 `expected_turn_id`）：`model`、`effort`、`approval_mode`、`service_tier` |
 
@@ -160,10 +160,10 @@ python3 server.py review PENDING_ID
 `codex_start`、`codex_send` 和 `codex_queue` 可以接收额外输入，路径相对于项目目录：
 
 ```json
-{"task_id": "TASK", "prompt": "根据规格说明和截图提出修复方案。", "context_files": ["docs/spec.md"], "images": ["screenshots/bug.png"], "request_id": "context-1"}
+{"task_id": "TASK", "prompt": "根据规格说明和截图提出修复方案。", "context_files": ["docs/spec.md"], "images": ["screenshots/bug.png"], "operation_id": "context-1"}
 ```
 
-- `context_files`：最多 20 个 UTF-8 文本文件，每个最多 256 KiB（262,144 字节），总计最多 512 KiB（524,288 字节），均按磁盘上的字节数计算（包含开头的 UTF-8 字节顺序标记）。如果文件不是有效的 UTF-8 文本，调用会在任何操作开始之前被拒绝，返回 `invalid_arguments`（`Context file "notes/bad.txt" is not valid UTF-8 text`，其中为传入的路径）；不会向 Codex 发送任何内容，不会创建任务，也不会占用工作区。修复文件后，请换一个新的 `request_id` 重新调用。
+- `context_files`：最多 20 个 UTF-8 文本文件，每个最多 256 KiB（262,144 字节），总计最多 512 KiB（524,288 字节），均按磁盘上的字节数计算（包含开头的 UTF-8 字节顺序标记）。如果文件不是有效的 UTF-8 文本，调用会在任何操作开始之前被拒绝，返回 `invalid_arguments`（`Context file "notes/bad.txt" is not valid UTF-8 text`，其中为传入的路径）；不会向 Codex 发送任何内容，不会创建任务，也不会占用工作区。修复文件后，请换一个新的 `operation_id` 重新调用。
 - `images`：最多 10 个 PNG、JPEG、WebP 或 GIF 文件，每个 20 MiB。Codex 读取前会先复制到私有存储中。
 - `skills`：来自 `codex_skills` 的技能名称。
 - `output_schema`（仅 start/send）：Codex 最终回答的 JSON Schema。
@@ -197,18 +197,20 @@ python3 server.py review PENDING_ID
 
 `action: "list"` 禁止传入 `access` 和 `approval_mode`，已保存的操作键会区分省略与显式传入的值。
 
-### 哪些调用需要 `request_id`
+### 哪些调用需要 `operation_id`
 
-会改变状态的调用都要带一个 `request_id`：这是你自己起的唯一标识，重复的调用会被认出来，而不会执行两次。
+需要操作标识的状态变更调用使用 `operation_id`，这是你自己起的唯一标识，用于识别重复调用，避免执行两次。`codex_projects` 的选择和创建是确定性操作，不需要操作标识。
 
-| 工具 | 是否需要 `request_id` |
+| 工具 | 是否需要 `operation_id` |
 |---|---|
 | `codex_start`、`codex_send`、`codex_resume`、`codex_interrupt`、`codex_delegate`、`codex_fork`、`codex_rename`、`codex_archive`、`codex_delete`、`codex_compact`、`codex_revert`、`codex_review` | 始终需要 |
 | `codex_settings` | `scope` 为 `next` 或 `current` 时需要 |
 | `codex_queue`、`codex_terminals`、`codex_sessions` | 除 `list` 以外的所有 `action` 都需要 |
 | `codex_goal` | `set` 和 `clear` 需要 |
 | `codex_projects` 以及只读取信息的工具 | 不需要 |
-| `codex_respond`、`codex_review_request` | 这里的 `request_id` 是待处理请求的 `id`，不是操作标识 |
+| `codex_respond`、`codex_review_request` | 使用 `pending_request_id`（即待处理请求的 `id`，而非操作标识） |
+
+新版 `tools/list` 输入 Schema 只公开 `operation_id`（需要操作标识的状态变更）或 `pending_request_id`（`codex_respond`、`codex_review_request`）。旧名 `request_id` 仅作为未公开的兼容别名按对应含义继续接受，同时传入两个名称时值必须相等。投递结果不确定时，须先检查原始操作或请求，切勿盲目重放。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态。
 
 ## 重启或断开连接之后
 
@@ -227,7 +229,7 @@ python3 server.py review PENDING_ID
 **1. 开始。** 用户要求修改一个已有的项目，并希望亲自决定审批：
 
 ```json
-{"workdir": "/Users/me/projects/shop", "prompt": "为结账表单添加输入校验，并运行测试。", "approval_mode": "ask", "request_id": "checkout-start-1"}
+{"workdir": "/Users/me/projects/shop", "prompt": "为结账表单添加输入校验，并运行测试。", "approval_mode": "ask", "operation_id": "checkout-start-1"}
 ```
 
 `codex_start` 立即返回 `task_id`，状态为 `running`。
@@ -245,7 +247,7 @@ python3 server.py review PENDING_ID
 **3. Codex 向主代理提问。** 某一页列出了一个 `"kind": "parent_question"` 的待处理请求。主代理知道答案，自己回答：
 
 ```json
-{"request_id": "PENDING_ID", "response": {"text": "服务端也要做校验。测试用 npm test 运行。"}}
+{"pending_request_id": "PENDING_ID", "response": {"text": "服务端也要做校验。测试用 npm test 运行。"}}
 ```
 
 **4. Codex 请求审批。** 之后出现了一个 `"kind": "command_approval"` 的请求，因为 `npm install` 需要联网。这不能由主代理决定。它把请求展示给用户：
@@ -263,13 +265,13 @@ python3 server.py review PENDING_ID
 如果用户在对话里表示不同意，主代理可以自己发送拒绝：
 
 ```json
-{"request_id": "PENDING_ID", "response": {"decision": "decline"}}
+{"pending_request_id": "PENDING_ID", "response": {"decision": "decline"}}
 ```
 
 **5. 电脑重启了。** 重启后的下一次轮询显示状态为 `needs_resume`。第 4 步的审批请求已经过期，不会自动重复任何操作。主代理重新加载对话，并查看 Codex 保存了什么：
 
 ```json
-{"task_id": "TASK", "request_id": "checkout-resume-1"}
+{"task_id": "TASK", "operation_id": "checkout-resume-1"}
 ```
 
 ```json
@@ -279,7 +281,7 @@ python3 server.py review PENDING_ID
 第一个调用是 `codex_resume`，第二个是 `codex_history`。历史记录显示，回合在测试运行之前就被打断了，于是主代理在同一个对话中发送后续指令：
 
 ```json
-{"task_id": "TASK", "prompt": "电脑刚刚重启了。请检查之前的改动，完成剩余工作并运行测试。", "request_id": "checkout-continue-1"}
+{"task_id": "TASK", "prompt": "电脑刚刚重启了。请检查之前的改动，完成剩余工作并运行测试。", "operation_id": "checkout-continue-1"}
 ```
 
 **6. 交付。** 状态变为 `completed` 后，主代理读取这个回合的结果：
@@ -292,7 +294,7 @@ python3 server.py review PENDING_ID
 
 这个例子的要点：
 
-- 每个新操作都使用新的操作标识（`checkout-start-1`、`checkout-resume-1` 等）。第 3 步和第 4 步使用待处理请求的 ID。示例分别用了两种有效的传参名称，即 `request_id` 和 `pending_request_id`。
+- 每个新的需标识操作都使用新的 `operation_id`（`checkout-start-1`、`checkout-resume-1` 等）。第 3 步和第 4 步将待处理请求的 ID 作为 `pending_request_id` 传入。旧名 `request_id` 仅作为未公开的兼容别名按相同含义继续接受。
 - 主代理回答向它提出的问题；审批只能由用户决定。
 - 重启之后：先 `codex_resume`，再 `codex_history`，然后再做决定。绝不要盲目地重新发送原来的提示词。
 

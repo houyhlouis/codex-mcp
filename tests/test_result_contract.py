@@ -10,12 +10,30 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp.broker import response_error, rpc
+from codex_local_mcp.contract import MCP_VERSIONS
+from codex_local_mcp.operation_contracts import effective_hints
+from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import (BY_NAME, TOOLS, arguments, dispatch, error_envelope,
     ERROR_RESULT, result_size, tool_catalog, validate)
 from tests.mcp_wire import RecordingMCP
 from tests.test_service import ServiceHarness
 from tests.helpers import thread_wakeups
+
+try:
+    from jsonschema import Draft202012Validator
+except ModuleNotFoundError as exc:
+    if exc.name != "jsonschema":
+        raise
+    Draft202012Validator = None
+
+
+def check_result(name, value):
+    """Run the owned validator and the independent SDK-environment validator."""
+    for schema in (BY_NAME[name]["outputSchema"], output_schema(name, expanded=True)):
+        validate(value, schema, "result")
+        if Draft202012Validator:
+            Draft202012Validator(schema).validate(value)
 
 
 class ContractSchemaTest(unittest.TestCase):
@@ -42,15 +60,21 @@ class ContractSchemaTest(unittest.TestCase):
         self.assertEqual(len(TOOLS), 34)
         for descriptor in TOOLS:
             self.assertIn("outputSchema", descriptor)
-            self.assertEqual(descriptor["annotations"]["readOnlyHint"], descriptor["annotations"]["idempotentHint"])
+            hints = effective_hints(descriptor.get("annotations"))
+            # MCP ignores the idempotence hint on a passive tool. A write
+            # must not acquire an implicit retry guarantee.
+            if hints["readOnlyHint"]:
+                self.assertIs(descriptor["annotations"].get("idempotentHint", True), True)
+            else:
+                self.assertIs(hints["idempotentHint"], False)
             for code in BridgeError.CODES:
                 value = error_envelope(BridgeError("fixture", code=code))
                 validate(value["error"], ERROR_RESULT)
-                validate(value, descriptor["outputSchema"])
+                check_result(descriptor["name"], value)
                 self.assertEqual(response_error({"error": "fixture", "error_data": value["error"]}).as_dict(), value["error"])
 
     def test_old_catalogs_omit_output_schemas(self):
-        for version in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
+        for version in MCP_VERSIONS:
             self.assertEqual(all("outputSchema" in t for t in tool_catalog(version)), version >= "2025-06-18")
 
     def test_inapplicable_schema_defaults_are_dropped(self):
@@ -155,7 +179,7 @@ class ResultContractTest(ServiceHarness):
 
     async def checked(self, tool_name, **args):
         result = await dispatch(self.service, tool_name, args)
-        validate(result, BY_NAME[tool_name]["outputSchema"], "result")
+        check_result(tool_name, result)
         self.seen.add(tool_name)
         return result
 
@@ -252,18 +276,32 @@ class ResultContractTest(ServiceHarness):
             await asyncio.wait_for(first, 5)
 
     async def test_legacy_operation_fingerprints_survive_action_validation(self):
-        for name, fields in (("codex_queue", {"action": "add", "prompt": "queued"}),
-                             ("codex_terminals", {"action": "clean"}),
-                             ("codex_sessions", {"action": "import", "thread_id": "native", "confirm_stopped": True, "archived": False})):
+        # The v0.1.1–v0.4.0 producers persisted the native queue and terminal
+        # acknowledgements directly. Import returned a task even for an idle
+        # fork with no current turn.
+        queue = {"queuedSubmission": {"id": "Q", "clientUserMessageId": "legacy-codex_queue",
+                 "input": [{"type": "text", "text": "queued", "text_elements": []}]}}
+        session = {"id": "T", "status": "idle", "thread_id": "native", "turn_id": None}
+        for name, fields, saved in (("codex_queue", {"action": "add", "prompt": "queued"}, queue),
+                                    ("codex_terminals", {"action": "clean"}, {}),
+                                    ("codex_sessions", {"action": "import", "thread_id": "native",
+                                                        "confirm_stopped": True, "archived": False}, session)):
             with self.subTest(tool=name):
                 key = "legacy-" + name
                 args = {"task_id": "task", **fields, "request_id": key} if name != "codex_sessions" else {"workdir": str(self.root), **fields, "request_id": key}
                 legacy = {**args, "limit": 50}
                 fingerprint = hashlib.sha256(json.dumps([name, legacy], sort_keys=True).encode()).hexdigest()
-                self.store.db.execute("INSERT INTO operations VALUES (?,?, 'done',?,NULL)", (key, fingerprint, json.dumps({"saved": True})))
-                result = await dispatch(self.service, name, args)
-                self.assertTrue(result["saved"])
-                self.assertEqual(result["operation_id"], key)
+                self.store.db.execute("INSERT INTO operations VALUES (?,?, 'done',?,?)",
+                                      (key, fingerprint, json.dumps(saved), args.get("task_id")))
+                changes = self.store.db.total_changes
+                with patch.object(self.service, "_admit") as admit, patch.object(self.service.backend, "call") as native:
+                    result = await dispatch(self.service, name, args)
+                    admit.assert_not_called()
+                    native.assert_not_called()
+                self.assertEqual(self.store.db.total_changes, changes)
+                self.assertEqual(result, {**saved, "ok": True, "result_version": 1,
+                                          "operation_id": key, "request_id_kind": "operation"})
+                check_result(name, result)
 
     async def test_lost_ack_error_and_stale_request_are_structured_without_retry(self):
         task = await self.start_task()
@@ -356,7 +394,7 @@ class MCPResultContractTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result["isError"])
             body = json.loads(result["content"][0]["text"])
             self.assertEqual(body["error"], {**error.as_dict(), "retryable": True})
-            validate(body, BY_NAME["codex_usage"]["outputSchema"])
+            check_result("codex_usage", body)
             if version >= "2025-06-18":
                 self.assertEqual(result["structuredContent"], body)
             else:

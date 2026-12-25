@@ -7,7 +7,7 @@
 - 用 `codex_projects` 选择或创建项目文件夹，然后调用 `codex_start`，传入该项目的 `project_id`（或以绝对路径指定 `workdir`）。
 - 告诉 Codex 具体目标、预期结果、相关限制和测试方法。绝不要包含密码、令牌或密钥。
 - 只使用 `codex_models` 列出的模型与推理强度组合。
-- 每次执行会改变状态的调用时，都要使用全新且唯一的 `request_id`。只有在回复丢失后原样重试同一次调用时才可复用。在 `codex_respond` 和 `codex_review_request` 中，`request_id` 指的是待处理请求的 ID。
+- 每次执行需要操作标识的状态变更调用时，使用全新且唯一的 `operation_id`（`codex_projects` 的选择和创建无需操作标识）。仅在回复丢失后安全且参数未变时复用同一标识重试。投递结果不确定时先检查原始操作再行动，已过期的标识仍保持保留状态。在 `codex_respond` 和 `codex_review_request` 中使用 `pending_request_id` 传入待处理请求的 ID。旧名 `request_id` 仅作为未公开的兼容别名按对应含义继续接受，同时传入两个名称时值必须相等。
 - 保存返回的 `task_id`，后续处理相关工作时继续使用它。
 
 ## Codex 工作期间
@@ -16,7 +16,7 @@
 - 要同时观察多个任务，只需调用一次 `codex_events`，传入 `"view": "outcome"` 和 `task_ids`，并在下次调用时将收到的 `cursors` 原样传回。
 - 只需等待时，用 `"view": "compact"` 轮询以节省上下文。回合结束后，再用 `codex_get` 读取一次完整结果。
 - 对于 `parent_question` 请求（`ask_parent`），请自己用 `codex_respond` 和 `{"text": "..."}` 回答。如果请求的 `decision_summary` 中包含选项，请加上 `"decision"`，其中包含请求给出的 `id`、`context_hash` 和你选定的 `option_id`。
-- 用 `codex_review_request` 将审批请求和需要用户回答的问题展示给用户本人。如果客户端无法显示提示框，请用户运行 `python3 server.py review REQUEST_ID`。绝不能凭空认定用户已同意。你可以自行拒绝请求。标有 `person_review_required` 的请求只能由用户本人接受。
+- 用 `codex_review_request` 将审批请求和需要用户回答的问题展示给用户本人。如果客户端无法显示提示框，请用户运行 `python3 server.py review PENDING_ID`。绝不能凭空认定用户已同意。你可以自行拒绝请求。标有 `person_review_required` 的请求只能由用户本人接受。
 - 引导和中断都需要当前的 `turn_id`。请求中断后，请等待状态变为 `interrupted`。
 - 不要在同一个文件夹或相互重叠的目录中运行两个独立任务。并行工作时，请使用各自独立的工作树。如果回合已经结束但项目仍显示为忙碌，`codex_get` 会在 `workspace_claims` 中列出原因。
 
@@ -35,7 +35,7 @@
 
 ## 恢复
 
-- 如果回复丢失，请用相同的 `request_id` 和参数重试。
+- 如果回复丢失且结果不确定，请先检查原始状态，仅在安全且参数未变时复用相同的 `operation_id` 重试。
 - 调用失败时会返回 `ok: false` 和 `error`。请根据 `error.code` 决定如何处理。如果 `error.uncertain` 为 true，操作可能已经生效，请先用 `codex_get` 检查任务，再做其他事。只有 `error.retryable` 为 true 时，才可原样重复调用。
 - 如果任务状态为 `needs_resume` 或 `uncertain`，请调用 `codex_resume`，查看 `codex_history`，然后再决定是否开展新的工作。`codex_resume` 的结果中有一份 `reconciliation` 报告，请阅读其中的 `unknown` 和 `next_steps`。收到操作确认并不能证明工作已经完成。
 - 如果拒绝消息或 `process_state` 提示重启之前的命令可能仍在运行，请告知用户，并请其检查进程列表。只有在用户答复后，才能对该任务调用 `codex_resume`。如果任务的对话在 Codex 中已不存在，请先告知用户，再用 `codex_delete` 移除任务。

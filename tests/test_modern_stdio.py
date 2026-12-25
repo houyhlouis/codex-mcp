@@ -35,7 +35,9 @@ class ModernStdioTest(unittest.IsolatedAsyncioTestCase):
                     response = json.loads(frame)
                     self.assertEqual(response["result"]["resultType"], "complete")
                     if method == "tools/list":
-                        self.assertLessEqual(len(json.dumps(response["result"], ensure_ascii=False).encode()), MCP_MODERN_CATALOG_BUDGET)
+                        self.assertEqual(frame, json.dumps(response, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
+                        wire = json.dumps(response["result"], ensure_ascii=False, separators=(",", ":")).encode()
+                        self.assertLessEqual(len(wire), MCP_MODERN_CATALOG_BUDGET)
                 self.assertFalse((base / "state").exists())
                 process.stdin.close()
                 self.assertEqual(await asyncio.wait_for(process.wait(), 5), 0)

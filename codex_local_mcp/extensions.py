@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from .backend import RpcError, OptionalCapabilityUnavailable
+from .catalog_routes import recovery_guidance, tool_name
 from .contract import NATIVE_METHODS
 from .lifecycle import BUSY, TERMINAL
 from .security import BridgeError, project_path, within, private_dir, private_file, read_project_file, same_path
@@ -48,7 +49,8 @@ class ExtendedControls:
             processes.require_acknowledgement(task)
         if task.get("archived"):
             raise BridgeError("This conversation is archived. " + processes.archived_guidance(task), code="state_conflict",
-                ids={"task_id": task["id"], "thread_id": task.get("thread_id")}, next_steps=[processes.archived_guidance(task)])
+                ids={"task_id": task["id"], "thread_id": task.get("thread_id")}, next_steps=[processes.archived_guidance(task)],
+                details=recovery_guidance("codex_archive", "Restore this archived conversation before sending work."))
         if task.get("deleted"):
             raise BridgeError("This native conversation was deleted; its audit journal remains available", code='state_conflict')
         if task["id"] in self.protocol_quarantine and not allow_recovery:
@@ -157,7 +159,9 @@ class ExtendedControls:
             for name in skills:
                 matches = [s for entry in catalog["data"] for s in entry.get("skills", []) if s["name"] == name and s.get("enabled")]
                 if len(matches) != 1:
-                    raise BridgeError("Skill must uniquely identify an enabled entry from codex_skills", code='invalid_arguments')
+                    raise BridgeError(f"Skill must uniquely identify an enabled entry from {tool_name('codex_skills')}",
+                        code="invalid_arguments", details=recovery_guidance("codex_skills",
+                        "Choose one enabled skill in this project. Discovery needs the full profile."))
                 skill_inputs.append({"type": "skill", "name": name, "path": matches[0]["path"]})
         created = []
         try:

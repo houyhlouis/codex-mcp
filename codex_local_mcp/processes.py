@@ -5,6 +5,7 @@ import hashlib
 import sqlite3
 from time import monotonic
 
+from .catalog_routes import recovery_guidance, tool_name
 from .security import BridgeError, redact
 from .lifecycle import TERMINAL
 
@@ -16,8 +17,8 @@ SCAN_SECONDS = 2
 
 
 def archived_guidance(task):
-    return (f"For archived task {task['id']}, use codex_archive action=unarchive, then codex_resume; "
-            f"or use codex_delete with confirm_thread_id={task['thread_id']}")
+    return (f"For archived task {task['id']}, use {tool_name('codex_archive')} action=unarchive, then {tool_name('codex_resume')}; "
+            f"or use {tool_name('codex_delete')} with confirm_thread_id={task['thread_id']}")
 
 
 def warning(task):
@@ -210,7 +211,9 @@ def hold(service, task_id, state=None):
 
 def require_acknowledgement(task):
     if pending(task):
-        raise BridgeError(warning(task), code="state_conflict", ids={"task_id": task["id"], "thread_id": task.get("thread_id")})
+        details = recovery_guidance("codex_archive", "Check for surviving processes before restoring this archived task.") if task.get("archived") else {}
+        raise BridgeError(warning(task), code="state_conflict", ids={"task_id": task["id"], "thread_id": task.get("thread_id")},
+                          details=details)
 
 
 def acknowledge(service, task_id):

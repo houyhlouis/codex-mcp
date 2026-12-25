@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+from .catalog_routes import step
 from . import plans, processes
 from .lifecycle import TERMINAL
 from .security import BridgeError, redact, within
@@ -168,38 +169,40 @@ class Scheduler:
                     requests["total"] = self.store.request_count(node["task_id"])
             actions = []
             if request_error:
-                actions.append({"tool": "codex_requests", "arguments": {"task_id": node["task_id"]},
-                    "reason": "Restore access to the task's project, then inspect its pending requests"})
+                actions.append(step("codex_requests", {"task_id": node["task_id"]},
+                    reason="Restore access to the task's project, then inspect its pending requests"))
             elif requests["total"]:
-                actions.append({"tool": "codex_requests", "arguments": {"task_id": node["task_id"]}, "reason": "Review and answer pending requests through their normal human or guidance route"})
+                actions.append(step("codex_requests", {"task_id": node["task_id"]},
+                    reason="Review and answer pending requests through their normal human or guidance route"))
             if node["status"] == "uncertain":
                 if node["task_id"]:
                     task = self.store.task_head(node["task_id"])
                     if task.get("deleted"):
-                        actions.append({"tool": "codex_get", "arguments": {"task_id": node["task_id"], "view": "reconciliation"},
-                            "reason": "Inspect the deleted conversation's retained evidence; the plan cannot infer a terminal execution result"})
+                        actions.append(step("codex_get", {"task_id": node["task_id"], "view": "reconciliation"},
+                            reason="Inspect the deleted conversation's retained evidence; the plan cannot infer a terminal execution result"))
                     elif not task.get("thread_id"):
-                        actions.append({"tool": "codex_resume", "arguments": {"task_id": node["task_id"]}, "requires_new_operation_id": True,
-                            "reason": "Reconcile this task; no owned thread was established and no plan side effect is replayed"})
+                        actions.append(step("codex_resume", {"task_id": node["task_id"]},
+                            reason="Reconcile this task; no owned thread was established and no plan side effect is replayed"))
                     elif extra.get("reason") == "bound_turn_unknown":
-                        actions.append({"tool": "codex_history", "arguments": {"task_id": node["task_id"], "kind": "turns"},
-                            "reason": "This step has no confirmed turn identity; inspect history. The plan will not assume that the latest turn belongs to it"})
+                        actions.append(step("codex_history", {"task_id": node["task_id"], "kind": "turns"},
+                            reason="This step has no confirmed turn identity; inspect history. The plan will not assume that the latest turn belongs to it"))
                     else:
-                        actions.append({"tool": "codex_resume", "arguments": {"task_id": node["task_id"]}, "requires_new_operation_id": True,
-                            "reason": "Reconcile this task; no plan side effect is replayed"})
+                        actions.append(step("codex_resume", {"task_id": node["task_id"]},
+                            reason="Reconcile this task; no plan side effect is replayed"))
                         if plan["cancel_requested"] and extra.get("reconciled") and extra.get("cancel_key") and task.get("turn_id") == node["turn_id"] and task["status"] in ("running", "waiting", "interrupting"):
-                            actions.append({"tool": "codex_interrupt", "arguments": {"task_id": node["task_id"], "expected_turn_id": node["turn_id"]},
-                                "requires_new_operation_id": True, "reason": "The previous interrupt outcome is unknown. Inspect history, then explicitly interrupt this turn if still intended"})
+                            actions.append(step("codex_interrupt", {"task_id": node["task_id"], "expected_turn_id": node["turn_id"]},
+                                reason="The previous interrupt outcome is unknown. Inspect history, then explicitly interrupt this turn if still intended"))
                     if plan["cancel_requested"] and not task.get("deleted") and task.get("thread_id"):
-                        actions.append({"tool": "codex_delete", "arguments": {"task_id": node["task_id"], "confirm_thread_id": task["thread_id"]},
-                            "requires_new_operation_id": True,
-                            "reason": "After reviewing history and stopping the task family, confirmed deletion lets this cancelled plan finish. It does not mark execution successful"})
+                        actions.append(step("codex_delete", {"task_id": node["task_id"], "confirm_thread_id": task["thread_id"]},
+                            reason="After reviewing history and stopping the task family, confirmed deletion lets this cancelled plan finish. It does not mark execution successful"))
                 else:
-                    actions.append({"tool": "codex_status", "arguments": {}, "reason": "Inspect the uncertain operation before any new work; no task or bound turn was established"})
+                    actions.append(step("codex_status", {},
+                        reason="Inspect the uncertain operation before any new work; no task or bound turn was established"))
             elif node["status"] == "ready" and extra.get("reason") in RETRY:
-                actions.append({"tool": "codex_list", "arguments": {"view": "compact"}, "reason": "Waiting for workspace or capacity; retried only after a scheduling event"})
-                actions.append({"tool": "codex_plans", "arguments": {"action": "submit"}, "use_same_spec": True,
-                    "requires_new_operation_id": True, "reason": "After clearing contention, submit the same spec to request a fresh admission check"})
+                actions.append(step("codex_list", {"view": "compact"},
+                    reason="Waiting for workspace or capacity; retried only after a scheduling event"))
+                actions.append(step("codex_plans", {"action": "submit"}, use_same_spec=True,
+                    reason="After clearing contention, submit the same spec to request a fresh admission check"))
             pending.extend(actions)
             summaries.append({"id": node["node_id"], "status": node["status"], "since": node["since"],
                 "task_id": node["task_id"], "turn_id": node["turn_id"], "result_ref": json.loads(node["result_ref"]) if node["result_ref"] else None,
@@ -321,7 +324,7 @@ class Scheduler:
         if json.loads(node["data"]).get("start_token") or node["turn_id"]:
             raise BridgeError("Stored dependency plan operation identity is inconsistent; inspect state before running more work",
                 code="state_invalid", ids={"plan_id": identity, "operation_id": node["operation_id"]})
-        error = BridgeError("request_id was already used with different arguments", code="operation_conflict")
+        error = BridgeError("operation_id was already used with different arguments", code="operation_conflict")
         self.update(identity, node["node_id"], {"status": "failed"},
             data={"reason": error.code, "error": error.as_dict()}, reconciled=node["status"] == "uncertain")
 
@@ -562,9 +565,9 @@ class Scheduler:
             self.store.evidence.result(node["task_id"], node["turn_id"], limit=1)
             result = self.db.execute("SELECT id FROM turn_results WHERE task_id=? AND turn_id=? ORDER BY revision DESC LIMIT 1", (node["task_id"], node["turn_id"])).fetchone()
         artifacts = [r[0] for r in self.db.execute("SELECT json_extract(j.value,'$.artifact_id') FROM turn_results r,json_each(r.data,'$.artifacts') j WHERE r.id=? LIMIT 65", (result[0],))]
-        reference = {"tool": "codex_get", "task_id": node["task_id"], "turn_id": node["turn_id"], "result_id": result[0],
-            "arguments": {"task_id": node["task_id"], "turn_id": node["turn_id"], "result_id": result[0], "view": "result"},
-            "artifact_ids": artifacts[:64], "artifacts_truncated": len(artifacts) > 64}
+        reference = step("codex_get", {"task_id": node["task_id"], "turn_id": node["turn_id"], "result_id": result[0], "view": "result"},
+            task_id=node["task_id"], turn_id=node["turn_id"], result_id=result[0],
+            artifact_ids=artifacts[:64], artifacts_truncated=len(artifacts) > 64)
         reason = "budget_exceeded" if budget_stop and budget_stop["active"] else turn[0] if turn[0] != "completed" else "descendant_failed" if children["failed"] else "completed"
         self.update(identity, node["node_id"], {"status": "failed" if failed else "succeeded", "result_ref": reference},
             data={"reason": reason, "reconciled": False}, reconciled=node["status"] == "uncertain")

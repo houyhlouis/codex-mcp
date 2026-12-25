@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 
 from . import decisions, forms, processes, reconciliation, workspace_processes
 from .backend import OptionalCapabilityUnavailable, RpcError
+from .catalog_routes import recovery_guidance, tool_name
 from .operation_context import Delivery, OperationContext
 from .security import BridgeError, exception_code, redact
 from .supervision import request_description, touch
@@ -49,21 +50,27 @@ class WorkspaceBusy(BridgeError):
     def __init__(self, message, reconcile_ids=(), *, blocking_claims=(), pending_admissions=False, admissions=()):
         previous_processes = {c["task_id"] for c in blocking_claims if c["data"].get("reason") == processes.REASON}
         unavailable = sorted({c["data"]["unavailable_method"] for c in blocking_claims if c["data"].get("unavailable_method")})
-        steps = ["Inspect codex_get workspace_claims"]
+        steps = [f"Inspect {tool_name('codex_get')} workspace_claims"]
         if unavailable:
             steps += list(self.CODES["workspace_read_unavailable"][3])
-        for kind, instruction in (
-                ("background", "codex_terminals: list, then terminate process_id or clean"),
-                ("goal", "codex_goal: get; pause or clear only on the user's request"),
-                ("queue", "codex_queue: list, then delete selected queued_id")):
+        handoff = {}
+        for kind, target, instruction in (
+                ("background", "codex_terminals", "list, then terminate process_id or clean"),
+                ("goal", "codex_goal", "get; pause or clear only on the user's request"),
+                ("queue", "codex_queue", "list, then delete selected queued_id")):
             for task_id in sorted({c["task_id"] for c in blocking_claims if c["kind"] == kind
                     and (kind != "background" or c["task_id"] not in previous_processes and not workspace_processes.held(c))})[:8]:
-                steps.append(f"{instruction}; task_id={task_id}")
+                steps.append(f"{tool_name(target)}: {instruction}; task_id={task_id}")
+                handoff.update(recovery_guidance(target, f"Workspace retained. Inspect {tool_name('codex_get')} workspace_claims "
+                    "and check running processes before changing any blockers. Only change goals on explicit user request."))
         if blocking_claims:
-            steps.append("Use codex_resume with a new operation_id to re-check native state")
+            steps.append(f"Use {tool_name('codex_resume')} with a new operation_id to re-check native state")
         steps += [workspace_processes.message(c) for c in blocking_claims if workspace_processes.held(c)][:8]
         if admissions:
-            steps.append("Wait for the listed admission operation_id; inspect codex_list")
+            steps.append(f"Wait for the listed admission operation_id; inspect {tool_name('codex_list')}")
+            if any(row["family_id"].startswith("worktree:") for row in admissions):
+                handoff.update(recovery_guidance("codex_worktrees",
+                    "Workspace retained. Inspect the pending checkout before starting any new work."))
         super().__init__(message, code="workspace_read_unavailable" if unavailable else "workspace_busy",
             uncertain=any(c["state"] == "uncertain" for c in blocking_claims),
             next_steps=steps,
@@ -72,7 +79,7 @@ class WorkspaceBusy(BridgeError):
                  "operation_ids": [a["operation_id"] for a in admissions[:32]]},
             details={"blocking_claims": [{k: c.get(k) for k in ("task_id", "kind", "state", "revision")} for c in blocking_claims[:32]],
                      "blocking_claims_total": len(blocking_claims), "unavailable_methods": unavailable,
-                     "pending_admissions": bool(pending_admissions), "admissions_total": len(admissions)})
+                     "pending_admissions": bool(pending_admissions), "admissions_total": len(admissions), **handoff})
         self.reconcile_ids = tuple(reconcile_ids)
         self.blocking_claims = tuple(blocking_claims)
         self.pending_admissions = pending_admissions
@@ -95,10 +102,15 @@ def _previous_error(row):
         return _stored_error(data)
     error = previous.get("error")
     detail = f" (it failed with: {error})" if error else ""
-    target = f"task {row['task_id']}" if row["task_id"] else "codex_list"
-    message = (f"Previous operation with this request_id is {row['state']}{detail}. Inspect {target} "
-               "and its events, then use a new request_id if more work is needed")
+    target = f"task {row['task_id']}" if row["task_id"] else tool_name("codex_list")
+    status = f"Previous operation with this operation_id is {row['state']}"
+    advice = f"Inspect {target} and its events, then use a new operation_id if more work is needed"
+    message = f"{status}{detail}. {advice}"
     if data and data.get("code") in BridgeError.CODES:
+        if data.get("recovery_profile") == "full" and data.get("recovery_summary"):
+            # A projected handoff must retain the same delivery warning as
+            # the full response. The serialized receipt remains unchanged.
+            data = {**data, "recovery_summary": f"{status}. {advice}. {data['recovery_summary']}"}
         return _stored_error({**data, "message": message})
     return BridgeError(message, code="operation_uncertain",
                        ids={"operation_id": row["id"], "task_id": row["task_id"]})
@@ -186,7 +198,7 @@ async def submit(service, key, name, args, function, *, legacy_args=None):
         if row:
             legacy = service.operation_fingerprint(name, legacy_args) if legacy_args is not None else digest
             if row["fingerprint"] not in (digest, legacy):
-                raise BridgeError("request_id was already used with different arguments", code="operation_conflict")
+                raise BridgeError("operation_id was already used with different arguments", code="operation_conflict")
             if row["state"] == "done":
                 result = json.loads(row["result"], object_hook=forms.public_receipt_object)
                 if result.get("operation_rejected") is True or result.get("operation_refused") is True:
@@ -199,7 +211,7 @@ async def submit(service, key, name, args, function, *, legacy_args=None):
             if service.shutting_down:
                 raise BridgeError("Broker is stopping; reconnect before starting another operation", code="state_conflict")
             if db.execute("SELECT 1 FROM admissions WHERE operation_id=?", (key,)).fetchone():
-                raise BridgeError("request_id is reserved by a worktree helper; use a new operation_id",
+                raise BridgeError("operation_id is reserved by a worktree helper; use a new operation_id",
                                   code="operation_conflict")
             family, blocked = _reserve(service, key, digest, name, args)
     # No suspension between releasing admission and registering the worker.

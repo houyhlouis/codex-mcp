@@ -13,6 +13,7 @@ from pathlib import Path
 from . import approvals, event_processor, operations, projects, sessions, native_sessions
 from .operations import WorkspaceBusy
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
+from .catalog_routes import recovery_guidance, tool_name
 from .contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, native_reply_error
 from .extensions import ExtendedControls
 from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
@@ -20,6 +21,7 @@ from .security import BridgeError, project_path, redact, within, same_path
 from .results import bounded_result
 from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns
 from .managed_worktrees import ManagedWorktrees
+from .operation_arguments import arguments as operation_arguments
 from .operation_context import OperationContext
 from .task_dependencies import Dependencies
 from .execution_plans import Scheduler
@@ -67,7 +69,6 @@ class Service(ExtendedControls):
         # they never acquire admission. Events, interrupts and responses take no
         # family lock. Final acknowledgement/admission cleanup follows its release.
         self.admission_lock = asyncio.Lock()
-        self.mutation_lock = self.admission_lock
         self.family_locks = operations.FamilyLocks()
         self.project_operations = {}
         self.managed_worktrees = ManagedWorktrees(self)
@@ -277,7 +278,7 @@ class Service(ExtendedControls):
         try:
             await asyncio.wait_for(wait(), ADMISSION_RECONCILE_SECONDS)
         except TimeoutError as exc:
-            raise BridgeError("Task-family reconciliation did not settle within 5 seconds; inspect codex_get and retry with a new request_id",
+            raise BridgeError("Task-family reconciliation did not settle within 5 seconds; inspect codex_get and retry with a new operation_id",
                 code="state_conflict", ids={"task_id": task_id}) from exc
         except BaseException as exc:
             traceback.clear_frames(exc.__traceback__)
@@ -343,7 +344,7 @@ class Service(ExtendedControls):
                 if context:
                     context.process_admission_project = project
                 return
-        raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new request_id", code="state_conflict")
+        raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new operation_id", code="state_conflict")
 
     @staticmethod
     def unowned_processes(result):
@@ -744,7 +745,7 @@ class Service(ExtendedControls):
             if workspace_processes.outcome(result) != "clear" and not self.family_executed(family, project):
                 raise self.unowned_processes(result)
             return
-        raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new request_id", code="state_conflict")
+        raise BridgeError("Workspace changed during the process check; inspect codex_get and retry with a new operation_id", code="state_conflict")
 
     @staticmethod
     def unavailable_conversation(task, error=None, *, message="Stored conversation could not be read; workspace ownership was retained"):
@@ -785,7 +786,7 @@ class Service(ExtendedControls):
         message += "Inspect codex_get for workspace_claims. "
         for row in admissions[:8]:
             if row["family_id"].startswith("worktree:"):
-                message += f"Use codex_worktrees action=inspect path={row['project']} to inspect worktree operation {row['operation_id']}; no worktree mutation is retried automatically. "
+                message += f"Use {tool_name('codex_worktrees')} action=inspect path={row['project']} to inspect worktree operation {row['operation_id']}; no worktree mutation is retried automatically. "
         unreadable = sorted({c["task_id"] for c in claims
                              if c["data"].get("reason") in ("stored_state_unavailable", "native_state_unavailable")})[:8]
         for task_id in unreadable:
@@ -799,9 +800,9 @@ class Service(ExtendedControls):
         for task_id in sorted(archived)[:8]:
             message += processes.archived_guidance(self.store.task_head(task_id)) + ". "
         for kind, instruction in (
-                ("background", "use codex_terminals to list, then terminate each process_id or clean."),
-                ("goal", "use codex_goal to pause or clear only on the user's request."),
-                ("queue", "use codex_queue to list/delete queued entries.")):
+                ("background", f"use {tool_name('codex_terminals')} to list, then terminate each process_id or clean."),
+                ("goal", f"use {tool_name('codex_goal')} to pause or clear only on the user's request."),
+                ("queue", f"use {tool_name('codex_queue')} to list/delete queued entries.")):
             task_ids = sorted({c["task_id"] for c in claims if c["kind"] == kind
                 and (kind != "background" or c["task_id"] not in previous_processes and not workspace_processes.held(c))})
             if task_ids:
@@ -810,7 +811,7 @@ class Service(ExtendedControls):
                     shown += f" and {len(task_ids) - 8} more"
                 label = "task" if len(task_ids) == 1 else "tasks"
                 message += f"For {label} {shown}, {instruction} "
-        message += "Use codex_resume with a new request_id to re-check native state."
+        message += "Use codex_resume with a new operation_id to re-check native state."
         candidates = set()
         for family_id in {c["family_id"] for c in claims} - {r["family_id"] for r in admissions}:
             group = [c for c in claims if c["family_id"] == family_id]
@@ -834,6 +835,9 @@ class Service(ExtendedControls):
             failure.next_steps.append(processes.MESSAGE)
         for task_id in sorted(archived)[:8]:
             failure.next_steps.append(processes.archived_guidance(self.store.task_head(task_id)))
+        if archived:
+            failure.details.update(recovery_guidance("codex_archive",
+                "Workspace retained. Check for surviving processes before restoring archived tasks."))
         return failure
 
     def admission(self):
@@ -1757,6 +1761,14 @@ class Service(ExtendedControls):
                 and task.get("workspace_execution_project") != task["project"]):
             self.lifecycle.metadata(task_id, {"workspace_execution_project": task["project"]})
 
+    @staticmethod
+    def require_direct_input(task):
+        if task.get("can_accept_direct_input") is False:
+            raise BridgeError("This native child does not accept direct input. Send instructions through its parent.",
+                code="state_conflict",
+                details={"recovery_action": "delegate_to_parent"},
+                next_steps=[f"Use {tool_name('codex_delegate')} on its parent"])
+
     async def start_turn(self, task, prompt, inputs=None, output_schema=None, *, checkpoint=None):
         checkpoint = checkpoint or self.trust.snapshot()
         self.trust.check(checkpoint, task["thread_id"])
@@ -1765,8 +1777,7 @@ class Service(ExtendedControls):
         self.assert_writable_session(task)
         if task["status"] in ACTIVE and not (task["status"] == "starting" and task.get("turn_id") is None and not task.get("turn_start")):
             raise BridgeError("Task became active before turn start; inspect codex_get before sending more work", code='state_conflict')
-        if task.get("can_accept_direct_input") is False:
-            raise BridgeError("Codex owns this child lifecycle; send instructions through its parent using codex_delegate", code='state_conflict')
+        self.require_direct_input(task)
         previous_claim = self.claim_snapshot(task["id"], "turn")
         with self.store.transaction():
             previous, token = self.reserve_turn(task["id"], settings)
@@ -2016,8 +2027,7 @@ class Service(ExtendedControls):
         self.assert_writable_session(task)
         inputs = self.text_input(task["project"], prompt, context_files)
         self.resources.assert_execution(task_id)
-        if task.get("can_accept_direct_input") is False:
-            raise BridgeError("This native child does not accept direct input; use codex_delegate on its parent", code='state_conflict')
+        self.require_direct_input(task)
         checkpoint = self.trust.snapshot()
         await self.add_input_attachments(task, inputs, images, skills)
         if mode == "steer":
@@ -2081,6 +2091,14 @@ class Service(ExtendedControls):
         return self.get(task_id)
 
     async def history(self, task_id, kind="turns", cursor=None, limit=50, turn_id=None):
+        # Direct callers also select a native method. A filter that method
+        # cannot honor must fail before a broader history read.
+        query = {"task_id": task_id, "kind": kind, "limit": limit}
+        if turn_id is not None:
+            query["turn_id"] = turn_id
+        if cursor is not None:
+            query["cursor"] = cursor
+        operation_arguments("codex_history", query)
         task = self.task(task_id)
         if not task.get("thread_id"):
             raise BridgeError("Task has no Codex thread", code='state_conflict')

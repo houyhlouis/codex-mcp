@@ -12,9 +12,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import worktrees as git
+from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.platforms import IS_WINDOWS
+from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError, project_path
-from codex_local_mcp.tools import arguments, dispatch
+from codex_local_mcp.tools import arguments, dispatch, validate
 from tests.helpers import thread_wakeups
 from tests.test_service import ServiceHarness
 
@@ -177,7 +179,14 @@ class ManagedWorktreesTest(ServiceHarness):
         (Path(created["path"]) / "tracked.txt").write_text("handoff content\n")
         handoff = await self.call("handoff", task_id=task["id"])
         self.assertNotIn("patch", handoff)
-        artifact = self.service.get(task["id"], view="artifact", artifact_id=handoff["artifact_id"])["artifact"]
+        link = handoff["artifact_ref"]
+        self.assertEqual(link, {"tool": "codex_get",
+            "arguments": {"task_id": task["id"], "view": "artifact", "artifact_id": handoff["artifact_id"]}})
+        for version in MCP_VERSIONS:
+            for profile in ("full", "core"):
+                descriptor = next(tool for tool in catalog_for(version, profile) if tool["name"] == link["tool"])
+                validate(link["arguments"], descriptor["inputSchema"])
+        artifact = (await dispatch(self.service, link["tool"], link["arguments"]))["artifact"]
         data = base64.b64decode(artifact["data"])
         self.assertIsNone(artifact["next_offset"])
         self.assertEqual(len(data), handoff["size_bytes"])

@@ -29,6 +29,21 @@ def encoded_size(value):
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
+def catalog_bytes(value):
+    """The UTF-8 representation shared by tools/list accounting and stdio."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class CatalogResult(dict):
+    """Mark the sole kind of reply serialized with compact separators."""
+
+    def __init__(self, value, budget, *, modern=False):
+        super().__init__(value)
+        if len(catalog_bytes(self)) > budget:
+            label = "Modern MCP" if modern else "MCP"
+            raise BridgeError(f"{label} tool catalog exceeds {budget} bytes", code="result_too_large")
+
+
 def tool_result(value, *, structured=True):
     result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": False}
     if structured:
