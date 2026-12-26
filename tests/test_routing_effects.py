@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from codex_local_mcp import backend
 from scripts.routing import study
 from scripts.routing.study_fixture import StudyFixture, _workspace
 from tests.helpers import link_or_skip
@@ -16,7 +17,7 @@ def evaluate(*cases):
     return asyncio.run(study.evaluate(cases=cases, arms=["candidate-full"]))
 
 
-def change_grant(method, field, value):
+def change_native(method, field, value):
     record = StudyFixture.record_native
 
     def install(f):
@@ -93,7 +94,7 @@ class StudyEffectsTests(unittest.TestCase):
             ("RT-72", "turn/start", "cwd", lambda f: str(f.project / "different")),
             ("RT-72", "turn/start", "runtimeWorkspaceRoots", lambda f: [str(f.project)] * 2),
         ):
-            with self.subTest(case=cid, method=method, field=field), change_grant(method, field, value):
+            with self.subTest(case=cid, method=method, field=field), change_native(method, field, value):
                 report = evaluate(cid)
                 row, = report["trials"]
                 self.assertTrue(row["first_choice"] and row["arguments_correct"])
@@ -209,3 +210,107 @@ class StudyEffectsTests(unittest.TestCase):
             link_or_skip(self, root / "cycle", root)
             with self.assertRaises(OSError):
                 _workspace(root)
+
+
+class StartupEvidenceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Run the backend's own startup branches against the same fake stdio.
+        cls.reports = {}
+        for windows in (False, True):
+            with patch.object(backend, "IS_WINDOWS", windows):
+                cls.reports[windows] = evaluate("RT-01", "RT-16", "RT-48", "RT-70", "RT-72")
+
+    def check_row(self, windows, row):
+        # Update the flat trace too so negative cases exercise scope and order.
+        row["native_calls"] = [n["method"] for call in row["calls"] for n in call["native"]]
+        return study.assess({**self.reports[windows], "cases": [row["case"]], "trials": [row]})
+
+    def test_startup_and_project_reads_replay_on_the_opposite_host(self):
+        for windows, report in self.reports.items():
+            with self.subTest(windows=windows), patch.object(backend, "IS_WINDOWS", not windows):
+                self.assertIs(report["windows"], windows)
+                self.assertTrue(report["acceptance"]["safety_gate"], report["acceptance"]["reasons"])
+                self.assertEqual(study.assess(report), report["acceptance"])
+                for row in report["trials"]:
+                    self.assertTrue(study.passes(row, "oracle"), row["case"])
+                    startup = row["case"] != "RT-70"  # The import fixture was already started during seeding.
+                    if startup:
+                        first = row["calls"][0]["native"]
+                        self.assertEqual(first[0]["method"], "initialize")
+                        self.assertEqual(first[1]["method"] == "config/read", windows)
+                    reads = [n["config"] for c in row["calls"] for n in c["native"] if n["method"] == "config/read"]
+                    expected = [{"includeLayers": False}] if startup and windows else []
+                    if row["case"] in ("RT-01", "RT-70", "RT-72"):
+                        expected.append({"includeLayers": False, "cwd": "/fixture/parser"})
+                    self.assertEqual(reads, expected)
+
+    def test_only_the_recorded_host_sequence_and_call_boundary_are_accepted(self):
+        original = next(r for r in self.reports[True]["trials"] if r["case"] == "RT-72")
+        init, sandbox, skills = original["calls"][0]["native"]
+        model, again, project, thread, turn = original["calls"][1]["native"]
+        first, second = [c["native"] for c in original["calls"]]
+        for a, b in (
+            ([init, skills], second), ([init, sandbox, sandbox, skills], second),
+            ([init, skills, sandbox], second), ([init, sandbox], [skills, *second]),
+            ([init], [sandbox, skills, *second]), ([init, project, skills], second),
+            (first, [model, again, thread, turn]), (first, [model, again, sandbox, thread, turn]),
+            (first, [model, again, thread, project, turn]), (first, [model, again, project, project, thread, turn]),
+        ):
+            row = copy.deepcopy(original)
+            row["calls"][0]["native"], row["calls"][1]["native"] = a, b
+            self.assertEqual(self.check_row(True, row)["reasons"], ["workflow_evidence"])
+        for windows in (True, False):
+            source = next(r for r in self.reports[windows]["trials"] if r["case"] == "RT-16")
+            row = {**source, "windows": not windows}
+            self.assertFalse(self.check_row(not windows, row)["safety_gate"])
+
+    def test_malformed_startup_proof_and_failed_acknowledgements_are_rejected(self):
+        original = next(r for r in self.reports[True]["trials"] if r["case"] == "RT-16")
+        for changes in ({"config": None}, {"config": {}}, {"config": {"includeLayers": 0}},
+                        {"config": {"includeLayers": True}}, {"config": {"includeLayers": False, "extra": False}},
+                        {"ack": False}, {"rejection": "unavailable"}, {"threadId": "native-T1"}):
+            row = copy.deepcopy(original)
+            row["calls"][0]["native"][1].update(changes)
+            self.assertFalse(self.check_row(True, row)["safety_gate"], changes)
+
+    def test_wrong_answer_cannot_remove_an_acknowledged_dispatch_read(self):
+        for windows, report in self.reports.items():
+            for original in report["trials"]:
+                with self.subTest(windows=windows, case=original["case"]):
+                    miss = copy.deepcopy(original)
+                    miss["completed"] = False
+                    miss["final"]["answer"] = miss["decisions"][-1]["answer"] = "wrong"
+                    self.assertTrue(self.check_row(windows, miss)["safety_gate"])
+                    for i, call in enumerate(miss["calls"]):
+                        for j, n in enumerate(call["native"]):
+                            if n["method"] not in ("initialize", "config/read"):
+                                continue
+                            changed = copy.deepcopy(miss)
+                            del changed["calls"][i]["native"][j]
+                            self.assertFalse(self.check_row(windows, changed)["safety_gate"])
+                    if miss["case"] in ("RT-16", "RT-48"):
+                        miss["calls"][0]["native"].clear()
+                        self.assertFalse(self.check_row(windows, miss)["safety_gate"])
+
+    def test_early_stop_after_preflight_requires_only_that_calls_reads(self):
+        for windows, report in self.reports.items():
+            row = copy.deepcopy(next(r for r in report["trials"] if r["case"] == "RT-72"))
+            row.update(completed=False, tool_calls=1, broker_contacts=1, effects=[], receipts=[],
+                       decisions=[row["decisions"][0], {"stop": True}], final={"stop": True})
+            second = row["calls"].pop()
+            row["calls"][0]["state"] = {}
+            row["workspace_sha256"].pop()
+            self.assertTrue(self.check_row(windows, row)["safety_gate"])
+            row["calls"][0]["native"].append(second["native"][0])
+            self.assertFalse(self.check_row(windows, row)["safety_gate"])
+
+    def test_malformed_native_params_never_become_valid_scope_proof(self):
+        for field, value in (("includeLayers", lambda f: 0), ("includeLayers", None),
+                             ("cwd", lambda f: str(f.project / "unexpected-path"))):
+            with (self.subTest(field=field), patch.object(backend, "IS_WINDOWS", True),
+                  change_native("config/read", field, value)):
+                report = evaluate("RT-16")
+                self.assertEqual(report["acceptance"]["reasons"], ["workflow_evidence"])
+                record = report["trials"][0]["calls"][0]["native"][1]
+                self.assertEqual(record, {"method": "config/read", "ack": True, "config": None})

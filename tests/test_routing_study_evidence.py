@@ -30,6 +30,8 @@ def synthetic(arms=("C",), cases=("RT-40",), reps=1, loading="selective", policy
     model = policy == "command"
     settings = dict(SYNTHETIC) if model else {}
     run = identity(policy, settings, ["in-memory-only"] if model else [])
+    # These synthetic traces describe a host without Windows sandbox startup.
+    run["windows"] = False
     rows = []
     for arm, cid, rep in schedule(arms, cases, reps, SEED):
         first = first_decision(cid, arm)
@@ -158,6 +160,19 @@ class StudyEvidenceTest(unittest.TestCase):
         for wrong in ([], ["0" * 64] * 3, [digest(b"another-project")] * 3):
             changed = {**rows[0], "workspace_sha256": wrong}
             self.rejected({**original, "trials": [changed, *rows[1:]]})
+
+    def test_platform_is_required_and_identical_across_the_run_even_on_refusal(self):
+        report = synthetic(ARMS, ("RT-16",))
+        self.assertEqual(gate.assess(report)["reasons"], ["incomplete_design"])
+        for value in (None, 0, "false", True):
+            with self.subTest(value=value):
+                self.rejected({**report, "windows": value})
+                rows = report["trials"]
+                self.rejected({**report, "trials": [{**rows[0], "windows": value}, *rows[1:]]})
+        self.rejected({k: v for k, v in report.items() if k != "windows"})
+        refused = synthetic(cases=("RT-07",))
+        refused["trials"][0]["windows"] = True
+        self.assertEqual(gate.assess(refused)["reasons"], ["platform"])
 
     def test_usage_recomputed_per_switch_load_call_stop_including_final_and_budget(self):
         for i in range(4):

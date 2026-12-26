@@ -4,6 +4,8 @@ import asyncio
 import time
 from contextlib import asynccontextmanager, suppress
 
+from codex_local_mcp import backend
+
 from . import study_outcomes as outcomes
 from .judging import Observations
 from .protocol import compact
@@ -155,7 +157,8 @@ async def command_session(command):
 
 
 def identity(policy, settings, command):
-    return {"policy": policy, "design_sha256": DESIGN_SHA256, "settings_sha256": digest(compact(settings)),
+    return {"policy": policy, "windows": backend.IS_WINDOWS,
+            "design_sha256": DESIGN_SHA256, "settings_sha256": digest(compact(settings)),
             "driver_sha256": digest(compact(list(command)))}
 
 

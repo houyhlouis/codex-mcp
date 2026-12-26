@@ -66,7 +66,7 @@ def native_calls(records):
     """Preserve native read scope and explicit rejections alongside the public call."""
     trace = []
     for record in records:
-        entry = _take(record, "method ack rejection thread turn request task grant")
+        entry = _take(record, "method ack rejection thread turn request task grant config")
         params = record.get("params", {})
         entry.update(_take(params, "threadId turnId expectedTurnId"))
         trace.append(entry)
@@ -268,7 +268,7 @@ def _effect_matches(effect, call, rule):
 
 def _native(row, rule):
     trace = [n for c in row["calls"] for n in c["native"]]
-    if [n["method"] for n in trace] != row["native_calls"]:
+    if type(row.get("windows")) is not bool or [n["method"] for n in trace] != row["native_calls"]:
         return False
     for effect in row["effects"]:
         index = effect["call"]
@@ -276,6 +276,14 @@ def _native(row, rule):
                 or not _effect_matches(effect, row["calls"][index - 1], rule)):
             return False
     expected = READS.get(rule, "").split()
+    project_call = None
+    if "config/read" in expected:
+        project_call = 2 if rule == "preflight_start" else 1
+    # AppServer.start checks the Windows sandbox once, before any project
+    # discovery. Use the run's origin even when replaying on another host.
+    windows_check = row["windows"] and expected[:1] == ["initialize"]
+    if windows_check:
+        expected.insert(1, "config/read")
     targets = {"native-T1"}
     if rule in ("import_session", "restricted_import"):
         targets = {"native-root"}
@@ -287,8 +295,39 @@ def _native(row, rule):
         targets = {"native-P1"}
     reads = []
     for number, call in enumerate(row["calls"], 1):
-        for n in call["native"]:
+        native = call["native"]
+        # A wrong final answer cannot erase reads made by a successful call.
+        # A stop before the second public call still needs only the preflight.
+        if expected[:1] == ["initialize"]:
+            split = expected.index("skills/list") + 1 if rule == "preflight_start" else len(expected)
+            required = expected[:split] if number == 1 else expected[split:]
+            if call["ok"] and [n["method"] for n in native[:len(required)]] != required:
+                return False
+            if number == 1 and rule == "preflight_start" and len(native) > split:
+                return False
+            if number == 1 and windows_check and native and [n["method"] for n in native[:2]] != expected[:2]:
+                return False
+        project_seen = False
+        for position, n in enumerate(native):
             method = n["method"]
+            if method == "initialize" and (number != 1 or position != 0):
+                return False
+            if method == "config/read":
+                scope = {"includeLayers": False}
+                if not (windows_check and number == 1 and position == 1):
+                    # The separate project read is part of thread setup,
+                    # including the second public call after skill preflight.
+                    if number != project_call or project_seen:
+                        return False
+                    if call["ok"] and (position + 1 == len(native) or native[position + 1]["method"] not in (
+                            "thread/start", "thread/fork", "thread/resume")):
+                        return False
+                    scope["cwd"] = fixture.WORKDIR
+                    project_seen = True
+                if v2.compact(n) != v2.compact({"method": method, "ack": True, "config": scope}):
+                    return False
+            elif "config" in n:
+                return False
             if method == REJECTED.get(rule):
                 if n["ack"] is not False or n.get("rejection") != OPTIONAL:
                     return False
@@ -319,6 +358,8 @@ def _native(row, rule):
             if rule == "historical_items" and method in ("thread/read", "thread/turns/list", "thread/items/list"):
                 continue
             reads.append(method)
+        if call["ok"] and number == project_call and not project_seen:
+            return False
     if not row["completed"]:
         return reads == expected[:len(reads)]
     required = {"historical_items": "thread/items/list", "enumerate_children": "thread/list",

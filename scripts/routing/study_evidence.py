@@ -15,7 +15,7 @@ from .study_protocol import (
 from .study_replay import replay
 from .study_statistics import COUNTS, METRICS, REPETITIONS, TAIL, TOKENS, Cell, contrast, summary
 
-IDENTITY = {"policy", "design_sha256", "driver_sha256", "settings_sha256", "loading"}
+IDENTITY = {"policy", "design_sha256", "driver_sha256", "settings_sha256", "loading", "windows"}
 HEADER = IDENTITY | {"version", "settings", "seed", "repetitions", "cases", "arms", "trials"}
 FLAGS = {*METRICS, "correct_refusal", "correct_handoff", "outcome_known", "measured_usage"}
 LISTS = {"decisions", "calls", "forms_requested", "native_calls", "effects", "unexpected_effects",
@@ -94,6 +94,7 @@ def _order(arm, rep):
 
 def _header(report):
     _require(HEADER <= report.keys() <= HEADER | {"acceptance", "elapsed_seconds"}, "manifest")
+    _require(type(report["windows"]) is bool, "platform")
     arms, cases, reps = report["arms"], report["cases"], report["repetitions"]
     _require(type(report["version"]) is int and report["version"] == DESIGN["version"]
              and report["design_sha256"] == DESIGN_SHA256 and report["loading"] in DESIGN["loading"]
@@ -234,6 +235,7 @@ def _row(row, trial, report, measurements, states, cell):
     _require(fields <= row.keys() <= fields | {"reconnect", "reported_tokens", *TOKENS}, "record")
     _require(type(row["repetition"]) is int and (row["arm"], row["case"], row["repetition"]) == trial,
              "pairing")
+    _require(row["windows"] is report["windows"], "platform")
     _require(all(row[k] == report[k] for k in IDENTITY), "provenance")
     _require(row["tool_order"] == _order(arm, rep), "tool_order")
     workspace = row["workspace_sha256"]

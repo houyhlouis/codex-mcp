@@ -142,6 +142,15 @@ class StudyFixture(fixture.Fixture):
                 "cwd": params.get("cwd") == str(self.project),
                 "runtimeWorkspaceRoots": params.get("runtimeWorkspaceRoots") == [str(self.project)]}
 
+    def config_read(self, params):
+        """Retain only the two exact read shapes. Never copy an unexpected path or option."""
+        if params.get("includeLayers") is False:
+            if params.keys() == {"includeLayers"}:
+                return {"includeLayers": False}
+            if params.keys() == {"includeLayers", "cwd"} and params["cwd"] == str(self.project):
+                return {"includeLayers": False, "cwd": fixture.WORKDIR}
+        return None
+
     def record_native(self):
         super().record_native()
         recorded = self.service.backend.call
@@ -149,6 +158,7 @@ class StudyFixture(fixture.Fixture):
         async def track(method, params, **options):
             start = len(self.native)
             grant = self.grant(params) if method in GRANT_METHODS else None
+            config = self.config_read(params) if method == "config/read" else None
             try:
                 result = await recorded(method, params, **options)
                 if grant and method != "turn/start" and result.get("approvalsReviewer") != "user":
@@ -161,6 +171,8 @@ class StudyFixture(fixture.Fixture):
             finally:
                 if grant:
                     self.native[start]["grant"] = grant
+                if method == "config/read":
+                    self.native[start]["config"] = config
 
         self.service.backend.call = track
 
