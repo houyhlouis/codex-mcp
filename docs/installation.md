@@ -4,6 +4,8 @@ English | [简体中文](installation.zh-CN.md) · [Back to README](../README.md
 
 The [README](../README.md#installation) has the step-by-step installation guide for most people. This page covers the other options.
 
+The latest published release is [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), published on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`. This page covers the unreleased `0.5.0` candidate. Users staying on `v0.4.0` should clone with `git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git`, use the [`v0.4.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README contains outdated release labels.
+
 - [How the server is started](#how-the-server-is-started)
 - [MCP client configurations](#mcp-client-configurations)
 - [Installing as a Python package (optional)](#installing-as-a-python-package-optional)
@@ -33,11 +35,11 @@ The first request that needs the **broker** must find a trusted Codex executable
 | `server.py backup` | Save a copy of the state database. See [backing up and cleaning up](#backing-up-and-cleaning-up). |
 | `server.py prune` | Remove old data from the state database, after showing a plan. |
 | `server.py incident-export` | Write the structure of a task, without its content, for a bug report. See [reporting a problem](troubleshooting.md#reporting-a-problem). |
-| `server.py worktree` | Prepare, inspect, hand off or remove a Git worktree from a terminal; the same helper as [`codex_worktrees`](tools.md#worktrees). Use it while no Codex task works in the main checkout. |
+| `server.py worktree` | Prepare, inspect, hand off, or remove a Git worktree from a terminal, using the same helper as [`codex_worktrees`](tools.md#worktrees). Use it while no Codex task works in the main checkout. |
 | `server.py call TOOL --args JSON` | Call one tool directly for diagnosis. Accepts optional `--tool-profile` (`full` default, `core`, `v0.4-full` or `v0.4-core`). |
 | `server.py --version` | Print the version. |
 
-Global options such as `--config` go **before** the command: `server.py --config /path/config.toml serve`.
+Global options such as `--config` go **before** the command, for example `server.py --config /path/config.toml serve`.
 
 ## MCP client configurations
 
@@ -93,12 +95,12 @@ On Windows:
 
 ### Other MCP clients
 
-A client works if it can start a **stdio** server and speaks one of the MCP versions listed below. Configure:
+A client works if it can start a **stdio** server and speaks one of the MCP versions listed below. Configure these entries.
 
-- **command:** `python3` (Windows: `py`)
-- **arguments:** `/absolute/path/to/codex-mcp/server.py serve` (Windows: `-3 C:\path\to\codex-mcp\server.py serve`)
+- **Command** `python3` (Windows `py`)
+- **Arguments** `/absolute/path/to/codex-mcp/server.py serve` (Windows `-3 C:\path\to\codex-mcp\server.py serve`)
 
-**Supported MCP versions:** 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 and 2026-07-28. On 2026-07-28 only the stdio transport is supported, and the optional Tasks extension is available; see the [tool reference](tools.md#mcp-2026-07-28-and-tasks).
+**Supported MCP versions** are 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, and 2026-07-28. On 2026-07-28 only the stdio transport is supported, and the optional Tasks extension is available. See the [tool reference](tools.md#mcp-2026-07-28-and-tasks).
 
 **Approval prompts** appear inside the client only if it supports *form elicitation* (MCP 2025-06-18 or newer). With any other client, approve requests in a terminal with `python3 server.py review REQUEST_ID`. Everything else works the same.
 
@@ -114,9 +116,9 @@ The bridge does not advertise experimental `requiredHumanApproval`. For [managed
 - `core` is optional with `16` tools (including all `codex_options` kinds and `codex_status` `health`/`limits`, with `codex_list` restricted to `source: "bridge"`). Formal measured comparison has not passed for recommending `core` as default, though exploratory first-action pilots are recorded in [development](development.md#2026-12-25-stage-6-ordered-interface-comparisons).
 - `v0.4-full` and `v0.4-core` are explicit migration profiles that retain the released `34` and `17` `v0.4.0` public names, allowlists, input spellings and guidance. Their old descriptor catalogs remain unchanged. The only intentional compatibility instruction text difference is that `v0.4-core` restart guidance names `--tool-profile v0.4-full` explicitly, because `--tool-profile full` selects current names.
 
-See the profile section in [Tool profiles](tools.md#tool-profiles) for the full tool lists, shared-name rule and refusal details.
+See [Tool profiles](tools.md#tool-profiles) for the full tool lists, shared-name rule, and refusal details, and see the [migration table](tools.md#migrating-pinned-040-allowlists) for every `v0.4.0` route and paging change.
 
-Canonical `full` and `core` discovery omits legacy names. Canonical `full` and `core` clients use `operation_id` on keyed mutations and `pending_request_id` on approval flows, and `full` and `core` reject `request_id` on tool inputs with `invalid_arguments`. Legacy profiles preserve old caller vocabulary, real receipts and forms, while current runtime safety and argument rules still apply to fresh requests. For example, never supply `expected_turn_id` on a new `follow_up`, and `output_schema` (even `{}`) is invalid on steering. Affected clients include cached or typed tool schemas, generated clients, prompts and allowlists.
+Canonical `full` and `core` discovery omits legacy names. Canonical `full` and `core` clients use `operation_id` on keyed mutations (`codex_projects` selection and creation take no key) and `pending_request_id` on approval flows, and `full` and `core` reject `request_id` on tool inputs with `invalid_arguments`. Legacy profiles preserve old caller vocabulary, real receipts, and forms, while current runtime safety and argument rules still apply to fresh requests. For example, never supply `expected_turn_id` on a new `follow_up`, and `output_schema` (even `{}`) is invalid on steering. Affected clients include cached or typed tool schemas, generated clients, prompts, and allowlists.
 
 To select a profile in a client configuration, add `"--tool-profile"` and the profile name right after `"serve"` in `args` and leave the rest of the entry unchanged (including `"-3"` on Windows or `"python3"` for WSL). For Claude Code:
 
@@ -140,7 +142,7 @@ codex-local-mcp --version
 
 Then use `codex-local-mcp serve` in your client configuration, for example `claude mcp add --transport stdio --scope user codex -- codex-local-mcp serve`. On Linux distributions that block system-wide `pip`, use `pipx install .` or a virtual environment. After updating the source, run `pip install .` again.
 
-Note the three names: the repository is `codex-mcp`, the package and its command are `codex-local-mcp`, and the Python module is `codex_local_mcp`. The package is not on PyPI, so `pip install codex-local-mcp` does not work. Always install from the folder.
+The three names are distinct. The repository is `codex-mcp`, the package and its command are `codex-local-mcp`, and the Python module is `codex_local_mcp`. The package is not on PyPI, so `pip install codex-local-mcp` does not work. Always install from the folder.
 
 ## Using a configuration file
 
@@ -195,11 +197,51 @@ Omit `--config FILE` if you use default settings. The MCP server then connects t
 
 ## Verifying an installation
 
+`--version` prints `codex-local-mcp 0.4.0` for released [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), or `codex-local-mcp 0.5.0` for a checked-out reviewed `0.5.0` candidate commit.
+
+macOS / Linux
+
 ```bash
-python3 server.py --version     # codex-local-mcp 0.5.0
+python3 server.py --version
 python3 server.py status        # "signed_in": true, codex_version 0.167.0+
+```
+
+Windows (PowerShell)
+
+```powershell
+py -3 server.py --version
+py -3 server.py status
+```
+
+Run only the single matching model-list check for your checked-out version. A real released `v0.4.0` checkout uses its default `full` catalog, so do not pass `--tool-profile v0.4-full` to that older version. On the `0.5.0` candidate, `v0.4-full` and `v0.4-core` retain `codex_models` only in explicit compatibility mode.
+
+**Released `v0.4.0` (macOS / Linux)**
+
+```bash
+python3 server.py call codex_models --args '{"limit": 3}'
+```
+
+**Candidate `0.5.0` canonical `full` (macOS / Linux)**
+
+```bash
 python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 ```
+
+On Windows PowerShell, pass the JSON over stdin to preserve quoting on older versions.
+
+**Released `v0.4.0` (Windows PowerShell)**
+
+```powershell
+'{"limit": 3}' | py -3 server.py call codex_models --args -
+```
+
+**Candidate `0.5.0` canonical `full` (Windows PowerShell)**
+
+```powershell
+'{"kind": "models", "limit": 3}' | py -3 server.py call codex_options --args -
+```
+
+For an ordinary successful `codex_start`, `server.py call` prints the plain task record JSON object with top-level `id`. MCP `2025-06-18` and newer return `result.structuredContent.id`, while earlier text-only revisions require parsing `result.content[0].text` as JSON and reading its `id`. Pass that value as `task_id` on later calls, and never use raw `result.id` or the JSON-RPC `id`. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is not `task_id`.
 
 None of these runs a model. To run the offline test suite, which needs no Codex sign-in, see [development](development.md).
 
@@ -232,6 +274,8 @@ The `compatibility` field in `status` identifies the tested versions (`0.167.0` 
 | Sign-in with an API key | not verified | |
 
 These checks cover specific messages and flows. How a client displays a prompt or handles a long wait needs separate testing. See [validation status](development.md#validation-status) for dated results, including which releases skipped live tests.
+
+The Glama inspection published on `2026-12-20` reported grade `B 3.2` without independently publishing the inspected commit. On `2026-12-26`, the [Glama schema listing](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) still showed the `34` `v0.4.0` tool names. Unreleased `0.5.0` has no verified TDQS, and the README badge does not reflect current CI status or a `0.5.0` score.
 
 ## Backing up and cleaning up
 
@@ -289,20 +333,41 @@ After a cleanup, an old event cursor or an old operation key gets a clear error 
 
 ## Updating
 
-Before updating from `v0.4.0` (released 2026-12-20 at `55498873463dc6eb97123da183c8c443ac9b612a`) to the unreleased `0.5.0` candidate, save an isolated [private backup](#backing-up-and-cleaning-up), inspect in-flight work, and stop the old broker with its original settings. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`. Keep storage layout 11 intact.
+Before updating from [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0) (published `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`) to a reviewed checkout of the unreleased `0.5.0` candidate, follow these steps.
 
-```bash
-cd codex-mcp
-python3 server.py backup --destination /private/path/state-v0.4.0.bak
-python3 server.py stop
-git pull
-```
+1. Save an isolated [private backup](#backing-up-and-cleaning-up), inspect in-flight work, check `git status` if you use Git, and stop the old broker with its original settings. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`. Storage layout 11 stays intact.
 
-Use an isolated private folder outside any project for `--destination`, or omit `--destination` to write inside the state folder. For a ZIP installation, stop the broker before replacing the folder with the new archive. Stopping the broker before replacing files prevents the old broker from loading new code. `stop` ends running turns, while commands started by those turns can continue running. A task interrupted by `stop` keeps its project reserved until you call `codex_resume` for it (see [Commands that keep running](troubleshooting.md#commands-that-keep-running)).
+   ```bash
+   cd codex-mcp
+   python3 server.py backup --destination /private/path/state-v0.4.0.bak
+   python3 server.py stop
+   git status
+   ```
 
-After updating, restart your MCP client, reconnect and refresh `tools/list` so cached or typed tools, generated clients, prompts and allowlists load the current schemas. Inspect any in-flight or uncertain work with `codex_get` and `codex_history` before proceeding. If you skip `stop`, tool calls fail with *"A broker started by a different version or configuration is still running"* until you stop the old broker.
+   Use an isolated private folder outside any project for `--destination`, or omit `--destination` to write inside the state folder. On Windows, use `py -3`.
 
-Canonical `full` and `core` clients use `operation_id` on keyed mutations and `pending_request_id` on approval flows. Clients that still require `v0.4.0` names, allowlists or `request_id` inputs can pass `--tool-profile v0.4-full` or `--tool-profile v0.4-core` to `serve` or `call` throughout `0.5.x`. Keep profiles out of shared broker settings. A raw native child cursor kept from a pre-upgrade `0.4` broker must restart discovery. Migration clients can continue to use a discovery pass followed by a cached offset pass, while current callers use a single `nextCursor` to `cursor` sequence and keep `limit`, parent and archive filters scoped. Restoring an older backup loses changes made after that backup. Active handles can expire, and mutations are never replayed automatically.
+2. Update the folder after stopping the broker, so the old broker never loads new code. `stop` ends running turns, while commands started by those turns can continue running. A task interrupted by `stop` keeps its project reserved until you call `codex_resume` for it (see [Commands that keep running](troubleshooting.md#commands-that-keep-running)).
+
+   - **Ordinary branch clone with a clean working tree.** Run `git pull --ff-only`.
+   - **Detached release-tag clone (such as `--branch v0.4.0`).** A simple `git pull` does not advance a detached tag. Run `git fetch --tags`, then replace `TAG_OR_REVIEWED_SHA` with the target tag or reviewed commit SHA and run `git checkout --detach TAG_OR_REVIEWED_SHA` only after protecting any uncommitted work. If you have local edits, clone into a separate folder instead of discarding them.
+   - **New clone for a reviewed `0.5.0` commit.** Run `git clone https://github.com/houyhlouis/codex-mcp.git`, enter the folder, replace `REVIEWED_COMMIT_SHA` with the reviewed commit SHA after protecting any uncommitted work, and run `git checkout --detach REVIEWED_COMMIT_SHA`.
+   - **ZIP installation.** Replace the folder with the archive for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases).
+
+3. Check the updated version (`codex-local-mcp 0.5.0` for the candidate, or `codex-local-mcp 0.4.0` when staying on `v0.4.0`).
+
+   ```bash
+   python3 server.py --version
+   ```
+
+   ```powershell
+   py -3 server.py --version
+   ```
+
+4. Restart your MCP client, reconnect, and refresh `tools/list` so cached or typed tools, generated clients, prompts, and allowlists load the current schemas. Inspect any in-flight or uncertain work with `codex_get` and `codex_history` before proceeding. If you skip `stop`, tool calls fail with *"A broker started by a different version or configuration is still running"* until you stop the old broker.
+
+Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` on keyed mutations (`codex_projects` selection and creation take no key) and `pending_request_id` on approval flows. Clients that still require `v0.4.0` names, allowlists, or `request_id` inputs can pass `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) to `serve` or `call` through `0.5.x`. Keep profiles out of shared broker settings. See the [migration table](tools.md#migrating-pinned-040-allowlists).
+
+A raw native child cursor kept from a pre-upgrade `0.4` broker must restart discovery. Migration clients can continue to use a discovery pass followed by a cached offset pass, while current callers use a single `nextCursor` to `cursor` sequence and keep `limit`, parent, and archive filters scoped. Restoring an older backup loses changes made after that backup. Active handles can expire, and mutations are never replayed automatically.
 
 If you are upgrading from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](configuration.md#toolchain-paths) before starting the updated broker.
 

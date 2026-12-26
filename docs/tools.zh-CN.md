@@ -44,6 +44,8 @@
 | `operation_id` | 调用方为单个需标识的状态变更操作选择的防重复标识 |
 | `pending_request_id` | 服务器为单个待处理问题或审批分配的句柄 |
 
+对于普通的成功 `codex_start` 回复，请将返回任务记录中的 `id` 字段作为后续调用的 `task_id`。`server.py call` 输出带有顶层 `id` 的 JSON 对象。`2025-06-18` 及更新的 MCP 版本在 `result.structuredContent.id` 中返回该值，更早的纯文本版本需要把 `result.content[0].text` 解析为 JSON 后再读取 `id`。绝不要使用原始 `result.id` 或 JSON-RPC 的 `id`，也请将 MCP Tasks 的 `taskId` 句柄与它区分开。
+
 **重放、校验与恢复。** 用同一个 `operation_id` 和完全相同的参数重复调用会返回已保存的响应，绝不会再次分派。用同一个标识传入不同参数会被拒绝。如果标识已存在于存储的 `operations` 或 `operation_tombstones` 表中，回执查找会在更严格的新静态校验之前执行，确保原有回执、冲突、不确定记录和过期墓碑记录仍按原样返回。确定的派发前拒绝会将 `uncertain` 设为 `false`。没有部分生效的明确原生拒绝同样将 `uncertain` 设为 `false`，用同一标识原样重试时会保留已知失败结果。发生不确定或部分生效的情况（`uncertain: true`）后，请先检查 `codex_get`、`codex_events` 和 `codex_history` 再行动，切勿盲目重放。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态，新工作需使用新的 `operation_id`。
 
 支持多种操作的工具中，`codex_settings`、`codex_queue`、`codex_terminals`、`codex_goal`、`codex_worktrees` 和 `codex_plans` 仅在执行需要操作标识的状态变更操作时要求 `operation_id`，仅限 `full` 的 `codex_import` 始终要求 `operation_id`（显式的 `v0.4-full` 保留 `codex_sessions`）。`codex_projects` 的 `select` 和 `create` 行为确定，所有操作均无需操作标识。当前的选择器契约严格校验每种操作，误传其他操作的参数会被拒绝，并收到类似 `codex_queue action=delete: argument prompt does not apply` 的提示。已保存的早期回执在重放时仍保留历史指纹匹配规则。

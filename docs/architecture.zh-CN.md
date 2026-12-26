@@ -35,7 +35,7 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`forms.py`](../codex_local_mcp/forms.py) | 面向原生接收与所有审核路径的统一非凭据表单策略，处理 `user_input` 与 `elicitation`（封闭标量 schema、大小与选项限制、敏感词识别、拒绝 URL 模式正向接受） |
 | [`approvals.py`](../codex_local_mcp/approvals.py) | 从 `service.py` 拆分的原生审批接收、文件提案跟踪与修订号更新、路径和权限校验以及一次性投递 |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | 服务器指令，以及两个 MCP 适配器和 `review` 共用的人工审核提示、表单和 schema |
-| [`profiles.py`](../codex_local_mcp/profiles.py) | 供 `serve` 和 `call` 使用的前端静态工具集配置（`full`、`core`、`v0.4-full` 和 `v0.4-core`）。在 `core` 上拒绝 `codex_list` `source: "native"`，并选择 `native_discovery` 与 `v04_subagents` broker 方法。broker 按稳定的内部操作分派 |
+| [`profiles.py`](../codex_local_mcp/profiles.py) | 供 `serve` 和 `call` 使用的前端静态工具集配置（`full`、`core`、`v0.4-full` 和 `v0.4-core`）。在 `core` 上拒绝 `codex_list` `source: "native"`，并选择 `native_discovery`、`v04_subagents` 与 `v04_plans` broker 方法。broker 按稳定的内部操作分派 |
 | [`legacy_catalog.py`](../codex_local_mcp/legacy_catalog.py) | 打包保存的 `v0.4.0` 描述符、Schema、提示与指令（`55498873463dc6eb97123da183c8c443ac9b612a`），在 `present_result` 中隐藏较新的续查字段，并在共享 broker 扫描之上保留两阶段 `v0.4` 子代理扫描 |
 | [`operation_contracts.py`](../codex_local_mcp/operation_contracts.py) | 稳定的内部 broker 操作族（`OPERATIONS`）、选项、副作用、默认值与示例，以及当前公开（`PUBLIC_OPERATIONS`）和 `core`（`CORE_OPERATIONS`）工具集界面 |
 | [`operation_arguments.py`](../codex_local_mcp/operation_arguments.py) | 将 MCP 与 broker 输入规范化为内部 `request_id` 解码以服务指纹和计划节点绑定，仅在比较历史指纹时恢复旧版默认值，并校验所选的公开契约 |
@@ -99,7 +99,7 @@ sequenceDiagram
     participant Codex as Codex
     Main->>Bridge: codex_start(prompt)
     Bridge->>Codex: thread/start + turn/start
-    Bridge-->>Main: task_id
+    Bridge-->>Main: 任务记录（id）
     Codex->>Bridge: ask_parent(question)
     Note over Bridge: 保存待处理请求
     Main->>Bridge: codex_events(task_id, cursor)
@@ -119,7 +119,8 @@ sequenceDiagram
 
 | 标识 | 含义 |
 |---|---|
-| `task_id` | 桥接服务用于指代一个对话的句柄（也适用于已验证的子代理和导入的会话） |
+| `task_id` | 桥接服务用于指代一个对话的句柄（也适用于已验证的子代理和导入的会话）。普通的 `codex_start` 成功后，从返回的任务记录中读取 `id` 并在后续调用中作为 `task_id` 传入（`server.py call` 打印顶层 `id`，MCP `2025-06-18` 及更新版本返回 `result.structuredContent.id`，仅返回文本的旧版本需将 `result.content[0].text` 解析为 JSON 后读取 `id`）。切勿使用裸 `result.id` 或 JSON-RPC 的 `id` |
+| MCP `taskId` | MCP `2026-07-28` Tasks 扩展下供 `tasks/get`、`tasks/update` 和 `tasks/cancel` 使用的不透明句柄，不同于桥接 `task_id` 和 `pending_request_id` |
 | `thread_id` | Codex 自己的对话 ID |
 | `turn_id` | 对话中的一个工作回合 |
 | `operation_id` | 需要操作标识的状态变更操作的防重复标识（`codex_projects` 无需操作标识）。标准的 `full` 和 `core` 客户端使用 `operation_id`，`request_id` 仅在 `v0.4-full` 和 `v0.4-core` 上接受 |
@@ -130,7 +131,7 @@ sequenceDiagram
 - 任务状态和收到的事件会一起提交到 SQLite。
 - 标准的 `full` 和 `core` 发现响应不包含旧版名称，对需要操作标识的变更操作只公开 `operation_id`，对审批流程（`codex_requests` `view: "details"`、`codex_prompt_human` 和 `codex_respond`）只公开 `pending_request_id`。`codex_projects` 的选择和创建仍无需操作标识。在 `full` 或 `core` 上传入 `request_id` 会失败并返回 `invalid_arguments`。显式指定 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 可保留已发布 `v0.4.0` 的名称、允许列表、输入拼写（含 `request_id` 及同名校验）和指引。
 - 参数未变时重复使用同一个操作标识会返回已保存的确认消息。投递结果不确定时，先检查原始操作或请求再行动。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态。结果未知的操作会标为 `uncertain`，绝不会自动重放。
-- 客户端重新连接后，从保存的游标继续重放事件就不会遗漏任何内容。
+- 客户端重新连接后，可从保存的游标重放已留存的事件（已清理范围会返回 `cursor_expired`，背压下跳过的流式增量会记录 `bridge/event_gap`）。
 - broker 或 Codex 重启后，活动任务会变为 `needs_resume`，待处理请求会过期。`codex_resume` 会重新加载对话，并根据 Codex 的历史记录核对最近一个回合。Codex 以流式方式发出但 broker 从未收到的事件无法重建。可以用 `codex_history` 分页读取 Codex 保存的历史记录。
 - 读取 Codex 输出和处理事件由两个独立的任务负责。因此，处理子代理事件时可以查询 Codex，不会阻塞响应。
 - `pagination.py` 签发无状态的签名 `page:` 游标，绑定数据库身份、保留纪元（维护 `VACUUM` 前递增）、排序顺序与精确查询范围。删除操作保留墓碑记录，高于水位线的新增条目不会移动当前扫描位置，每页都会重新核验项目和路径访问权限。标准的 `codex_list`、`codex_subagents` 和全局 `codex_events` `view: "outcome"` 既不接受也不返回数值扫描偏移量（分别使用 `next_cursor` 传回 `cursor`、`nextCursor` 传回 `cursor` 以及 `tasks_next_cursor` 传回 `tasks_cursor`）。显式的 `v0.4-full` 和 `v0.4-core` 在 `0.5.x` 期间保留数值扫描偏移量（含旧的两阶段子代理扫描）。非扫描偏移量（日志分段 `event_offset`、`codex_get` 的 `subagents_offset`/`claims_offset`/`permissions` `offset`、`codex_projects` `offset`、`codex_evidence` 的记录/字节 `offset`、`codex_requests` `view: "details"` `offset`、`codex_worktrees` `inspect` `offset` 和 `codex_plans` `list` `offset`）继续可用。

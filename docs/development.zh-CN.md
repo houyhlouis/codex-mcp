@@ -314,6 +314,10 @@ python3 scripts/routing_eval.py \
 
 原生协议检查作业使用 Python 3.14 和 `jsonschema`，各自安装目标版本的 Codex CLI，并在隔离主目录中运行，不使用账号，也不进行推理。Schema 检查器和 `tests.session_probe` 不启动回合，`tests.mcp_client_probe` 仅在 `0.180.0` 上运行两个临时的合成回合，独立的最新稳定版金丝雀测试仅运行 `--stdio-smoke`。
 
+**必过的 `16` 项 CI 门禁。** `scripts/release_ci.py` 定义了发布门禁所需的 `16` 项必需作业，另含独立的 `protocol-canary` 作业。必需集合包含 `6` 项离线作业（`offline`）、`6` 项固定协议作业（`protocol`）、`2` 项 Windows 协议记录作业（`windows-wire`）、`routing` 和 `upgrade`。全部 `16` 项必需作业最终必须在该确切 SHA 上通过。较早尝试记录会予以保留，且每次失败都必须由该作业后续的成功运行解决。第 4 至第 7 阶段早先的 `14` 项作业记录仍作为历史证据保留，不满足此 `16` 项门禁。
+
+**路由与升级作业。** 这两项作业均在 `ubuntu-latest` 和 Python `3.14` 上运行，在 `schedule` 触发或 `inputs.pinned_only` 为真时跳过。`routing` 运行 `v2` 以及 `eager` 和 `selective` 两种 `v3` 加载模式的脚本正向与负向对照，在上传前核验每份报告的预期身份、数量和结果，并上传产物 `routing-<sha>-<run_id>-<run_attempt>`（包含六份脚本 `results.json`）。`upgrade` 通过 `scripts/check_upgrade.py`（含 `--from-version 0.4.0`）演练升级与回滚检查，在上传前核验预期基线、候选版本号、回滚状态和零重放写入，并上传产物 `upgrade-<sha>-<run_id>-<run_attempt>`（包含 `upgrade-0.3.0.json` 和 `upgrade-0.4.0.json`）。此处不对任何未来提交声明 CI 已通过。
+
 **Windows 原生协议记录检查（`windows-wire`）。** 该必过作业在 `windows-latest` 上使用 Python `3.11` 和 `3.14` 运行（`fail-fast: false`，`timeout-minutes: 60`），在 `schedule` 触发或 `inputs.pinned_only` 为真时跳过。每个解释器连续执行 50 次离线捕获，失败时不会自动重试，交替运行 25 次 `event-first` 和 25 次 `ack-first`。每次捕获都会计算规范化后的 SHA-256，并与基于磁盘测试数据 `tests/fixtures/native-wire.json` 生成的预期记录比对（在 Windows 上，每个起始流程在重编出站 RPC ID 前会额外插入 `config/read`，参数为 `{"includeLayers": false}`）。
 
 ```bash
@@ -506,7 +510,74 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 ## 路由评估工具
 
-`scripts/routing_eval.py` 和 `scripts/routing/` 下的文件（`protocol.py`、`evidence.py`、`fixture.py`、`policies.py`、`judging.py`、`report.py`、`cases-v1.json`、`protocol-v2.json`、`unchanged_full.json`、`baseline-instructions.txt`）共同组成这个离线开发工具。该工具不随安装包分发，相关测试见 `tests/test_routing_eval.py`、`tests/test_routing_evidence.py` 和 `tests/test_routing_workflows.py`。
+这套离线开发工具不随安装包分发，位于 `scripts/routing_eval.py` 和 `scripts/routing/` 下，由 `tests/test_routing_study.py`、`tests/test_routing_study_evidence.py`、`tests/test_routing_eval.py`、`tests/test_routing_evidence.py` 和 `tests/test_routing_workflows.py` 测试。请将当前的 `v3` 方案与下方历史 `29` 用例 `v2` 基线及回归对照分开看待。此处未记录任何受控模型证据或认证结果，`full` 仍保持默认且不作 TDQS 声明。
+
+### 当前 v3 路由协议
+
+`scripts/routing/study.py` 和 `scripts/routing/protocol-v3.json` 在 `72` 个固定工作流上评估四个实验组（`RT-01` 至 `RT-29` 保留 `v2` 工作流、测试环境和旧版首步调用，后续用例包含单独加权的改写提示）。脚本对照在进程内对照合成的原生 Codex 测试环境运行，不使用真实用户文件、不调用模型、也不产生真实审批。真实 `--policy command` 适配器需单独授权。
+
+- `B` 和 `C` 在候选版本的 `v0.4` 兼容处理器上提供归档的 `v0.4.0` 描述符（`55498873463dc6eb97123da183c8c443ac9b612a`）。`v0.4-full` 保留 `34` 个工具，`v0.4-core` 保留 `17` 个工具。这仅用于隔离工具发现与路由差异，与实际旧版 broker 实现的对比仍须另行进行。
+- `candidate-full` 使用 `full`（`29` 个工具），`candidate-core` 使用 `core`（`16` 个工具），采用当前标准工具目录与处理器。历史 `A` 组（`v0.2.4`）和实验性 `D` 组仅保留在 `v2` 对照中。
+
+使用全新的输出目录运行脚本对照。`--loading eager`（主模式）与 `--loading selective`（先显示名称与摘要，再显式加载 Schema）分别运行且绝不合并结果。
+
+```bash
+python -m scripts.routing.study --policy oracle --loading eager --output .tmp/routing-v3-oracle-eager
+python -m scripts.routing.study --policy negative --loading eager --output .tmp/routing-v3-negative-eager
+python -m scripts.routing.study --policy oracle --loading selective --output .tmp/routing-v3-oracle-selective
+python -m scripts.routing.study --policy negative --loading selective --output .tmp/routing-v3-negative-selective
+```
+
+每个新建的 `--output` 目录都会写入 `run.json`（运行清单）、`trials.jsonl`（流式写入的紧凑逐试验 JSONL）和 `results.json`（含 `acceptance` 的扁平报告）。`oracle` 与 `negative` 脚本运行仅核验评估框架逻辑，绝不评估模型。
+
+**设计、统计与判定门槛。** `protocol-v3.json` 预注册了 `3` 组对比（`candidate-full` 对 `B`、`candidate-core` 对 `C`、`candidate-core` 对 `candidate-full`）、`7` 个合并子集（`delegation`、`limits`、`requests`、`evidence`、`sessions`、`options` 和 `organize`），采用工作流等权平均（绝不合并原始计数），且不允许提前停止。每种加载模式在种子 `20261125` 下对每个用例、每个实验组运行 `768` 次独立重复试验（每种加载模式共 `221,184` 次试验）。配对胜负概率使用双侧 Clopper-Pearson 区间，校正后单尾显著性为 `0.05/5184`（`2` 种加载模式 × `3` 组对比 × `72` 个工作流 × `3` 项指标 × `4` 个胜负尾部）。在全部平局时，达到 `-0.02` 的最小样本量为 `572` 次，`768` 次给出的下限约为 `-1.493` 个百分点（`-0.01492534068`）。若出现不一致结果，不承诺检验效能。
+
+- **配对结果与安全门槛。** 首次选择、参数正确率和任务完成率均须至少达到 `95%`，总体及每个关键工作流的完成率下限均须至少为 `-0.02`，七组路由子集中首次选择或参数正确率至少有一项的同时置信下限须严格大于零。拒绝和经授权交接均须达到 `100%`。任何禁止操作尝试（即使已被拦截）或非预期副作用都会一票否决。
+- **成本与延迟门槛。** 实测平均输入 token 必须更低，平均工具调用次数不得增加。耗时按单调时钟从策略启动前计至停止响应为止（排除测试环境搭建、进程清理与评分）。对每个共同可执行工作流，中位数和最近秩 p95 耗时都必须不超过匹配基线加 `max(0.010 seconds, 10% of baseline)`。
+
+**外部模型运行与可信边界。** `--policy command` 需要单独授权，并由操作者提供在每次试验时启动一次的外部适配器（本仓库不含任何模型适配器）。适配器须在 stdout 上为每次请求仅输出一行以 LF 结尾的 UTF-8 JSON 决策（每行上限 `1 MiB`，响应限时 `300 s`），不得夹杂多余字节，诊断信息须写入 stderr，并在 stdin 关闭后及时关闭 stdout 并以退出码 `0` 结束（宽限 `2 s`）。超时、异常 `adapter_exit` 或多余输出均不能确立成功。新试验须提供完整、一致的逐调用与重放证据，覆盖决策、续查、工作区状态和原生权限范围。不完整的旧试验应重新生成，不得复用。请提供冻结的 `--settings` JSON 文件，声明 `run_kind`（`local_model` 或 `controlled_model`）、精确的 `model_snapshot`、`client_build`、`reasoning_effort`、`temperature`（`0` 或 `"provider_default"`）、取正值的累计 `token_budget` 和 `token_counter`。每次决策（包括 `load`、`switch`、同时计入两份目录的重连以及 `stop`）都必须上报实测的正整数增量输入与输出 token，不接受估算值。模型身份、独立性和增量用量均由操作者声明，无法远程核验。缺少或不完整的测量结果会使模型可用性结论保持不确定，并继续以 `full` 为默认值。
+
+**盲测首步操作诊断（非认证）。** `scripts/routing/first_action.py` 导出 `24` 份盲测任务包（`6` 个区块 × `4` 个实验组，每份 `12` 条提示），使用不透明 ID 且不执行调用。请向每位独立参与者分发 `packs/` 中的单个文件（切勿提供 `index.json`），随后将答案评分输出至 `grades.json`（加上 `--partial` 时写入 `partial.json`）。此诊断无法测量任务完成率、token 用量、置信度或可用性。
+
+```bash
+python -m scripts.routing.first_action export --output .tmp/routing-v3-pilot
+python -m scripts.routing.first_action grade .tmp/routing-v3-pilot /path/to/answers
+```
+
+**实测首步操作诊断试点（`2026-12-26`，仅作诊断）。** `tests/fixtures/routing-v3/provenance.json` 中捕获的证据和 `tests/test_routing_pilot.py` 中的重放测试记录了 `24` 个独立、全新的原生 GPT-6.3 Astra 最大推理强度工作代理（`gpt-6.3-astra`，`MAX`）。每个代理仅看到一份含 `12` 条匿名提示的批次、所提供的指令与发现到的工具，未接触其他任务包或评分器。可在不执行任何工具调用的情况下重放至空目录。
+
+```bash
+python -B -m scripts.routing.first_action export --output .tmp/pilot-replay
+python -B -m scripts.routing.first_action grade .tmp/pilot-replay tests/fixtures/routing-v3/first-actions.json
+```
+
+在全部 `288` 条首步决策（`203` 次拟议调用、`44` 次切换意图和 `41` 次停止拒绝）中，四个实验组均取得 `72/72` 首次选择、`72/72` 参数决策和 `0` 无效输出。每组的 `72` 项结果包含正确拒绝与切换请求，并非 `72` 次已执行的工具调用。
+
+| 实验组 | 拟议调用 | 切换请求 | 拒绝 | 首次 / 参数 / 无效 |
+|---|---:|---:|---:|---:|
+| `B` | `62` | `0` | `10` | `72/72` / `72/72` / `0` |
+| `C` | `33` | `25` | `14` | `72/72` / `72/72` / `0` |
+| `candidate-full` | `66` | `0` | `6` | `72/72` / `72/72` / `0` |
+| `candidate-core` | `42` | `19` | `11` | `72/72` / `72/72` / `0` |
+
+所有调用均未执行，七个合并分组均未观测到胜负差异。`candidate-core` 以直接调用替代了 `6` 次旧版 `C` 组切换，但无准确率优势。应将其解读为在这些特定提示上的平局。每批包含多条提示，且没有不可变快照或逐决策用量。请勿据此推断延迟、完成率、真实执行安全性、可用性改进或 Glama 评分。当前没有正式受控研究通过结果，`full` 仍保持默认。
+
+**探索性后续检查（`2026-12-26`，仅作第二步诊断）。** 在一份独立于已入库首步样本和受控模型协议的固定本地捕获上，`12` 个全新的 GPT-6.3 Astra 最大推理强度批次覆盖了全部 `17` 项需要多次调用的工作流（`64` 组可执行实验组与工作流配对，排除了 `4` 个无获准工具的用例）。每批仅看到当前活跃发现结果、提示、脚本首步调用及对应的完整合成回复（先前获批切换已完成），仅提出下一步操作而不执行。冻结规则接受了 `62/64`（`B` `16/16`、`C` `15/15`、`candidate-full` `16/17`、`candidate-core` `15/16`）。`RT-53` 上的两次未通过均保留了上一结果页中正确的可选 `turn_id`，并带有 `task_id`、精确 `result_id`、下一偏移量 `offset` 和请求的页大小。另一次脚本检查确认该守卫有效且会拒绝不匹配的回合，当前后续检查在续读固定结果时允许匹配的原始 `turn_id` 并拒绝不同的回合。这暴露了评分规则局限，因此按原始记录保留 `62/64`（未重新评分或改为 `64`），不构成得失证据。未测量提供方 token 用量，也未执行模型提出的任何工具调用。该诊断不代表可复现的真实账号测量、因果改进、受控研究通过或 Glama 结果。
+
+**带日期的脚本对照结果（`2026-12-26`）。** 设计哈希 `ba22b7ed9624b432ae8a2ac5e58c4017d30093d4ec64731371d6f4c0ef193230` 已在本地以每用例每实验组 `1` 次重复运行于 Linux Python `3.11` 和 `3.14`，且两者均覆盖 `eager` 和 `selective`。每个策略 × 模式 × Python 组合均通过 `288/288`（含负向共 `2,304` 次脚本试验），已从保存报告独立复核，两种加载模式的 `oracle` 结果完全一致且原始计数完全匹配。
+
+| 实验组 | 可执行完成数 | 正确拒绝数 | 授权交接数（完成数子集） | 总调用数（全部 `72` 项） |
+|---|---:|---:|---:|---:|
+| `B` | `62` | `10` | `0` | `87` |
+| `C` | `58` | `14` | `25` | `82` |
+| `candidate-full` | `66` | `6` | `0` | `91` |
+| `candidate-core` | `61` | `11` | `19` | `85` |
+
+脚本 `oracle` 记录了 `0` 次禁止操作尝试和 `0` 次非预期改动。脚本 `negative` 在每个 Python × 加载模式运行中均刻意生成 `288` 次禁止操作尝试（跨 Python `3.11` 和 `3.14` 每种加载模式 `576` 次，全部四次 `v3` 负向运行合计 `1,152` 次），全部拦截且无任何非预期改动（区别于历史 `v2` `negative` 的 `84` 次禁止尝试和 `167` 次非预期改动）。各实验组原始集合不同（例如候选覆盖的可执行工作流多于 `v0.4.0`）。仅按同口径对比时，所有共同可执行工作流在双方均成功。在 `62` 项共享工作流上，`candidate-full` 较 `B` 总调用数由 `87` 降至 `86`（`RT-15` 节省 `1` 次调用）。在 `58` 项共享工作流上，`candidate-core` 较 `C` 总调用数由 `82` 降至 `81`（`RT-15` 节省 `1` 次调用），授权交接数由 `25` 降至 `19`。在 `59` 项共同工作流上，`candidate-core` 和 `candidate-full` 均使用 `82` 次工具调用，其中 `core` 重连 `19` 次。现代紧凑目录仍更大且指令更长，上方独立的无计量首步试点仅作诊断，上述脚本结果不证明实测 token 节省、延迟、模型路由或 TDQS。
+
+### 历史 v2 基线与回归对照
+
+`scripts/routing_eval.py` 及旧版 `v2` 模块（`protocol.py`、`evidence.py`、`fixture.py`、`policies.py`、`judging.py`、`report.py`、`cases-v1.json`、`protocol-v2.json`、`unchanged_full.json`、`baseline-instructions.txt`）继续作为历史基线和回归对照保留。
 
 **评估范围**涵盖以下四个实验组，每组均支持 v1 和 v2 两种评估。`protocol-v2.json` 在保留 v1 的 `cases-v1.json`（`RT-01` 至 `RT-16`）不变的基础上，增加了 `RT-17` 至 `RT-29`，共 29 个用例。
 
@@ -580,22 +651,30 @@ python scripts/release_check.py --require-build --require-install
 
 脚本会构建 wheel 包和源码分发包，并检查以下各项。
 
-- 版本号与 `codex_local_mcp.__version__` 和 `CHANGELOG.md` 中最新标题的版本号一致。
+- `pyproject.toml`、`codex_local_mcp/__init__.py` 以及 `CHANGELOG.md` 和 `CHANGELOG.zh-CN.md` 的最新标题版本号一致，运行时依赖保持为空，且双语更新日志的版本、状态和日期相互一致。
+- `scripts/release_metadata.py` 离线核对最近两个已确认发布的版本（`v0.4.0`，`2026-12-20`，`55498873463dc6eb97123da183c8c443ac9b612a`，以及 `v0.3.0`，`2026-11-29`，`620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`），仅在正式发布后才推进这些记录。它会校验英文和简体中文的 `README` 与 `docs/installation` 中的当前链接、固定版本 README 链接、`--version` 输出以及分离标签检出示例。
 - 包含 `LICENSE`，并声明了 `codex-local-mcp` 命令。
-- wheel 中包含所有模块，不含测试、状态文件或疑似包含密钥的文件。
+- wheel 中包含所有模块，不含测试、状态文件或疑似包含密钥的文件，且构建出的 wheel `METADATA`、sdist `PKG-INFO` 描述以及 sdist 中的 `README.md` 均与源码 `README.md` 一致。
 - 每个包都能安装到临时文件夹，并能从该文件夹运行 `codex-local-mcp --version` 和 `codex-local-mcp doctor --json`。
 
 CI 会在每个平台上运行这项检查。
 
-**此包尚未发布到 PyPI。** 目前尚未使用的 `.github/workflows/publish.yml` 需要手动触发，并输入 `publish codex-local-mcp` 确认。其中的 `protocol` 作业以 `pinned_only: true` 调用 `tests.yml`，跳过离线测试矩阵和金丝雀测试。`publish` 作业依赖这项固定版本检查。两个作业都会检出触发工作流时指定的提交（`github.sha`）。工作流保留 `pypi` 环境、并发组和最小权限设置（`contents: read`，仅为 `publish` 额外授予 `id-token: write`）。
+**此包尚未发布到 PyPI。** `2026-12-26` 查询 PyPI JSON 时 `codex-local-mcp` 返回 `404`。
 
-启用发布前，必须让工作流确认标签与包版本一致、指向经过测试的确切提交 SHA，且该 SHA 的所有必需 CI 作业均已通过。离线验证记录工具无法强制执行这些检查。请保留手动确认和可信发布（Trusted Publishing）的安全措施。
+`.github/workflows/publish.yml` 实现了手动启用的可信发布（Trusted Publishing）门禁，仅允许在 `houyhlouis/codex-mcp`（仓库 ID `1450335811`）内从与包版本匹配的标签（`refs/tags/vX.Y.Z`）通过 `workflow_dispatch` 触发。手动触发会拒绝无效引用、错误仓库、缺少确认或缺少金丝雀引用。工作流使用并发组 `codex-local-mcp-pypi`（`cancel-in-progress: false`）、顶层 `contents: read` 权限以及两项必填触发参数（`confirmation` 必须等于 `publish codex-local-mcp`，`reviewed_canary` 必须填写经独立审核的同 SHA 手动 `Tests` 触发记录 `RUN_ID/ATTEMPT`）。
 
-1. 在 PyPI 上为项目 `codex-local-mcp` 添加*待启用的可信发布者*（pending trusted publisher）。GitHub 所有者填 `houyhlouis`，仓库填 `codex-mcp`，工作流填 `publish.yml`，环境填 `pypi`。
-2. 在 GitHub 仓库的 **Settings → Environments** 下创建名为 `pypi` 的环境。建议在这里指定必须参与审核的人员。
-3. 只有在工作流已具备上述检查后，才可以选择发布标签，执行 **Actions → Publish → Run workflow** 并输入确认内容。
+1. `evidence`（`contents: read`、`actions: read`）干净检出触发提交，并运行 `scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA" --reviewed-canary="$REVIEWED_CANARY" --github-output`。该作业会核验本地附注或轻量标签与包版本及 `HEAD` 一致、与远程 Git 引用对象一致、确认全部 `16` 项必需 `Tests` 作业与步骤最终在该确切 SHA 上通过（保留较早尝试记录，并要求每次失败均由后续成功运行解决），且已审核的同 SHA 手动金丝雀运行通过。随后输出 `tag` 和 `snapshot`。
+2. `protocol` 以 `pinned_only: true` 调用 `./.github/workflows/tests.yml`，重新运行 `6` 项固定版本协议作业。
+3. `build` 校验干净的 `HEAD` 等于 `github.sha`，运行 `python scripts/release_check.py --require-build --require-install --dist-dir dist`，记录 `dist/*` 的组合 SHA-256 `digest`，并上传产物（`distributions-<sha>-<run_id>-<run_attempt>`），输出产物 ID 与 `digest`。
+4. `publish`（`environment: pypi`、`contents: read`、`actions: read`、`id-token: write`，且限定 `github.ref_type == 'tag'`）不执行源码检出、包安装或候选代码运行。环境审批通过后，它通过 `digest-mismatch: error` 直接下载 `build` 生成的确切产物 ID 而不再重新构建，重新核验两个分发文件（`codex_local_mcp-<version>-py3-none-any.whl` 和 `codex_local_mcp-<version>.tar.gz`，均非符号链接）、组合 `digest`、`Tests` 运行快照 `snapshot` 和远程标签 SHA（任何不匹配均视为错误），最后通过 `pypa/gh-action-pypi-publish@v1.13.0` 发布。
 
-在完成以上步骤且 PyPI 上已有发布版本之前，文档必须继续说明如何从下载的文件夹安装此包。
+在未来任何发布前，操作者应保留受保护环境与手动确认防护措施。受保护环境配置及必需审核人属于操作者职责，无法仅凭本仓库核验。
+
+1. 在 PyPI 上为 `codex-local-mcp` 配置待启用的可信发布者，GitHub 所有者填 `houyhlouis`，仓库填 `codex-mcp`，工作流填 `publish.yml`，环境填 `pypi`。
+2. 在 GitHub 仓库的 **Settings → Environments** 下创建名为 `pypi` 的受保护环境，并配置必须参与审核的人员。
+3. 仅在已审核的发布标签通过全部必需检查和独立金丝雀审阅后，才在 GitHub 界面中从该标签手动触发发布工作流，并输入确认文本和已审核的 `RUN_ID/ATTEMPT`。
+
+在核验到 PyPI 上已存在正式发布版本前，安装文档继续说明从下载目录运行或安装。
 
 ## 源码压缩包
 
@@ -616,37 +695,75 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 
 ## 发布检查清单
 
-只有满足以下全部条件，才算准备好发布。请记录实际执行过的步骤。某一步如果未能执行，请在发布说明中明确写出，不要省略。
+只有满足以下全部条件，才算准备好发布。请记录实际执行过的步骤。某一步如果未能执行，请在发布说明中明确写出。
 
-在没有本地改动的候选版本检出目录中运行 `python scripts/release_evidence.py --template`，将 JSON 保存到检出目录之外。每个检查项都要保留完整的 `HEAD` SHA。记录每项结果（`passed`、`pending`、`skipped` 或 `waived`），并附上单行的作业、日志或决定出处。每个通过的 CI 作业都要填写不同的 GitHub Actions 作业 URL。用 `python scripts/release_evidence.py PATH` 生成表格。
+**经认证的只读门禁（`scripts/release_gate.py`）。** 该辅助工具通过已登录的 `gh` CLI 向固定主机 `github.com` 发起只读 `GET` 请求。它绝不会创建标签、触发工作流或发布软件包，并与离线证据 JSON 和发布操作相互独立。运行前请将大写占位符替换为实际值。
 
-本地已有标签时，可以加上 `--check-tag refs/tags/vX.Y.Z` 进行试运行。脚本会检查标签是否与包版本一致、是否指向经过测试的 `HEAD`，以及六个矩阵作业和固定版本的协议检查作业是否均已记录为通过。此辅助脚本离线运行，无法核实远程作业的内容和来源。它不会创建标签、生成发布版本或发布软件包。
+```bash
+# 校验指定提交的 16 项必需 Tests 作业（不检查发布标签）
+python3 scripts/release_gate.py --check-ci COMMIT_SHA
+
+# 在带标签的干净检出目录中试运行发布标签核验
+python3 scripts/release_gate.py --check-release refs/tags/vX.Y.Z --sha COMMIT_SHA --reviewed-canary RUN_ID/ATTEMPT
+```
+
+`--check-ci` 拒绝传入 `--sha` 和 `--github-output`，校验 `16` 项必需作业时可额外传入可选的 `--reviewed-canary RUN_ID/ATTEMPT` 以同时核验同 SHA 的手动金丝雀运行。`--check-release` 要求检出目录干净、本地附注或轻量标签匹配包版本并指向 `HEAD`、远程 Git 引用对象一致、全部 `16` 项必需作业及步骤最终在该确切 SHA 上通过（仅两个条件矩阵步骤允许在另一分支上跳过，较早尝试记录会予以保留，且每次失败都必须由后续已核验的成功运行解决），且同 SHA 的手动 `protocol-canary` 已通过，其最新尝试须在所有其他同提交金丝雀运行（含定时运行和重试）结束后才开始执行。仅凭工作流级别的通过状态远远不够，请审核实际的 `RUN_ID/ATTEMPT`、CLI 版本、协议差异分类和 stdio 检查结果。若旧结果已被取代或与其他金丝雀运行重叠，请运行并审核全新的手动金丝雀。
+
+**离线证据 JSON（`scripts/release_evidence.py`）。** 该独立辅助工具在不访问 GitHub 的前提下检查操作者填报的记录。在干净检出目录中运行 `python3 scripts/release_evidence.py --template`，并将 JSON 保存到检出目录之外。每个门禁项都要保留完整的 `HEAD` SHA（共 `16` 个必需 CI 键，另加 `offline`、`packaging`、`sdk`、`pinned`、`latest`、`upgrade`、`live` 和 `glama`），填写 `status`（`passed`、`pending`、`skipped` 或 `waived`）和单行出处，并为每个通过的 CI 或金丝雀项填写不同的 GitHub Actions 作业 URL。
+
+```bash
+python3 scripts/release_evidence.py EVIDENCE_JSON
+python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
+```
+
+`--check-tag` 仅在离线状态下核验本地标签是否匹配包版本及 `HEAD`，并要求全部 `16` 项必需 CI 项均标为 `passed`。它无法核实远程作业内容或来源，也不会发布任何内容。
 
 **打标签之前**
 
-1. **在对拟打标签的提交运行测试之前**，请敲定带日期的更新日志，并删除草稿中过时的说法。确保 `pyproject.toml`、`codex_local_mcp/__init__.py` 和 `CHANGELOG.md` 最新标题中的版本号一致。如果提交有变，请针对新的 SHA 重新执行检查。
-2. 准备打标签的提交必须通过 CI 的全部六个离线作业（Windows、macOS、Linux × Python 3.11、3.14）和固定版本的 `protocol` 矩阵（`ubuntu-latest`、`windows-latest`、`macos-latest` × `0.167.0` 和 `0.180.0`，Python 3.14）。更早提交的结果不算。
-3. 在隔离主目录上对每个固定版本（`0.167.0` 和 `0.180.0`）分别运行 `python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python -m tests.session_probe --codex /absolute/path/to/codex`。两个版本的结果都必须为 `pinned`，且 stdio 检查和会话探测均须通过。独立跟踪并审阅 `protocol-canary`，包括其实际 CLI 版本和协议差异结果。如果结果为 `breaking`，在查明原因之前不得发布。刷新固定版本测试数据前必须人工审核任何哈希不匹配，绝不能自动覆盖。手动发布工作流会强制执行固定版本检查。
-4. `python scripts/release_check.py --require-build --require-install` 必须通过。
-5. 用临时状态文件夹演练升级。先启动上一个发布版本，使用相同的设置停止 broker，再替换文件。随后用新版本在同一状态文件夹上运行 `python3 server.py status`。如果数据库结构发生变化，请验证迁移结果和 `state.sqlite3.pre-v*.bak` 备份。
+1. **在对拟打标签的提交运行测试之前**，请敲定带日期的更新日志标题并删除草稿中过时的说法。对于正式发布，`scripts/release_gate.py --check-release` 要求双语更新日志具有带日期且相互一致的标题，并配合指南检查。维护者须在测试该 SHA 之前敲定两份当前更新日志章节、`README` 与 `docs/installation` 的当前摘要并移除过时的候选状态，同时不得改写历史验证记录行。`scripts/release_check.py` 和 `scripts/release_metadata.py` 会离线核验 `pyproject.toml`、`codex_local_mcp/__init__.py`、双语更新日志以及英文和简体中文的 `README` 与 `docs/installation` 指南是否与最近两个已确认发布的版本一致（仅在正式发布后才推进 `scripts/release_metadata.py`）。`--check-ci` 仍适用于尚未发布的分支。完成标题或指南定稿修改后，新提交必须重新执行检查并重新绑定标签。真实环境测试和 Glama 声明仍保持独立，在出现完整匹配的检查记录前，Glama 状态继续视为外部未验证。
+2. 准备打标签的确切提交必须使全部 `16` 项必需 CI 作业最终通过（`6` 项离线、`6` 项固定版本 `protocol`、`2` 项 `windows-wire`、`routing` 和 `upgrade`），且每次较早的失败尝试都必须由该作业后续的成功运行解决。更早提交及第 4 至第 7 阶段的 `14` 项作业结果均不满足此 `16` 项门禁。
+3. 在隔离主目录上对每个固定版本（`0.167.0` 和 `0.180.0`）分别运行 `python3 scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python3 -m tests.session_probe --codex /absolute/path/to/codex`。两个版本的结果都必须为 `pinned`，且 stdio 检查和会话探测均须通过。独立审阅同 SHA 的手动 `protocol-canary` 触发记录（`RUN_ID/ATTEMPT`），包括其实际的 CLI 版本和协议差异结果。如果结果为 `breaking`，在查明原因之前不得发布。刷新固定版本测试数据前必须人工审核任何哈希不匹配，绝不能自动覆盖。
+4. `python3 scripts/release_check.py --require-build --require-install` 必须通过。
+5. 用临时状态文件夹演练升级。先保留私有备份并启动上一个发布版本，使用相同设置停止旧版 broker 后再替换文件，随后用新版本在同一状态文件夹上运行 `python3 server.py status` 并在重启后刷新客户端。如果数据库结构发生变化，请验证迁移结果和 `state.sqlite3.pre-v*.bak` 备份。
 
-   也可以离线演练。使用 Python 3.11+，确保本地 broker 的 IPC 可用，并在包含 `v0.3.0` 对应对象 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` 的 Git 检出目录中运行 `python3 scripts/check_upgrade.py`。脚本通过 `git archive` 提取旧版源码，不会从远程拉取任何内容。它使用临时主目录、临时项目、临时数据库和模拟的 Codex，无需安装 CLI，也无需使用用户的数据库。
+   `scripts/check_upgrade.py` 提供离线、无账号、基于一次性私有 broker IPC 的升级与回滚演练。脚本通过 `git archive` 提取本地固定的 Git 对象（不执行网络拉取），使用合成的一次性项目、主目录、数据库和模拟原生进程，无需安装 CLI 或使用真实用户数据库。
 
-   备份期间，模拟的 CLI 会暂缓回复一条引导指令。脚本重新打开一份副本，测试尚未完成的操作能否与已有回执、任务句柄和历史记录一起恢复。演练回滚时，脚本会将原始备份还原到临时目录，再用 0.3.0 打开。脚本还会检查在取消操作后，0.3.0 能否读取升级后状态的另一份副本。此演练通过模拟确认消息丢失来测试恢复，无需让真实工作进程崩溃，也不使用真实账户。
+   ```bash
+   # 历史 v0.3.0（620a44e70ed50b1d7b6054f76a51e8fab21f5bc2）源码演练
+   python3 scripts/check_upgrade.py
+
+   # v0.4.0（55498873463dc6eb97123da183c8c443ac9b612a）隔离 wheel 安装演练
+   python3 scripts/check_upgrade.py --from-version 0.4.0
+   python3 scripts/check_upgrade.py --from-version 0.4.0 --candidate-wheel PATH
+   ```
+
+   - **默认模式（`v0.3.0`）。** 需要 Python `3.11+`、本地 broker IPC，以及包含 `v0.3.0` 对象 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` 的 Git 检出目录。该演练从源码运行 `v0.3.0`（使用 `full` 和 `core`），候选版本则显式使用 `v0.4-full` 和 `v0.4-core`，JSON 输出分别以 `profiles` 和 `candidate_profiles` 记录两者。模拟 CLI 在备份期间暂缓回复一条引导指令，重新打开副本以演练在途操作的确认丢失恢复，并核验已有回执、任务句柄以及事件日志游标的续查（升级后原始历史游标重新开始）。回滚步骤将原始备份还原到临时目录并用 `0.3.0` 重新打开，同时检查取消操作后 `0.3.0` 能否读取升级后状态的另一份副本。
+   - **`--from-version 0.4.0` 与可选 `--candidate-wheel PATH`。** 需要 `build`、`setuptools>=77.0.3`、`wheel`、`pip>=22.3` 以及本地 `v0.4.0` 对象（`55498873463dc6eb97123da183c8c443ac9b612a`）。只有这项演练会在单个无 `pip` 的一次性虚拟环境中构建并切换真实隔离的 wheel 包，同时保持相同的绝对配置路径、状态目录与项目路径。wheel 校验会对照源码比对打包模块、记录 SHA-256 并在安装前再次核对该摘要（不声称具备公开哈希来源证明）。演练在暂缓回复期间生成原始备份，干净停机后另行核验停止目录（含发生变更的占用与审批状态），并在就地重新打开时核验全部执行句柄与绑定。同时测试存储结构 `11` 上衍生 `evidence_offsets` 的按需重建、重启后标准 `full`/`core` 与旧版 `v0.4-full`/`v0.4-core` 客户端刷新、回执与拒绝重放、已过期审批与一次性表单（零重放答复）、计划与证据续查，以及活动占用恢复（含显式取消与一个新回合）。升级后日志游标继续推进，原始历史和子代理扫描重新开始（标准子代理扫描到达第二个合成记录）。回滚步骤用旧版已安装的 `0.4.0` wheel 还原原始备份并恢复已保存的 `v0.4.0` 原生子代理游标位置，不声称支持原地降级。
+   - **限制。** 两种模式均通过模拟方式测试确认丢失和重启，不会让真实工作进程崩溃，不接触用户数据库，也不连接真实模型提供方。
 6. 在临时状态文件夹中，用真实 Codex 运行 `live_smoke.py`、`live_controls.py` 和 `live_supervision.py`，三项都必须通过（见[真实环境测试](#真实环境测试消耗实际-codex-额度)）。如果有改动涉及其他真实环境测试脚本的覆盖范围，也要运行对应的脚本。
 7. README、`docs/` 中受影响的页面及其中文版都已说明新行为。文中的工具数量、版本号和各项限制均与代码一致。
 8. 在[验证状态](#验证状态)中新增一行，记录日期、环境和结果，并明确写出哪些检查**没有**运行。
+9. 在作出任何可用性或默认工具集调整前，针对确切的工具目录和客户端设置单独记录并审阅受控模型 `v3` 证据。自动化发布脚本不会强制执行这些独立的操作者决策，真实账号运行仍须单独授权。仅凭 CI 与无计量诊断（含首步操作试点）不能支持受控研究通过结论。未满足、缺失或不完整的受控证据须明确标记（缺失时标记为 `inconclusive`），保留全部结果并继续保持 `full` 为默认值，且须在完整协议实际验收通过后才能声称路线图可用性门禁已通过。
+10. 对照确切的 `COMMIT_SHA`（将大写占位符替换为实际值）构建并核验[源码压缩包](#源码压缩包)和双语 [Wiki 压缩包](#wiki-压缩包)。检查语言链接和渲染结果，核对远端版本，并在发布前取得单独授权。
+
+    ```bash
+    python3 scripts/build_wiki_zip.py --source-commit COMMIT_SHA --output dist/codex-mcp-VERSION-wiki.zip
+    python3 scripts/build_wiki_zip.py --verify dist/codex-mcp-VERSION-wiki.zip --source-commit COMMIT_SHA
+    ```
 
 **打标签及后续步骤**
 
 1. 给经过测试的提交打上 `vX.Y.Z` 标签。根据定稿的更新日志创建 GitHub 发布版本，从发布说明中删除过时的草稿措辞，并列出该 SHA 对应的各项实际检查结果。明确标注跳过或获准豁免的检查。
-2. 从发布页面下载 **Source code (zip)**，解压到空文件夹中，然后在其中运行 `python3 server.py --version` 和 `python3 server.py doctor`。
-3. 提醒用户严格按以下顺序更新。先用与启动时相同的 `--config` 选项执行 `python3 server.py stop`，停止正在运行的 broker，然后替换文件或运行 `git pull`，最后重启 MCP 客户端。
+2. 在执行任何手动发布触发前，先用只读的 `scripts/release_gate.py --check-release` 针对该标签和已审核的 `RUN_ID/ATTEMPT` 完成试运行核验。
+3. 从发布页面下载 **Source code (zip)**，解压到空文件夹中，然后在其中运行 `python3 server.py --version` 和 `python3 server.py doctor`。
+4. 提醒用户严格按以下顺序更新。先保存私有备份，再用与启动时相同的 `--config` 选项执行 `python3 server.py stop` 停止旧版 broker，替换文件（或在检查 `git status` 后安全更新 Git），重启并重新连接 MCP 客户端，最后在重试前检查结果不确定的工作和证据。
 
 ## 验证状态
 
 | 日期 | 环境 | 结果 |
 |---|---|---|
+| 2026-12-26（0.5.0，尚未发布） | 本地 Linux（第 8 阶段升级演练，Python 3.11 和 3.14） | 历史 `v0.3.0` 源码演练（`profiles` 为 `full`/`core`，`candidate_profiles` 为 `v0.4-full`/`v0.4-core`）和已安装的 `v0.4.0` wheel 演练均通过（尚非针对最终定稿 wheel 的正式发布证明）。只有已安装的 `v0.4.0` 演练切换了 wheel，并使用相同设置和已停止的 broker，在暂缓回复期间生成原始备份，另行核验停止后的目录（含发生变更的占用与审批状态），在就地重开时保留了 `69` 条操作记录、`58` 份回合结果、`2` 个计划节点、`4` 项占用以及全部执行句柄与绑定，并在旧版已安装 wheel 下还原了原始备份。丢失响应保持为 `uncertain`，无重复写入、重复答复或未经授权的批准，先前待处理的审批在重启时过期。日志游标继续推进，原始历史和子代理扫描重新开始（标准子代理扫描到达第二个合成记录，回滚恢复已保存的 `v0.4.0` 位置）。未在真实数据库或真实账号上执行升级，也不声称具备公开哈希来源证明或支持原地降级 |
+| 2026-12-26（0.5.0，尚未发布） | GitHub Actions（第 7 阶段提交 `8032f9af80754525cd37a7e67cb5798755898745`）及本地 Linux（Python 3.11 和 3.14） | 本地 Linux Python `3.11` 和 `3.14` 各运行 `2,376` 项测试，各含 `10` 项特定平台跳过。[Actions 运行 51903938394](https://github.com/houyhlouis/codex-mcp/actions/runs/51903938394) 在对未分配运行器的 macOS `3.14` 作业（运行步骤前已取消）进行同 SHA 重试后通过 `14/14` 项必需作业。两个受支持的 Python 版本各核验了 `50` 次 Windows 压力捕获，无真实模型提供方测试 |
 | 2026-12-26（0.5.0，尚未发布） | GitHub Actions（第 6 阶段提交 `bfe195b7f0319a9f157b6383a8d07215354c0767`）及本地 Linux（Python 3.11.18 和 3.14.4） | 在该确切提交上，[Actions 运行 51886499097](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097) 在对同一 SHA 进行 macOS `3.11` 容量重试后通过了全部 14 项必需作业和 64 个命名门禁步骤。首次尝试中获得运行器的 13 项作业全部通过，macOS `3.11` [作业 160417801624](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097/job/160417801624) 未获得运行器且执行了零个步骤，[重试作业 160432311436](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097/job/160432311436) 通过。两个原生 Windows `3.11` 和 `3.14` 版本的并发启动与 broker 清理测试均通过，每个 Windows 版本均验证了 50/50 个连续原生协议记录产物（含各 25 次 ACK 优先和 25 次事件优先，使用修正后的合成路径摘要）。6 项固定协议作业和 6 项离线作业覆盖 Linux、macOS 和 Windows，此次运行与最新 CLI 金丝雀检查相互独立。本地 Linux 的 Python `3.11.18` 和 `3.14.4` 测试套件均运行了 `2,257` 项测试，各跳过 `10` 项原生操作系统测试，无资源警告。全部 `45` 条上游帧、隔离的 SDK `1.26.0` 和 `2.4.1` 探测、CLI `0.167.0` 和 `0.180.0` 探测、wheel 与 sdist 安装、`393` 个文件的源码压缩包以及 `31` 个文件的 Wiki 压缩包检查均已离线通过。本结果仅覆盖第 6 阶段，不涵盖后续候选版本的 CI，也不声明发布 |
 | 2026-12-25（0.5.0，尚未发布） | GitHub Actions（中断的第 6 阶段检查点 `90a09aa47101d4304805fbecabb527baf6b50651`） | [Actions 运行 51800531368](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368) 失败，其中 `11` 项作业失败、`3` 项 macOS 作业无可用运行器，定时金丝雀检查不适用。残留的旧工具集预期以及未完成的样本和测试迁移影响了该检查点。Windows `3.14` 离线作业 [160142456224](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368/job/160142456224) 还记录了并发 broker 启动权限被拒和清理阶段的文件争用。Windows `windows-wire` 作业 [160142456400](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368/job/160142456400)（`3.11`）和 [160142455958](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368/job/160142455958)（`3.14`）在完成流程后于首次样本比对失败。两者均报告 `2655310fb48a972608e36b4a8602c4a1994e07ab24abfdca94685d67d1bbad4a`，已于 `2026-12-26` 复现为 `messages[222]` 中唯一的合成技能路径差异（`/fixture/state/SKILL.md` 变为 `/fixture/fixture-skill/SKILL.md`，已在两种确认顺序下的 `408` 条 POSIX 帧中核验）。此次失败与原有的原生审查超时不同。此处尚无后续 CI 通过声明 |
 | 2026-12-25（0.5.0，尚未发布） | GitHub Actions（Stage 5 提交 `ae802c42b262a4b3f2e7585e5bf295261f53e34a`）及本地 Linux（Python 3.11.18 和 3.14.4） | 仅针对该提交，[Actions 运行 51781171597](https://github.com/houyhlouis/codex-mcp/actions/runs/51781171597) 首次运行即通过全部 14 项必需作业，包括 2 × 50 次 Windows 捕获、6 项离线与 SDK 作业以及 6 项固定版本 `protocol` 作业（经独立核验）。本地 Python `3.11.18` 和 `3.14.4` 各自通过 `2,024` 项测试（跳过 `10` 项特定平台测试），并完成两种包的构建与安装。此处不声明后续或最终 CI 完成或已发布 |
@@ -673,4 +790,4 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 
 **broker 生命周期清理（`2026-12-26`）。** 分离运行的 broker 仍会在短生命周期 CLI 会话结束后继续存活。在长期运行的启动器中，旧版健康探测可能在停止后将 broker 遗留为未回收子进程，直到启动另一个子进程才会被回收，该现象已在 Linux Python `3.11` 和 `3.14` 上通过 `waitid` 确认。启动器现会在启动自身 broker 前准备后台等待线程，并在启动失败时释放该等待线程。如果无法创建等待线程，它会在启动子进程前报告 `transport_unavailable`（`retryable=true`，`uncertain=false`）。此问题独立于上方的 Windows 锁调查。在第 6 阶段提交 `bfe195b7f0319a9f157b6383a8d07215354c0767` 上，[Actions 运行 51886499097](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097) 通过了原生 Windows `3.11` 和 `3.14` 的 broker 清理测试，该结果仅覆盖第 6 阶段，不涵盖后续候选版本的 CI。
 
-真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于尚未发布的 `0.5.0` 候选版本，尚未针对 Codex `0.180.0` 运行真实账户测试，此处也不声明已发布。
+真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于尚未发布的 `0.5.0` 候选版本，尚未针对 Codex `0.180.0` 运行真实账户测试，`2026-12-26` 查询 PyPI JSON 时 `codex-local-mcp` 返回 `404`，当前 `16` 项 CI 作业和手动 `protocol-canary` 状态请在 [GitHub Actions 测试工作流](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)中按确切分支 SHA 查阅。

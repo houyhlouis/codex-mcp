@@ -7,6 +7,10 @@ on:
         description: Type publish codex-local-mcp to authorize this release
         required: true
         type: string
+      reviewed_canary:
+        description: Enter Tests RUN_ID/ATTEMPT after reviewing the latest CLI version and drift report at this SHA
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,21 +20,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  evidence:
+    if: inputs.confirmation == 'publish codex-local-mcp' && github.repository_id == '1450335811'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.verify.outputs.tag }}
+      snapshot: ${{ steps.verify.outputs.snapshot }}
+    steps:
+      - name: Require a manual release tag dispatch
+        shell: bash
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          test "$CONFIRMATION" = 'publish codex-local-mcp'
+          test "$GITHUB_REPOSITORY" = 'houyhlouis/codex-mcp'
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Verify release tag, tested commit and reviewed canary
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_CANARY: ${{ inputs.reviewed_canary }}
+        run: |
+          python scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA" \
+            --reviewed-canary="$REVIEWED_CANARY" --github-output
+
   protocol:
+    needs: evidence
     if: inputs.confirmation == 'publish codex-local-mcp'
     uses: ./.github/workflows/tests.yml
     with:
       pinned_only: true
 
-  publish:
+  build:
     needs: protocol
     if: inputs.confirmation == 'publish codex-local-mcp'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: pypi
-    permissions:
-      contents: read
-      id-token: write
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,7 +82,72 @@ jobs:
       - name: Build dependencies
         run: python -m pip install build 'setuptools>=77.0.3' wheel
       - name: Build, inspect and install both artifacts
-        run: python scripts/release_check.py --require-build --require-install --dist-dir dist
+        id: build
+        shell: bash
+        run: |
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          python scripts/release_check.py --require-build --require-install --dist-dir dist
+          echo "digest=$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Preserve the verified wheel and sdist
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: distributions-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [evidence, protocol, build]
+    if: inputs.confirmation == 'publish codex-local-mcp' && github.repository_id == '1450335811' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # No source checkout, package installation or candidate code in the OIDC job.
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          digest-mismatch: error
+          path: dist/
+      - name: Recheck distributions, Tests attempts and release tag after approval
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
+          EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
+          EXPECTED_SNAPSHOT: ${{ needs.evidence.outputs.snapshot }}
+          EXPECTED_TAG: ${{ needs.evidence.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRMATION" = 'publish codex-local-mcp'
+          test "$GITHUB_REPOSITORY" = 'houyhlouis/codex-mcp'
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ && "$EXPECTED_TAG" =~ ^[a-f0-9]{40}$ ]]
+          shopt -s nullglob dotglob
+          files=(dist/*)
+          test "${#files[@]}" -eq 2
+          prefix="dist/codex_local_mcp-${GITHUB_REF#refs/tags/v}"
+          for file in "$prefix-py3-none-any.whl" "$prefix.tar.gz"; do
+            test -f "$file" && test ! -L "$file" || exit 1
+          done
+          test "$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" = "$EXPECTED_DIGEST"
+
+          repo='repos/houyhlouis/codex-mcp'
+          snapshot=$(gh api --hostname github.com --method GET --header 'Cache-Control: no-cache' --paginate \
+            "$repo/actions/workflows/tests.yml/runs?head_sha=$GITHUB_SHA&per_page=100" |
+            jq -esc '.[0].total_count as $n | select(all(.[]; .total_count == $n)) |
+              [.[] | .workflow_runs[] | [.run_number, .id, .run_attempt, .status, .conclusion]] |
+              select(length == $n) | sort' | sha256sum | cut -d' ' -f1)
+          test "$snapshot" = "$EXPECTED_SNAPSHOT"
+          tag=$(gh api --hostname github.com --method GET --header 'Cache-Control: no-cache' \
+            "$repo/git/ref/${GITHUB_REF#refs/}" | jq -er 'select(.ref == env.GITHUB_REF) | .object.sha')
+          test "$tag" = "$EXPECTED_TAG"
       - name: Publish verified artifacts through trusted publishing
         uses: pypa/gh-action-pypi-publish@v1.13.0
         with:

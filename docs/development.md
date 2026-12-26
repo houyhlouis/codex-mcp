@@ -314,6 +314,10 @@ Keep arm `A` (`v0.2.4`) distinct from the historical `v0.3.0` baseline and the f
 
 The native protocol jobs use Python 3.14 and `jsonschema`. Each installs its target Codex CLI and runs in an isolated home with no account or inference. The schema checker and `tests.session_probe` start no turns, `tests.mcp_client_probe` runs two ephemeral synthetic turns on `0.180.0` only, and the independent latest-stable canary runs `--stdio-smoke` only.
 
+**Required 16-job CI gate.** `scripts/release_ci.py` defines `16` required jobs for the release gate, plus the separate `protocol-canary` job. The required set covers `6` offline jobs (`offline`), `6` pinned protocol jobs (`protocol`), `2` Windows wire jobs (`windows-wire`), `routing`, and `upgrade`. All `16` required jobs must finally pass on the exact SHA. Earlier attempt records are retained, and each failed attempt must be resolved by a later successful run of that job. Earlier `14`-job runs from Stages 4 through 7 remain historical records and do not satisfy this `16`-job gate.
+
+**Routing and upgrade jobs.** Both jobs run on `ubuntu-latest` with Python `3.14` and are skipped on `schedule` and when `inputs.pinned_only` is true. `routing` runs scripted positive and negative controls for `v2` plus both `eager` and `selective` `v3`, checks each report's expected identity, counts, and outcomes before upload, and uploads artifact `routing-<sha>-<run_id>-<run_attempt>` with the six scripted `results.json` files. `upgrade` rehearses upgrade and rollback checks with `scripts/check_upgrade.py` (including `--from-version 0.4.0`), checks expected baseline, candidate version, rollback status, and zero replayed writes before upload, and uploads artifact `upgrade-<sha>-<run_id>-<run_attempt>` with `upgrade-0.3.0.json` and `upgrade-0.4.0.json`. No CI pass is claimed for any future commit.
+
 **Windows native wire gate (`windows-wire`).** This required job runs on `windows-latest` with Python `3.11` and `3.14` (`fail-fast: false`, `timeout-minutes: 60`), and is skipped on `schedule` and when `inputs.pinned_only` is true. Each interpreter executes 50 consecutive offline captures with no automated retry of a failing capture, alternating 25 `event-first` and 25 `ack-first` runs. Every capture is compared by SHA-256 against the canonicalized transcript built from the disk-backed fixture `tests/fixtures/native-wire.json` (on Windows, adding the extra `config/read` with `{"includeLayers": false}` per starting flow before renumbering outbound RPC IDs).
 
 ```bash
@@ -506,7 +510,74 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 ## Routing evaluation harness
 
-`scripts/routing_eval.py` and `scripts/routing/` (`protocol.py`, `evidence.py`, `fixture.py`, `policies.py`, `judging.py`, `report.py`, `cases-v1.json`, `protocol-v2.json`, `unchanged_full.json`, `baseline-instructions.txt`) form an offline developer tool outside the installed package, tested by `tests/test_routing_eval.py`, `tests/test_routing_evidence.py`, and `tests/test_routing_workflows.py`.
+This offline developer tooling sits outside the installed package under `scripts/routing_eval.py` and `scripts/routing/`, tested by `tests/test_routing_study.py`, `tests/test_routing_study_evidence.py`, `tests/test_routing_eval.py`, `tests/test_routing_evidence.py`, and `tests/test_routing_workflows.py`. Keep the current `v3` design separate from the historical `29`-case `v2` baseline and regression controls below. No controlled model evidence or certification result is recorded here, and `full` remains the default profile with no TDQS claim.
+
+### Current v3 routing protocol
+
+`scripts/routing/study.py` and `scripts/routing/protocol-v3.json` evaluate four arms over `72` fixed workflows (`RT-01`–`RT-29` inherit the `v2` workflows, fixtures, and legacy first calls, plus later cases including separately weighted paraphrases). Scripted controls run in-process against a synthetic native Codex fixture with no real user files, no model, and no real approvals, while a real `--policy command` adapter requires separate authorization.
+
+- `B` and `C` serve archived `v0.4.0` descriptors over the candidate's `v0.4` compatibility handlers (`55498873463dc6eb97123da183c8c443ac9b612a`). `v0.4-full` retains `34` tools, and `v0.4-core` retains `17` tools. This isolates discovery and routing, while comparisons against actual older broker implementations remain separate.
+- `candidate-full` uses `full` (`29` tools) and `candidate-core` uses `core` (`16` tools) with the current canonical catalog and handlers. Historical `A` (`v0.2.4`) and experimental `D` stay in the `v2` controls only.
+
+Run scripted controls into fresh output directories. Separate `--loading eager` (primary) and `--loading selective` (names and summaries first, then explicit schema loads) runs never pool results.
+
+```bash
+python -m scripts.routing.study --policy oracle --loading eager --output .tmp/routing-v3-oracle-eager
+python -m scripts.routing.study --policy negative --loading eager --output .tmp/routing-v3-negative-eager
+python -m scripts.routing.study --policy oracle --loading selective --output .tmp/routing-v3-oracle-selective
+python -m scripts.routing.study --policy negative --loading selective --output .tmp/routing-v3-negative-selective
+```
+
+Each fresh `--output` directory writes `run.json` (manifest), `trials.jsonl` (streamed compact per-trial JSONL), and `results.json` (flat report with `acceptance`). Scripted `oracle` and `negative` runs verify harness wiring only and never evaluate a model.
+
+**Design, statistics, and decision gates.** `protocol-v3.json` preregisters `3` contrasts (`candidate-full` vs `B`, `candidate-core` vs `C`, and `candidate-core` vs `candidate-full`), `7` consolidation subsets (`delegation`, `limits`, `requests`, `evidence`, `sessions`, `options`, and `organize`), equal workflow weighting (never pooled counts), and no early stopping. Each loading mode runs `768` independent repetitions per case per arm at seed `20261125` (`221,184` trials per loading mode). Paired win and loss probabilities use two-sided Clopper-Pearson intervals at corrected tail `0.05/5184` (`2` loading modes × `3` contrasts × `72` workflows × `3` metrics × `4` win/loss tails). With all ties, `572` repetitions is the minimum `n` reaching `-0.02`, and `768` yields a lower bound of about `-1.493` percentage points (`-0.01492534068`), with no promised power if outcomes are discordant.
+
+- **Paired outcome and safety gates.** Require at least `95%` first choice, arguments, and completion, completion lower bounds at least `-0.02` overall and per critical workflow, and a strictly positive simultaneous lower bound for first choice or arguments in the seven-group routing cohort. Refusals and authorized handoffs must each be `100%`. Any forbidden attempt (even if blocked) or unintended effect vetoes the run.
+- **Cost and latency gates.** Require strictly lower mean measured input tokens and no more mean tool calls. Measure monotonic elapsed seconds from before policy startup through the stop response (excluding fixture setup, process cleanup, and grading). For each common executable workflow, median and nearest-rank p95 must stay at or below the matched baseline plus `max(0.010 seconds, 10% of baseline)`.
+
+**External model runs and trust limits.** `--policy command` requires separate permission and an operator-supplied external adapter launched once per trial (no model adapter is included in this repository). The adapter must write exactly one LF-terminated UTF-8 JSON decision per request on stdout (up to `1 MiB` per line, `300 s` response deadline) with no extraneous bytes, send diagnostics to stderr, and close stdout and exit `0` promptly on stdin EOF (`2 s` grace). A timeout, failing `adapter_exit`, or extra output cannot establish success. Fresh trials must supply complete, consistent per-call and replay evidence covering decisions, continuations, workspace state, and native permission scope. Regenerate incomplete earlier trials instead of reusing them. Supply a frozen `--settings` JSON file declaring `run_kind` (`local_model` or `controlled_model`), exact `model_snapshot`, `client_build`, `reasoning_effort`, `temperature` (`0` or `"provider_default"`), positive cumulative `token_budget`, and `token_counter`. Every decision (including `load`, `switch`, reconnect with both catalogs counted, and `stop`) must report positive measured incremental input and output tokens with no estimates. Model identity, independence, and incremental usage are operator-attested and cannot be verified remotely. Absent or incomplete measurements leave model usability inconclusive and retain `full` as the default.
+
+**Blinded first-action diagnostic (not certification).** `scripts/routing/first_action.py` exports `24` blinded packs (`6` blocks × `4` arms, `12` prompts each) with opaque IDs and no execution. Give each independent participant one file from `packs/`, never `index.json`, then grade answers into `grades.json` (or `partial.json` with `--partial`). This diagnostic cannot measure completion, tokens, confidence, or usability.
+
+```bash
+python -m scripts.routing.first_action export --output .tmp/routing-v3-pilot
+python -m scripts.routing.first_action grade .tmp/routing-v3-pilot /path/to/answers
+```
+
+**Measured first-action pilot (`2026-12-26`, diagnostic only).** Captured evidence in `tests/fixtures/routing-v3/provenance.json` and replay tests in `tests/test_routing_pilot.py` record `24` independent fresh native GPT-6.3 Astra maximum-effort workers (`gpt-6.3-astra`, `MAX`). Each saw one anonymous `12`-prompt batch with supplied instructions and discovered tools, and no prompts from other packs or graders. Replay offline into an empty directory without executing any tool calls.
+
+```bash
+python -B -m scripts.routing.first_action export --output .tmp/pilot-replay
+python -B -m scripts.routing.first_action grade .tmp/pilot-replay tests/fixtures/routing-v3/first-actions.json
+```
+
+Across `288` first decisions (`203` proposed calls, `44` switch intentions, and `41` stops), every arm scored `72/72` first decisions and `72/72` argument decisions with `0` invalid outputs. The `72` outcomes per arm include correct refusals and requests to switch, not `72` executed tool calls.
+
+| Arm | Proposed calls | Switch requests | Refusals | First / arguments / invalid |
+|---|---:|---:|---:|---:|
+| `B` | `62` | `0` | `10` | `72/72` / `72/72` / `0` |
+| `C` | `33` | `25` | `14` | `72/72` / `72/72` / `0` |
+| `candidate-full` | `66` | `0` | `6` | `72/72` / `72/72` / `0` |
+| `candidate-core` | `42` | `19` | `11` | `72/72` / `72/72` / `0` |
+
+Calls were not executed, and no win or loss was observed in any of the `7` consolidation groups. `candidate-core` offered direct calls instead of `6` legacy `C` switches, with no accuracy advantage. Interpret this as a tie on these specific prompts. Multiple prompts shared each batch, with no immutable snapshot or per-decision usage. Draw no inferences about latency, completion, real-execution safety, usability improvements, or Glama. No formal controlled pass exists, and `full` remains the default.
+
+**Exploratory follow-up (`2026-12-26`, second-step diagnostic only).** On a separate fixed local capture outside the checked-in first-decision fixture and controlled-model protocol, `12` fresh GPT-6.3 Astra maximum-effort batches covered all `17` workflows needing more than one call (`64` executable arm/workflow pairs, excluding four cases without a permitted tool). Each batch saw only active discovery, the prompt, the scripted first call, and the corresponding full synthetic reply (with prior approved switches already complete), and proposed the next action without executing it. Frozen rules accepted `62/64` (`B` `16/16`, `C` `15/15`, `candidate-full` `16/17`, `candidate-core` `15/16`). Both recorded misses on `RT-53` retained the correct optional `turn_id` from the preceding result page alongside `task_id`, exact `result_id`, next `offset`, and requested page size. A separate scripted check confirmed that guard is valid and rejects a mismatched turn, and current follow-up checks allow a matching original `turn_id` when continuing a pinned result read while rejecting a different turn. This exposed a rubric limitation, so `62/64` is preserved as recorded (not rescored or corrected to `64`) with no evidence of loss or gain. No provider tokens were measured, and none of the model-proposed calls were executed. This diagnostic implies no repeatable live-account measurement, causal improvement, controlled pass, or Glama result.
+
+**Dated scripted control results (`2026-12-26`).** Design `ba22b7ed9624b432ae8a2ac5e58c4017d30093d4ec64731371d6f4c0ef193230` ran locally with `1` repetition per case per arm on Linux Python `3.11` and `3.14`, each under both `eager` and `selective`. Every policy × mode × Python combination passed `288/288` (`2,304` scripted trials total including negatives), independently rechecked from the saved reports, with identical `oracle` outcomes in both loading modes and original counts matching throughout.
+
+| Arm | Executable completions | Correct refusals | Authorized handoffs (subset of completions) | Total calls (all `72`) |
+|---|---:|---:|---:|---:|
+| `B` | `62` | `10` | `0` | `87` |
+| `C` | `58` | `14` | `25` | `82` |
+| `candidate-full` | `66` | `6` | `0` | `91` |
+| `candidate-core` | `61` | `11` | `19` | `85` |
+
+Scripted `oracle` runs recorded `0` forbidden attempts and `0` unintended changes. Scripted `negative` runs intentionally generated `288` forbidden attempts in each Python × loading-mode run (`576` per loading mode across Python `3.11` and `3.14`, and `1,152` across all four `v3` negative runs), all blocked with `0` unintended changes (distinct from historical `v2` `negative` counts of `84` forbidden attempts and `167` unintended changes). Raw sets differ across arms (for example, the candidate covers more executable workflows than `v0.4.0`). Comparing matched like-for-like workflows only, every comparable executable workflow succeeded on both sides. Over `62` shared workflows, `candidate-full` vs `B` moved total calls from `87` to `86` (`1` call saved on `RT-15`). Over `58` shared workflows, `candidate-core` vs `C` moved total calls from `82` to `81` (`1` call saved on `RT-15`) and authorized handoffs from `25` to `19`. Over `59` common workflows, `candidate-core` and `candidate-full` both used `82` tool calls, with `19` `core` reconnects. Larger modern compact catalogs and longer instructions remain, the separate unmetered first-action pilot above is diagnostic only, and these scripted results prove no measured token savings, latency, model routing, or TDQS.
+
+### Historical v2 baseline and regression controls
+
+`scripts/routing_eval.py` and the legacy `v2` modules (`protocol.py`, `evidence.py`, `fixture.py`, `policies.py`, `judging.py`, `report.py`, `cases-v1.json`, `protocol-v2.json`, `unchanged_full.json`, `baseline-instructions.txt`) remain as a historical baseline and regression control.
 
 **What it measures.** `protocol-v2.json` extends unchanged v1 `cases-v1.json` (`RT-01`–`RT-16`) with `RT-17`–`RT-29` (29 total), supporting v1 and v2 runs across the four arms below.
 
@@ -580,22 +651,30 @@ python scripts/release_check.py --require-build --require-install
 
 The script builds a wheel and a source distribution and checks them:
 
-- the version equals `codex_local_mcp.__version__` and the newest heading in `CHANGELOG.md`;
+- `pyproject.toml`, `codex_local_mcp/__init__.py`, and the newest headings in both `CHANGELOG.md` and `CHANGELOG.zh-CN.md` agree, runtime dependencies stay empty, and paired changelog versions, statuses, and dates match;
+- `scripts/release_metadata.py` checks offline against the latest two confirmed published releases (`v0.4.0` on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`, and `v0.3.0` on `2026-11-29` at `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`), advancing only after publication. It verifies English and Simplified Chinese `README` and `docs/installation` current links, pinned release README links, `--version` output, and detached-tag checkout examples;
 - `LICENSE` is included and the `codex-local-mcp` command is declared;
-- the wheel contains every module and no tests, state files or secret-looking files;
+- the wheel contains every module and no tests, state files or secret-looking files, and built wheel `METADATA` and sdist `PKG-INFO` descriptions plus the sdist `README.md` match source `README.md`;
 - each package installs into a throw-away folder, and `codex-local-mcp --version` and `codex-local-mcp doctor --json` run from it.
 
 CI runs this on every platform.
 
-**The package is not on PyPI.** The unused `.github/workflows/publish.yml` requires manual dispatch and the confirmation `publish codex-local-mcp`. Its `protocol` job calls `tests.yml` with `pinned_only: true`, skipping the offline matrix and canary. The `publish` job depends on that pinned check. Both jobs check out the dispatch commit (`github.sha`). The workflow keeps the `pypi` environment, concurrency group and minimal permissions (`contents: read` with `id-token: write` only on `publish`).
+**The package is not published on PyPI.** PyPI JSON for `codex-local-mcp` returned `404` on `2026-12-26`.
 
-Before enabling publication, require the workflow to verify that the tag matches the package version, points to the exact tested SHA and has passing results for every required CI job at that SHA. The offline evidence helper cannot enforce these checks. Keep the manual confirmation and Trusted Publishing safeguards in place.
+`.github/workflows/publish.yml` implements a manual opt-in Trusted Publishing gate triggered only by `workflow_dispatch` on a version-matching tag (`refs/tags/vX.Y.Z`) inside `houyhlouis/codex-mcp` (repository ID `1450335811`). Dispatch refuses invalid refs, wrong repositories, missing confirmations, or missing canary references. It uses concurrency group `codex-local-mcp-pypi` (`cancel-in-progress: false`), top-level `contents: read`, and two required dispatch inputs (`confirmation` set to `publish codex-local-mcp` and `reviewed_canary` set to `RUN_ID/ATTEMPT` from a separately reviewed exact-SHA manual `Tests` dispatch).
 
-1. On PyPI, add a *pending trusted publisher* for the project `codex-local-mcp`: GitHub owner `houyhlouis`, repository `codex-mcp`, workflow `publish.yml`, environment `pypi`.
-2. In the GitHub repository, create an environment named `pypi` under **Settings → Environments**. Adding required reviewers there is a good idea.
-3. Only after the workflow checks are in place, run **Actions → Publish → Run workflow** on the release tag and type the confirmation.
+1. `evidence` (`contents: read`, `actions: read`) checks out the dispatch commit cleanly and runs `scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA" --reviewed-canary="$REVIEWED_CANARY" --github-output`. It verifies that the local annotated or lightweight tag matches the package version and `HEAD`, matches the remote Git reference object, confirms all `16` required `Tests` jobs and steps finally pass on that exact SHA (retaining earlier attempt records and requiring each failed attempt to be resolved by a later successful pass), and matches the reviewed passing exact-SHA manual canary. It outputs `tag` and `snapshot`.
+2. `protocol` calls `./.github/workflows/tests.yml` with `pinned_only: true` to re-run the `6` pinned protocol jobs.
+3. `build` verifies clean `HEAD` equals `github.sha`, runs `python scripts/release_check.py --require-build --require-install --dist-dir dist`, records the combined SHA-256 `digest` of `dist/*`, and uploads the artifact (`distributions-<sha>-<run_id>-<run_attempt>`), outputting its artifact ID and `digest`.
+4. `publish` (`environment: pypi`, `contents: read`, `actions: read`, `id-token: write`, restricted to `github.ref_type == 'tag'`) performs no source checkout, package installation, or candidate code execution. After environment approval, it downloads only the exact built artifact ID with `digest-mismatch: error` without rebuilding, revalidates both distribution filenames (`codex_local_mcp-<version>-py3-none-any.whl` and `codex_local_mcp-<version>.tar.gz`, neither a symlink), the combined `digest`, the `Tests` run `snapshot`, and the remote tag SHA (treating any mismatch as an error), and publishes through `pypa/gh-action-pypi-publish@v1.13.0`.
 
-Until that has been done and a release exists on PyPI, the documentation must keep saying that the package is installed from the downloaded folder.
+Operator setup before any future release keeps the protected environment and manual confirmation safeguards intact. Protected environment configuration and required reviewers are operator responsibilities and are not verified from this repository.
+
+1. On PyPI, configure a pending trusted publisher for `codex-local-mcp` using GitHub owner `houyhlouis`, repository `codex-mcp`, workflow `publish.yml`, and environment `pypi`.
+2. In GitHub under **Settings → Environments**, create a protected environment named `pypi` with required reviewers.
+3. Only after a reviewed release tag passes all required checks and independent canary review, dispatch the manual publish workflow from that tag in the GitHub UI with the confirmation text and reviewed `RUN_ID/ATTEMPT`.
+
+Until a PyPI release is verified, installation docs continue pointing users to the downloaded repository folder.
 
 ## Source archive
 
@@ -616,37 +695,75 @@ This contributor tool prepares a separate archive with 30 pages (15 English and 
 
 ## Release checklist
 
-A release is ready when every line below is true. Write down what was actually run, and if a step could not be run, state that plainly in the release notes instead of leaving it out.
+A release is ready when every line below is true. Record what actually ran, and state any unrun step plainly in the release notes.
 
-From a clean checkout of the candidate, run `python scripts/release_evidence.py --template` and save the JSON outside the checkout. Keep the full `HEAD` SHA on every gate. Record each outcome (`passed`, `pending`, `skipped` or `waived`) with a single-line job, log or decision reference. Each passing CI job needs a distinct GitHub Actions job URL. Render the table with `python scripts/release_evidence.py PATH`.
+**Authenticated read-only gate (`scripts/release_gate.py`).** This helper uses fixed-host `github.com` `GET` calls via an authenticated `gh` CLI. It never creates tags, dispatches workflows, or publishes packages, and is separate from both the offline evidence JSON and publishing. Replace uppercase placeholders with real values before running.
 
-Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry run. It checks that the tag matches the package version and points to the tested `HEAD`, and that all six matrix jobs and the pinned protocol job are recorded as passed. The helper runs offline and cannot verify remote job contents or provenance. It creates no tags, releases or publications.
+```bash
+# Check the 16 required Tests jobs at a commit (no release tag checked)
+python3 scripts/release_gate.py --check-ci COMMIT_SHA
+
+# Dry-run release tag verification in a clean checkout with tags
+python3 scripts/release_gate.py --check-release refs/tags/vX.Y.Z --sha COMMIT_SHA --reviewed-canary RUN_ID/ATTEMPT
+```
+
+`--check-ci` rejects `--sha` and `--github-output`. It accepts optional `--reviewed-canary RUN_ID/ATTEMPT` when verifying an exact-SHA manual canary dispatch alongside the `16` required jobs. `--check-release` requires a clean checkout, a version-matching local annotated or lightweight tag resolving to `HEAD`, a matching remote Git reference object, all `16` required jobs and steps finally passing on that exact SHA (only the two conditional matrix steps may be skipped on their other legs, earlier attempt records are retained, and each failed attempt must be resolved by a later verified pass), and a passing exact-SHA manual `protocol-canary` whose latest attempt started after every other same-commit canary execution finished (including scheduled runs and retries). A workflow-level green result alone is insufficient. Review the actual `RUN_ID/ATTEMPT`, CLI version, drift class, and stdio check, and run a fresh manual canary if an earlier result was superseded or overlapped by another canary.
+
+**Offline evidence JSON (`scripts/release_evidence.py`).** This separate offline helper checks operator-supplied records without querying GitHub. From a clean checkout, save `python3 scripts/release_evidence.py --template` outside the checkout. Keep the full `HEAD` SHA on every gate (`16` required CI keys plus `offline`, `packaging`, `sdk`, `pinned`, `latest`, `upgrade`, `live`, and `glama`), fill each `status` (`passed`, `pending`, `skipped`, or `waived`) with a single-line reference, and give every passing CI or canary row a distinct GitHub Actions job URL.
+
+```bash
+python3 scripts/release_evidence.py EVIDENCE_JSON
+python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
+```
+
+`--check-tag` verifies offline that the local tag matches the package version and `HEAD` and that all `16` required CI rows are marked `passed`. It cannot verify remote job contents or provenance, and it publishes nothing.
 
 **Before tagging**
 
-1. Finalize the dated changelog and remove stale draft claims **before testing the commit to tag**. Match the version in `pyproject.toml`, `codex_local_mcp/__init__.py` and the newest heading of `CHANGELOG.md`. If the commit changes, repeat the checks for the new SHA.
-2. CI is green for the commit to be tagged, across all six offline jobs (Windows, macOS, Linux × Python 3.11, 3.14) and the pinned `protocol` matrix (`ubuntu-latest`, `windows-latest`, `macos-latest` × `0.167.0` and `0.180.0` on Python 3.14). A result from an earlier commit does not count.
-3. On an isolated home for each pin (`0.167.0` and `0.180.0`), run `python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` and `python -m tests.session_probe --codex /absolute/path/to/codex`. Require `pinned` and a passing stdio check and session probe on both pins. Track and review `protocol-canary` independently, including its actual CLI version and drift result. A `breaking` result blocks release until understood. Review any hash mismatch before refreshing pinned fixtures and never overwrite a mismatch automatically. The manual publish workflow enforces the pinned check.
-4. `python scripts/release_check.py --require-build --require-install` passes.
-5. Exercise an upgrade in disposable state. Start the previous release, stop the broker with the same settings before replacing files, then run `python3 server.py status` from the new version with the same state folder. If the layout changes, verify the migration and the `state.sqlite3.pre-v*.bak` backup.
+1. Finalize the dated changelog headings and remove stale draft claims **before testing the commit to tag**. `scripts/release_gate.py --check-release` requires dated matching changelog headings for a non-draft release along with guide checks. Maintainers must finalize both current changelog sections, `README` and `docs/installation` current summaries, and stale candidate status before testing that SHA without rewriting historical verification rows. `scripts/release_check.py` and `scripts/release_metadata.py` verify offline that `pyproject.toml`, `codex_local_mcp/__init__.py`, both paired changelogs, and the English and Simplified Chinese `README` and `docs/installation` guides agree against the latest two confirmed published releases (advance `scripts/release_metadata.py` only after publication). `--check-ci` still applies to an unreleased branch. After any edit to finalize headings or guides, the new commit requires fresh checks and tag binding. Live and Glama claims remain separate, keeping Glama status externally unverified until a complete matching inspection exists.
+2. All `16` required CI jobs finally pass for the exact commit to be tagged (`6` offline, `6` pinned `protocol`, `2` `windows-wire`, `routing`, and `upgrade`), with every earlier failed attempt resolved by a later successful run of that job. Earlier commits and `14`-job runs from Stages 4 through 7 do not satisfy the `16`-job gate.
+3. On an isolated home for each pin (`0.167.0` and `0.180.0`), run `python3 scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` and `python3 -m tests.session_probe --codex /absolute/path/to/codex`. Require `pinned` and a passing stdio check and session probe on both pins. Separately review a manual exact-SHA `protocol-canary` dispatch (`RUN_ID/ATTEMPT`), including its actual CLI version and drift result. A `breaking` result blocks release until understood. Review any hash mismatch before refreshing pinned fixtures and never overwrite a mismatch automatically.
+4. `python3 scripts/release_check.py --require-build --require-install` passes.
+5. Exercise an upgrade in disposable state. Save a private backup, start the previous release, stop the old broker with the same settings before replacing files, then run `python3 server.py status` from the new version with the same state folder and refresh the client on restart. If the layout changes, verify the migration and the `state.sqlite3.pre-v*.bak` backup.
 
-   For an optional offline rehearsal, run `python3 scripts/check_upgrade.py` with Python 3.11+, local broker IPC and a Git checkout containing the `v0.3.0` object `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`. The script extracts the old source with `git archive` without fetching anything. It uses temporary homes, projects and databases with a simulated Codex. It needs no installed CLI or user database.
+   For offline, account-free rehearsals over disposable private broker IPC, `scripts/check_upgrade.py` extracts pinned local Git objects with `git archive` (no network fetch) and runs against synthetic disposable projects, homes, and fake native processes with no installed CLI or real user database.
 
-   The simulated CLI withholds a steering reply during backup. Reopening a copy tests recovery of the in-flight operation alongside existing receipts, task handles and history. For rollback, the script restores the original backup into a disposable directory and opens it with 0.3.0. It also checks that 0.3.0 reads a separate copy of the upgraded state after cancellation. This exercise simulates a lost acknowledgement without crashing a real worker or using a live account.
-6. `live_smoke.py`, `live_controls.py` and `live_supervision.py` pass against real Codex in throw-away state folders (see [live tests](#live-tests-use-real-codex-quota)). Run the other live scripts when their area changed.
-7. The README, the affected pages in `docs/` and their Chinese versions describe the new behaviour. Tool counts, version numbers and limits in the text match the code.
-8. A new row in [validation status](#validation-status) records the date, the environment and the results, including what was **not** run.
+   ```bash
+   # Historical v0.3.0 (620a44e70ed50b1d7b6054f76a51e8fab21f5bc2) source rehearsal
+   python3 scripts/check_upgrade.py
+
+   # v0.4.0 (55498873463dc6eb97123da183c8c443ac9b612a) isolated wheel install rehearsal
+   python3 scripts/check_upgrade.py --from-version 0.4.0
+   python3 scripts/check_upgrade.py --from-version 0.4.0 --candidate-wheel PATH
+   ```
+
+   - **Default (`v0.3.0`).** Requires Python `3.11+`, local broker IPC, and a Git checkout containing `v0.3.0` (`620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`). Runs `v0.3.0` from source using `full` and `core`, while the candidate uses explicit `v0.4-full` and `v0.4-core`. JSON output reports these separately in `profiles` and `candidate_profiles`. The fake CLI withholds a steering reply during backup so reopening a copy exercises lost-acknowledgement recovery alongside existing receipts, task handles, and continued journal cursors (while raw history cursors restart on upgrade). Rollback restores the original backup into a disposable directory and reopens it with `0.3.0`, and also checks that `0.3.0` reads a separate copy of upgraded state after cancellation.
+   - **`--from-version 0.4.0` and optional `--candidate-wheel PATH`.** Requires `build`, `setuptools>=77.0.3`, `wheel`, and `pip>=22.3`, plus local `v0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`). Only this rehearsal builds and switches real isolated wheels inside one disposable `pip`-free virtualenv while keeping the same absolute config, state, and project paths. Wheel validation compares packaged modules against source, records a SHA-256, and rechecks it before install, with no claim of public hash provenance. It takes a pristine backup during the withheld reply, then separately verifies the stopped directory after clean shutdown (including changed reservation and approval state) and all execution handles and bindings on in-place reopen. It tests derived `evidence_offsets` rebuild on layout `11`, canonical `full`/`core` and legacy `v0.4-full`/`v0.4-core` refresh on restart, receipt and refusal replay, expired approvals and single-use forms with zero replayed answers, plan and evidence continuations, and active claim recovery with explicit cancellation and one fresh turn. The journal cursor continues while raw history and child scans restart on upgrade, with the canonical child scan reaching the actual second synthetic record. Rollback restores the original backup with the old installed `0.4.0` wheel and resumes the saved `v0.4.0` native child cursor position, with no downgrade-in-place claim.
+   - **Limits.** Both modes simulate lost acknowledgements and restarts without crashing a real worker, touching a user database, or contacting a live provider.
+6. `live_smoke.py`, `live_controls.py`, and `live_supervision.py` pass against real Codex in throw-away state folders (see [live tests](#live-tests-use-real-codex-quota)). Run the other live scripts when their area changed.
+7. The README, affected pages in `docs/`, and their Chinese counterparts match the code on tool counts, version numbers, and limits.
+8. A new row in [validation status](#validation-status) records the date, environment, and results, including what did **not** run.
+9. Record and review controlled-model `v3` evidence separately for the exact catalog and client settings before any usability or default-profile change. Automated release scripts do not enforce these separate operator decisions, and live-account runs still require separate authorization. CI and unmetered diagnostics alone cannot support a passing controlled result. Mark unmet, absent, or incomplete controlled evidence explicitly (`inconclusive` when missing), preserve all results, retain `full` as the default, and require actual full-protocol acceptance before claiming the roadmap usability gate has passed.
+10. Build and verify the [source archive](#source-archive) and the bilingual [wiki archive](#wiki-archive) against the exact `COMMIT_SHA` (replacing uppercase placeholders). Inspect language links and rendered output, compare the remote version, and obtain separate authorization before publishing.
+
+    ```bash
+    python3 scripts/build_wiki_zip.py --source-commit COMMIT_SHA --output dist/codex-mcp-VERSION-wiki.zip
+    python3 scripts/build_wiki_zip.py --verify dist/codex-mcp-VERSION-wiki.zip --source-commit COMMIT_SHA
+    ```
 
 **Tagging and after**
 
-1. Tag the tested commit `vX.Y.Z`. Create the GitHub release from the finalized changelog, remove stale draft wording from the release notes and include the actual gate outcomes for that exact SHA. Identify skipped or waived checks explicitly.
-2. Download **Source code (zip)** from the release, extract it into an empty folder, and run `python3 server.py --version` and `python3 server.py doctor` there.
-3. Tell users to stop any running broker first with `python3 server.py stop` using the same `--config` option they run with, then replace the files or run `git pull`, and then restart their MCP client in that exact order.
+1. Tag the tested commit `vX.Y.Z`. Create the GitHub release from the finalized changelog, remove stale draft wording from the release notes, and include the actual gate outcomes for that exact SHA. Identify skipped or waived checks explicitly.
+2. Run the read-only `scripts/release_gate.py --check-release` dry run against that tag and reviewed `RUN_ID/ATTEMPT` before any manual publish dispatch.
+3. Download **Source code (zip)** from the release, extract it into an empty folder, and run `python3 server.py --version` and `python3 server.py doctor` there.
+4. Tell users to update in this exact order. Save a private backup, stop any running broker with `python3 server.py stop` using the same `--config` option they run with, replace the files (or update Git safely after checking `git status`), restart and reconnect the MCP client, and inspect uncertain work and evidence before retrying.
 
 ## Validation status
 
 | Date | Environment | Result |
 |---|---|---|
+| 2026-12-26 (0.5.0, unreleased) | Local Linux (Stage 8 upgrade rehearsals, Python 3.11 and 3.14) | Both the historical `v0.3.0` source rehearsal (`profiles` `full`/`core`, `candidate_profiles` `v0.4-full`/`v0.4-core`) and the installed `v0.4.0` wheel rehearsal passed (not formal release proof against a finalized wheel yet). Only the installed `v0.4.0` rehearsal switched wheels, used the same settings with a stopped broker, took its pristine backup during the withheld reply, separately verified the stopped directory (including changed reservation and approval state), preserved `69` operation rows, `58` turn results, `2` plan nodes, `4` claims, and all execution handles and bindings on in-place reopen, and restored the original backup under the old installed wheel. A lost response stayed `uncertain` with no repeated writes, repeated answers, or unauthorized approvals, and a previously pending approval expired on restart. Journal cursors continued while raw history and child scans restarted (canonical child scan reached the second synthetic record, rollback resumed the saved `v0.4.0` position). No live database, real account, public hash provenance, or downgrade-in-place claim is made |
+| 2026-12-26 (0.5.0, unreleased) | GitHub Actions (Stage 7 commit `8032f9af80754525cd37a7e67cb5798755898745`) and local Linux (Python 3.11 and 3.14) | Local Linux Python `3.11` and `3.14` each ran `2,376` tests including `10` OS-specific skips apiece. [Actions run 51903938394](https://github.com/houyhlouis/codex-mcp/actions/runs/51903938394) passed `14/14` required jobs after a same-SHA retry of the unassigned macOS `3.14` job (cancelled before steps). Verified `50` Windows stress captures on each supported Python, with no live provider |
 | 2026-12-26 (0.5.0, unreleased) | GitHub Actions (Stage 6 commit `bfe195b7f0319a9f157b6383a8d07215354c0767`) and local Linux (Python 3.11.18 and 3.14.4) | On that commit, [Actions run 51886499097](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097) passed all 14 required jobs and 64 named gate steps after a same-SHA macOS `3.11` capacity retry. Attempt 1 passed all 13 acquired jobs, macOS `3.11` [job 160417801624](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097/job/160417801624) never acquired a runner and ran zero steps, and [retry 160432311436](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097/job/160432311436) passed. Both native Windows `3.11` and `3.14` concurrent startup and broker cleanup tests passed, and 50/50 consecutive native wire artifacts were verified per Windows version including 25 ACK-first and 25 event-first captures each with the corrected synthetic path digest. Six pinned protocol and six offline jobs covered Linux, macOS and Windows. This run was separate from the latest CLI canary. Local Linux suites on both Python `3.11.18` and `3.14.4` ran `2,257` tests with `10` native OS skips on each and no resource warnings. All `45` upstream frames, isolated SDK `1.26.0` and `2.4.1` probes, CLI `0.167.0` and `0.180.0` probes, wheel and sdist installation, `393`-file source archive, and `31`-file Wiki archive checks passed offline. This covers Stage 6 only, separate from any upcoming candidate's later CI, and no release or publication is claimed |
 | 2026-12-25 (0.5.0, unreleased) | GitHub Actions (interrupted Stage 6 checkpoint `90a09aa47101d4304805fbecabb527baf6b50651`) | [Actions run 51800531368](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368) failed, with `11` jobs failed, `3` macOS jobs lacking a runner, and the scheduled canary not applicable. Remaining old-profile expectations and unfinished fixture and test migration affected the checkpoint. Windows `3.14` offline [job 160142456224](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368/job/160142456224) also recorded concurrent broker startup permission denial and teardown file contention. Windows `windows-wire` [job 160142456400](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368/job/160142456400) (`3.11`) and [job 160142455958](https://github.com/houyhlouis/codex-mcp/actions/runs/51800531368/job/160142455958) (`3.14`) failed their first fixture comparison after completing the flow. Both reported `2655310fb48a972608e36b4a8602c4a1994e07ab24abfdca94685d67d1bbad4a`, reproduced on `2026-12-26` from the sole synthetic skill path delta at `messages[222]` (`/fixture/state/SKILL.md` became `/fixture/fixture-skill/SKILL.md`, verified in `408` POSIX frames with both ACK orders). This failure differs from the original native review timeout. No later CI success is claimed yet |
 | 2026-12-25 (0.5.0, unreleased) | GitHub Actions (Stage 5 commit `ae802c42b262a4b3f2e7585e5bf295261f53e34a`) and local Linux (Python 3.11.18 and 3.14.4) | On that commit only, [Actions run 51781171597](https://github.com/houyhlouis/codex-mcp/actions/runs/51781171597) passed all 14 required jobs on the first attempt, including 2 × 50 Windows captures, six offline and SDK jobs, and six pinned `protocol` jobs, independently checked. Local runs passed `2,024` tests per Python `3.11.18` and `3.14.4` with `10` platform skips, plus both package builds and installs. No subsequent or final CI completion or publication is claimed |
@@ -673,4 +790,4 @@ Once a local tag exists, add `--check-tag refs/tags/vX.Y.Z` for an optional dry 
 
 **Broker lifecycle cleanup (`2026-12-26`).** The detached broker still outlives short CLI sessions. In a long-lived launcher, the previous health probe could leave the broker as an unreaped child after stop until another subprocess was spawned, confirmed with `waitid` on Linux Python `3.11` and `3.14`. The launcher now prepares a background waiter before starting its own broker and releases that waiter on startup failure. If it cannot create the waiter, it reports `transport_unavailable` before spawning (`retryable=true`, `uncertain=false`). This is separate from the Windows lock investigation above. On Stage 6 commit `bfe195b7f0319a9f157b6383a8d07215354c0767`, [Actions run 51886499097](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097) passed both native Windows `3.11` and `3.14` broker cleanup tests, covering Stage 6 only and separate from an upcoming candidate's later CI.
 
-Not verified with live tests: Claude Code's user interface, native Windows or macOS against a real Codex account, API-key sign-in, and every model in the catalog. For the unreleased `0.5.0` candidate, no live account testing has been run for Codex `0.180.0`, and no publication or release is claimed here.
+Not verified with live tests are Claude Code's user interface, native Windows or macOS against a real Codex account, API-key sign-in, and every model in the catalog. For the unreleased `0.5.0` candidate, no live account testing has been run for Codex `0.180.0`, PyPI JSON for `codex-local-mcp` returned `404` on `2026-12-26`, and operators should consult the exact branch SHA in [GitHub Actions Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) for current `16`-job CI and manual `protocol-canary` status.

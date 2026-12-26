@@ -6,7 +6,7 @@
 
 <!-- List the commands you actually ran and on which system. Say plainly what you could not test. -->
 
-- [ ] `python3 -m unittest discover -v` passes
+- [ ] `python3 scripts/run_tests.py` passes (CI command, optional manual unit run is `python3 -m unittest discover -v`)
 - [ ] `python3 -m compileall -q codex_local_mcp tests scripts server.py` passes
 - Operating system and Python version:
 - Not tested:

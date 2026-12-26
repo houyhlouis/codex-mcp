@@ -42,7 +42,11 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertIn(SHA, table)
         self.assertIn(VERSION, table)
         self.assertEqual(table.count("CI offline /"), 6)
-        self.assertIn("CI pinned protocol and contracts | pending", table)
+        self.assertEqual(table.count("CI pinned protocol and contracts /"), 6)
+        self.assertIn("CI pinned protocol and contracts / windows / Codex 0.180.0 | pending", table)
+        self.assertEqual(table.count("CI Windows wire stress /"), 2)
+        self.assertIn("CI routing controls | pending", table)
+        self.assertIn("CI upgrade and rollback | pending", table)
         self.assertIn(r"Local offline tests | passed | `offline.log \| run 1`", table)
         self.assertIn("Live account tests | skipped", table)
         self.assertIn("Official Glama inspection | pending", table)
@@ -56,7 +60,7 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertEqual(git.call_args_list, [call("show-ref", "--verify", "--hash", TAG),
                                              call("rev-parse", "--verify", OTHER + "^{commit}")])
         self.assertIn(TAG, table)
-        self.assertEqual(table.count("| passed |"), 7)
+        self.assertEqual(table.count("| passed |"), 16)
         self.assertIn("unverified", table)
         self.assertIn("does not establish release readiness", table)
 
@@ -90,10 +94,13 @@ class ReleaseEvidenceTest(unittest.TestCase):
     def test_a_passed_ci_gate_needs_its_own_job_link(self):
         data = records(ci=True)
         duplicate = data["gates"]["ci-ubuntu-3.11"]["reference"]
-        for ref in (TAG, "local.log", duplicate, duplicate.replace("codex-mcp", "other")):
-            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "distinct GitHub Actions job"):
-                data["gates"]["ci-protocol"]["reference"] = ref
-                evidence.report(data, SHA, VERSION)
+        for gate in ("ci-protocol-ubuntu-0.167.0", "ci-windows-wire-3.11", "ci-routing", "ci-upgrade", "latest"):
+            for ref in (TAG, "local.log", duplicate, duplicate.replace("codex-mcp", "other"),
+                        duplicate.replace("runs/111", "runs/222")):
+                with self.subTest(gate=gate, ref=ref), self.assertRaisesRegex(ValueError, "distinct GitHub Actions job"):
+                    data = records(ci=True)
+                    data["gates"][gate].update(status="passed", reference=ref)
+                    evidence.report(data, SHA, VERSION)
 
     def test_status_references_and_sha_are_required_even_for_non_ci_gates(self):
         for change in ({"sha": OTHER}, {"status": "green"}, {"reference": " "}, {"reference": "x\n| injected |"},

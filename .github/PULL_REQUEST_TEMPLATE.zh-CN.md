@@ -6,7 +6,7 @@
 
 <!-- 列出实际运行的命令，并注明使用的系统。如实说明未能测试的内容。 -->
 
-- [ ] `python3 -m unittest discover -v` 已通过
+- [ ] `python3 scripts/run_tests.py` 已通过（CI 命令，可选手动单元测试命令为 `python3 -m unittest discover -v`）
 - [ ] `python3 -m compileall -q codex_local_mcp tests scripts server.py` 已通过
 - 操作系统和 Python 版本：
 - 未测试的内容：

@@ -13,12 +13,12 @@
 
 **让 Claude Code（或其他兼容的 MCP 客户端）把编程工作交给本机的 OpenAI Codex CLI，并与它保持双向对话。**
 
-Codex MCP 是一个轻量的本地 MCP 服务器（默认 `full` 提供 `29` 个工具，可选 `core` 提供 `16` 个核心工具，`codex_list` 的 `source: "native"` 仅在 `full` 中提供）。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
+Codex MCP 是一个轻量的本地 MCP 服务器。默认 `full` 提供 `29` 个工具，可选 `core` 提供 `16` 个核心工具（`codex_list` 的 `source: "native"` 仅在 `full` 中提供）。迁移工具集 `v0.4-full`（`34` 个工具）和 `v0.4-core`（`17` 个工具）在整个 `0.5.x` 期间保持支持。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
 
 - 在**持久会话**中启动任务、发送后续指令、中途引导或中断，重启后还能恢复会话。
 - Codex 与主代理可以**双向沟通**。Codex 通过 `ask_parent` 向主代理提问，主代理负责回答。
-- **安全审批**不会默默批准任何操作。需要人工审核时请显式选择 `ask`，需要 Codex 自动审核器时请选择 `approve_for_me`。默认的 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。
-- 在**按项目隔离的沙箱**中，Codex 运行的命令只能修改任务所在项目文件夹里的文件，未经你批准不能联网。在项目之外，它们只能读取程序运行所需的文件。详见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
+- **显式审批**不会把沉默或超时视为批准。需要人工审核时请显式选择 `ask`，需要 Codex 自动审核器时请选择 `approve_for_me`。默认的 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。自动审核器的安全性不作保证。
+- **按允许列表受限的 Codex 沙箱**为每个对话使用命名 Codex 权限配置，仅将项目目录作为唯一工作区根目录（`read` 或 `write`），允许读取最少系统运行时路径、指定的 Codex 可执行文件和通过校验的 `toolchain_paths`。服务器状态目录和配置文件明确禁止访问，未经批准不能联网，除非设置 `allow_external_tools = true`，外部 Codex MCP 服务器和插件保持禁用。Codex 进程本身仍使用你的凭据和网络访问模型服务。详见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
 - 使用 **Codex 原生功能**，包括子代理、计划模式、代码审查、分叉、排队和历史记录等。
 - 你可以安排**并行工作并设置限额**。可选的 Git 工作树让并行任务各自拥有独立的检出目录，并交回可审核的补丁。小型计划按依赖顺序启动各步骤。任务组预算可以限制回合数、时间、token 用量和保存的输出量。
 - 服务器只使用 Python 标准库，**无额外依赖**。支持 Windows、macOS 和 Linux，只用本地管道和套接字，从不监听网络端口。
@@ -76,37 +76,51 @@ codex login status
 
 ### 第 3 步：下载 Codex MCP
 
-本指南适用于[尚未发布的 0.5.0 候选版本](CHANGELOG.zh-CN.md)。GitHub 上最新的正式发布版本为 `v0.4.0`（发布于 2026-12-20，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）。运行 `python3 server.py --version` 可查看本地版本。
+本指南适用于[尚未发布的 `0.5.0` 候选版本](CHANGELOG.zh-CN.md)。最新正式发布版本为 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)，发布于 `2026-12-20`，提交为 `55498873463dc6eb97123da183c8c443ac9b612a`。
 
-从 [codex-mcp 仓库](https://github.com/houyhlouis/codex-mcp)获取代码，并把文件夹放在一个固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
+请把文件夹放在固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
 
-- 使用 **Git** 克隆仓库。
+1. **继续使用已发布的 `v0.4.0`。** 在 [`v0.4.0` 发布页](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)下载 **Source code (zip)** 并把解压出的文件夹重命名为 `codex-mcp`，或直接克隆发布标签。[`v0.4.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 包含过时的发布标签。
 
-  ```bash
-  git clone https://github.com/houyhlouis/codex-mcp.git
-  cd codex-mcp
-  ```
+   ```bash
+   git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git
+   cd codex-mcp
+   ```
 
-- 在 **GitHub Desktop** 中选择 **File → Clone repository**，打开 **URL** 选项卡，输入 `https://github.com/houyhlouis/codex-mcp`，选择本地路径，点击 **Clone**。
-- 如需 **ZIP** 压缩包，请在[最新发布页](https://github.com/houyhlouis/codex-mcp/releases/latest)下载 **Source code (zip)** 并解压，然后把解压出的文件夹重命名为 `codex-mcp`。
+   使用 `--branch v0.4.0` 克隆的仓库处于分离标签状态，无法通过简单的 `git pull` 更新。升级前请先查看[更新与卸载](#更新与卸载)。
+
+   使用 GitHub Desktop 时，仅克隆默认分支不会固定到已发布的 `v0.4.0`。请直接使用发布页 ZIP，或在选择 **File → Clone repository**、打开 **URL** 选项卡、输入 `https://github.com/houyhlouis/codex-mcp`、选择本地路径并点击 **Clone** 后，在该干净检出目录中打开终端，先固定标签再检查 `--version`。
+
+   ```bash
+   git fetch --tags
+   git checkout --detach v0.4.0
+   ```
+
+2. **试用尚未发布的 `0.5.0` 候选版本。** 克隆仓库，在保护好任何未提交改动后将 `REVIEWED_COMMIT_SHA` 替换为已审核的提交 SHA，然后在第 4 步核验版本号。
+
+   ```bash
+   git clone https://github.com/houyhlouis/codex-mcp.git
+   cd codex-mcp
+   git checkout --detach REVIEWED_COMMIT_SHA
+   ```
 
 下载后不需要再安装任何东西，服务器直接从这个文件夹运行。如果你更想要一个 `codex-local-mcp` 命令，见[以 Python 包安装](docs/installation.zh-CN.md#以-python-包安装可选)。
 
 ### 第 4 步：确认可以运行
 
-在 `codex-mcp` 文件夹中执行。
+在 `codex-mcp` 文件夹中执行。`--version` 对已发布的 `v0.4.0` 输出 `codex-local-mcp 0.4.0`，对已检出的 `0.5.0` 候选提交输出 `codex-local-mcp 0.5.0`。
 
 macOS / Linux：
 
 ```bash
-python3 server.py --version     # codex-local-mcp 0.5.0
+python3 server.py --version
 python3 server.py status
 ```
 
 Windows（PowerShell）：
 
 ```powershell
-py -3 server.py --version       # codex-local-mcp 0.5.0
+py -3 server.py --version
 py -3 server.py status
 ```
 
@@ -128,9 +142,9 @@ Windows（PowerShell）：
 claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" serve
 ```
 
-`--scope user` 表示在你所有项目中都可用；去掉它则只添加到当前项目。用 `claude mcp list` 或在 Claude Code 中输入 `/mcp` 检查连接，`codex` 应显示为已连接。
+`--scope user` 表示在你所有项目中都可用，去掉它则只添加到当前项目。用 `claude mcp list` 或在 Claude Code 中输入 `/mcp` 检查连接，`codex` 应显示为已连接。
 
-**Claude Desktop 和其他客户端**：把以下内容加入客户端的 MCP 配置文件（Claude Desktop：**Settings → Developer → Edit Config**），然后重启客户端：
+**Claude Desktop 和其他客户端。** 把以下内容加入客户端的 MCP 配置文件，然后重启客户端。在 Claude Desktop 中，打开 **Settings → Developer → Edit Config**。
 
 ```json
 {
@@ -143,9 +157,9 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 }
 ```
 
-Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`。现成的配置文件：[examples/mcp.json](examples/mcp.json) 和 [examples/mcp.windows.json](examples/mcp.windows.json)。
+Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`。现成的配置文件见 [examples/mcp.json](examples/mcp.json) 和 [examples/mcp.windows.json](examples/mcp.windows.json)。
 
-服务器默认使用 `full` 工具集。可选的 `core` 工具集提供更精简的工作流工具集合。迁移期间可显式使用 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core` 保留已发布 `v0.4.0` 的契约。详见[工具集配置](docs/installation.zh-CN.md#工具集配置)。
+服务器默认使用 `full` 工具集（`29` 个工具）。可选的 `core` 工具集提供 `16` 个核心工具。显式的 `--tool-profile v0.4-full`（`34` 个工具）和 `--tool-profile v0.4-core`（`17` 个工具）在整个 `0.5.x` 期间保持支持，便于迁移。详见[工具集配置](docs/installation.zh-CN.md#工具集配置)和[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
 
 ### 第 6 步（可选）：告诉主代理工作流程
 
@@ -171,11 +185,28 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 继续刚才的 Codex 对话：增加 --json 参数，然后重新运行测试。
 ```
 
-在后台，主代理会用 `codex_projects` 选择项目，可在启动前用 `codex_options` 预先查询可见模型（`kind: "models"`）和项目已启用技能（`kind: "skills"`，传入 `workdir`、`project_id` 或 `task_id`，本身不启动工作），再用 `codex_start` 启动任务并轮询 `codex_events` 直到本轮结束。它用 `codex_respond` 回答 Codex 的问题，用 `codex_get` 查看任务状态、工作区占用、权限记录和恢复报告，并用 `codex_evidence` 读取回合证据（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的差异（`view: "diff"`）。仅在标准 `full` 工具集上，`codex_plans` 支持无需操作键的 `action: "validate"` 预览，并支持在 `action: "start"` 节点上直接配置可选 `settings`（例如 `access: "read"` 和 `approval_mode: "ask"`）。`submit` 可能立即启动付费工作，因此仅应在获得明确授权后提交。计划 `handoff` 仅限同项目有界引用，Codex 通过 `ask_parent` 请求获准摘录。从 `core` 切换到 `full` 须经明确授权、重启并使用 `--tool-profile full` 重连。在 `v0.4-core` 上，使用旧版计划操作须切换至 `--tool-profile v0.4-full`，如需使用 `validate` 或起始节点的 `settings` 则须显式选择 `--tool-profile full`。`v0.4-full` 拒绝 `validate`，并在新提交的 `action: "start"` 节点上拒绝 `settings`。完整流程和更多示例见[使用指南](docs/usage.zh-CN.md)和[计划](docs/tools.zh-CN.md#计划)。
+### 基本任务流程与标识
 
-用 `codex_events` 全局轮询并指定 `view: "outcome"` 时，请将 `tasks_next_cursor` 作为 `tasks_cursor` 传入，直到它变为 `null`。请让 `tasks_cursor`、各任务的 `cursors` 和收件箱的 `requests_cursor` 保持相互独立。进行大规模重复巡检时，先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 分页枚举（将 `next_cursor` 作为 `cursor` 传入），跳过空页，再对每个窗口调用 `codex_events` 的 `view: "outcome"` 并显式传入 `task_ids`。每个窗口只发送适用于这些 ID 的已存 `cursors`，再按任务 ID 合并返回值。详见[同时观察多个任务](docs/tools.zh-CN.md#同时观察多个任务)。只跟踪一个任务时，请同时传入 `task_id` 和 `include_descendants: false`。客户端需要处理标有 `isError: true` 的工具结果和 JSON-RPC 错误。若调用结果不确定，请先检查状态再重试。
+1. **选择项目。** 调用无需操作键的 `codex_projects`，使用返回的 `projects[].id`（或 `select` 和 `create` 返回的 `id` 与 `project_id`）。
+2. **预先检查选项（可选）。** 调用 `codex_options` 查询可见模型（`kind: "models"`）和项目已启用技能（`kind: "skills"`，传入 `workdir`、`project_id` 或 `task_id`）。预检不会启动工作。
+3. **启动任务。** 携带新的 `operation_id` 调用 `codex_start`。执行敏感检查时请传入 `access: "read"` 和 `approval_mode: "ask"`。普通调用成功后，返回的任务记录包含 `id`。在 MCP `2025-06-18` 及更新版本中，请读取成功 JSON-RPC 响应中的 `result.structuredContent.id`。在仅返回文本的旧版本中，请将 `result.content[0].text` 解析为 JSON 后读取其 `id`。`server.py call` 会直接打印包含顶层 `id` 的纯 JSON 对象。后续调用请将该值作为 `task_id` 传入，切勿使用裸 `result.id` 或 JSON-RPC 的 `id`。
+4. **区分各类 ID。** 已登记任务使用 `codex_list`（`source: "bridge"`）返回的 `tasks[].id`，并区分原生 `sessions[].thread_id`、当前 `turn_id` 与 `expected_turn_id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不是 `task_id`。
+5. **跟踪进度与读取证据。** 轮询 `codex_events` 直到回合结束。用 `codex_get` 查看状态、`workspace_claims`、权限记录和 `reconciliation`。用 `codex_evidence` 读取回合结果（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的原生差异（`view: "diff"`）。
+6. **处理待处理请求。** 将收件箱返回的 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond`。标准 `full` 和 `core` 拒绝在工具输入中传入 `request_id`（仅旧版 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 接受 `request_id`）。
 
-标准的 `full` 和 `core` 客户端对需要操作标识的状态变更调用使用 `operation_id`（`codex_projects` 的选择和创建无需操作标识），并从收件箱取 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 或 `codex_respond`。当前的 `full` 和 `core` 在工具输入上拒绝 `request_id`，仅在 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上接受。仅在安全且参数未变时复用同一 `operation_id` 重试，投递结果不确定时先检查原始操作再行动。详见[工具参考](docs/tools.zh-CN.md)中的 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)。
+仅在安全且参数未变时复用同一 `operation_id` 重试。投递结果不确定时，先检查 `codex_get` 和 `codex_history`，绝不能自动发起新工作。客户端需要同时处理 `isError: true` 工具结果和 JSON-RPC 错误。详见 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)和[使用指南](docs/usage.zh-CN.md)。
+
+### 同时观察多个任务
+
+- 跟踪单个任务时，调用 `codex_events` 并传入 `task_id` 和 `include_descendants: false`。
+- 全局轮询 `codex_events` 并指定 `view: "outcome"` 时，将 `tasks_next_cursor` 作为 `tasks_cursor` 传入直到变为 `null`。保持 `tasks_cursor`、各任务 `cursors` 和收件箱 `requests_cursor` 相互独立。
+- 进行大规模重复巡检时，先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 分页枚举（将 `next_cursor` 作为 `cursor` 传入），跳过空页，再对每个窗口调用 `codex_events` 的 `view: "outcome"` 并显式传入 `task_ids`。每个窗口只发送适用于这些 ID 的已存 `cursors`，再按任务 ID 合并返回值。详见[同时观察多个任务](docs/tools.zh-CN.md#同时观察多个任务)。
+
+### 计划（仅限标准 `full`）
+
+在标准 `full` 上，`codex_plans` 支持无需操作键的 `action: "validate"` 预览，并支持直接在 `action: "start"` 节点上配置可选 `settings`（例如 `access: "read"` 和 `approval_mode: "ask"`）。`submit` 可能立即启动付费工作，因此仅应在获得明确授权后提交。计划 `handoff` 仅限同项目有界引用，Codex 通过 `ask_parent` 请求获准摘录。
+
+从 `core` 切换到 `full` 须经明确授权、重启并使用 `--tool-profile full` 重连。在旧版 `v0.4-core` 上，使用旧版计划操作须切换至 `--tool-profile v0.4-full`，如需使用 `validate` 或起始节点的 `settings` 则须显式选择 `--tool-profile full`。`v0.4-full` 拒绝 `validate`，并在新提交的 `action: "start"` 节点上拒绝 `settings`。详见[计划](docs/tools.zh-CN.md#计划)。
 
 ## 审批
 
@@ -185,11 +216,15 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 |---|---|
 | `inherit`（默认） | 由原生 Codex 根据你的配置选择审核方，符合条件时可能使用自动审核。在 Codex `0.180.0` 上，它可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。 |
 | `ask` | 你本人。请求会以提示框形式出现在 MCP 客户端中，或在终端中审核。 |
-| `approve_for_me` | Codex 内置的自动审核器。它可以批准或拒绝，沙箱始终有效。 |
+| `approve_for_me` | Codex 内置的自动审核器。它可以在沙箱保持开启的前提下批准或拒绝，但不保证自动审核器一定安全。 |
 
 执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。桥接服务不会通告实验性的 `requiredHumanApproval`。对于[托管的 `humanCommand` 检查点](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints)，请使用支持该功能的原生客户端。详见[审批](docs/security.zh-CN.md#审批)。
 
-被动查看待审批提案时，请调用 `codex_requests` 并传入 `view: "details"` 和 `pending_request_id`（`offset` 默认为 `0`，即使未传 `offset` 且客户端支持表单也绝不会弹出提示框）。如需在受信任客户端中请求人工决定，请显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。`codex_respond` 用于父代理指导、拒绝、类型化回答及经授权答复，仍受现有实时检查约束。`codex_review` 用于发起独立的代码审查。在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
+- **被动查看。** 调用 `codex_requests` 并传入 `view: "details"` 和 `pending_request_id`。`offset` 默认为 `0`，即使省略且客户端支持表单也绝不会弹出提示框。
+- **请求人工决定。** 在受信任客户端中显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。
+- **直接答复。** 调用 `codex_respond` 并传入 `pending_request_id`，用于父代理指导、拒绝、类型化回答和经授权答复，仍受现有实时检查约束。
+- **代码审查。** 调用 `codex_review`（仅限 `full`）发起独立的代码审查回合。
+- **旧版迁移。** 在 `0.5.x` 期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
 主代理随时可以*拒绝*请求，但只有你在[配置](docs/configuration.zh-CN.md)中明确开启 `approval_relay` 后，它才能替你*批准*。如果客户端无法显示提示框，可以用以下命令在终端中审核。
 
@@ -199,17 +234,28 @@ python3 server.py review REQUEST_ID
 
 ## 更新与卸载
 
-请在没有任务运行时**更新**。先用 `python3 server.py --version` 确认旧版本，并保留一份[私有备份](docs/installation.zh-CN.md#备份与清理)。如果客户端使用配置文件，请用 `python3 server.py --config FILE stop` 指定同一份配置文件来停止旧版 broker。
+请在没有任务运行时**更新**。先用 `python3 server.py --version` 确认旧版本，并保留一份[私有备份](docs/installation.zh-CN.md#备份与清理)。如果客户端使用配置文件，请用 `python3 server.py --config FILE stop` 指定同一份配置文件来停止旧版 broker。在 Windows 上，用 `py -3 server.py stop` 停止 broker。
+
+先运行 `git status` 确保本地改动安全，再根据下载方式选择更新步骤。
 
 ```bash
 cd codex-mcp
 python3 server.py stop
-git pull
+git status
 ```
 
-如果你是用 ZIP 安装的，请先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)**，解压后替换原文件夹。在 Windows 上，用 `py -3 server.py stop` 停止 broker。
+- **工作区干净的普通分支克隆。** 运行 `git pull --ff-only`。
+- **分离的发布标签克隆（例如 `--branch v0.4.0`）。** 简单的 `git pull` 无法推进分离的标签。请先运行 `git fetch --tags`，在保护好任何未提交改动后将 `TAG_OR_REVIEWED_SHA` 替换为目标标签或已审核提交 SHA，再运行 `git checkout --detach TAG_OR_REVIEWED_SHA`。如有本地改动，请在独立目录中重新克隆，避免丢失工作。
+- **ZIP 安装。** 先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)** 并替换原文件夹。
 
-从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请在替换文件前先保存一份独立的私有备份，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。当前的 `0.5.0` 候选版本沿用存储结构版本 11 和可丢弃的证据索引。更新后请**重启 MCP 客户端**，重新连接并刷新 `tools/list`，继续操作前先用 `codex_get` 和 `codex_history` 检查在途或结果不确定的工作。标准的 `full` 和 `core` 客户端使用 `operation_id` 和 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，可在 `0.5.x` 期间为 `serve` 或 `call` 传入 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core`。不要把工具集配置写入共享 broker 的配置文件。恢复旧备份会丢失备份之后产生的变更。活动句柄可能过期，变更操作绝不会自动重放。
+从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请按以下步骤操作。
+
+1. 替换文件前先保存一份独立的[私有备份](docs/installation.zh-CN.md#备份与清理)，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。当前的 `0.5.0` 候选版本沿用存储结构版本 11 和可丢弃的证据索引。
+2. 用已审核的 `0.5.0` 候选检出或压缩包替换文件夹，然后**重启 MCP 客户端**，重新连接并刷新 `tools/list`。
+3. 继续操作前先用 `codex_get` 和 `codex_history` 检查在途或结果不确定的工作。变更操作绝不会自动重放，活动句柄可能过期。
+4. 标准的 `full`（`29` 个工具）和 `core`（`16` 个工具）客户端使用 `operation_id` 和 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，可在 `0.5.x` 期间为 `serve` 或 `call` 传入 `--tool-profile v0.4-full`（`34` 个工具）或 `--tool-profile v0.4-core`（`17` 个工具）。不要把工具集配置写入共享 broker 的配置文件。详见[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
+
+恢复旧备份会丢失备份之后产生的变更。
 
 如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](docs/configuration.zh-CN.md#工具链路径)。
 
@@ -244,9 +290,9 @@ flowchart LR
     D --> E[你的项目]
 ```
 
-客户端启动的 MCP 服务器只是一个轻量适配层。后台 *broker* 持有与 Codex 的连接，把任务和事件保存在私有 SQLite 数据库中，客户端断开后也会继续运行。重新连接的客户端可以从上次的位置继续读取。详见[架构](docs/architecture.zh-CN.md)和[安全模型](docs/security.zh-CN.md)。
+客户端启动的 MCP 服务器只是一个轻量适配层。后台 *broker* 持有与 Codex 的连接，把任务和事件保存在私有 SQLite 数据库中，客户端断开后也会继续运行。重新连接的客户端可在保留期限内读取已留存的事件（已清理范围会返回 `cursor_expired`，背压下跳过的流式增量会记录为 `bridge/event_gap`）。结果不确定的变更操作绝不会自动重放，须先检查 `codex_get` 和 `codex_history`。详见[架构](docs/architecture.zh-CN.md)和[安全模型](docs/security.zh-CN.md)。
 
-沙箱只限制 Codex 运行的命令。Codex 进程本身仍然要用你的登录信息和网络来访问模型。命令具体能读取和修改什么，见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
+沙箱允许列表只限制 Codex 运行的命令。Codex 进程本身仍然使用你的登录信息和网络访问模型。命令具体能读取、修改和访问什么，见[安全模型](docs/security.zh-CN.md#项目边界与沙箱)。
 
 ## 文档
 
@@ -268,10 +314,12 @@ flowchart LR
 ## 开发
 
 ```bash
-python3 -m unittest discover -v
+python3 scripts/run_tests.py
 ```
 
-离线测试使用模拟的 Codex 进程，不消耗模型额度。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行这些测试，并对照已测试的 Codex 版本检查原生协议。详见 [docs/development.zh-CN.md](docs/development.zh-CN.md) 和 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
+离线测试使用模拟的 Codex 进程，不消耗模型额度。`python3 -m unittest discover -v` 仍可作为可选的手动单元测试命令。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行 `python3 scripts/run_tests.py`，并对照固定的 Codex 版本（`0.167.0` 和 `0.180.0`）检查原生协议。详见 [docs/development.zh-CN.md](docs/development.zh-CN.md) 和 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
+
+发布于 `2026-12-20` 的 Glama 检查报告评级为 `B 3.2`，未独立公布所检查的提交。截至 `2026-12-26`，[Glama schema 列表](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)仍显示 `34` 个 `v0.4.0` 工具名称。尚未发布的 `0.5.0` 没有经过验证的 TDQS，页面顶部的徽章也不代表当前 CI 状态或 `0.5.0` 评分。
 
 ## 许可证
 

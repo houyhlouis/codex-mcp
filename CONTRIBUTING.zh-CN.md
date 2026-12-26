@@ -7,11 +7,11 @@
 ## 提交拉取请求之前
 
 ```bash
-python3 -m unittest discover -v
+python3 scripts/run_tests.py
 python3 -m compileall -q codex_local_mcp tests scripts server.py
 ```
 
-这两项检查都必须通过。每次推送代码或提交拉取请求时，CI 都会在上述三个平台上运行这两项检查，并在 Ubuntu 上额外运行固定版本的协议检查。如何在本地运行协议检查、官方 MCP SDK 检查和真实环境测试，见 [docs/development.zh-CN.md](docs/development.zh-CN.md)。
+这两项检查都必须通过。`python3 scripts/run_tests.py` 是 CI 运行的命令，`python3 -m unittest discover -v` 仍可作为可选的手动单元测试命令。每次推送代码或提交拉取请求时，CI 都会运行 `16` 个必需作业，包括 Windows、macOS 和 Linux 上 Python `3.11` 与 `3.14` 的 `6` 个离线作业、三个平台上 Codex `0.167.0` 与 `0.180.0` 的 `6` 个固定版本 `protocol` 作业、Python `3.11` 与 `3.14` 的 `2` 个 `windows-wire` 作业，以及 `routing` 和 `upgrade` 作业。另有独立的 `protocol-canary` 作业在定时触发或手动派发时运行。如何在本地运行协议检查、官方 MCP SDK 检查和真实环境测试，见 [docs/development.zh-CN.md](docs/development.zh-CN.md)。
 
 ## 如何找到要修改的代码
 
@@ -28,9 +28,9 @@ python3 -m compileall -q codex_local_mcp tests scripts server.py
 | 回合结果、产物、清理和备份 | `evidence.py`、`artifact_cache.py`、`retention.py` | `test_evidence_results.py`、`test_artifact_paging.py`、`test_retention.py`、`test_maintenance_cli.py` |
 | 恢复时的核对报告与任务监控 | `reconciliation.py`、`outcomes.py` | `test_reconciliation_report.py`、`test_claim_decision.py`、`test_outcomes.py`、`test_recovery_summary.py`、`test_thread_read_shape.py` |
 | MCP 端的握手、工具集配置、提示框、MCP 2026-07-28 和 Tasks | `mcp.py`、`mcp_modern.py`、`protocol_tasks.py`、`mcp_presentation.py`、`profiles.py` | `test_mcp.py`、`test_mcp_modern.py`、`test_modern_wire.py`、`test_presentation.py`、`test_tool_profiles.py`、`test_tool_profiles_ipc.py` |
-| 启动和查找 broker，以及 Windows 管道和权限 | `broker.py`、`platforms.py`、`windows.py` | `test_platforms.py`、`test_windows_pipes.py`、`test_pipe_control.py`、`test_broker_deadlines.py` |
+| 启动、查找和路由 broker（含内部 `mcp_tasks` 路由），以及 Windows 管道和权限 | `broker.py`、`platforms.py`、`windows.py` | `test_platforms.py`、`test_windows_pipes.py`、`test_pipe_control.py`、`test_broker_deadlines.py` |
 | `doctor`、`incident-export` | `diagnostics.py`、`incidents.py` | `test_diagnostics.py`、`test_doctor_wording.py`、`test_incidents.py`、`test_incident_request_bound.py` |
-| 路由评估工具 | `scripts/routing_eval.py`、`scripts/routing/` | `test_routing_eval.py` |
+| 路由评估工具（`v3` 评估、盲测诊断与历史 `v2` 对照） | `scripts/routing_eval.py`、`scripts/routing/`（`study.py`、`first_action.py`、`protocol-v3.json`） | `test_routing_eval.py`、`test_routing_evidence.py`、`test_routing_workflows.py` |
 | 文档 | 根目录下的 Markdown 文件、`docs/`、`examples/` 和拉取请求模板 | `test_documentation_contract.py` 会检查 JSON 示例、工具名和内部链接。另见 `test_documentation_pairs.py` 和 `test_wiki_zip.py` |
 
 为保证测试结果可信，所有改动都必须遵守以下两条原则。

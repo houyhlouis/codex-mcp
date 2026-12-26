@@ -7,11 +7,11 @@ Thank you for helping improve Codex MCP. The server targets Python 3.11+ on Wind
 ## Before you open a pull request
 
 ```bash
-python3 -m unittest discover -v
+python3 scripts/run_tests.py
 python3 -m compileall -q codex_local_mcp tests scripts server.py
 ```
 
-Both must pass. CI runs them on all three platforms and also runs the pinned protocol check on Ubuntu on every push and pull request. Running the protocol check locally, the official MCP SDK check and the live tests are described in [docs/development.md](docs/development.md).
+Both must pass. `python3 scripts/run_tests.py` is the command CI runs, and `python3 -m unittest discover -v` remains available as an optional manual unit run. On every push and pull request, CI runs `16` required jobs. Those cover `6` offline jobs on Windows, macOS, and Linux with Python `3.11` and `3.14`, `6` pinned `protocol` jobs on all three platforms with Codex `0.167.0` and `0.180.0`, `2` `windows-wire` jobs on Python `3.11` and `3.14`, `routing`, and `upgrade`. A separate `protocol-canary` job runs on schedule or manual dispatch. Running the protocol check locally, the official MCP SDK check, and the live tests are described in [docs/development.md](docs/development.md).
 
 ## Where to make a change
 
@@ -28,9 +28,9 @@ Both must pass. CI runs them on all three platforms and also runs the pinned pro
 | Turn results, artifacts, cleanup, backup | `evidence.py`, `artifact_cache.py`, `retention.py` | `test_evidence_results.py`, `test_artifact_paging.py`, `test_retention.py`, `test_maintenance_cli.py` |
 | Recovery reports and watching tasks | `reconciliation.py`, `outcomes.py` | `test_reconciliation_report.py`, `test_claim_decision.py`, `test_outcomes.py`, `test_recovery_summary.py`, `test_thread_read_shape.py` |
 | The MCP side: handshake, profiles, prompts, MCP 2026-07-28, Tasks | `mcp.py`, `mcp_modern.py`, `protocol_tasks.py`, `mcp_presentation.py`, `profiles.py` | `test_mcp.py`, `test_mcp_modern.py`, `test_modern_wire.py`, `test_presentation.py`, `test_tool_profiles.py`, `test_tool_profiles_ipc.py` |
-| Starting and finding the broker; Windows pipes and permissions | `broker.py`, `platforms.py`, `windows.py` | `test_platforms.py`, `test_windows_pipes.py`, `test_pipe_control.py`, `test_broker_deadlines.py` |
+| Starting, finding, and routing the broker (including internal `mcp_tasks`), Windows pipes and permissions | `broker.py`, `platforms.py`, `windows.py` | `test_platforms.py`, `test_windows_pipes.py`, `test_pipe_control.py`, `test_broker_deadlines.py` |
 | `doctor`, `incident-export` | `diagnostics.py`, `incidents.py` | `test_diagnostics.py`, `test_doctor_wording.py`, `test_incidents.py`, `test_incident_request_bound.py` |
-| Routing evaluation harness | `scripts/routing_eval.py`, `scripts/routing/` | `test_routing_eval.py` |
+| Routing evaluation harness (`v3` study, blinded pilot, and historical `v2` controls) | `scripts/routing_eval.py`, `scripts/routing/` (`study.py`, `first_action.py`, `protocol-v3.json`) | `test_routing_eval.py`, `test_routing_evidence.py`, `test_routing_workflows.py` |
 | Documentation | Root Markdown files, `docs/`, `examples/` and the pull request template | `test_documentation_contract.py` checks JSON examples, tool names and internal links. See also `test_documentation_pairs.py` and `test_wiki_zip.py` |
 
 Two things make the tests trustworthy, and a change must keep both:

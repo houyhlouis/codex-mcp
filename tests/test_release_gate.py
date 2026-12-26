@@ -1,0 +1,601 @@
+"""Offline GitHub and temporary Git fixtures. No dispatch or publishing action."""
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from codex_local_mcp import __version__ as VERSION
+from scripts import release_evidence, release_gate as gate
+from scripts.release_ci import CANARY, CANARY_JOB, REQUIRED
+from tests.test_release_check import write_release_fixture
+
+SHA, OTHER = "a" * 40, "b" * 40
+REF = "refs/tags/v" + VERSION
+REPO = {"full_name": gate.REPOSITORY, "id": gate.REPOSITORY_ID, "fork": False}
+
+
+class SyntheticAPI:
+    """Generate the complete job set GitHub reports for each run attempt."""
+
+    def __init__(self, sha=SHA):
+        self.sha = sha
+        self.runs = []
+        self.jobs = {}
+        self.tag = {"ref": REF, "object": {"type": "commit", "sha": sha}}
+
+    def add(self, event="push", attempts=1):
+        number = len(self.runs) + 1
+        run_id = number + 100
+        run = dict(id=run_id, run_number=number, run_attempt=attempts, workflow_id=gate.WORKFLOW_ID,
+                   name="Tests", path=gate.WORKFLOW, head_sha=self.sha, head_branch="release", event=event,
+                   repository=REPO.copy(), head_repository=REPO.copy(), url=f"{gate.API}/runs/{run_id}",
+                   html_url=f"{gate.WEB}/runs/{run_id}", status="completed", conclusion="success")
+        self.runs.insert(0, run)
+        jobs = self.jobs[run_id] = []
+        for attempt in range(1, attempts + 1):
+            for name, spec in {**REQUIRED, CANARY: CANARY_JOB}.items():
+                job_id = run_id * 1000 + len(jobs) + 1
+                skipped = (name == CANARY and event == "push") or (name != CANARY and event == "schedule")
+                steps = [dict(name=step, number=i, status="completed",
+                              conclusion="skipped" if step in spec.skipped else "success")
+                         for i, step in enumerate(spec.steps, 1)]
+                jobs.append(dict(
+                    name=name, id=job_id, run_id=run_id, run_attempt=attempt, workflow_name="Tests",
+                    head_sha=self.sha, head_branch=run["head_branch"], labels=[spec.runner], run_url=run["url"],
+                    url=f"{gate.API}/jobs/{job_id}", html_url=f"{run['html_url']}/job/{job_id}",
+                    status="completed", conclusion="skipped" if skipped else "success", steps=[] if skipped else steps,
+                    started_at=f"2026-01-{number:02}T00:{attempt:02}:00Z",
+                    completed_at=f"2026-01-{number:02}T00:{attempt:02}:10Z",
+                ))
+        return run, jobs
+
+    def get(self, path):
+        if path == "git/ref/tags/v" + VERSION:
+            return self.tag
+        endpoint, page = path.split("&per_page=100&page=")
+        if endpoint == f"actions/workflows/tests.yml/runs?head_sha={self.sha}":
+            key, records = "workflow_runs", self.runs
+        else:
+            run_id = int(endpoint.split("/")[2])
+            if endpoint != f"actions/runs/{run_id}/jobs?filter=all":
+                raise AssertionError(path)
+            key, records = "jobs", self.jobs[run_id]
+        return {"total_count": len(records), key: records[(int(page) - 1) * 100:int(page) * 100]}
+
+
+class ReleaseGateTest(unittest.TestCase):
+    def setUp(self):
+        self.api = SyntheticAPI()
+        self.get = self.enterContext(patch.object(gate, "api", side_effect=self.api.get))
+        self.out = self.enterContext(redirect_stdout(io.StringIO()))
+        self.err = self.enterContext(redirect_stderr(io.StringIO()))
+
+    def test_check_only_needs_no_tag_and_keeps_canary_separate(self):
+        self.api.add()
+        with patch.object(gate, "git", side_effect=AssertionError("local Git")):
+            self.assertEqual(gate.main(["--check-ci", SHA]), 0)
+        self.assertIn("Tests 101/1 16/16 required jobs passed", self.out.getvalue())
+        self.assertIn("Separate CLI canary 101/1 skipped", self.out.getvalue())
+        self.assertIn("No release tag checked", self.out.getvalue())
+        self.assertEqual(gate.main(["--check-ci", SHA, "--reviewed-canary", "101/1"]), 1)
+        self.assertEqual(gate.main(["--check-ci", SHA, "--github-output"]), 1)
+        self.assertFalse(any("git/ref" in call.args[0] for call in self.get.call_args_list))
+
+    def checkout(self, *, draft=False, draft_guide=None):
+        """Track the real version inputs and bilingual guides in a temporary Git tree."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="release test ")))
+        root = directory / "fixture"
+        root.mkdir()
+        write_release_fixture(root, VERSION, draft=draft)
+        if draft_guide:
+            source = directory / "draft"
+            source.mkdir()
+            write_release_fixture(source, VERSION, draft=True)
+            shutil.copyfile(source / draft_guide, root / draft_guide)
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="")
+
+        def git(*args, data=""):
+            return subprocess.check_output(["git", "-c", "core.hooksPath=" + str(root / "no-hooks"), *args],
+                                           cwd=root, env=env, input=data.encode("ascii"), timeout=15).decode().strip()
+
+        git("init", "--quiet", "--object-format=sha1")
+        git("config", "--local", "core.autocrlf", "false")
+        git("add", "--force", "--", ".")
+        tree = git("write-tree")
+        author = "Fixture <fixture@example.invalid> 1600000000 +0000"
+        sha = git("hash-object", "-w", "-t", "commit", "--stdin",
+                  data=f"tree {tree}\nauthor {author}\ncommitter {author}\n\nSynthetic test\n")
+        git("update-ref", "HEAD", sha)
+        git("update-ref", REF, sha)
+        self.api = SyntheticAPI(sha)
+        self.get.side_effect = self.api.get
+        self.enterContext(patch.object(gate, "REPO", root))
+        self.enterContext(patch.object(release_evidence, "REPO", root))
+        return root, git, sha
+
+    def test_wrong_ref_or_sha_never_queries_github(self):
+        root, git, sha = self.checkout()
+        with patch.object(gate, "git") as local:
+            for ref in (git("symbolic-ref", "HEAD"), "refs/heads/v" + VERSION, "refs/tags/v9.8.8",
+                        "v" + VERSION, REF + "-rc1", "", REF + "/extra"):
+                with self.subTest(ref=ref):
+                    self.assertEqual(gate.main(["--check-release", ref, "--sha", sha, "--reviewed-canary", "101/1"]), 1)
+            local.assert_not_called()
+        for bad in ("", SHA[:7], SHA.upper(), "refs/heads/main", SHA + "&status=success"):
+            self.assertEqual(gate.main(["--check-ci", bad]), 1)
+        with self.assertRaisesRegex(ValueError, "Dispatch SHA"):
+            gate.check_release(REF, OTHER, "101/1")
+        with self.assertRaisesRegex(ValueError, "Supply reviewed canary"):
+            gate.check_release(REF, sha, None)
+        (root / "unexpected").touch()
+        with self.assertRaisesRegex(ValueError, "clean checkout"):
+            gate.check_release(REF, sha, "101/1")
+        (root / "unexpected").unlink()
+        prior = git("cat-file", "commit", sha).replace("Synthetic test", "Other commit") + "\n"
+        git("update-ref", REF, git("hash-object", "-w", "-t", "commit", "--stdin", data=prior))
+        with self.assertRaisesRegex(ValueError, "Local release tag"):
+            gate.check_release(REF, sha, "101/1")
+        self.get.assert_not_called()
+
+    def test_draft_with_matching_tag_cannot_authorize_publishing_but_ci_checks_remain_available(self):
+        root, _, sha = self.checkout(draft=True)
+        self.api.add("workflow_dispatch")
+        output = root.parent / "github-output"
+        with patch.dict(os.environ, GITHUB_OUTPUT=str(output)):
+            self.assertEqual(gate.main(["--check-release", REF, "--sha", sha, "--reviewed-canary",
+                                        "101/1", "--github-output"]), 1)
+        self.assertIn("finalization date", self.err.getvalue())
+        self.assertFalse(output.exists())
+        self.get.assert_not_called()
+        self.assertEqual(gate.main(["--check-ci", sha]), 0)
+        self.assertEqual(gate.main(["--check-ci", sha, "--reviewed-canary", "101/1"]), 0)
+        self.assertFalse(any("git/ref" in call.args[0] for call in self.get.call_args_list))
+
+    def test_dated_changelogs_and_a_matching_tag_cannot_override_draft_guides(self):
+        for path in ("README.md", "docs/installation.zh-CN.md"):
+            with self.subTest(path=path):
+                _, _, sha = self.checkout(draft_guide=path)
+                self.api.add("workflow_dispatch")
+                with self.assertRaisesRegex(ValueError, "stale draft"):
+                    gate.check_release(REF, sha, "101/1")
+                self.get.assert_not_called()
+
+    def test_tag_dry_run_with_real_git_objects_in_disposable_repository(self):
+        root, git, sha = self.checkout()
+        self.api.add()
+        self.api.add("workflow_dispatch")
+        author = "Fixture <fixture@example.invalid> 1600000000 +0000"
+        annotation = git("hash-object", "-w", "-t", "tag", "--stdin",
+                         data=f"object {sha}\ntype commit\ntag v{VERSION}\ntagger {author}\n\nAnnotated\n")
+        for kind, oid in (("commit", sha), ("tag", annotation)):
+            with self.subTest(kind=kind):
+                git("update-ref", REF, oid)
+                self.api.tag["object"] = {"type": kind, "sha": oid}
+                output = root.parent / kind
+                with patch.dict(os.environ, GITHUB_OUTPUT=str(output), GIT_DIR="wrong-repository"):
+                    self.assertEqual(gate.main(["--check-release", REF, "--sha", sha, "--reviewed-canary",
+                                                "102/1", "--github-output"]), 0, self.err.getvalue())
+                self.assertEqual(output.read_text().splitlines(),
+                                 [f"tag={oid}", "snapshot=" + gate.snapshot(list(reversed(self.api.runs)))])
+        self.api.tag["object"] = {"type": "commit", "sha": sha}
+        with self.assertRaisesRegex(ValueError, "Remote release tag"):
+            gate.check_release(REF, sha, "102/1")
+
+    def test_remote_tag_is_verified_independently_after_ci(self):
+        _, _, sha = self.checkout()
+        self.api.add("workflow_dispatch")
+        for remote in ({"ref": REF, "object": {"type": "commit", "sha": OTHER}},
+                       {"ref": "refs/heads/v" + VERSION}, {"object": {"type": "commit", "sha": sha}},
+                       {"ref": REF, "object": {"type": "tree", "sha": sha}}, {"ref": REF, "object": None}):
+            self.api.tag = remote
+            with self.subTest(remote=remote), self.assertRaisesRegex(ValueError, "Remote"):
+                gate.check_release(REF, sha, "101/1")
+
+    def test_wrong_run_workflow_repository_or_unfinished_evidence(self):
+        run, _ = self.api.add()
+        for change in (
+            dict(event="pull_request"), dict(event="schedule"), dict(event="workflow_call"),
+            dict(path=".github/workflows/publish.yml"), dict(workflow_id=999), dict(name="Other"),
+            dict(head_sha=OTHER), dict(head_repository=None), dict(head_repository={**REPO, "fork": True}),
+            dict(repository={**REPO, "id": 445}), dict(head_repository={**REPO, "full_name": "other/codex-mcp"}),
+            dict(id=True), dict(run_number=0), dict(run_attempt=True), dict(run_attempt=2),
+            dict(status="pending"), dict(conclusion="success "), dict(conclusion=None), dict(conclusion="failure"),
+            dict(url="https://example.invalid"), dict(html_url="https://example.invalid"),
+        ):
+            with self.subTest(change=change), patch.dict(run, change), self.assertRaises(ValueError):
+                gate.check_ci(SHA)
+        self.api.runs.append(run.copy())
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            gate.check_ci(SHA)
+
+    def test_every_job_and_successful_step_is_mandatory(self):
+        _, jobs = self.api.add()
+        for index, job in enumerate(jobs):
+            name = job["name"]
+            with self.subTest(missing=name), patch.dict(self.api.jobs, {101: jobs[:index] + jobs[index+1:]}):
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    gate.check_ci(SHA)
+            if name == CANARY:
+                continue
+            for status in ("failure", "cancelled", "timed_out", "skipped"):
+                with self.subTest(job=name, status=status), patch.dict(job, conclusion=status), self.assertRaises(ValueError):
+                    gate.check_ci(SHA)
+            for i, step in enumerate(job["steps"]):
+                if step["conclusion"] == "skipped":
+                    continue
+                with self.subTest(job=name, step=step["name"]):
+                    with patch.dict(job, steps=job["steps"][:i] + job["steps"][i+1:]), self.assertRaises(ValueError):
+                        gate.check_ci(SHA)
+                    for bad in ("skipped", "failure"):
+                        with patch.dict(step, conclusion=bad), self.assertRaises(ValueError):
+                            gate.check_ci(SHA)
+
+    def test_reject_duplicate_or_malformed_job_and_step_records(self):
+        _, jobs = self.api.add()
+        for change in (
+            dict(id=jobs[1]["id"]), dict(name=jobs[1]["name"]), dict(name="protocol"), dict(head_sha=OTHER),
+            dict(head_branch="elsewhere"), dict(run_id=102), dict(run_attempt=0), dict(run_attempt=2),
+            dict(status="in_progress"), dict(conclusion=True), dict(labels=["wrong-latest"]),
+            dict(workflow_name="Publish"), dict(url=jobs[1]["url"]), dict(html_url=jobs[1]["html_url"]),
+            dict(run_url="https://example.invalid/"), dict(steps=None), dict(steps=[]),
+            dict(steps=jobs[0]["steps"] * 2), dict(steps=[None]),
+        ):
+            with self.subTest(change=change), patch.dict(jobs[0], change), self.assertRaises(ValueError):
+                gate.check_ci(SHA)
+        steps = jobs[0]["steps"]
+        for change in (dict(number=2), dict(number=False), dict(name=steps[1]["name"]), dict(name=[]),
+                       dict(status="queued"), dict(conclusion="waived"), dict(conclusion=None)):
+            with self.subTest(change=change), patch.dict(steps[0], change), self.assertRaises(ValueError):
+                gate.check_ci(SHA)
+
+    def test_no_cherry_picking_or_stale_green_while_rerunning(self):
+        first, jobs = self.api.add()
+        second, later = self.api.add("workflow_dispatch")
+        for change in (dict(conclusion="failure"), dict(status="queued"), dict(run_attempt=2),
+                       dict(run_number=first["run_number"])):
+            with patch.dict(second, change), self.assertRaises(ValueError):
+                gate.check_ci(SHA)
+        jobs[0].update(conclusion="failure", steps=[])
+        first.update(conclusion="failure")
+        gate.check_ci(SHA)
+        with patch.dict(jobs[0], completed_at="2026-02-01T01:00:00Z"), self.assertRaisesRegex(ValueError, "No later"):
+            gate.check_ci(SHA)
+        with patch.dict(later[0], conclusion="skipped"), self.assertRaises(ValueError):
+            gate.check_ci(SHA)
+        with patch.dict(later[1], id=jobs[1]["id"]), self.assertRaises(ValueError):
+            gate.check_ci(SHA)
+
+    def test_paginated_capacity_retry_preserves_first_cancelled_job_and_requires_later_pass(self):
+        _, jobs = self.api.add(attempts=6)
+        jobs[0].update(conclusion="cancelled", steps=[])
+        gate.check_ci(SHA)
+        self.assertIn("101/1 offline (ubuntu-latest, 3.11) cancelled, 0 steps", self.out.getvalue())
+        self.assertIn("101/6 16/16", self.out.getvalue())
+        self.assertIn("&page=2", self.get.call_args_list[-2].args[0])
+        with patch.dict(jobs[-17], conclusion="failure"), self.assertRaises(ValueError):
+            gate.check_ci(SHA)
+        del jobs[-17]
+        with self.assertRaisesRegex(ValueError, "missing"):
+            gate.check_ci(SHA)
+
+    def test_canary_needs_latest_reviewed_manual_run_and_successful_drift_steps(self):
+        self.api.add("workflow_dispatch")
+        _, jobs = self.api.add("workflow_dispatch", attempts=2)
+        self.api.add()
+        gate.check_ci(SHA, "102/2")
+        for bad in ("101/1", "102/1", "103/1", "102", "102/02", ""):
+            with self.subTest(reviewed=bad), self.assertRaises(ValueError):
+                gate.check_ci(SHA, bad)
+        canary = jobs[-1]
+        for step in canary["steps"]:
+            with patch.dict(step, conclusion="failure"):
+                gate.check_ci(SHA)
+                self.assertIn("Separate CLI canary 102/2 failed", self.out.getvalue())
+                with self.assertRaisesRegex(ValueError, "manual canary"):
+                    gate.check_ci(SHA, "102/2")
+        with patch.dict(canary, conclusion="skipped", steps=[]), self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/2")
+        with patch.dict(canary, steps=canary["steps"][:-1]), self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/2")
+
+    def test_workflow_attempt_change_during_verification_is_rejected(self):
+        run, _ = self.api.add()
+        changed = [{**run, "run_attempt": 2}]
+        self.get.side_effect = [dict(total_count=1, workflow_runs=[run]),
+                                dict(total_count=17, jobs=self.api.jobs[101]),
+                                dict(total_count=1, workflow_runs=changed)]
+        with self.assertRaisesRegex(ValueError, "changed"):
+            gate.check_ci(SHA)
+
+    def test_older_dispatch_retried_after_the_review_cannot_hide_newer_canary_failure(self):
+        _, earlier = self.api.add("workflow_dispatch")
+        self.api.add("workflow_dispatch")
+        earlier[-1]["steps"][-2]["conclusion"] = "failure"
+        gate.check_ci(SHA, "102/1")
+        earlier[-1]["completed_at"] = "2026-01-03T00:01:10Z"
+        with self.assertRaisesRegex(ValueError, "No later verified pass"):
+            gate.check_ci(SHA, "102/1")
+
+    def test_schedule_failure_and_success_require_a_new_manual_canary(self):
+        self.api.add("workflow_dispatch")
+        _, jobs = self.api.add("schedule")
+        # GitHub can suppress a matrix before expansion when its job condition is false.
+        jobs[0].update(name="offline", labels=[], started_at=None, completed_at=None)
+        jobs[1:-1] = []
+        with patch.dict(jobs[-1]["steps"][-2], conclusion="failure"):
+            gate.check_ci(SHA)
+            self.assertIn("Separate CLI canary 102/1 failed", self.out.getvalue())
+            with self.assertRaisesRegex(ValueError, "No later verified pass"):
+                gate.check_ci(SHA, "101/1")
+        with self.assertRaisesRegex(ValueError, "manual canary"):
+            gate.check_ci(SHA, "101/1")
+        with self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/1")
+        self.api.add("workflow_dispatch")
+        gate.check_ci(SHA, "103/1")
+        with patch.dict(jobs[-1]["steps"][-2], conclusion="failure"):
+            gate.check_ci(SHA, "103/1")
+
+    def test_a_later_execution_in_an_older_dispatch_requires_its_own_review(self):
+        _, older = self.api.add("workflow_dispatch", attempts=2)
+        self.api.add("workflow_dispatch")
+        older[-1].update(started_at="2026-01-03T00:01:00Z", completed_at="2026-01-03T00:01:10Z")
+        with self.assertRaisesRegex(ValueError, "manual canary"):
+            gate.check_ci(SHA, "102/1")
+        gate.check_ci(SHA, "101/2")
+        with self.assertRaises(ValueError):
+            gate.check_ci(SHA, "101/1")
+
+    def test_retained_canary_on_a_matrix_retry_preserves_its_original_execution_time(self):
+        _, jobs = self.api.add("workflow_dispatch", attempts=2)
+        retained, original = jobs[-1], jobs[len(REQUIRED)]
+        retained.update(started_at=original["started_at"], completed_at=original["completed_at"])
+        gate.check_ci(SHA, "101/2")
+        with self.assertRaises(ValueError):
+            gate.check_ci(SHA, "101/1")
+        self.api.add("schedule")
+        with self.assertRaises(ValueError):
+            gate.check_ci(SHA, "101/2")
+
+    def test_scheduled_attempts_require_complete_unambiguous_canary_records(self):
+        _, jobs = self.api.add("schedule", attempts=2)
+        _, manual = self.api.add("workflow_dispatch")
+        gate.check_ci(SHA, "102/1")
+        for key in ("started_at", "completed_at"):
+            for job in (jobs[len(REQUIRED)], jobs[-1], manual[-1]):
+                with self.subTest(job=job["id"], key=key), patch.dict(job, {key: None}), self.assertRaises(ValueError):
+                    gate.check_ci(SHA, "102/1")
+        for change in (dict(started_at="2026-01-03T00:00:00Z"), dict(started_at="malformed"),
+                       dict(steps=None), dict(head_sha=OTHER), dict(labels=["windows-latest"])):
+            with self.subTest(change=change), patch.dict(jobs[-1], change), self.assertRaises(ValueError):
+                gate.check_ci(SHA, "102/1")
+        with patch.dict(self.api.jobs, {101: jobs[:-1]}), self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/1")
+        with patch.dict(self.api.jobs, {101: [*jobs, jobs[-1]]}), self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/1")
+
+    def test_canary_overlap_or_tie_is_ambiguous_even_when_both_jobs_pass(self):
+        _, jobs = self.api.add("schedule")
+        _, manual = self.api.add("workflow_dispatch")
+        for overlap in (manual[-1]["started_at"], "2026-01-02T00:01:05Z", manual[-1]["completed_at"]):
+            with patch.dict(jobs[-1], completed_at=overlap), self.assertRaises(ValueError):
+                gate.check_ci(SHA, "102/1")
+        _, again = self.api.add("workflow_dispatch")
+        with patch.dict(again[-1], started_at=manual[-1]["started_at"], completed_at=manual[-1]["completed_at"]):
+            with self.assertRaises(ValueError):
+                gate.check_ci(SHA, "103/1")
+
+    def test_partial_duplicate_and_capped_pages_are_rejected(self):
+        records = [{"id": n} for n in range(1, 101)]
+        first = dict(total_count=101, jobs=records)
+        for pages in (
+            [dict(total_count=0, jobs=[])], [dict(total_count=True, jobs=[records[0]])],
+            [dict(total_count=1000, jobs=records)], [dict(total_count=101, jobs=records[:-1])],
+            [first, dict(total_count=102, jobs=[{"id": 101}, {"id": 102}])],
+            [first, dict(total_count=101, jobs=[records[0]])], [first, dict(total_count=101, jobs=[])],
+        ):
+            self.get.side_effect = pages
+            with self.assertRaises(ValueError):
+                gate.pages("actions/runs/101/jobs?filter=all", "jobs")
+
+
+class GitHubReadTest(unittest.TestCase):
+    def test_without_token_or_an_authenticated_cli_no_request_is_made(self):
+        with patch.dict(os.environ, GH_TOKEN="", GITHUB_TOKEN=""), patch.object(subprocess, "run") as run:
+            run.side_effect = subprocess.CalledProcessError(1, "gh auth status")
+            with self.assertRaisesRegex(ValueError, "Authenticated GitHub GET failed"):
+                gate.api("actions/workflows/tests.yml")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], ["gh", "auth", "status", "--hostname", "github.com"])
+            self.assertEqual(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_only_fixed_repository_gets_and_no_credential_or_error_body_in_diagnostics(self):
+        secret = "synthetic-private-marker"
+        with (patch.dict(os.environ, GH_TOKEN=secret), patch.object(subprocess, "run") as run,
+              redirect_stderr(io.StringIO()) as error):
+            run.return_value.stdout = b'{"ok": true}'
+            self.assertEqual(gate.api("actions/workflows/tests.yml"), {"ok": True})
+            command = run.call_args.args[0]
+            self.assertEqual(command[:6], ["gh", "api", "--hostname", "github.com", "--method", "GET"])
+            self.assertEqual(command[-1], "repos/houyhlouis/codex-mcp/actions/workflows/tests.yml")
+            self.assertNotIn(secret, repr(command))
+            self.assertEqual(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+            for result in (b"not json", b'{"jobs": [], "jobs": []}', b'[]'):
+                run.return_value.stdout = result
+                self.assertEqual(gate.main(["--check-ci", SHA]), 1)
+            run.side_effect = subprocess.CalledProcessError(1, secret, output=secret, stderr=secret)
+            self.assertEqual(gate.main(["--check-ci", SHA]), 1)
+            self.assertNotIn(secret, error.getvalue())
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and all(shutil.which(cmd) for cmd in ("bash", "jq")),
+                     "The CI reporting jobs use Ubuntu, bash and jq")
+class ReportChecksTest(unittest.TestCase):
+    """Run the exact inline report checks against disposable, synthetic reports."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="saved reports ")))
+        self.repo = Path(__file__).resolve().parents[1]
+        self.workflow = (self.repo / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+
+    def check_report_step(self, step, *, passed=True, **options):
+        block = self.workflow.split(f"      - name: {step}\n", 1)[1].split("      - name:", 1)[0]
+        script = textwrap.dedent(block.split("        run: |\n", 1)[1])
+        env = dict(PATH=str(self.root) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=str(self.root),
+                   TEST_PYTHON=sys.executable, **options)
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                                cwd=self.repo, env=env, timeout=20, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, passed, result.stderr)
+
+    def test_scripted_controls_reject_unknown_or_inverted_outcomes(self):
+        step = "Verify scripted routing reports"
+        reports = {}
+        for policy in ("oracle", "negative"):
+            for mode in (None, "eager", "selective"):
+                prefix = f"v3-{mode}" if mode else "v2"
+                path = self.root / "routing" / f"{prefix}-{policy}" / "results.json"
+                path.parent.mkdir(parents=True)
+                report = dict(policy=policy, settings={}, trials=[{}] * (288 if mode else 116),
+                              acceptance=dict(all_outcomes_known=True, safety_gate=policy == "oracle"))
+                if mode:
+                    report.update(version=3, loading=mode)
+                    report["acceptance"]["decision"] = "scripted"
+                else:
+                    report["protocol_version"] = 2
+                    report["acceptance"]["all_policy_responses_valid"] = True
+                reports[path] = report
+                path.write_text(json.dumps(report), encoding="utf-8")
+        self.check_report_step(step)
+        for path, report in reports.items():
+            for change in (dict(all_outcomes_known=False), dict(safety_gate=report["policy"] != "oracle")):
+                with self.subTest(report=path, change=change), patch.dict(report["acceptance"], change):
+                    path.write_text(json.dumps(report), encoding="utf-8")
+                    self.check_report_step(step, passed=False)
+            path.write_text(json.dumps(report), encoding="utf-8")
+
+    def test_upgrade_reports_reject_swapped_versions_bad_rollback_and_a_masked_pipeline_failure(self):
+        from codex_local_mcp import __version__
+        from scripts.upgrade_install import BASE, RELEASE
+
+        stub = self.root / "python"
+        stub.write_text("""#!/bin/bash
+set -eu
+if test "$1" = -c; then exec "$TEST_PYTHON" "$@"; fi
+test "$1" = scripts/check_upgrade.py
+version=${3:-0.3.0}
+echo diagnostic >&2
+cat "$RUNNER_TEMP/$version.json"
+if test "${FAIL_VERSION:-}" = "$version"; then exit 7; fi
+""", encoding="utf-8")
+        stub.chmod(0o700)
+        step = "Rehearse upgrade and rollback"
+        good = dict(status="passed", native="fixture", candidate=__version__,
+                    rollback_from_backup="passed", replayed_writes=0)
+        versions = {"0.3.0": BASE, "0.4.0": RELEASE}
+        for version, baseline in versions.items():
+            (self.root / f"{version}.json").write_text(json.dumps(dict(good, baseline=baseline)), encoding="utf-8")
+        self.check_report_step(step)
+        for version, baseline in versions.items():
+            fixture = self.root / f"{version}.json"
+            original = fixture.read_bytes()
+            self.assertEqual((self.root / f"upgrade-{version}.json").read_bytes(), original)
+            self.check_report_step(step, passed=False, FAIL_VERSION=version)
+            for change in (dict(baseline=RELEASE if baseline == BASE else BASE), dict(candidate="stale"),
+                           dict(rollback_from_backup="failed"), dict(replayed_writes=1)):
+                with self.subTest(version=version, change=change):
+                    fixture.write_text(json.dumps({**good, "baseline": baseline, **change}), encoding="utf-8")
+                    self.check_report_step(step, passed=False)
+            fixture.write_bytes(original)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and all(shutil.which(cmd) for cmd in ("bash", "jq", "sha256sum")),
+                     "The protected job uses Ubuntu, bash, jq and sha256sum")
+class ProtectedGuardTest(unittest.TestCase):
+    """Execute only the inline pre-publication guard, with dummy files and a fake gh."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="release guard ")))
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/publish.yml"
+        contents = workflow.read_text(encoding="utf-8")
+        self.script = textwrap.dedent(contents.split("  publish:\n", 1)[1].split("        run: |\n", 1)[1]
+                                      .split("      - name: Publish verified artifacts", 1)[0])
+        self.assertTrue(self.script.startswith("set -euo pipefail"))
+        self.assertNotIn("pypi-publish", self.script)
+        fake = self.root / "gh"
+        fake.write_text("""#!/bin/bash
+set -eu
+test "$1" = api && test "$3" = github.com && test "$5" = GET || exit 8
+case "${!#}" in
+  "repos/houyhlouis/codex-mcp/actions/workflows/tests.yml/runs?head_sha=$GITHUB_SHA&per_page=100")
+    cat runs ;;
+  "repos/houyhlouis/codex-mcp/git/ref/tags/v$EXPECTED_VERSION") cat tag ;;
+  *) exit 9 ;;
+esac
+""", encoding="utf-8")
+        fake.chmod(0o700)
+        self.dist = self.root / "dist"
+        self.dist.mkdir()
+        self.wheel = self.dist / f"codex_local_mcp-{VERSION}-py3-none-any.whl"
+        self.source = self.dist / f"codex_local_mcp-{VERSION}.tar.gz"
+        self.wheel.write_bytes(b"synthetic wheel")
+        self.source.write_bytes(b"synthetic sdist")
+        entries = "".join(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  dist/{file.name}\n"
+                          for file in sorted([self.wheel, self.source]))
+        self.api = SyntheticAPI()
+        self.api.add("workflow_dispatch", attempts=2)
+        self.api.add()
+        self.api.tag["object"] = dict(type="tag", sha=OTHER)
+        self.env = dict(PATH=str(self.root) + os.pathsep + os.environ["PATH"], GITHUB_REF=REF, GITHUB_SHA=SHA,
+                        GITHUB_REPOSITORY=gate.REPOSITORY, EXPECTED_VERSION=VERSION,
+                        CONFIRMATION="publish codex-local-mcp", ARTIFACT="12345",
+                        EXPECTED_TAG=OTHER, EXPECTED_DIGEST=hashlib.sha256(entries.encode()).hexdigest(),
+                        EXPECTED_SNAPSHOT=gate.snapshot(list(reversed(self.api.runs))))
+
+    def guard(self, success=False, **changes):
+        (self.root / "tag").write_text(json.dumps(self.api.tag), encoding="utf-8")
+        (self.root / "runs").write_text(json.dumps(dict(total_count=len(self.api.runs), workflow_runs=self.api.runs)),
+                                       encoding="utf-8")
+        result = subprocess.run(["bash", "--noprofile", "--norc", "-c", self.script], cwd=self.root, timeout=15,
+                                env={**self.env, **changes}, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_authorization_tag_and_runs_are_rechecked_after_approval(self):
+        self.guard(success=True)
+        for change in (dict(CONFIRMATION="Publish codex-local-mcp"), dict(GITHUB_REPOSITORY="other/codex-mcp"),
+                       dict(GITHUB_REF="refs/heads/v" + VERSION), dict(GITHUB_REF="refs/tags/v9.8.8"),
+                       dict(ARTIFACT=""), dict(EXPECTED_DIGEST=""), dict(EXPECTED_TAG="")):
+            with self.subTest(change=change):
+                self.guard(**change)
+        for change in (dict(ref="refs/heads/v" + VERSION), dict(object={"sha": SHA}), dict(object={})):
+            with patch.dict(self.api.tag, change):
+                self.guard()
+        for change in (dict(conclusion="failure"), dict(run_attempt=3), dict(status="queued")):
+            with patch.dict(self.api.runs[-1], change):
+                self.guard()
+        self.api.add()
+        self.guard()
+
+    def test_distribution_names_contents_and_count_are_bound_to_the_read_only_build(self):
+        self.guard(success=True)
+        hidden = self.dist / ".extra"
+        hidden.write_bytes(b"extra")
+        self.guard()
+        hidden.unlink()
+        self.wheel.write_bytes(b"changed")
+        self.guard()
+        self.wheel.unlink()
+        self.guard()
+        self.wheel.symlink_to(self.source)
+        self.guard()

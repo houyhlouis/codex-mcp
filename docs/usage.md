@@ -25,13 +25,15 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
 
    Selecting or creating the same path again returns the same `project_id`, so `codex_projects` takes no `operation_id`. An existing directory can also be passed directly as `workdir`. The home directory itself, filesystem roots and the server's private folders are refused.
 
-2. **Start a task.** `codex_start` returns a task immediately, while Codex works in the background:
+2. **Start a task.** `codex_start` returns a task record immediately, while Codex works in the background.
 
    ```json
    {"project_id": "PROJECT_ID", "prompt": "Fix the failing parser tests and run them.", "operation_id": "fix-parser-1"}
    ```
 
-   `operation_id` is a unique key that you choose for this action. If the reply is lost, repeat the call with the same key and the same arguments when safe: you get the saved result, and no second task is started. A key is tied to its arguments, so using it again with different arguments is an error. If the first attempt failed, or its outcome is unknown, inspect the original before acting instead of trying again. [Which calls need an `operation_id`](#which-calls-need-an-operation_id) lists the tools that take a key and the legacy `request_id` migration rule.
+   For an ordinary successful `codex_start`, read `id` from that task record and pass it as `task_id` on later calls. `server.py call` prints the plain JSON object with top-level `id`. MCP `2025-06-18` and newer return `result.structuredContent.id`, while earlier text-only revisions require parsing `result.content[0].text` as JSON and reading `id`. Do not use raw `result.id` or JSON-RPC `id`. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is distinct from `task_id`.
+
+   `operation_id` is a unique key that you choose for this action. If the reply is lost, repeat the call with the same key and the same arguments when safe to get the saved result without starting a second task. A key is tied to its arguments, so using it again with different arguments is an error. If the first attempt failed, or its outcome is unknown, inspect the original before acting instead of trying again. [Which calls need an `operation_id`](#which-calls-need-an-operation_id) lists the tools that take a key and the legacy `request_id` migration rule.
 
 3. **Follow progress.** Call `codex_events` with the last cursor (start at `0`). `wait_seconds` (up to 25) makes the call wait for new events:
 
@@ -220,6 +222,8 @@ Keyed state-changing calls take an `operation_id`: a unique key that you choose 
 |---|---|
 | `codex_start`, `codex_send` (all modes including `delegate`), `codex_resume`, `codex_interrupt`, `codex_fork`, `codex_organize`, `codex_delete`, `codex_compact`, `codex_revert`, `codex_review`, `codex_import` | Always |
 | `codex_settings` | When `scope` is `next` or `current` |
+| `codex_plans` (`full` only) | For `submit` and `cancel` (`validate` is keyless) |
+| `codex_worktrees` (`full` only) | For `create` and `cleanup` |
 | `codex_queue`, `codex_terminals` | For every `action` except `list` |
 | `codex_goal` | For `set` and `clear` |
 | `codex_requests` (`view: "details"`), `codex_prompt_human`, `codex_respond` | Use `pending_request_id` (the `id` of the pending request, never an operation key) |
@@ -248,7 +252,7 @@ This example follows one task from start to hand-over, including a question, an 
 {"workdir": "/Users/me/projects/shop", "prompt": "Add input validation to the checkout form and run the tests.", "approval_mode": "ask", "operation_id": "checkout-start-1"}
 ```
 
-`codex_start` returns at once with a `task_id` and the status `running`.
+`codex_start` returns at once with status `running` and a task record containing `id` (passed as `task_id` on later calls). On MCP `2025-06-18` and newer read `result.structuredContent.id`, on earlier text-only revisions parse `result.content[0].text` as JSON and read `id`, and on `server.py call` read top-level `id`. Do not use raw `result.id`, JSON-RPC `id`, or Tasks `taskId`.
 
 **2. Wait.** The main agent polls with the compact view, which costs little context:
 

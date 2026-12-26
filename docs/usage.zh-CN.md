@@ -25,11 +25,13 @@
 
    对同一路径再次选择或创建，会返回同一个 `project_id`，所以 `codex_projects` 不需要 `operation_id`。也可以把已有目录直接作为 `workdir` 传入。主目录本身、文件系统根目录以及服务器的私有文件夹会被拒绝。
 
-2. **启动任务。** `codex_start` 会立即返回任务，Codex 在后台工作：
+2. **启动任务。** `codex_start` 会立即返回一条任务记录，Codex 在后台工作。
 
    ```json
    {"project_id": "PROJECT_ID", "prompt": "修复解析器测试失败的问题并重新运行这些测试。", "operation_id": "fix-parser-1"}
    ```
+
+   普通的 `codex_start` 成功后，请从返回的任务记录中读取 `id` 并在后续调用中作为 `task_id` 传入。`server.py call` 直接打印包含顶层 `id` 的纯 JSON 对象。MCP `2025-06-18` 及更新版本返回 `result.structuredContent.id`，仅返回文本的旧版本需将 `result.content[0].text` 解析为 JSON 后读取 `id`。切勿使用裸 `result.id` 或 JSON-RPC 的 `id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不同于 `task_id`。
 
    `operation_id` 是你为这次操作自己起的唯一标识。如果回复丢失，在安全且参数未变的情况下重复调用会得到已保存的结果，不会启动第二个任务。一个标识只对应一组参数，换了参数再用同一个标识会报错。如果第一次调用失败了，或者无法确定它是否成功，请先检查原始操作再决定下一步，不要再次盲目执行。哪些工具需要这个标识以及旧名 `request_id` 的迁移说明，见[哪些调用需要 `operation_id`](#哪些调用需要-operation_id)。
 
@@ -220,6 +222,8 @@ python3 server.py review PENDING_ID
 |---|---|
 | `codex_start`、`codex_send`（含 `delegate` 在内的所有模式）、`codex_resume`、`codex_interrupt`、`codex_fork`、`codex_organize`、`codex_delete`、`codex_compact`、`codex_revert`、`codex_review`、`codex_import` | 始终需要 |
 | `codex_settings` | `scope` 为 `next` 或 `current` 时需要 |
+| `codex_plans`（仅限 `full`） | `submit` 和 `cancel` 需要（`validate` 无需操作标识） |
+| `codex_worktrees`（仅限 `full`） | `create` 和 `cleanup` 需要 |
 | `codex_queue`、`codex_terminals` | 除 `list` 以外的所有 `action` 都需要 |
 | `codex_goal` | `set` 和 `clear` 需要 |
 | `codex_requests`（`view: "details"`）、`codex_prompt_human`、`codex_respond` | 使用 `pending_request_id`（即待处理请求的 `id`，而非操作标识） |
@@ -248,7 +252,7 @@ python3 server.py review PENDING_ID
 {"workdir": "/Users/me/projects/shop", "prompt": "为结账表单添加输入校验，并运行测试。", "approval_mode": "ask", "operation_id": "checkout-start-1"}
 ```
 
-`codex_start` 立即返回 `task_id`，状态为 `running`。
+`codex_start` 立即返回状态 `running` 和包含 `id` 的任务记录（后续调用将其作为 `task_id` 传入）。MCP `2025-06-18` 及更新版本读取 `result.structuredContent.id`，仅返回文本的旧版本将 `result.content[0].text` 解析为 JSON 后读取 `id`，`server.py call` 读取顶层 `id`。切勿使用裸 `result.id`、JSON-RPC 的 `id` 或 Tasks 的 `taskId`。
 
 **2. 等待。** 主代理用精简视图轮询，这样占用的上下文很少：
 

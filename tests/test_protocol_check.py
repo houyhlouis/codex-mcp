@@ -609,7 +609,7 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.release = (workflows / "publish.yml").read_text(encoding="utf-8")
 
     def job(self, workflow, name):
-        return workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+        return re.split(r"^  [\w-]+:$", workflow.split(f"\n  {name}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
 
     def test_ci_pins_the_tested_cli_and_requires_a_pinned_pass(self):
         from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
@@ -667,6 +667,8 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("!inputs.pinned_only", job)
         self.assertIn("continue-on-error: true", job)
         self.assertIn("@openai/codex@latest", job)
+        self.assertIn('(.codex_version | startswith("codex-cli "))', job)
+        self.assertIn('(.drift_class == "pinned" or .drift_class == "compatible")', job)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('--stdio-smoke', job)
         self.assertIn('.stdio_smoke.status == "passed"', job)
@@ -676,23 +678,122 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertNotIn("needs:", self.job(self.tests, "offline"))
         self.assertIn("github.event_name != 'schedule' && !inputs.pinned_only", self.job(self.tests, "offline"))
 
+    def test_release_inventory_covers_all_test_jobs_and_named_steps(self):
+        from scripts.release_ci import CANARY, CANARY_JOB, PINS, REQUIRED
+        from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
+
+        self.assertEqual(PINS, CODEX_TESTED_VERSIONS)
+        self.assertEqual(len(REQUIRED), 16)
+        self.assertEqual(set(re.findall(r"^  ([a-z-]+):$", self.tests.split("jobs:\n")[1], re.M)),
+                         {name.split()[0] for name in REQUIRED} | {CANARY})
+        for name, spec in {**REQUIRED, CANARY: CANARY_JOB}.items():
+            job = self.job(self.tests, name.split()[0])
+            with self.subTest(name=name):
+                self.assertIn("persist-credentials: false", job)
+                if name != CANARY:
+                    self.assertNotIn("continue-on-error", job)
+                self.assertEqual(tuple(re.findall(r"^      - name: (.+)$", job, re.M)), spec.steps[2:])
+                for step in spec.steps[:2]:
+                    self.assertIn("uses: " + step.removeprefix("Run "), job)
+        for name in ("routing", "upgrade"):
+            job = self.job(self.tests, name)
+            self.assertIn("github.event_name != 'schedule' && !inputs.pinned_only", job)
+            self.assertIn("runs-on: ubuntu-latest", job)
+
+    def assert_report_upload(self, job, prefix, paths):
+        self.assertEqual(job.count("uses: actions/upload-artifact@"), 1)
+        upload = job.split("uses: actions/upload-artifact@v4\n", 1)[1]
+        self.assertIn("name: " + prefix + "-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}\n", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertNotIn("overwrite:", upload)
+        self.assertNotIn("include-hidden-files:", upload)
+        files = upload.split("path: |\n", 1)[1].split("          if-no-files-found:", 1)[0]
+        self.assertCountEqual([line.strip() for line in files.splitlines()],
+                              ["${{ runner.temp }}/" + path for path in paths])
+
+    def test_scripted_routing_reports_are_complete_and_exclude_unrelated_files(self):
+        job = self.job(self.tests, "routing")
+        reports, commands = [], []
+        for policy in ("oracle", "negative"):
+            prefix = f"routing/v2-{policy}"
+            commands.append(f'python scripts/routing_eval.py --repetitions 1 --policy {policy} --output "$RUNNER_TEMP/{prefix}"')
+            reports.append(prefix + "/results.json")
+            for mode in ("eager", "selective"):
+                prefix = f"routing/v3-{mode}-{policy}"
+                commands.append(f'python -m scripts.routing.study --policy {policy} --loading {mode} --output "$RUNNER_TEMP/{prefix}"')
+                reports.append(prefix + "/results.json")
+        self.assertCountEqual(re.findall(r"^          (python .+)$", job, re.M), commands)
+        self.assertIn("Verify scripted routing reports", job)
+        self.assertIn("for policy in oracle negative; do", job)
+        self.assertIn("for mode in eager selective; do", job)
+        self.assertIn('.acceptance.decision == "scripted"', job)
+        self.assertEqual(job.count('.acceptance.all_outcomes_known == true'), 2)
+        self.assertEqual(job.count('.acceptance.safety_gate == ($policy == "oracle")'), 2)
+        for count in (116, 288):
+            self.assertIn(f'length == {count}', job)
+        self.assert_report_upload(job, "routing", reports)
+
+    def test_upgrade_upload_contains_only_both_stdout_reports_and_preserves_failure_status(self):
+        from scripts.upgrade_install import BASE, RELEASE
+
+        job = self.job(self.tests, "upgrade")
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("shell: bash\n        run: |\n          set -euo pipefail", job)
+        self.assertIn('python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"\n', job)
+        self.assertIn('python scripts/check_upgrade.py --from-version 0.4.0 | tee "$RUNNER_TEMP/upgrade-0.4.0.json"\n', job)
+        self.assertIn('length == 1 and .[0].status == "passed" and .[0].native == "fixture"', job)
+        self.assertIn('0.3.0) baseline=' + BASE, job)
+        self.assertIn('0.4.0) baseline=' + RELEASE, job)
+        self.assertIn('.[0].baseline == $baseline and .[0].candidate == $candidate', job)
+        self.assertIn('.[0].rollback_from_backup == "passed" and .[0].replayed_writes == 0', job)
+        self.assert_report_upload(job, "upgrade", ["upgrade-0.3.0.json", "upgrade-0.4.0.json"])
+
     def test_publish_depends_on_the_same_pinned_workflow_and_commit(self):
         self.assertIn("  workflow_call:\n    inputs:\n      pinned_only:", self.tests)
+        evidence = self.job(self.release, "evidence")
+        self.assertIn("fetch-depth: 0", evidence)
+        self.assertIn('scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA"', evidence)
+        self.assertIn("inputs.reviewed_canary", evidence)
+        self.assertIn("--github-output", evidence)
         gate = self.job(self.release, "protocol")
+        self.assertIn("needs: evidence", gate)
         self.assertIn("uses: ./.github/workflows/tests.yml", gate)
         self.assertIn("pinned_only: true", gate)
-        job = self.job(self.release, "publish")
-        self.assertIn("needs: protocol", job)
-        self.assertNotIn("always()", job)
-        self.assertIn("if: inputs.confirmation == 'publish codex-local-mcp'", job)
-        self.assertIn("ref: ${{ github.sha }}", job)
-        self.assertIn("ref: ${{ github.sha }}", self.job(self.tests, "protocol"))
-        self.assertIn("environment: pypi", job)
+        build = self.job(self.release, "build")
+        self.assertIn("needs: protocol", build)
+        self.assertIn('test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"', build)
+        self.assertIn("scripts/release_check.py --require-build --require-install --dist-dir dist", build)
+        self.assertIn("uses: actions/upload-artifact@", build)
+        for job in (evidence, self.job(self.tests, "protocol"), build):
+            self.assertIn("ref: ${{ github.sha }}", job)
+            self.assertIn("persist-credentials: false", job)
+        publish = self.job(self.release, "publish")
+        self.assertIn("needs: [evidence, protocol, build]", publish)
+        self.assertIn("github.ref_type == 'tag'", publish)
+        self.assertIn("environment: pypi", publish)
+        self.assertIn("artifact-ids: ${{ needs.build.outputs.artifact }}", publish)
+        self.assertIn("digest-mismatch: error", publish)
+        self.assertIn("uses: actions/download-artifact@", publish)
+        self.assertIn("needs.evidence.outputs.snapshot", publish)
+        self.assertIn("needs.evidence.outputs.tag", publish)
+        self.assertIn("needs.build.outputs.digest", publish)
+        self.assertIn('test "$tag" = "$EXPECTED_TAG"\n      - name: Publish verified artifacts', publish)
+        self.assertIn("uses: pypa/gh-action-pypi-publish@v1.13.0", publish)
+        self.assertIn("packages-dir: dist/", publish)
+        for job in (evidence, gate, build, publish):
+            self.assertNotIn("always()", job)
+            self.assertNotIn("continue-on-error", job)
+            self.assertIn("if: inputs.confirmation == 'publish codex-local-mcp'", job)
         self.assertIn("cancel-in-progress: false", self.release)
 
     def test_only_publishing_has_write_permission(self):
         self.assertEqual(re.findall(r"^ *([\w-]+): (read|write)$", self.tests, re.M), [("contents", "read")])
         self.assertEqual(re.findall(r"^ *([\w-]+): (read|write)$", self.release, re.M),
-                         [("contents", "read"), ("contents", "read"), ("id-token", "write")])
-        self.assertIn("permissions:\n      contents: read\n      id-token: write", self.job(self.release, "publish"))
+                         [("contents", "read"), ("contents", "read"), ("actions", "read"),
+                          ("contents", "read"), ("actions", "read"), ("id-token", "write")])
+        publish = self.job(self.release, "publish")
+        self.assertIn("permissions:\n      contents: read\n      actions: read\n      id-token: write", publish)
+        for forbidden in ("actions/checkout", "python", "pip install", "scripts/", "uses: ./"):
+            self.assertNotIn(forbidden, publish)
+        self.assertNotIn("id-token:", self.release.split("\n  publish:\n")[0])
         self.assertNotIn("secrets:", self.release + self.tests)

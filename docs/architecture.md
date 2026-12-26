@@ -35,7 +35,7 @@ your project / OpenAI model service
 | [`forms.py`](../codex_local_mcp/forms.py) | Single non-credential form policy for `user_input` and `elicitation` across native intake and all review routes (closed scalar schemas, size and choice limits, sensitive-term detection, URL-mode positive refusal) |
 | [`approvals.py`](../codex_local_mcp/approvals.py) | Native approval intake, file proposal tracking and revision updates, path and permission validation, and one-shot delivery extracted from `service.py` |
 | [`mcp_presentation.py`](../codex_local_mcp/mcp_presentation.py) | Server instructions and human-review notice, form and schema shared by both MCP adapters and `review` |
-| [`profiles.py`](../codex_local_mcp/profiles.py) | Static frontend tool profiles (`full`, `core`, `v0.4-full` and `v0.4-core`) used by `serve` and `call`. Refuses `codex_list` `source: "native"` on `core` and selects `native_discovery` and `v04_subagents` broker methods. The broker dispatches from stable internal operations |
+| [`profiles.py`](../codex_local_mcp/profiles.py) | Static frontend tool profiles (`full`, `core`, `v0.4-full` and `v0.4-core`) used by `serve` and `call`. Refuses `codex_list` `source: "native"` on `core` and selects `native_discovery`, `v04_subagents` and `v04_plans` broker methods. The broker dispatches from stable internal operations |
 | [`legacy_catalog.py`](../codex_local_mcp/legacy_catalog.py) | Packaged `v0.4.0` descriptors, schemas, hints and instructions (`55498873463dc6eb97123da183c8c443ac9b612a`), hiding newer continuations in `present_result` and preserving two-phase `v0.4` child scans over the shared broker scan |
 | [`operation_contracts.py`](../codex_local_mcp/operation_contracts.py) | Stable internal broker operation families (`OPERATIONS`), choices, effects, defaults and examples, plus current public (`PUBLIC_OPERATIONS`) and `core` (`CORE_OPERATIONS`) profile surfaces |
 | [`operation_arguments.py`](../codex_local_mcp/operation_arguments.py) | Normalizes MCP and broker inputs to internal `request_id` decoding for fingerprints and plan-node bindings, restores legacy defaults only for historical fingerprint comparison, and checks the selected public contract |
@@ -99,7 +99,7 @@ sequenceDiagram
     participant Codex as Codex
     Main->>Bridge: codex_start(prompt)
     Bridge->>Codex: thread/start + turn/start
-    Bridge-->>Main: task_id
+    Bridge-->>Main: task record (id)
     Codex->>Bridge: ask_parent(question)
     Note over Bridge: store the pending request
     Main->>Bridge: codex_events(task_id, cursor)
@@ -119,7 +119,8 @@ The server never calls the main agent's model itself. The main agent has to poll
 
 | ID | Meaning |
 |---|---|
-| `task_id` | The bridge's handle for a conversation (including verified subagents and imported sessions) |
+| `task_id` | The bridge's handle for a conversation (including verified subagents and imported sessions). On an ordinary successful `codex_start`, read `id` from the returned task record and pass it as `task_id` on later calls (`server.py call` prints top-level `id`, MCP `2025-06-18` and newer return `result.structuredContent.id`, and earlier text-only revisions require parsing `result.content[0].text` as JSON and reading `id`). Do not use raw `result.id` or JSON-RPC `id` |
+| MCP `taskId` | Opaque handle for `tasks/get`, `tasks/update` and `tasks/cancel` under MCP `2026-07-28` Tasks augmentation. Distinct from bridge `task_id` and `pending_request_id` |
 | `thread_id` | Codex's own conversation ID |
 | `turn_id` | One round of work within a conversation |
 | `operation_id` | Duplicate-protection key for a keyed state-changing action (`codex_projects` is keyless). Canonical `full` and `core` clients send `operation_id`, and `request_id` is accepted only on `v0.4-full` and `v0.4-core` |
@@ -130,7 +131,7 @@ The server never calls the main agent's model itself. The main agent has to poll
 - Task state and received events are committed to SQLite together.
 - Canonical `full` and `core` discovery keeps legacy names out of `tools/list` and publishes only `operation_id` for keyed mutations and `pending_request_id` for approval flows (`codex_requests` `view: "details"`, `codex_prompt_human` and `codex_respond`). `codex_projects` selection and creation remain keyless. Supplying `request_id` on `full` or `core` fails with `invalid_arguments`. Explicit `--tool-profile v0.4-full` and `--tool-profile v0.4-core` retain the released `v0.4.0` names, allowlists, input spellings (including `request_id` and equal-alias checks) and guidance.
 - A repeated operation key with unchanged arguments returns the saved acknowledgement. After uncertain delivery, inspect the original operation or request before acting. Reuse an `operation_id` only with unchanged arguments when safe. Expired keys remain reserved. An operation whose outcome is unknown is marked `uncertain` and never replayed automatically.
-- After a client reconnect, replay events from the saved cursor; nothing is lost.
+- After a client reconnect, replay retained events from the saved cursor (pruned ranges return `cursor_expired`, and streamed deltas skipped under backpressure leave `bridge/event_gap`).
 - After a broker or Codex restart, active tasks become `needs_resume` and pending requests expire. `codex_resume` reloads the conversation and reconciles its latest turn from Codex's history. Events that Codex streamed but the broker never received cannot be reconstructed; Codex's persisted history can be paged with `codex_history`.
 - Reading Codex's output and processing events are separate tasks. Handling a subagent event can therefore query Codex without blocking responses.
 - `pagination.py` issues stateless signed `page:` cursors bound to database identity, retention epoch (advanced before maintenance `VACUUM`), order, and exact query scope. Deletions leave tombstones, inserts newer than a scan watermark do not shift active pages, and project/path access is rechecked on every page. Canonical `codex_list`, `codex_subagents` and global `codex_events` `view: "outcome"` neither accept nor return numeric scan offsets (`next_cursor` to `cursor`, `nextCursor` to `cursor`, and `tasks_next_cursor` to `tasks_cursor`). Explicit `v0.4-full` and `v0.4-core` retain numeric scan offsets during `0.5.x`, including old two-phase child scans. Non-scan offsets (`event_offset`, `codex_get` `subagents_offset`/`claims_offset`/`permissions` `offset`, `codex_projects` `offset`, `codex_evidence` record/byte `offset`, `codex_requests` `view: "details"` `offset`, `codex_worktrees` `inspect` `offset`, and `codex_plans` `list` `offset`) remain available.

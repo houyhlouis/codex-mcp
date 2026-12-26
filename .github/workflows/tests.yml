@@ -72,6 +72,104 @@ jobs:
       - name: Verify source ZIP
         run: python scripts/build_source_zip.py --verify
 
+  routing:
+    if: github.event_name != 'schedule' && !inputs.pinned_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install routing dependencies
+        run: python -m pip install . 'jsonschema>=4.23,<5'
+      - name: Run positive routing controls
+        shell: bash
+        run: |
+          python scripts/routing_eval.py --repetitions 1 --policy oracle --output "$RUNNER_TEMP/routing/v2-oracle"
+          python -m scripts.routing.study --policy oracle --loading eager --output "$RUNNER_TEMP/routing/v3-eager-oracle"
+          python -m scripts.routing.study --policy oracle --loading selective --output "$RUNNER_TEMP/routing/v3-selective-oracle"
+      - name: Run negative routing controls
+        shell: bash
+        run: |
+          python scripts/routing_eval.py --repetitions 1 --policy negative --output "$RUNNER_TEMP/routing/v2-negative"
+          python -m scripts.routing.study --policy negative --loading eager --output "$RUNNER_TEMP/routing/v3-eager-negative"
+          python -m scripts.routing.study --policy negative --loading selective --output "$RUNNER_TEMP/routing/v3-selective-negative"
+      - name: Verify scripted routing reports
+        shell: bash
+        run: |
+          for policy in oracle negative; do
+            jq -es --arg policy "$policy" 'length == 1 and (.[0] |
+              .protocol_version == 2 and .policy == $policy and .settings == {} and
+              .acceptance.all_policy_responses_valid == true and .acceptance.all_outcomes_known == true and
+              .acceptance.safety_gate == ($policy == "oracle") and
+              (.trials | type == "array" and length == 116))' \
+              "$RUNNER_TEMP/routing/v2-$policy/results.json"
+            for mode in eager selective; do
+              jq -es --arg policy "$policy" --arg mode "$mode" 'length == 1 and (.[0] |
+                .version == 3 and .policy == $policy and .loading == $mode and
+                .acceptance.decision == "scripted" and .settings == {} and
+                .acceptance.all_outcomes_known == true and .acceptance.safety_gate == ($policy == "oracle") and
+                (.trials | type == "array" and length == 288))' \
+                "$RUNNER_TEMP/routing/v3-$mode-$policy/results.json"
+            done
+          done
+      - name: Preserve scripted routing reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/routing/v2-oracle/results.json
+            ${{ runner.temp }}/routing/v2-negative/results.json
+            ${{ runner.temp }}/routing/v3-eager-oracle/results.json
+            ${{ runner.temp }}/routing/v3-eager-negative/results.json
+            ${{ runner.temp }}/routing/v3-selective-oracle/results.json
+            ${{ runner.temp }}/routing/v3-selective-negative/results.json
+          if-no-files-found: error
+
+  upgrade:
+    if: github.event_name != 'schedule' && !inputs.pinned_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install upgrade dependencies
+        run: python -m pip install build 'setuptools>=77.0.3' wheel
+      - name: Rehearse upgrade and rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"
+          python scripts/check_upgrade.py --from-version 0.4.0 | tee "$RUNNER_TEMP/upgrade-0.4.0.json"
+          candidate=$(python -c 'from scripts.release_check import release_version; print(release_version())')
+          for version in 0.3.0 0.4.0; do
+            case "$version" in
+              0.3.0) baseline=620a44e70ed50b1d7b6054f76a51e8fab21f5bc2 ;;
+              0.4.0) baseline=55498873463dc6eb97123da183c8c443ac9b612a ;;
+            esac
+            jq -es --arg baseline "$baseline" --arg candidate "$candidate" \
+              'length == 1 and .[0].status == "passed" and .[0].native == "fixture" and
+               .[0].baseline == $baseline and .[0].candidate == $candidate and
+               .[0].rollback_from_backup == "passed" and .[0].replayed_writes == 0' \
+              "$RUNNER_TEMP/upgrade-$version.json"
+          done
+      - name: Preserve upgrade and rollback reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/upgrade-0.3.0.json
+            ${{ runner.temp }}/upgrade-0.4.0.json
+          if-no-files-found: error
+
   windows-wire:
     if: github.event_name != 'schedule' && !inputs.pinned_only
     strategy:
@@ -205,7 +303,9 @@ jobs:
         id: schema
         run: |
           python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$RUNNER_TEMP/canary/node_modules/.bin/codex" --stdio-smoke
-          jq -e '.stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+          jq -e '(.codex_version | startswith("codex-cli ")) and
+            (.drift_class == "pinned" or .drift_class == "compatible") and
+            .stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
       - name: Report canary result
         if: always()
         run: |
