@@ -12,8 +12,10 @@ from pathlib import Path
 from . import __version__
 from .security import BridgeError, redact, toolchain_path
 from .platforms import IS_WINDOWS, executable_argv, codex_environment
-from .contract import (NATIVE_METHODS, OPTIONAL, REPLACEABLE_PROGRESS,
-                       codex_compatibility, method_unavailable, native_reply_error, unavailable_parameter)
+from .contract import (MCP_TOOL_PROGRESS, NATIVE_METHODS, OPTIONAL, OPTIONAL_FIELD_GUIDANCE,
+                       OPT_OUT_NOTIFICATIONS, REPLACEABLE_PROGRESS,
+                       codex_compatibility, method_unavailable, native_history_request_error, native_reply_error,
+                       native_supports, unavailable_parameter)
 
 MAX_FRAME = 16 * 1024 * 1024
 NATIVE_RPC_TIMEOUT = 30
@@ -22,6 +24,7 @@ EVENT_MAX_BYTES = 4 * 1024 * 1024
 EVENT_DISPATCH_BATCH = 16
 EVENT_DISPATCH_SECONDS = 0.010
 EVENT_GAP_METHOD = "bridge/event_gap"
+_TRANSIENT = (*OPT_OUT_NOTIFICATIONS, MCP_TOOL_PROGRESS)
 
 
 def _native_object(pairs):
@@ -59,7 +62,7 @@ class QueuedEvent:
 
 class EventBuffer:
     """Bound queued wire bytes without ever blocking the response reader."""
-    def __init__(self, max_count=EVENT_MAX_COUNT, max_bytes=EVENT_MAX_BYTES):
+    def __init__(self, max_count=EVENT_MAX_COUNT, max_bytes=EVENT_MAX_BYTES, *, discard=None, transfer=None):
         if type(max_count) is not int or type(max_bytes) is not int or min(max_count, max_bytes) < 1:
             raise ValueError("Event count and byte budgets must be positive integers")
         self.maxsize, self.max_bytes = max_count, max_bytes
@@ -67,6 +70,8 @@ class EventBuffer:
         self._bytes = self.dropped_events = 0
         self._ready = asyncio.Event()
         self._closed = False
+        self._discard = discard
+        self._transfer = transfer
 
     def qsize(self):
         return len(self._items)
@@ -93,13 +98,38 @@ class EventBuffer:
         params = message["params"]
         return params.get("threadId"), params.get("turnId")
 
+    def _drop_display(self, message):
+        if "id" in message or message.get("method") not in _TRANSIENT:
+            return False
+        self.dropped_events += 1
+        if self._discard:
+            self._discard(message)
+        return True
+
     def put_nowait(self, message, size=None):
         if self._closed:
+            if self._discard:
+                self._discard(message)
             raise EventBudgetExceeded("Codex event ingress is closed; event_gap_possible")
         entry = QueuedEvent(message, self._size(message) if size is None else size, time.monotonic())
+        if entry.size > self.max_bytes and self._drop_display(message):
+            return
+        if self.qsize() >= self.maxsize or self._bytes + entry.size > self.max_bytes:
+            # Optional display notices have no journal or accounting semantics.
+            # Evict those first, without manufacturing an implicit turn or a
+            # gap for a possibly unrelated thread named in display metadata.
+            kept = deque()
+            for candidate in self._items:
+                if self._drop_display(candidate.message):
+                    self._bytes -= candidate.size
+                else:
+                    kept.append(candidate)
+            self._items = kept
         if self.qsize() < self.maxsize and self._bytes + entry.size <= self.max_bytes:
             self._items.append(entry)
             self._bytes += entry.size
+        elif self._drop_display(message):
+            return
         else:
             compacted = deque()
             for candidate in (*self._items, entry):
@@ -111,15 +141,21 @@ class EventBuffer:
                     if progress:
                         self.dropped_events += 1
                     if (compacted and compacted[-1].gap
-                            and self._context(compacted[-1].message) == self._context(value)):
+                            and self._context(compacted[-1].message) == self._context(value)
+                            and (not self._transfer or self._transfer(value, compacted[-1].message))):
                         marker = compacted[-1]
                         marker.message["params"]["dropped_events"] += count
                         marker.size = self._size(marker.message)
+                        continue
+                    if gap:
+                        compacted.append(candidate)
                         continue
                     thread_id, turn_id = self._context(value)
                     marker = {"method": EVENT_GAP_METHOD, "params": {
                         "threadId": thread_id, "turnId": turn_id, "reason": "event_ingress_budget",
                         "dropped_events": count, "event_gap_possible": True}}
+                    if self._transfer:
+                        self._transfer(value, marker)
                     compacted.append(QueuedEvent(marker, self._size(marker), candidate.queued_at, gap=True))
                 else:
                     compacted.append(candidate)
@@ -142,6 +178,9 @@ class EventBuffer:
 
     def close(self):
         self._closed = True
+        if self._discard:
+            for entry in self._items:
+                self._discard(entry.message)
         self._items.clear()
         self._bytes = 0
         self._ready.set()
@@ -247,19 +286,32 @@ class AppServer:
         env = self.config.subprocess_environment(codex_environment(self.config.codex))
         version = await asyncio.create_subprocess_exec(*executable_argv(self.config.codex), "--version",
                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10
         try:
-            out, _ = await asyncio.wait_for(version.communicate(), 10)
-        except TimeoutError:
-            version.kill()
-            await version.wait()
-            raise BridgeError("Codex version check timed out", code='native_timeout')
-        except BaseException:
+            async with asyncio.timeout_at(deadline):
+                out, _ = await version.communicate()
+                # A ready reply can run before the overdue timeout callback.
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                if version.returncode != 0:
+                    # Failed commands can still leave a plausible version on
+                    # stdout. Never publish it or start a server on its basis.
+                    raise BridgeError("Codex version check failed", code="transport_unavailable", uncertain=False,
+                                      next_steps=["Verify that the configured Codex executable can run --version"])
+        except BaseException as exc:
             if version.returncode is None:
                 try:
                     version.kill()
                 except ProcessLookupError:
-                    pass
-            await version.wait()
+                    pass  # Exit raced the signal. Still collect the status.
+            try:
+                async with asyncio.timeout(5):
+                    await version.wait()
+            except TimeoutError:
+                self.stderr.append("Codex version process exit could not be confirmed")
+            if isinstance(exc, TimeoutError):
+                raise BridgeError("Codex version check timed out", code='native_timeout') from exc
             raise
         self.version = out.decode().strip()
         self.compatibility = codex_compatibility(self.version)
@@ -283,14 +335,27 @@ class AppServer:
         self.process = await asyncio.create_subprocess_exec(*args, cwd=self.config.state_dir, env=env,
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, limit=MAX_FRAME)
-        self.events = EventBuffer(self.event_max_count, self.event_max_bytes)
+        self.events = EventBuffer(self.event_max_count, self.event_max_bytes,
+            discard=getattr(self, "on_discard", None), transfer=getattr(self, "on_transfer", None))
         self.event_task = asyncio.create_task(self._dispatch_events())
         self.reader_task = asyncio.create_task(self._read())
         self.stderr_task = asyncio.create_task(self._stderr())
         try:
-            await self.call("initialize", {"clientInfo": {"name": "codex_local_mcp",
-                "title": "Codex Local MCP", "version": __version__},
-                "capabilities": {"experimentalApi": True}})
+            info = {"name": "codex_local_mcp", "title": "Codex Local MCP", "version": __version__}
+            capabilities = {"experimentalApi": True}
+            option = "capabilities.optOutNotificationMethods"
+            if native_supports(self, "initialize", option):
+                capabilities["optOutNotificationMethods"] = list(OPT_OUT_NOTIFICATIONS)
+            try:
+                await self.call("initialize", {"clientInfo": info, "capabilities": capabilities})
+            except OptionalCapabilityUnavailable as exc:
+                # Only an explicit refusal of this optional handshake field.
+                # Never retry a timeout, safety failure or execution request.
+                if exc.method != "initialize" or exc.details.get("field") != option or "optOutNotificationMethods" not in capabilities:
+                    raise
+                field = "initialize." + option
+                self.compatibility["optional_field_guidance"][field] = OPTIONAL_FIELD_GUIDANCE[field]
+                await self.call("initialize", {"clientInfo": info, "capabilities": {"experimentalApi": True}})
             await self.send({"method": "initialized", "params": {}})
             if IS_WINDOWS:
                 effective = await self.call("config/read", {"includeLayers": False})
@@ -380,6 +445,10 @@ class AppServer:
             raise
 
     async def call(self, method, params, timeout=None, *, before_send=None):
+        reason = native_history_request_error(method, params)
+        if reason:
+            raise BridgeError(reason, code="invalid_arguments")
+
         def check_available():
             if future.done():
                 raise NativeCompatibilityError(method, self.version, "reply arrived before the request was sent")
@@ -423,7 +492,7 @@ class AppServer:
                     optional_field_guidance={**self.compatibility.get("optional_field_guidance", {}),
                                              name: limitation.next_step})
                 raise limitation from exc
-            if NATIVE_METHODS.get(method) == OPTIONAL and method_unavailable(exc.error):
+            if NATIVE_METHODS.get(method) == OPTIONAL and method_unavailable(exc.error, method):
                 self.unavailable_methods.add(method)
                 raise OptionalCapabilityUnavailable(method, self.version, exc.error) from exc
             raise

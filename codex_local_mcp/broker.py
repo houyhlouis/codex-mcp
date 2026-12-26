@@ -16,7 +16,7 @@ from .security import BridgeError, exception_code, private_dir, private_file, re
 from .service import Service
 from .backend import OptionalCapabilityUnavailable
 from .store import Store
-from .tools import dispatch, FRAME_LIMIT, IDENTITY_FIELDS
+from .tools import dispatch, FRAME_LIMIT, IDENTITY_FIELDS, protect_history_ids
 from .platforms import (IS_WINDOWS, lock_file, unlock_file, detached_process_options,
                         process_running, unix_peer_uid)
 from . import __version__
@@ -190,6 +190,8 @@ async def run_broker(config):
                 if args.get("request_id"):
                     field = _request_id_field(request.get("method"), request.get("name"))
                     error.ids.setdefault(field, args["request_id"])
+                if request.get("method") == "tool":
+                    protect_history_ids(request.get("name"), error.ids)
             response["error_data"] = error.as_dict()
             error = None  # BridgeError may carry this request's traceback.
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
@@ -273,6 +275,8 @@ async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
     identities = {k: v for k, v in (args or {}).items() if k in (*IDENTITY_FIELDS, "operation_id", "pending_request_id")}
     if (args or {}).get("request_id"):
         identities[_request_id_field(method, name)] = args["request_id"]
+    if method == "tool":
+        protect_history_ids(name, identities)
     payload = json.dumps({"config": config.fingerprint, "method": method, "name": name,
                           "args": args or {}}, ensure_ascii=False).encode("utf-8")
     if IS_WINDOWS:

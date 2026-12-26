@@ -46,7 +46,7 @@ class BackendContractTest(ServiceHarness):
         for disconnected in (False, True):
             with self.subTest(disconnected=disconnected):
                 app = AppServer(self.cfg, AsyncMock(), AsyncMock())
-                version = SimpleNamespace(communicate=AsyncMock(return_value=(b"codex-cli 0.167.0", b"")))
+                version = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"codex-cli 0.167.0", b"")))
                 process = SimpleNamespace(returncode=None, terminate=Mock(), wait=AsyncMock(return_value=0))
                 reply = ConnectionResetError("fixture disconnect") if disconnected else {
                     "config": {"windows": {"sandbox": "unelevated"}}}

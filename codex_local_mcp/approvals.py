@@ -231,6 +231,7 @@ def shown_guard(service, request_id, revision):
 
 
 async def deliver(service, request_id, response, *, human=False, proposal_hash=None, review_source=None, guard=None):
+    account = service.trust.account_epoch
     req = service.review_request(request_id)
     params = service.raw_requests.get(request_id)
     if params is None:
@@ -248,6 +249,7 @@ async def deliver(service, request_id, response, *, human=False, proposal_hash=N
     stale, decision_receipt = False, None
     def before_send():
         nonlocal stale, decision_receipt
+        service.trust.check_epoch(account)
         current = service.store.get("requests", request_id)
         task = service.task(req["task_id"])
         if (current["status"] != "answering" or current["generation"] != service.backend.generation
@@ -289,6 +291,7 @@ async def deliver(service, request_id, response, *, human=False, proposal_hash=N
             decision_receipt = save_receipt(service.store, authority.receipt_fields(current, params, source, decision))
     try:
         await service.backend.respond(req["rpc_id"], result, before_send=before_send)
+        service.trust.check_epoch(account, sent=True)
     except Exception as exc:
         keep_pending = stale or (isinstance(exc, BridgeError) and exc.code == "native_timeout" and not exc.uncertain
                                  and service.backend.alive and req["generation"] == service.backend.generation)

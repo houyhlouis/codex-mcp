@@ -56,7 +56,7 @@ _RESULT = object_schema({"task_id": TEXT, "thread_id": NULLABLE_TEXT, "turn_id":
 _ARTIFACT_PAGE = object_schema({"task_id": TEXT, "turn_id": TEXT, "artifact_id": TEXT,
     "offset": NUMBER, "next_offset": NULLABLE_NUMBER, "data": TEXT}, ("task_id", "turn_id", "artifact_id", "next_offset"))
 _OUTCOME = object_schema({"id": TEXT, "status": TEXT, "turn_id": NULLABLE_TEXT, "turn_status": NULLABLE_TEXT,
-    "cursor": TEXT, "result_ref": {**_NULLABLE_OBJECT, "properties": {"captured_result_id": TEXT, "available": FLAG}},
+    "cursor": TEXT, "progress_message": TEXT, "result_ref": {**_NULLABLE_OBJECT, "properties": {"captured_result_id": TEXT, "available": FLAG}},
     "evidence_complete": {"type": ["boolean", "null"]}, "evidence_gaps_truncated": FLAG}, ("id", "status", "cursor"))
 _NODE = object_schema({"id": TEXT, "task_id": NULLABLE_TEXT, "turn_id": NULLABLE_TEXT, "status": TEXT,
     "operation_id": NULLABLE_TEXT, "result_ref": _NULLABLE_OBJECT, "next_steps": _STEPS, **_INBOX})
@@ -99,6 +99,22 @@ def _plan_results():
     return compact, expanded
 
 
+_HISTORY_ARGS = object_schema({"task_id": TEXT, "kind": {"const": "items"}, "turn_id": TEXT, "cursor": TEXT},
+                              ("task_id", "kind", "turn_id"))
+_HISTORY_LINK = {**_HISTORY_ARGS, "required": [*_HISTORY_ARGS["required"], "cursor"]}
+_HISTORY_ROW = object_schema({
+    **_TRUNCATION, "id": TEXT, "logical_turn_id": NULLABLE_TEXT, "turnId": TEXT, "rootTurnId": NULLABLE_TEXT,
+    "item": OBJECT, "items": ARRAY, "outputDeferred": FLAG, "read": _HISTORY_LINK, "after": _HISTORY_LINK,
+    "items_read": _HISTORY_ARGS, "limitation": TEXT, "sourceItemId": NULLABLE_TEXT, "record": OBJECT,
+    "metadata": {**_NULLABLE_OBJECT, "properties": {"data": ARRAY, "next": _HISTORY_LINK, "complete": FLAG}},
+    "images": _array(object_schema({"index": NUMBER, "deferred": FLAG, "read": _HISTORY_LINK}, ("index", "read"))),
+    "format": {"enum": ["json", "base64"]}, "chunk": TEXT, "offset": NUMBER, "next_offset": NULLABLE_NUMBER,
+    "offset_unit": {"enum": ["characters", "bytes"]}, "total_chars": NUMBER, "total_bytes": NUMBER,
+    "sha256": TEXT, "mime_type": TEXT, "index": NUMBER})
+_HISTORY_ROW.update({"if": {"required": ["chunk"]}, "then": {"required": [
+    "id", "turnId", "format", "offset", "next_offset", "offset_unit", "total_bytes", "sha256"]}})
+
+
 _CURSOR = {"data": ARRAY, "nextCursor": NULLABLE_TEXT}
 _PAGE_OR_RECEIPT = (_variant("data"), _variant("operation_id"))
 _TASK = _success(("id", "status", "thread_id", "turn_id", "operation_id"), id=TEXT, status=TEXT,
@@ -127,12 +143,12 @@ _OUTPUTS = {
         family_usage=OBJECT, budget=OBJECT, budget_stop=_NULLABLE_OBJECT, pending_requests_next_cursor=NULLABLE_TEXT,
         subagents_next_offset=NULLABLE_NUMBER, workspace_claims_next_offset=NULLABLE_NUMBER, receipts_next_offset=NULLABLE_NUMBER,
         event_cursor=NUMBER, truncated=FLAG, evidence_complete=FLAG,
-        details={**_TASK_FIELDS, **_INBOX, "result": _RESULT, "artifact": _ARTIFACT_PAGE, "reconciliation": _RECOVERY}),
+        details={**_TASK_FIELDS, **_INBOX, "progress_message": TEXT, "result": _RESULT, "artifact": _ARTIFACT_PAGE, "reconciliation": _RECOVERY}),
     "codex_events": _success(("events", "cursor", "has_more", "pending_requests", "pending_requests_next_cursor"),
         events=ARRAY, cursor=NUMBER, has_more=FLAG, pending_requests=ARRAY, tasks_next_cursor=NULLABLE_TEXT,
         cursors=OBJECT, next_event_offset=NUMBER, event_seq=NULLABLE_NUMBER,
         details={**_INBOX, "tasks_next_offset": NULLABLE_NUMBER, "cursors_partial": FLAG, "outcomes": _array(_OUTCOME),
-                 "turn_id": NULLABLE_TEXT, "task_status": TEXT}),
+                 "turn_id": NULLABLE_TEXT, "task_status": TEXT, "progress_message": TEXT}),
     "codex_requests": _success(("requests", "next_cursor", "has_more", "total"),
         requests=_array(object_schema({"kind": TEXT, "pending_request_id": TEXT, "review_warning": NULLABLE_TEXT},
                                        ("id", "kind", "task_id"))), next_cursor=NULLABLE_TEXT, has_more=FLAG,
@@ -161,8 +177,8 @@ _OUTPUTS = {
         id=TEXT, status=TEXT, sessions=ARRAY, nextCursor=NULLABLE_TEXT, thread_id=NULLABLE_TEXT,
         details={**_TASK_FIELDS, "operation_id": TEXT}),
     "codex_models": _success(("data",), **_CURSOR),
-    "codex_history": _success(("data",), **_CURSOR, details={"data": _array(object_schema(
-        {"id": TEXT, "logical_turn_id": NULLABLE_TEXT, "truncated": FLAG, "truncated_fields": _array(TEXT)}))}),
+    "codex_history": _success(("data",), **_CURSOR, details={"data": _array(_HISTORY_ROW),
+        "source": {"enum": ["local", "turns", "items", "item", "image", "metadata"]}, "limitation": TEXT}),
     "codex_skills": _success(("data",), data=ARRAY),
     "codex_queue": _success(variants=_PAGE_OR_RECEIPT, **_CURSOR, details={**_TASK_FIELDS, "operation_id": TEXT}),
     "codex_terminals": _success(variants=_PAGE_OR_RECEIPT, **_CURSOR, details={"operation_id": TEXT}),

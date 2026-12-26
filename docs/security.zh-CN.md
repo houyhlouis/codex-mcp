@@ -42,6 +42,8 @@ Codex MCP 是面向**本地单用户**的集成工具。它假定主代理、bro
 
 遇到重启、`thread/closed`、`notLoaded`，或设置缺失、相互冲突（包括省略 `environments` 的不完整 `thread/settings/updated` 快照）时，受影响线程的实时信任会被清除，必须通过 `codex_resume` 重新核验。受影响的实时审批随之过期，待处理决定绝不能重发。
 
+观测到 `account/updated` 或成功的 `account/login/completed` 通知时（排除 `success: false`，以及 `0.180.0` 等受支持已审核构建上已知同归属方的 `workspaceRoutingReady`），服务器会推进 broker 本地的 `account_epoch`（不存储任何原始账号机密），撤销实时会话授权，使待处理请求与表单过期，失效受影响的历史、子代理及发现游标，并在不确定期间保留工作区占用（隔离活跃、待处理或持有占用的任务）。来自过期账号或过期连接代次的传入请求会被以 `-32601` 拒绝（`Native account changed before request delivery. No permission granted`），过期通知会被丢弃，且 `account/*` 方法绝不归属到任何线程（不受支持的 `account/*` 请求返回 `-32601`）。等待或计划调度期间观测到账号变更会触发作用域复核，用户可能需要通过 `codex_resume` 核验受影响任务。上述保障不涵盖无人值守或未被观测到的账号切换。在 `0.180.0` 及更新版本上，原生列表、导入查找和显式 `codex_subagents` `refresh: true` 会发送 `currentAccountOnly: true`（定向查找另加 `includedThreadIds`），且绝不放宽被拒绝的筛选条件，同时仅将 `currentAccountOnly` 视为可见性筛选而非身份证明或对全部共享本地历史的隔离。任务组安全扫描不带这些筛选参数，以确保仍能看到所有后代。受阻或授权被撤销的任务需显式调用 `codex_resume`，支持时会在重新接入前复核根会话成员可见性。
+
 独立任务不能同时在相互重叠的目录中工作。对于 Codex 自带的子代理，服务器只有沿父子关系向上追溯到自己管理的任务，并确认子代理的目录位于父代理的项目内之后，才会接管该子代理。
 
 沙箱只限制 Codex 通过工具运行的命令。Codex 进程本身仍需使用凭据和网络访问模型服务。除非设置了 `allow_external_tools = true`，否则桥接服务的任务会**禁用** Codex 中已配置的外部 MCP 服务器和插件。这些服务器和插件不受项目沙箱约束。
@@ -73,7 +75,7 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 
 通过 `codex_requests` 的 `view: "details"` 和 `pending_request_id` 进行被动查看时，即使省略 `offset` 且客户端支持表单也绝不会弹出提示框或升级为人工审核。调用方文本绝不构成人工同意。在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
-主代理始终可以拒绝请求，也始终可以回答 `ask_parent` 提出的问题。这些回答只提供上下文，不授予权限。将 `approval_mode` 设为 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核（`auto_review` 或旧版 `guardian_subagent`）。在 Codex `0.180.0` 上，继承的审核方式可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。进行敏感或需要人工监督的检查时，请显式将 `access` 设为 `read`，并将 `approval_mode` 设为 `ask`。*Approve for me*（`approve_for_me`）使用 Codex 自带的自动审核器，绝不会伪造批准决定。
+主代理始终可以拒绝请求，也始终可以回答 `ask_parent` 提出的问题。这些回答只提供上下文，不授予权限。在 `codex_plans` 的 `action: "inspect"` 中，`handoff_from` 仅在精确实时 `ask_parent` 问题上列出符合条件的同项目直接前置已完成依赖节点，不授予任何权限，不写入 `submit` 或 `cancel` 回执，且在作用域过期、账号切换、内存核验丢失、broker 重启、`handoff: false`、待处理审批或证据不完整时不会返回。将 `approval_mode` 设为 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核（`auto_review` 或旧版 `guardian_subagent`）。在 Codex `0.180.0` 上，继承的审核方式可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。进行敏感或需要人工监督的检查时，请显式将 `access` 设为 `read`，并将 `approval_mode` 设为 `ask`。*Approve for me*（`approve_for_me`）使用 Codex 自带的自动审核器，绝不会伪造批准决定。
 
 审批还受以下限制。
 
@@ -101,6 +103,8 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 
 - 写入存储和返回结果之前，服务器都会根据常见的机密信息模式（API 密钥、Bearer 令牌、JWT、`password=` 等）和敏感字段名进行脱敏。靠模式匹配无法识别所有机密信息。
 - 服务器绝不存储 Codex 原始的私有推理内容。
+- 已保存历史（`codex_history`）仅公开可见内容，会省略隐藏、私有、内部或未获准展示的审核记录与字段、原始推理标记、凭据、含凭据或签名参数的 URI、非 HTTP(S) 的 `url` 字段、工具参数、任意 MCP 结构化结果和结构化 `webSearch` `results`。词法路径掩码会将无关绝对路径及 `..` 路径段替换为 `[PATH]`，同时保留 `/dev/null`、不含 `..` 的相对路径和项目内路径可用。`collabAgentToolCall` 仅公开同一会话、项目和任务组内已登记接收方的 `agentsStates`。字节内容匹配可识别私有或凭据模式的图片会被直接拒绝而不会被改写，HMAC-SHA256 戳记会绑定含隐藏字段在内的原始条目且不公开隐藏字段的明文哈希。需要查看被省略或敏感的条目时，请前往原生 Codex 检查。
+- 临时的 `item/mcpToolCall/progress` 通知绝不写入日志，也绝不原样回显。仅在已核验的原生条目运行期间于内存中展示由桥接服务渲染的短阶段、百分比、步数或通用回退文本。支持时通过 `capabilities.optOutNotificationMethods` 抑制 `item/reasoning/textDelta` 和 `thread/realtime/outputAudio/delta`（同时在本地丢弃），生命周期、审批、记账和公开状态事件保持不变，也不扩展 `requiredHumanApproval` 或授权范围。
 - 服务器不会把问题的答案写入事件日志，但 Codex 可能会把它们记入自己的历史记录。
 - 数据库带有结构版本号。更新需要更改数据库结构时，服务器会先在同一目录下保存一份私有备份（`state.sqlite3.pre-v*.bak`，保留最新的三份）。对于由更新版本写入的数据库，服务器会拒绝使用，保留其原状。
 - 服务器只读取任务项目内由 Codex 报告已修改的文件内容。基于模式的脱敏仅适用于文本。有效的 UTF-8 文本会照常脱敏，JSON 文本会逐字段脱敏。对于并非有效 UTF-8 的内容（如图片或其他二进制文件），服务器会逐字节原样保存并返回，不做脱敏，并将 `content_redacted` 设为 `false`。如果当前文件与该回合生成的内容不再一致，服务器会拒绝对该修改文件的引用。脱敏前的文件哈希值只保留在数据库中，绝不对外显示。

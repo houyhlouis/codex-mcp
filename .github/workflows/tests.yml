@@ -142,7 +142,14 @@ jobs:
           jq -e --arg pin "$CODEX_PIN" --arg digest "$digest" '
               .codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest and
               .drift_class == "pinned" and .stdio_smoke.status == "passed" and
-              .checks.response_contracts == {"required":11,"optional":29} and
+              (if $pin == "0.167.0" then
+                .checks.response_contracts == {"required":11,"optional":30} and
+                .checks.optional_methods_missing == ["thread/images/read","thread/metadata/list"] and
+                .checks.samples.passed == 43
+              else
+                $pin == "0.180.0" and .checks.response_contracts == {"required":11,"optional":32} and
+                .checks.optional_methods_missing == [] and .checks.samples.passed == 45
+              end) and .checks.samples.total == 45 and
               .checks.required_abi_failures == [] and .checks.unexercised_shapes == []
           ' "$RUNNER_TEMP/protocol.json"
       - name: Verify native sessions with the offline provider

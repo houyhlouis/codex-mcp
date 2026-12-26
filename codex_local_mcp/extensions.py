@@ -84,8 +84,10 @@ class ExtendedControls:
 
     async def verify_native_family(self, task, *, root=None):
         """Native archive/delete cascade, including children not yet subscribed."""
+        checkpoint = self.trust.snapshot()
         if root is None:
             root = (await self.backend.call("thread/read", {"threadId": task["thread_id"], "includeTurns": False}))["thread"]
+            self.trust.check_account(checkpoint)
         if not within(Path(root["cwd"]).resolve(), Path(task["project"])):
             raise BridgeError("Native conversation moved outside its approved project", code='scope_unverified')
         if root.get("status", {}).get("type") == "active":
@@ -96,6 +98,7 @@ class ExtendedControls:
                 page = await self.backend.call("thread/list", {"ancestorThreadId": task["thread_id"],
                     "archived": archived, "cursor": cursor, "limit": 200,
                     "sourceKinds": ["subAgent", "subAgentThreadSpawn", "subAgentReview", "subAgentCompact", "subAgentOther"]})
+                self.trust.check_account(checkpoint)
                 for child in page["data"]:
                     if not within(Path(child["cwd"]).resolve(), Path(task["project"])):
                         raise BridgeError("Native cascade contains a descendant outside the approved project", code='scope_unverified')
@@ -103,7 +106,9 @@ class ExtendedControls:
                         raise BridgeError("A native descendant is still active", code='scope_unverified')
                     if self.task_for_thread(child["id"]) is None:
                         goal = await self.backend.call("thread/goal/get", {"threadId": child["id"]})
+                        self.trust.check_account(checkpoint)
                         queue = await self.native_pages("thread/queue/list", child["id"])
+                        self.trust.check_account(checkpoint)
                         if "goal" not in goal or (goal.get("goal") or {}).get("status") == "active" or queue:
                             raise BridgeError("A native descendant has unresolved execution intent", code="scope_unverified")
                 cursor = page.get("nextCursor")
@@ -201,7 +206,7 @@ class ExtendedControls:
         if execution and operation:
             operation.pending_execution = True
 
-    async def adopt_message_thread(self, params, *, ancestor_id=None):
+    async def adopt_message_thread(self, params, *, ancestor_id=None, scope_guard=None):
         if not self.backend.alive:
             return None
         thread_id = params.get("threadId") or params.get("thread", {}).get("id")
@@ -212,13 +217,15 @@ class ExtendedControls:
                 if not isinstance(thread, dict) or thread.get("id") != thread_id:
                     raise BridgeError("Unexpected thread identity during child discovery", code="scope_unverified")
                 self.trust.check(checkpoint, thread_id)
-                return await self.adopt_thread(thread, set(), ancestor_id=ancestor_id)
+                return await self.adopt_thread(thread, set(), ancestor_id=ancestor_id, scope_guard=scope_guard)
             except (BridgeError, OSError, KeyError) as exc:
                 with self.store.transaction():
                     self.store.event(None, "bridge/child_not_adopted", {"thread_id": thread_id, "reason": str(exc)})
                 return None
 
-    async def adopt_thread(self, thread, visited, *, ancestor_id=None):
+    async def adopt_thread(self, thread, visited, *, ancestor_id=None, scope_guard=None):
+        if scope_guard:
+            scope_guard()
         checkpoint = self.trust.snapshot()
         existing = self.task_for_thread(thread["id"])
         protocol_epoch = self.protocol_epochs.get(existing["id"], 0) if existing else 0
@@ -244,9 +251,11 @@ class ExtendedControls:
         parent = self.task_for_thread(parent_id)
         if not parent:
             ancestor = await self.backend.call("thread/read", {"threadId": parent_id, "includeTurns": False})
+            self.trust.check(checkpoint, thread["id"])
+            self.trust.check(checkpoint, parent_id)
             if ancestor["thread"].get("id") != parent_id:
                 raise BridgeError("Unexpected ancestor identity", code="scope_unverified")
-            parent = await self.adopt_thread(ancestor["thread"], visited, ancestor_id=ancestor_id)
+            parent = await self.adopt_thread(ancestor["thread"], visited, ancestor_id=ancestor_id, scope_guard=scope_guard)
         if not parent or parent.get("deleted") or parent.get("archived"):
             return None
         if parent["id"] in self.protocol_quarantine:
@@ -265,6 +274,10 @@ class ExtendedControls:
         root = self.task(root_id, light=True)
         sessions.validate_child(thread, thread_id=thread["id"], parent=parent, root=root,
                                 session_id=existing.get("session_id") if existing else None)
+        self.trust.check(checkpoint, thread["id"])
+        account_guard = await native_sessions.account_guard(self, existing or parent, checkpoint)
+        if scope_guard:
+            scope_guard()
         # Joining may load autonomous intent. Fence family observations before I/O.
         with self.store.transaction():
             self.store.claim(root_id, "background", "uncertain", {"reason": "child_adoption"})
@@ -284,6 +297,10 @@ class ExtendedControls:
             self.trust.check(checkpoint, thread["id"])
             self.trust.check(checkpoint, parent["thread_id"])
             self.trust.check(checkpoint, root["thread_id"])
+            if account_guard:
+                account_guard()
+            if scope_guard:
+                scope_guard()
         result = await self.backend.call("thread/resume", params, before_send=check_join)
         if existing:
             self.check_recovery(existing["id"], protocol_epoch, generation)
@@ -496,19 +513,30 @@ class ExtendedControls:
         return self.get(task_id)
 
     async def fork(self, task_id, name=None, last_turn_id=None):
+        account = self.trust.account_epoch
         source = self.task(task_id)
         await self.reconcile_claims(task_id, explicit=True)
+        self.trust.check_epoch(account)
         source = self.task(task_id)
         self.require_idle(source, family=True)
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         checkpoint = self.trust.snapshot()
+        visibility = await native_sessions.account_guard(self, source, checkpoint)
         options = await self.thread_options(source)
         fork_turn = source.get("turn_id")
         params = {**options, "threadId": source["thread_id"], "excludeTurns": True, "ephemeral": False, "deferGoalContinuation": True}
         if last_turn_id:
             params["lastTurnId"] = last_turn_id
-        result = await self.backend.call("thread/fork", params,
-            before_send=lambda: self.trust.check(checkpoint, source["thread_id"]))
+        def guard():
+            self.trust.check(checkpoint, source["thread_id"])
+            if visibility:
+                visibility()
+
+        result = await self.backend.call("thread/fork", params, before_send=guard)
+        self.trust.check_epoch(account, sent=True)
+        if visibility:
+            visibility()
         source = self.task(task_id)
         fields = self.verify_thread(source, result, checkpoint, fork=source)
         baseline = self.resources.fork_baseline(source, last_turn_id) if last_turn_id or source.get("turn_id") == fork_turn else None
@@ -546,14 +574,21 @@ class ExtendedControls:
         return current
 
     async def rename(self, task_id, name):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         generation = self.backend.generation
+        visibility = await native_sessions.account_guard(self, task, self.trust.snapshot())
 
         def guard():
+            self.trust.check_epoch(account)
+            if visibility:
+                visibility()
             self._organization_owner(task, generation)
 
         await self.backend.call("thread/name/set", {"threadId": task["thread_id"], "name": name}, before_send=guard)
+        self.trust.check_epoch(account, sent=True)
         with self.store.transaction():
             guard()
             self.lifecycle.metadata(task_id, {"name": name})
@@ -571,12 +606,13 @@ class ExtendedControls:
         else:
             raise BridgeError("Unknown archive action", code="invalid_arguments")
 
-    def _archive_guard(self, task, action, generation):
+    def _archive_guard(self, task, action, generation, visibility=None):
         # Native events do not take the family lock. Keep the ownership,
         # activity and visibility observations used for this verification.
         task_id = task["id"]
         family = task.get("root_task_id") or task_id
         restoring = action == "unarchive"
+        checkpoint = self.trust.snapshot()
 
         def members():
             owners, turns, busy = {}, {}, False
@@ -597,6 +633,9 @@ class ExtendedControls:
         start = self.store.highwater()
 
         def check(*, reservation=None, acknowledged=False):
+            self.trust.check_account(checkpoint, sent=acknowledged)
+            if visibility and not acknowledged:
+                visibility()
             current = self._organization_owner(task, generation)
             changed = BridgeError("Task family changed during verification. Inspect codex_get and codex_events.",
                                   code="state_conflict", uncertain=acknowledged)
@@ -639,6 +678,7 @@ class ExtendedControls:
         return check
 
     async def archive(self, task_id, action="archive"):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         # Another operation may have changed the family while this one
         # waited for its lock. Never reconcile or resume on a redundant call.
@@ -646,11 +686,14 @@ class ExtendedControls:
         if action == "archive":
             for key in self.family_ids(task_id):
                 await self.reconcile_claims(key, explicit=True)
+                self.trust.check_epoch(account)
             task = self.task(task_id)
             self.require_idle(task, family=True)
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         checkpoint = self.trust.snapshot()
-        check = self._archive_guard(task, action, checkpoint[0])
+        visibility = await native_sessions.account_guard(self, task, checkpoint)
+        check = self._archive_guard(task, action, checkpoint[0], visibility)
         candidate = None
         try:
             legacy = None
@@ -660,6 +703,7 @@ class ExtendedControls:
                     candidate = {**task, "native_forked_from_id": legacy.get("forkedFromId"),
                                  "session_id": legacy["sessionId"]}
             root = await self.verify_native_family(task, root=legacy)
+            self.trust.check_account(checkpoint)
             if action == "unarchive":
                 self.trust.validate_owned(candidate or task, root)
         except OptionalCapabilityUnavailable:
@@ -695,6 +739,7 @@ class ExtendedControls:
                 try:
                     params = {"threadId": task["thread_id"]}
                     result = await self.backend.call("thread/unarchive", params, before_send=restoring)
+                    self.trust.check_epoch(account, sent=True)
                     if pending.guard:
                         pending.guard()
                     self.check_execution_reply("thread/unarchive", params, result)
@@ -750,14 +795,17 @@ class ExtendedControls:
             await self.settle_family(task_id)
 
     async def delete(self, task_id, confirm_thread_id):
+        account = self.trust.account_epoch
         context = self.operation_context.get()
         if context is None or context.delete_preflight != task_id:
             await self.prepare_deletion(task_id, confirm_thread_id)
+            self.trust.check_epoch(account)
         family = self.store.task_head(task_id).get("root_task_id", task_id)
         with self.store.bookkeeping_scope(self.store.family_ids(family)):
             return await self._delete_settled(task_id, confirm_thread_id)
 
     async def _delete_settled(self, task_id, confirm_thread_id):
+        account = self.trust.account_epoch
         task = self.task(task_id, allow_deleted=True, light=True)
         unstarted = self.deletion_confirmation(task, confirm_thread_id)
         self.deletion_ready(task_id, probe=True)
@@ -772,7 +820,10 @@ class ExtendedControls:
                 self.record_deletion(task_id, requested=True)
             return self.deletion_result(task_id, [task_id], {task_id} if task.get("native_conversation") == "unavailable" else set())
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         generation = self.backend.generation
+        visibility = await native_sessions.account_guard(self, task, self.trust.snapshot())
+        sent = False
         members = {key: self.task(key, allow_deleted=True, light=True) for key in self.family_ids(task_id)}
         snapshot = self.deletion_snapshot(task_id)
         rebases = 0
@@ -786,6 +837,7 @@ class ExtendedControls:
             return True
         def validate():
             nonlocal snapshot
+            self.trust.check_epoch(account, sent=sent)
             if generation != self.backend.generation or not self.backend.alive:
                 raise BridgeError("Task family changed during deletion; retry after inspecting codex_get", code="state_conflict")
             latest = self.deletion_snapshot(task_id)
@@ -866,10 +918,15 @@ class ExtendedControls:
             for key in sorted(roots):
                 covered = self.family_ids(key)
                 def sending():
+                    nonlocal sent
                     guard()
+                    if visibility and not sent:
+                        visibility()
                     for identity in members:
                         self.deletion_requests[identity] = (generation, token)
+                    sent = True
                 await self.backend.call("thread/delete", {"threadId": members[key]["thread_id"]}, before_send=sending)
+                self.trust.check_epoch(account, sent=True)
                 latest = self.deletion_snapshot(task_id)
                 previous = {entry[0]: entry[1:] for entry in snapshot}
                 if {entry[0] for entry in latest} != set(previous):
@@ -884,6 +941,7 @@ class ExtendedControls:
                 guard()
                 if absent:
                     latest_loaded = await self.loaded_conversations()
+                    self.trust.check_epoch(account, sent=sent)
                     if latest_loaded is None or any(members[key]["thread_id"] in latest_loaded for key in absent):
                         raise BridgeError("Conversation availability changed during deletion; retry after inspecting codex_get", code="state_conflict")
                     self.deletion_loaded_safe(latest_loaded, members, contact_lost=any(members[key]["status"] in BUSY for key in absent))
@@ -893,6 +951,7 @@ class ExtendedControls:
                         except OptionalCapabilityUnavailable:
                             raise
                         except RpcError as exc:
+                            self.trust.check_epoch(account, sent=sent)
                             code = exc.error.get("code") if isinstance(exc.error, dict) else None
                             if code in (-32601, -32602) or type(code) is not int:
                                 raise self.unavailable_conversation(members[key], exc) from exc
@@ -971,10 +1030,12 @@ class ExtendedControls:
             for kind, revision in new.items())
 
     async def loaded_conversations(self):
+        checkpoint = self.trust.snapshot()
         result, cursor = set(), None
         try:
             for _ in range(100):
                 page = await self.backend.call("thread/loaded/list", {"cursor": cursor, "limit": 200})
+                self.trust.check_account(checkpoint)
                 if not isinstance(page.get("data"), list) or any(not isinstance(value, str) for value in page["data"]):
                     return None
                 if "nextCursor" not in page or (page["nextCursor"] is not None and not isinstance(page["nextCursor"], str)):
@@ -984,6 +1045,7 @@ class ExtendedControls:
                 if cursor is None:
                     return result
         except (BridgeError, OSError, TimeoutError):
+            self.trust.check_epoch(checkpoint[2])
             return None
         return None
 
@@ -1031,6 +1093,7 @@ class ExtendedControls:
             boundary = self.lifecycle.turn_boundary(previous)
             result = await self.backend.call(method, params,
                 before_send=guard)
+            self.trust.check_epoch(checkpoint[2], sent=True)
             self.check_execution_reply(method, params, result, turn_boundary=boundary)
         except Exception as exc:
             unsent = self.unsent_control(exc)
@@ -1061,14 +1124,24 @@ class ExtendedControls:
         return result
 
     async def revert(self, task_id, before_turn_id, confirm_history_only):
+        account = self.trust.account_epoch
         if not confirm_history_only:
             raise BridgeError("Confirm that this removes conversation history, not filesystem changes", code='invalid_arguments')
         task = self.task(task_id)
         await self.reconcile_claims(task_id, explicit=True)
+        self.trust.check_epoch(account)
         task = self.task(task_id)
         self.require_idle(task, family=True)
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         task = self.task(task_id)
+        checkpoint = self.trust.snapshot()
+        visibility = await native_sessions.account_guard(self, task, checkpoint)
+        def guard():
+            self.trust.check_account(checkpoint)
+            if visibility:
+                visibility()
+
         with self.store.bookkeeping_scope(self.family_ids(task_id)):
             snapshot = self.deletion_snapshot(task_id)
             if native_turns.recorded_root(self.store, {**task, "turn_id": before_turn_id}):
@@ -1077,7 +1150,8 @@ class ExtendedControls:
                 await native_turns.require_root(self.backend, task["thread_id"], before_turn_id,
                     scope=native_turns.for_task(self.store, task_id))
             params = {"threadId": task["thread_id"], "beforeTurnId": before_turn_id}
-            result = await self.backend.call("thread/revert", params)
+            result = await self.backend.call("thread/revert", params, before_send=guard)
+            self.trust.check_epoch(account, sent=True)
             self.check_execution_reply("thread/revert", params, result)
             with self.store.transaction():
                 current = self.deletion_snapshot(task_id)
@@ -1089,6 +1163,7 @@ class ExtendedControls:
 
     async def queue(self, task_id, action="list", prompt=None, queued_id=None, ordered_ids=None, cursor=None, limit=50,
                     images=None, context_files=None, skills=None, operation_id=None):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         self.assert_writable_session(task)
         inputs, skill_guard = None, None
@@ -1098,10 +1173,13 @@ class ExtendedControls:
                 raise BridgeError("Queue add/update requires a prompt", code='invalid_arguments')
             inputs = self.text_input(task["project"], prompt, context_files)
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         task = self.task(task_id)
         if action in ("add", "update", "reorder"):
             task = await self.verified_session(task_id)
+            self.trust.check_epoch(account)
         checkpoint = self.trust.snapshot()
+        visibility = await native_sessions.account_guard(self, task, checkpoint) if action == "delete" else None
         generation = self.backend.generation
         addition = None
         params = {"threadId": task["thread_id"]}
@@ -1123,6 +1201,7 @@ class ExtendedControls:
             params["queuedSubmissionIds"] = ordered_ids
         elif action == "start":
             await self.resume(task_id, rebuild=False)
+            self.trust.check_epoch(account)
             checkpoint = self.trust.snapshot()
             task = self.task(task_id)
             self.require_idle({**task, "status": "idle"} if task["status"] == "queued" else task)
@@ -1139,7 +1218,8 @@ class ExtendedControls:
                 result = await self.turn_control(task, "thread/queue/start", params, checkpoint=checkpoint)
             else:
                 result = await self.backend.call("thread/queue/" + action, params,
-                    before_send=guard if action in ("add", "update", "reorder") else None)
+                    before_send=guard if action in ("add", "update", "reorder") else visibility)
+                self.trust.check_epoch(account, sent=action != "list")
                 if action != "list":
                     self.check_execution_reply("thread/queue/" + action, params, result)
         except BaseException as exc:
@@ -1280,6 +1360,7 @@ class ExtendedControls:
             return await self._sync_queue(task_id, allow_idle, reconcile)
 
     async def _sync_queue(self, task_id, allow_idle, reconcile):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         if task["status"] != "queued" and not task.get("queue_reservation"):
             return
@@ -1287,6 +1368,8 @@ class ExtendedControls:
         queued, cursor = [], None
         for _ in range(100):
             page = await self.backend.call("thread/queue/list", {"threadId": task["thread_id"], "limit": 200, "cursor": cursor})
+            if account != self.trust.account_epoch:
+                return
             queued.extend(page.get("data", []))
             cursor = page.get("nextCursor")
             if not cursor:
@@ -1294,9 +1377,11 @@ class ExtendedControls:
         else:
             raise BridgeError("Native queue pagination did not terminate; reservation retained", code='invalid_arguments')
         native = (await self.backend.call("thread/read", {"threadId": task["thread_id"], "includeTurns": False}))["thread"]
+        if account != self.trust.account_epoch:
+            return
         turn = await self.latest_turn(task_id)
         latest = self.task(task_id)
-        if any(latest.get(k) != v for k, v in expected.items()):
+        if account != self.trust.account_epoch or any(latest.get(k) != v for k, v in expected.items()):
             return
         native_status = native.get("status", {}).get("type")
         if native_status not in ("idle", "active", "notLoaded", "systemError"):
@@ -1400,8 +1485,10 @@ class ExtendedControls:
         return self.get(task_id)
 
     async def terminals(self, task_id, action="list", process_id=None, cursor=None, limit=50):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         await self.ensure_backend()
+        self.trust.check_epoch(account)
         generation = self.backend.generation
         terminal_token = self.terminal_token()
         params = {"threadId": task["thread_id"]}
@@ -1412,7 +1499,10 @@ class ExtendedControls:
                 raise BridgeError("process_id is required", code='invalid_arguments')
             params["processId"] = process_id
         try:
-            result = await self.backend.call("thread/backgroundTerminals/" + action, params)
+            visibility = await native_sessions.account_guard(self, task, self.trust.snapshot()) if action != "list" else None
+            result = await self.backend.call("thread/backgroundTerminals/" + action, params,
+                                             **({"before_send": visibility} if visibility else {}))
+            self.trust.check_epoch(account, sent=action != "list")
             if action == "list" and isinstance(result.get("data"), list):
                 processes.observe_terminals(self, task_id, result["data"], generation, terminal_token,
                     complete=cursor is None and not result.get("nextCursor"))
@@ -1454,6 +1544,7 @@ class ExtendedControls:
         mutating = action != "get"
         before = None
         method = "thread/goal/" + action
+        visibility = await native_sessions.account_guard(self, task, checkpoint) if action == "clear" else None
         if mutating and method not in self.backend.unavailable_methods:
             # Equal statuses alone cannot exclude a changed objective or
             # budget. Retain the full before-image only for this control.
@@ -1468,6 +1559,8 @@ class ExtendedControls:
             snapshot = self.intent_claim(task_id, "goal", enabling=enabling)
         generation = self.backend.generation
         def goal_guard():
+            if visibility:
+                visibility()
             if enabling:
                 # The execution check reports quarantine before checking the
                 # captured revision, just like turn and queue submissions.
@@ -1478,6 +1571,8 @@ class ExtendedControls:
                 self.trust.check(checkpoint, task["thread_id"])
         try:
             result = await self.backend.call(method, params, before_send=goal_guard if mutating else None)
+            if mutating:
+                self.trust.check_epoch(checkpoint[2], sent=True)
         except Exception as error:
             if mutating and self.unsent_control(error):
                 self.restore_rejected_claim(task_id, "goal", snapshot, previous_claim)

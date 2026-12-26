@@ -16,9 +16,9 @@ incomplete. A protocol error revokes the affected task's session. Disconnect
 clears session state and expires outstanding requests before waking observers.
 """
 
-from . import approvals, authority, native_turns, processes
+from . import approvals, authority, native_turns, processes, tool_progress
 from .backend import NativeCompatibilityError, OptionalCapabilityUnavailable
-from .contract import REPLACEABLE_PROGRESS, native_message_error
+from .contract import MCP_TOOL_PROGRESS, OPT_OUT_NOTIFICATIONS, REPLACEABLE_PROGRESS, native_message_error
 from .lifecycle import ACTIVE, TERMINAL
 from .security import BridgeError
 
@@ -50,10 +50,25 @@ async def on_exit(service, reason):
 
 async def on_message(service, msg):
     ingress = service.trust.receive(msg) if isinstance(msg, dict) else None
-    task = service.protocol_task(msg)
+    if service.trust.account_stale(ingress):
+        if "id" in msg:
+            await service.backend.respond(msg["id"], error={"code": -32601,
+                "message": "Native account changed before request delivery. No permission granted"})
+        return
+    if isinstance(msg, dict) and "id" not in msg and isinstance(msg.get("method"), str) and (
+            msg["method"] in OPT_OUT_NOTIFICATIONS or msg["method"].startswith("codex/event/")):
+        # Ignored opt-outs must not reach adoption, quarantine or the journal.
+        return
+    account = (isinstance(msg, dict) and isinstance(msg.get("method"), str)
+               and msg["method"].startswith("account/"))
+    task = None if account else service.protocol_task(msg)
     error = native_message_error(msg)
     if error:
         await service.protocol_error(msg, task, error)
+        return
+    if msg["method"] == MCP_TOOL_PROGRESS and "id" not in msg:
+        if tool_progress.observe(service, task, msg["method"], msg["params"], ingress):
+            await service.wake()
         return
     if task and task["id"] in service.protocol_quarantine and msg["method"] != "thread/deleted":
         if "id" in msg:
@@ -72,6 +87,14 @@ async def on_message(service, msg):
                                              "duplicate active native request id")
             await service.protocol_error(msg, task, "duplicate active native request id")
             return
+    if account:
+        # Preserve duplicate-request checks above. Account metadata,
+        # including unknown extensions, never belongs to a thread.
+        if "id" in msg:
+            await service.backend.respond(msg["id"], error={"code": -32601,
+                "message": "Unsupported account request"})
+        await service.wake()
+        return
     try:
         await service._on_message(msg, task, ingress)
     except OptionalCapabilityUnavailable as exc:
@@ -134,7 +157,7 @@ async def dispatch(service, msg, task, ingress):
                 "message": "Unsupported or unowned request; no permission granted"})
             with service.store.transaction():
                 service.store.event(task["id"], "bridge/request_rejected", {"method": method, "reason": "deleted_conversation"})
-        elif not method.startswith("codex/event/") and method != "item/reasoning/textDelta":
+        else:
             with service.store.transaction():
                 service.store.event(task["id"], method, service.safe_payload(params))
         await service.wake()
@@ -146,10 +169,16 @@ async def dispatch(service, msg, task, ingress):
                                "thread/closed", "thread/settings/updated")
             and not (method == "thread/status/changed" and params.get("status", {}).get("type") == "notLoaded")):
         task = await service.adopt_message_thread(params)
+        if service.trust.account_stale(ingress):
+            if "id" in msg:
+                await approvals.intake(service, msg, None, method, params, None)
+            return
     if task and method == "thread/queue/changed":
         service.mark_native_intent(task["id"], "queue", "native_queue_changed")
         service.schedule_reconciliation(task["id"])
         await service.sync_queue(task["id"])
+        if service.trust.account_stale(ingress):
+            return
         task = service.task(task["id"])
     if task:
         # Adoption and queue reconciliation may await native I/O.
@@ -187,7 +216,7 @@ async def dispatch(service, msg, task, ingress):
             if task:
                 if params.get("turnId"):
                     service.begin_turn(task["id"], params["turnId"], source="implicit")
-                service.lifecycle.gap(task["id"], "event_ingress_budget")
+                service.lifecycle.gap(task["id"], "event_ingress_budget", progress_turn_id=params.get("turnId"))
             service.store.event(task["id"] if task else None, "bridge/event_gap", service.safe_payload(params))
         if task:
             service.schedule_budget_check(task["id"])
@@ -195,9 +224,6 @@ async def dispatch(service, msg, task, ingress):
         return
     if "id" in msg:
         return await approvals.intake(service, msg, task, method, params, turn_id if task else None)
-    # Raw internal reasoning and legacy duplicate event streams are not public progress.
-    if method.startswith("codex/event/") or method == "item/reasoning/textDelta":
-        return
     if not task:
         if method in ("warning", "configWarning", "error", "deprecationNotice"):
             with service.store.transaction():
@@ -210,11 +236,21 @@ async def dispatch(service, msg, task, ingress):
         request = service.deletion_requests.get(task["id"])
         if request and request[0] == service.backend.generation:
             deleting = tuple(key for key, value in service.deletion_requests.items() if value == request)
+        elif task["id"] in service.trust.account_checks:
+            return  # Unverified deletion cannot release another account's claims.
         for _ in range(3):
             deletion_check, _ = await service.prepare_release_scan(task["id"], deleting=deleting)
+            if service.trust.account_stale(ingress):
+                return
             if deletion_check is not False:
                 break
+    previous_turn = task.get("turn_id")
     task = _project_notification(service, task, observed, method, params, deletion_check, deleting)
+    if (method in ("item/started", "item/completed") and params["item"]["type"] == "mcpToolCall"
+            and previous_turn == params["turnId"]):
+        tool_progress.observe(service, task, method, params, ingress)
+    if method == "error":
+        service.lifecycle.retire_tool_progress(task, params["turnId"])
     if method in ("turn/started", "item/started", "item/completed"):
         service.dependencies.observe(task, method, params)
     service.schedule_budget_check(task["id"])

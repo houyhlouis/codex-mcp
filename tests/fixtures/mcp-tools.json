@@ -2489,14 +2489,14 @@
         },
         "properties": {
           "cursor": {
-            "description": "Native nextCursor",
+            "description": "Scoped nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "kind": {
             "default": "turns",
-            "description": "Turns for IDs, items for text",
+            "description": "Turns for IDs and items_read",
             "enum": [
               "turns",
               "items"
@@ -2515,7 +2515,7 @@
           },
           "turn_id": {
             "$ref": "#/properties/cursor",
-            "description": "Native id for items"
+            "description": "Native id for items only"
           }
         },
         "required": [

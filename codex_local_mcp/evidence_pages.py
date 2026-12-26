@@ -163,14 +163,17 @@ class RevisionPages:
         self.installed = False
         self.changes = 0
 
+    def _layout(self):
+        return dict(self.db.execute("""SELECT name,sql FROM sqlite_master
+            WHERE name COLLATE NOCASE IN (?,?,?,?) OR tbl_name='evidence_offsets'""", tuple(_SCHEMA)))
+
     def ensure(self, *, install=True):
         # Lazy installation keeps opening a store for inspection, backup or
         # offline maintenance free of cache writes. DDL rolls back with capture.
         version = self.db.execute("PRAGMA schema_version").fetchone()[0]
         if self.schema_version == version and (self.installed or not install):
             return self.installed
-        definitions = dict(self.db.execute("""SELECT name,sql FROM sqlite_master
-            WHERE name COLLATE NOCASE IN (?,?,?,?) OR tbl_name='evidence_offsets'""", tuple(_SCHEMA)))
+        definitions = self._layout()
         if not definitions and not install:
             self.schema_version, self.installed = version, False
             return False
@@ -302,14 +305,23 @@ class RevisionPages:
 
         return select(value, counts, read, offset, limit, terminal=terminal), counts
 
-    def read(self, row, offset=0, limit=0, *, terminal=False):
+    def read(self, row, offset=0, limit=0, *, terminal=False, readonly=False):
+        """For read-only inspection, omit large results that require installation or repair."""
         try:
             with self.db.blobopen("turn_results", "data", row["rowid"], readonly=True) as blob:
                 if len(blob) > PAGE_BYTES:
-                    self.ensure()
+                    if readonly:
+                        # Even ensure(install=False) can repair missing triggers.
+                        # Trust only an intact index and its invalidation rules.
+                        if self._layout() != _SCHEMA:
+                            return None
+                    else:
+                        self.ensure()
                     try:
                         return self._indexed(row, blob, offset, limit, terminal)
                     except (ValueError, TypeError, KeyError, OverflowError):
+                        if readonly:
+                            return None
                         blob.seek(0)
                         value = self._build(row, blob.read())
                 else:

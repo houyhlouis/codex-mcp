@@ -115,7 +115,8 @@ _FIELDS = {
                  expected_turn_id="If active, {get} turn_id",
                  contract="Delegate guidance only, no authority. "
                           f"Optional expiry in ttl_seconds ({decisions.TTL_MIN}–{decisions.TTL_MAX} seconds)"),
-    "history": dict(kind="Turns for IDs, items for text", turn_id="Native id for items", cursor="Native nextCursor", limit="Turns or items/page"),
+    "history": dict(kind="Turns for IDs and items_read", turn_id="Native id for items only",
+                    cursor="Scoped nextCursor", limit="Turns or items/page"),
     "requests": dict(view="Inbox or passive details", task_id="Family or omit for all", cursor="Inbox next_cursor",
                      offset="Character next_offset", limit="Requests or detail characters/page"),
     "respond": dict(proposal_hash="Reviewed file hash. Human if redacted", response="ask_parent uses text"),

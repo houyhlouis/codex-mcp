@@ -41,7 +41,7 @@
 
    处理完这一页后保存返回的 `cursor`，再次调用。如果 `has_more` 为 true，立即获取下一页。每一页都会列出 `pending_requests`。
 
-   等待时可以加上 `"view": "compact"` 来节省上下文。[精简视图](tools.zh-CN.md#精简视图)省略事件正文，保留任务状态和一页待处理请求。[待处理请求的分页](tools.zh-CN.md#进度与历史记录)与事件分页相互独立。只要 `pending_requests_has_more` 为 true，就在下次调用时将 `pending_requests_next_cursor` 的值作为 `requests_cursor` 传入。
+   等待时可以加上 `"view": "compact"` 来节省上下文。[精简视图](tools.zh-CN.md#精简视图)省略事件正文，保留任务状态和一页待处理请求。[待处理请求的分页](tools.zh-CN.md#进度与历史记录)与事件分页相互独立。只要 `pending_requests_has_more` 为 true，就在下次调用时将 `pending_requests_next_cursor` 的值作为 `requests_cursor` 传入。已核验且正在运行的原生 MCP 工具调用还可能在 `codex_get`、`codex_events` 以及工作态 MCP `tasks/get` 的 `statusMessage`（和旧版 `codex_events` `progressToken` 轮询）中提供可选的、经桥接服务净化的 `progress_message`，与结果证据、等待状态和实时审批相互独立。
 
 4. **处理请求。** 见[问题与审批](#问题与审批)。
 
@@ -73,6 +73,8 @@
 ```json
 {"pending_request_id": "PENDING_ID", "response": {"text": "沿用现有的解析器接口，并运行它的单元测试。"}}
 ```
+
+当 `codex_plans` 的 `action: "inspect"` 在实时 `ask_parent` 问题上返回 `handoff_from` 时，请在 `nodes` 中查找每个列出的节点 ID，跟随其固定的 `result_ref`（标准 `codex_evidence` 的 `view: "result"`，或显式 `v0.4-full` 上 `codex_get` 的 `view: "result"`），再通过 `codex_respond` 仅发送获准的同项目摘录。`handoff_from` 绝不授予权限或提供答案，不会写入 `submit` 或 `cancel` 回执，且在作用域过期、账号切换、重启、`handoff: false`、待处理审批或证据不完整时不会返回。缺少上下文时切勿作答，切勿假定子任务可直接访问 MCP 或披露跨项目数据。见[计划](tools.zh-CN.md#计划)。
 
 **需要人工决定时**，日常检查应默认使用 `codex_requests`（`view: "details"` 和 `pending_request_id`）被动查看，即使省略 `offset` 且客户端支持表单也绝不会弹出提示框或升级为交互流程。只有确实需要人工决定时，才显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。绝不能把调用方文本当作人工同意。如果客户端支持 MCP 表单提示，你会看到请求并做出选择。关闭提示框或超时都不会批准任何操作，主代理仍可用 `codex_respond` 拒绝请求。如果客户端不支持表单提示，请求会保持待处理状态，你可以用以下命令在终端中回答。
 
@@ -229,10 +231,11 @@ python3 server.py review PENDING_ID
 
 - **MCP 客户端断开或重启。** 不会丢失任何东西，broker 仍在运行。从保存的游标继续轮询 `codex_events` 即可。
 - **broker 或 Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突。** 受影响的实时审批会过期且不能重发。桥接服务在继续写入前要求重新核验（可以自动重新打开，`codex_resume` 是显式恢复路径）。请查看 `codex_history`，让 Codex 重新发起所需审批，如有需要再发送后续指令。不会自动重放任何内容。
+- **观测到账号变更或登录成功。** 实时授权、待处理表单以及受影响的发现、子代理和历史游标均会失效，工作区占用在不确定期间继续保留（排除 `success: false` 登录及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`）。等待或计划调度期间观测到账号变更也会触发作用域复核，因此你可能需要使用新的 `operation_id` 显式调用 `codex_resume` 核验受阻或被撤销授权的任务（支持时会复核根会话成员可见性）。请省略 `cursor` 重新开始原生列表（旧版 `v0.4-full` 的 `codex_sessions` `action: "list"` 在首次观测到切换后从原生原始位置改为返回绑定账号的 `nextCursor`，输入参数不变），仅需查看已缓存子代理时改用 `codex_subagents` `refresh: false`。未被观测到的切换无法检出，`currentAccountOnly` 也不保证身份或隔离全部共享本地历史。
 - **状态为 `uncertain`。** 某个操作的确认丢失了。重试之前先查看 `codex_get` 和 `codex_history`，不要盲目重复工作。
 - **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.zh-CN.md#核对报告)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
 - **回合已经结束，但项目仍被占用。** 回合结束时，服务器会向 Codex 询问项目里是否还有东西会运行，一旦确认没有，就立即释放项目。如果项目仍被占用，说明确实还有未完成的事情：排队中的指令、处于活动状态的目标、后台终端，或者结果未知的操作。拒绝信息和 `codex_get` 中的 `workspace_claims` 会指出是哪一项。在 Linux 上，服务器还会查找 Codex 已不再跟踪的命令，并列出它们的进程号。如果停止后台服务时仍有工作在运行，项目会一直被占用，直到你对那个任务调用 `codex_resume`，因为重启前启动的命令可能仍在运行。可以暂停或清除目标、清空队列或停止后台终端；调用 `codex_resume` 会立即重新检查。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
-- **部分进度文本缺失。** 输出量过大时，服务器会跳过一部分流式文本，并用 `bridge/event_gap` 事件标出位置。最终结果和审批请求绝不会被跳过。完整输出可以用 `codex_history` 查看。
+- **部分进度文本缺失。** 输出量过大时，服务器会跳过一部分流式文本，并用 `bridge/event_gap` 事件标出位置。最终结果和审批请求绝不会被跳过。可通过 `codex_history` 读取 Codex 保存的历史记录，但受 `16 KiB` 列表预览、脱敏、省略及构建能力限制，不保证包含完整输出。
 - **重启后结果可能不完整。** 这时 `codex_get` 会显示 `evidence_complete: false`，原因列在 `evidence_gaps` 中。用 `codex_history` 翻页查看 Codex 保存的内容。
 
 ## 一个完整的例子
@@ -291,7 +294,7 @@ python3 server.py review PENDING_ID
 {"task_id": "TASK", "kind": "turns", "limit": 5}
 ```
 
-第一个调用是 `codex_resume`，第二个是 `codex_history`。历史记录显示，回合在测试运行之前就被打断了，于是主代理在同一个对话中发送后续指令：
+第一个调用是 `codex_resume`，第二个是 `codex_history`。如需下钻查看回合行，请原样复用返回的 `items_read`、`read`、`after`、`images[].read` 或 `metadata.next` 参数对象，或传入 `kind: "items"` 并将该行的原生 `id` 作为 `turn_id`（`logical_turn_id` 仅作为包含式历史撤销根回合，绝不要自动触发写操作）。在相同的 `task_id`、`kind` 和 `turn_id` 下将不透明 `nextCursor` 作为 `cursor` 传回，切勿伪造或跨任务、跨会话传递令牌，作用域变化后请省略 `cursor` 重新开始。遇到 `metadata: null` 时改用 `items_read`，将完整空页视为有效终页，持续跟随 `nextCursor` 且勿假定固定分块长度（显式 JSON 恢复页起始上限为 `1,048,576` 个 Unicode 字符，图片分块上限为 `1,048,576` 个解码后字节，必要时会缩小，常规列表预算仍为 `16 KiB`），延迟输出缺失时请在 Codex 中检查源条目。`codex_history` 仅返回可见内容（不含原始推理、隐藏或未获准展示的审核字段、凭据、无关绝对路径、结构化 MCP 结果、工具参数以及不受支持或敏感的图片），普通源码和项目内路径仍保持可用。需要查看被省略或敏感条目时，请直接前往原生 Codex 检查。各 `source` 值、构建差异（`0.167.0` 与 `0.180.0`）及脱敏限制见[进度与历史记录](tools.zh-CN.md#进度与历史记录)。历史记录显示，回合在测试运行之前就被打断了，于是主代理在同一个对话中发送后续指令：
 
 ```json
 {"task_id": "TASK", "prompt": "电脑刚刚重启了。请检查之前的改动，完成剩余工作并运行测试。", "operation_id": "checkout-continue-1"}

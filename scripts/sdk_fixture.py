@@ -23,7 +23,8 @@ from codex_local_mcp.profiles import CORE_TOOLS, ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import ERROR_RESULT, output_schema
 from codex_local_mcp.security import private_dir
 from codex_local_mcp.tools import BY_NAME
-from tests.helpers import install_fake_codex, write_config, stop_test_broker, temp_root
+from tests.helpers import install_fake_codex, read_fake_history, write_config, stop_test_broker, temp_root
+from tests.test_history_reads import command, image, pictures
 
 
 EVIDENCE_BYTES = "# 雪\nprint('fixture')\n".encode()
@@ -56,7 +57,7 @@ async def sdk_bridge(expected_version):
             await stop_test_broker(config)
 
 
-async def check_lazy_start(client, config):
+async def check_lazy_start(client, config, *, native_version="0.167.0"):
     """Run after listing tools, while the absolute test executable is still absent."""
     assert not Path(config.codex).exists() and not config.state_dir.exists()
     missing = body(await client.call_tool("codex_status", {}), "codex_status", failed=True)["error"]
@@ -64,7 +65,11 @@ async def check_lazy_start(client, config):
     assert not config.state_dir.exists()
     fixture = install_fake_codex(config.path.parent)
     assert fixture.samefile(config.codex)
+    if native_version != "0.167.0":
+        source = fixture.read_text(encoding="utf-8")
+        fixture.write_text(source.replace("0.167.0", native_version), encoding="utf-8")
     status = body(await client.call_tool("codex_status", {}), "codex_status")
+    assert status["codex_version"] == f"codex-cli {native_version}"
     assert status["backend"] == "app-server/stdio" and not status["approval_relay"] and not status["allow_external_tools"]
     assert (config.state_dir / "fake-history.json").is_file()
 
@@ -161,6 +166,97 @@ async def wait_status(client, task_id, status):
             if current["status"] == status:
                 return current
             await asyncio.sleep(0.05)
+
+
+async def history_read(client, args, *, expired=False):
+    """Use the public tool on both SDK generations, including error replies."""
+    result = await client.call_tool("codex_history", args)
+    assert "NEVER" not in result.model_dump_json()
+    value = body(result, "codex_history", failed=expired)
+    if expired:
+        error = value["error"]
+        assert error["code"] == "cursor_expired" and error["cursor_kind"] == "history"
+        assert error["resume_cursor"] is None and not error["retryable"] and not error["uncertain"]
+        assert args["cursor"] not in json.dumps(error)
+    return value
+
+
+async def check_saved_history(client, config, task, *, reader, deferred):
+    """Follow signed links through another session without adding a turn."""
+    before = read_fake_history(config.state_dir)
+    turn = task["turn_id"]
+    assert any(t["id"] == turn for t in before[task["thread_id"]]["turns"])
+    png = image()
+    output = "x" * (1024 * 1024 - 95) + " Bearer NEVER01234567890 " + "雪" * 512
+    private = {"id": "hidden", "type": "reasoning", "content": "NEVER-private"}
+    saved = {"id": turn, "status": "completed", "summary": [],
+             "items": [command(output), private, pictures(png)[0]]}
+    fixture = config.state_dir / "fixture-history.json"
+    assert not fixture.exists()
+
+    def publish():
+        candidate = fixture.with_suffix(".tmp")
+        candidate.write_text(json.dumps({task["thread_id"]: {"turns": [saved], "sourceKey": "NEVER-source"}}),
+                             encoding="utf-8")
+        candidate.replace(fixture)
+
+    publish()
+    try:
+        summary, = (await history_read(client, {"task_id": task["id"]}))["data"]
+        assert summary["id"] == summary["logical_turn_id"] == turn
+        args = summary["items_read"]
+        assert args == {"task_id": task["id"], "kind": "items", "turn_id": turn}
+        head = await history_read(reader, {**args, "limit": 1})
+        entry, = head["data"]
+        assert entry["item"]["id"] == "shell" and head["nextCursor"]
+        assert bool(entry.get("outputDeferred")) is deferred
+        assert bool(entry.get("truncated")) is not deferred
+        after = await history_read(client, {**entry["after"], "limit": 1})
+        hidden, = after["data"]
+        assert hidden["item"]["id"] == "hidden" and "content" not in hidden["item"]
+        assert after["nextCursor"]
+        user, = (await history_read(reader, {**args, "cursor": after["nextCursor"]}))["data"]
+        rest = await history_read(client, {**args, "cursor": head["nextCursor"]})
+        assert rest["nextCursor"] is None
+        # Anchors also bind page edges, which differ between a one-row
+        # request and the combined page. The selected records must agree.
+        for left, right in zip((hidden, user), rest["data"], strict=True):
+            assert left["turnId"] == right["turnId"] == turn
+            assert left["item"] == right["item"] and left["read"] == right["read"]
+        assert (await history_read(reader, rest["data"][-1]["after"]))["data"] == []
+        picture, = user["images"]
+        assert picture["index"] == 1 and picture["deferred"] is deferred
+        image_page = await history_read(client, picture["read"])
+        part, = image_page["data"]
+        assert image_page["source"] == "image" and image_page["nextCursor"] is None
+        assert part["mime_type"] == "image/png" and part["offset_unit"] == "bytes"
+        assert base64.b64decode(part["chunk"], validate=True) == png
+        assert part["sha256"] == hashlib.sha256(png).hexdigest()
+
+        first = await history_read(client, entry["read"])
+        assert first["source"] == "item" and first["nextCursor"]
+        more = {**entry["read"], "cursor": first["nextCursor"]}
+        final = await history_read(reader, more)
+        a, = first["data"]
+        b, = final["data"]
+        assert a["offset_unit"] == b["offset_unit"] == "characters"
+        assert a["offset"] == 0 and a["next_offset"] == b["offset"] == len(a["chunk"])
+        assert b["next_offset"] is final["nextCursor"] is None
+        text = a["chunk"] + b["chunk"]
+        assert a["total_chars"] == b["total_chars"] == len(text)
+        assert a["total_bytes"] == b["total_bytes"] == len(text.encode())
+        assert a["sha256"] == b["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+        item = json.loads(text)
+        assert item["turnId"] == turn and item["item"]["id"] == "shell"
+        assert item["item"]["aggregatedOutput"] == output.replace("Bearer NEVER01234567890", "[REDACTED]")
+        await history_read(client, {**more, "turn_id": "different"}, expired=True)
+        saved["items"][0]["aggregatedOutput"] += "changed"
+        publish()
+        await history_read(reader, more, expired=True)
+        assert read_fake_history(config.state_dir) == before
+        return entry["after"]
+    finally:
+        fixture.unlink()
 
 
 async def check_options(client, project, task_id=None):

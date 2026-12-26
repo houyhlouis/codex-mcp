@@ -98,6 +98,13 @@ def tool_catalog(version, profile="full"):
     return tools
 
 
+def protect_history_ids(name, ids):
+    """Fallback error IDs can come from unvalidated caller input."""
+    if name == "codex_history":
+        from .history_access import public_identity
+        ids.update({key: public_identity(value) for key, value in ids.items()})
+
+
 def _annotate_tool_error(name, args, ids, code, retryable):
     """Fill missing identities and return the retry flag for this tool."""
     for key in IDENTITY_FIELDS:
@@ -105,6 +112,7 @@ def _annotate_tool_error(name, args, ids, code, retryable):
             ids.setdefault(key, args[key])
     if args.get("request_id"):
         ids.setdefault(OPERATIONS[name].identity, args["request_id"])
+    protect_history_ids(name, ids)
     if code in ("transport_unavailable", "native_timeout"):
         # Whole-tool annotations intentionally cover the strongest sibling.
         # Only the selected read may retry a lost acknowledgement as a read.
@@ -207,7 +215,7 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         return _option_result(name, result)
     # These owners have already committed a position to the returned rows.
     # Never truncate an opaque token or remove a row after that decision.
-    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request")
+    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request", "codex_history")
             or name == "codex_sessions" and args.get("action") == "list"):
         measured = catalog_routes.native_listing(result) if native_discovery else result
         if result_size(measured) > RESULT_BUDGET:

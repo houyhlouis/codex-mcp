@@ -5,7 +5,15 @@ kept separate from native-wire.json so they cannot be mistaken for a capture.
 """
 
 
-def native_samples(*, settings_environments):
+from codex_local_mcp.contract import MCP_TOOL_PROGRESS
+
+
+# Existing requests must still be exercised by the captured bridge flows.
+# These three readers also need pin-specific shapes outside the shared wire.
+HISTORY_READS = ("thread/items/read", "thread/images/read", "thread/metadata/list")
+
+
+def native_samples(*, settings_environments, declared_fields=()):
     usage = {"inputTokens": 2, "cachedInputTokens": 1, "outputTokens": 1,
              "reasoningOutputTokens": 0, "totalTokens": 3}
     settings = {"cwd": "/project", "model": "offline", "modelProvider": "offline",
@@ -20,9 +28,18 @@ def native_samples(*, settings_environments):
     thread = {"threadId": "thread"}
     turn = {**thread, "turnId": "turn"}
     item = {**turn, "itemId": "item"}
+    tool = {"type": "mcpToolCall", "id": "item", "server": "offline", "tool": "test", "arguments": {}}
+    account = {"authMode": None, "planType": None}
+    if "account/updated.reason" in declared_fields:
+        account["reason"] = "workspaceRoutingReady"
     review = {**turn, "reviewId": "review", "targetItemId": "item", "startedAtMs": 1,
               "action": {"type": "applyPatch", "cwd": "/project", "files": ["file"]}}
     notifications = {
+        "account/updated": account,
+        "account/login/completed": {"success": False, "error": None, "loginId": None},
+        "item/started": {**turn, "item": {**tool, "status": "inProgress"}, "startedAtMs": 1},
+        MCP_TOOL_PROGRESS: {**item, "message": "Processing input"},
+        "item/completed": {**turn, "item": {**tool, "status": "completed"}, "completedAtMs": 2},
         "error": {**turn, "error": {"message": "failed"}, "willRetry": False},
         "item/fileChange/patchUpdated": {**item, "changes": [
             {"path": "file", "kind": {"type": "add"}, "diff": "+text"}]},
@@ -60,4 +77,72 @@ def native_samples(*, settings_environments):
         {"direction": "outbound", "message": {"id": 102, "error": {"code": -32601,
             "message": "Mandatory human command checkpoints are disabled. Use an interactive Codex client."}}},
     ])
+    frames.extend(history_samples(declared_fields))
     return {"messages": frames}
+
+
+def history_samples(declared):
+    """Paired, scoped requests and replies. Use flags only where declared."""
+    thread = {"threadId": "thread"}
+    turn = {**thread, "turnId": "turn"}
+    saved = [
+        {"type": "commandExecution", "id": "command", "status": "completed", "command": "echo saved",
+         "cwd": "/project", "commandActions": [], "exitCode": 0, "aggregatedOutput": "saved"},
+        {"type": "mcpToolCall", "id": "tool", "server": "offline", "tool": "test", "status": "completed",
+         "arguments": {}, "result": {"content": [{"type": "text", "text": "saved"}]}},
+    ]
+    original = [{"turnId": "turn", "item": item} for item in saved]
+    frames = []
+
+    def exchange(method, params, result=None):
+        number = 200 + len(frames)
+        reply = {"result": result} if result is not None else {"error": {"code": -32602, "message": "Invalid params"}}
+        frames.extend([
+            {"direction": "outbound", "message": {"id": number, "method": method, "params": params}},
+            {"direction": "inbound", "reply_to": method, "message": {"id": number, **reply}},
+        ])
+
+    ref = {"turnId": "turn", "itemId": "user", "index": 1, "sourceKey": "message:0"}
+    for method in ("thread/items/list", "thread/items/read"):
+        params = dict(turn)
+        if method == "thread/items/list":
+            params.update(limit=3, sortDirection="asc")
+            if method + ".cursor.itemId" in declared:
+                params["cursor"] = {"type": "item", "itemId": "earlier"}
+        else:
+            params["itemIds"] = ["user", "command", "tool"]
+        rows = list(original)
+        if method + ".deferOutput" in declared:
+            params["deferOutput"] = {"commandExecution": True, "mcpToolCall": True}
+            if method + ".data.*.outputDeferred" in declared:
+                rows = [{"turnId": "turn", "item": {**item, field: None}, "outputDeferred": True}
+                        for item, field in zip(saved, ("aggregatedOutput", "result"))]
+        if method + ".deferImages" in declared:
+            params["deferImages"] = True
+            rows.append({"turnId": "turn", "item": {"id": "user", "type": "userMessage", "content": [
+                {"type": "text", "text": "input", "text_elements": []}, {"type": "image", "imageRef": ref}]}})
+        exchange(method, params, {"data": rows})
+    exchange("thread/items/read", {**turn, "itemIds": ["tool", "command"]}, {"data": original})
+    exchange("thread/items/read", {**turn, "itemIds": ["missing"]}, {"data": []})
+    exchange("thread/items/read", {**turn, "itemIds": ["unknown"]})
+    image = {**thread, **ref}
+    exchange("thread/images/read", image, {"url": "data:image/png;base64,AA=="})
+    exchange("thread/images/read", {**turn, "itemId": "generated", "index": 0}, {"result": "AA=="})
+    exchange("thread/images/read", image)
+    fact = {"turnId": "turn", "sourceItemId": "command", "firstSeenOrdinal": 1, "record": {"type": "command"}}
+    query = {**turn, "limit": 1}
+    exchange("thread/metadata/list", query, {"data": [fact], "nextCursor": "more", "unavailableTurnIds": []})
+    exchange("thread/metadata/list", {**query, "cursor": "more"}, {"data": [], "unavailableTurnIds": ["turn"]})
+    exchange("thread/metadata/list", query)
+    for view in ("summary", "notLoaded"):
+        options = {"deferImages": True} if view == "summary" and "thread/turns/list.deferImages" in declared else {}
+        header = {"id": "turn", "status": "completed", "items": []}
+        if "thread/turns/list.data.*.itemsView" in declared:
+            header["itemsView"] = view
+        pages = [{}]
+        if "thread/turns/list.data.*.metadata" in declared:
+            pages = [{"metadata": data} for data in (None, {"data": []}, {"data": [fact], "nextCursor": "more"})]
+        for page in pages:
+            exchange("thread/turns/list", {**thread, "limit": 1, "itemsView": view, **options},
+                     {"data": [{**header, **page}]})
+    return frames

@@ -116,6 +116,11 @@ async def ask(method, params):
 async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_first=False):
     tid, turn_id = thread["id"], turn["id"]
     common = {"threadId": tid, "turnId": turn_id}
+    # Exercise the native question flow only after a real plan handoff arrived.
+    if isinstance(prompt, str) and prompt.startswith("plan_"):
+        choice, block, _ = prompt.partition("\n\nDependency references only.")
+        if block and choice in ("plan_parent", "plan_supervision", "plan_native_question"):
+            prompt = choice.removeprefix("plan_")
     try:
         if started_turn and not start_first:
             item = {"id": "review-entry", "type": "enteredReviewMode", "review": "fixture review"}
@@ -242,6 +247,84 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
         event("turn/completed", {**common, "turn": turn})
         if prompt.startswith("hold_command"):
             event("thread/status/changed", {"threadId": tid, "status": {"type": "idle"}})
+
+
+HISTORY_READS = ("thread/turns/list", "thread/items/list", "thread/items/read", "thread/images/read", "thread/metadata/list")
+
+
+def saved_history(method, params):
+    """Read fixture data through native methods. Never change the underlying rollout."""
+    path = DATA.with_name("fixture-history.json")
+    scoped = json.loads(path.read_bytes()).get(params["threadId"], {}) if path.exists() else {}
+    for field in scoped.get("unsupported", []):
+        if field == method:
+            return {"error": {"code": -32601, "message": "Method not found"}}
+        if field in params:
+            return {"error": {"code": -32602, "message": "Unsupported field " + field}}
+    turns = scoped.get("turns", threads[params["threadId"]]["turns"])
+    turn_id = params.get("turnId")
+    turn = next((t for t in turns if t["id"] == turn_id), None)
+    cursor, limit = params.get("cursor"), params.get("limit", 50)
+    if method == "thread/metadata/list":
+        data = scoped.get("facts")
+        page = {"unavailableTurnIds": [turn_id] if data is None else []}
+        data = data or []
+    elif method == "thread/turns/list":
+        data = []
+        page = {}
+        for row in turns:
+            if params.get("itemsView") == "notLoaded":
+                data.append({**{k: v for k, v in row.items() if k != "metadata"}, "items": [], "itemsView": "notLoaded"})
+            else:
+                shown = row.get("summary", row["items"]) if params.get("itemsView") == "summary" else row["items"]
+                data.append({**row, "items": [saved_item(row["id"], item, params, scoped)["item"] for item in shown]})
+    else:
+        items = [(t["id"], item) for t in turns if not turn_id or turn_id == t["id"] for item in t["items"]]
+        if method == "thread/images/read":
+            item = next(item for _, item in items if item["id"] == params["itemId"])
+            if item["type"] == "imageGeneration":
+                assert params["index"] == 0
+                return {"result": {"result": item["result"]}}
+            part = item["content"][params["index"]]
+            assert params.get("sourceKey") == scoped.get("sourceKey")
+            return {"result": {"url": part["url"]}}
+        if method == "thread/items/read":
+            data = [saved_item(key, item, params, scoped) for key, item in items if item["id"] in params["itemIds"]]
+            return {"result": {"data": data}}
+        if isinstance(cursor, dict):
+            index = next((i for i, item in enumerate(turn["items"]) if item["id"] == cursor["itemId"]), None)
+            if index is None:
+                return {"error": {"code": -32602, "message": "Unknown item anchor"}}
+            cursor = len(turn["items"]) - index if params.get("sortDirection") == "desc" else index + 1
+        page = {}
+        data = [saved_item(key, item, params, scoped) for key, item in items]
+    if params.get("sortDirection") == "desc":
+        data = list(reversed(data))
+    offset = int(cursor or 0)
+    page.update(data=data[offset:offset + limit], nextCursor=str(offset + limit) if offset + limit < len(data) else None)
+    return {"result": page}
+
+
+def saved_item(turn_id, item, params, scoped):
+    entry = {"turnId": turn_id, "item": item}
+    if scoped.get("ignore_options"):
+        return entry
+    if params.get("deferOutput", {}).get(item["type"]) and item.get("status") == "completed":
+        field = {"commandExecution": "aggregatedOutput", "mcpToolCall": "result"}[item["type"]]
+        if item.get(field):
+            entry.update(outputDeferred=True, item={**item, field: None})
+    if params.get("deferImages"):
+        def deferred(part, index, field):
+            ref = {"turnId": turn_id, "itemId": item["id"], "index": index, "sourceKey": scoped.get("sourceKey")}
+            return {**{k: v for k, v in part.items() if k != field}, "imageRef": ref}
+
+        if item["type"] == "imageGeneration" and item.get("result"):
+            entry["item"] = deferred(item, 0, "result")
+        if item["type"] == "userMessage":
+            entry["item"] = {**item, "content": [deferred(part, index, "url")
+                if part["type"] == "image" and part.get("url", "").startswith("data:") else part
+                for index, part in enumerate(item["content"])]}
+    return entry
 
 
 async def main():
@@ -507,14 +590,9 @@ async def main():
                 turn = threads[p["threadId"]]["turns"][-1]
                 assert p["expectedTurnId"] == turn["id"]
                 result = {"turnId": turn["id"]}
-            elif method.startswith("thread/") and method.endswith("/list"):
-                turns = threads[p["threadId"]]["turns"]
-                data = turns if method == "thread/turns/list" else [
-                    {"turnId": t["id"], "item": i} for t in turns for i in t["items"] if not p.get("turnId") or p["turnId"] == t["id"]]
-                if p.get("sortDirection") == "desc":
-                    data = list(reversed(data))
-                offset, limit = int(p.get("cursor") or 0), p.get("limit", 50)
-                result = {"data": data[offset:offset + limit], "nextCursor": str(offset + limit) if offset + limit < len(data) else None}
+            elif method in HISTORY_READS:
+                send({"id": msg["id"], **saved_history(method, p)})
+                continue
             else:
                 send({"id": msg["id"], "error": {"code": -32601, "message": "Unknown fixture method"}})
                 continue

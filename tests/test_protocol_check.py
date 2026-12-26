@@ -127,6 +127,128 @@ class ProtocolCheckerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "incompatible native schema type"):
             check_inbound_contract(key, original, schema)
 
+    def test_missing_or_malformed_history_fields_fail_even_in_open_objects(self):
+        from scripts.check_protocol import SchemaProblem, check_response_contract, check_safety_variants, pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        header = {"id": "turn", "status": "completed", "itemsView": "summary", "items": []}
+        key = "inbound:response:thread/turns/list"
+        for value in (None, {"data": [], "nextCursor": "next"}):
+            frame = {"result": {"data": [{**header, "metadata": value}]}}
+            check_response_contract(key, frame, pinned_schema(modern, key))
+            with self.assertRaisesRegex(SchemaProblem, "metadata"):
+                check_response_contract(key, frame, self.schema_for(key))
+        with self.assertRaisesRegex(SchemaProblem, "metadata"):
+            check_response_contract(key, {"result": {"data": [{**header, "metadata": []}]}}, pinned_schema(modern, key))
+        for method, definition, field in (("thread/items/read", "ThreadListEntry", "outputDeferred"),
+                                         ("thread/items/list", "ThreadListEntry", "outputDeferred"),
+                                         ("thread/metadata/list", "ThreadMetadataEntry", "sourceItemId")):
+            key = "inbound:response:" + method
+            schema = copy.deepcopy(pinned_schema(modern, key))
+            del schema["definitions"][definition]["properties"][field]
+            result = {"data": [{"turnId": "turn", "item": {"type": "commandExecution", "id": "item"},
+                                 "outputDeferred": True}]} if field == "outputDeferred" else {"data": [], "unavailableTurnIds": []}
+            with self.subTest(method=method), self.assertRaisesRegex(SchemaProblem, field):
+                check_response_contract(key, {"result": result}, schema)
+        key = "inbound:response:thread/items/read"
+        schema = copy.deepcopy(pinned_schema(modern, key))
+        del schema["definitions"]["ThreadImageRef"]["properties"]["sourceKey"]
+        with self.assertRaisesRegex(SchemaProblem, "sourceKey"):
+            check_safety_variants(key, schema, "0.180.0")
+
+    def test_anchors_and_output_flags_require_matching_nested_declarations(self):
+        from scripts.check_protocol import SchemaProblem, check_outbound_contract, pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        key = "outbound:request:thread/items/list"
+        params = {"threadId": "t", "turnId": "u", "cursor": {"type": "item", "itemId": "i"},
+                  "deferOutput": {"commandExecution": True, "mcpToolCall": True}}
+        frame = {"id": 1, "method": "thread/items/list", "params": params}
+        check_outbound_contract(frame, pinned_schema(modern, key))
+        for field in ("itemId", "commandExecution", "mcpToolCall"):
+            schema = copy.deepcopy(pinned_schema(modern, key))
+            if field == "itemId":
+                del schema["definitions"]["ThreadItemsListAnchor"]["oneOf"][0]["properties"][field]
+            else:
+                del schema["definitions"]["ThreadItemOutputDeferral"]["properties"][field]
+            self.assertTrue(jsonschema.Draft7Validator(schema).is_valid(frame))
+            with self.subTest(field=field), self.assertRaisesRegex(SchemaProblem, field):
+                check_outbound_contract(frame, schema)
+
+    def test_scoped_native_history_replies_cannot_borrow_a_different_request(self):
+        from scripts.check_protocol import validate_wire
+        fixture = {"messages": [
+            {"direction": "outbound", "message": {"id": 3, "method": "thread/items/read",
+                "params": {"threadId": "thread", "turnId": "turn", "itemIds": ["selected"]}}},
+            {"direction": "inbound", "reply_to": "thread/items/read", "message": {"id": 3,
+                "result": {"data": [{"turnId": "turn", "item": {"id": "other", "type": "agentMessage", "text": "offline"}}]}}}
+        ]}
+        result = validate_wire(fixture, self.schema_for, "probe", output=lambda _: None)
+        self.assertEqual(result["failed_shapes"], {"inbound:response:thread/items/read"})
+        self.assertIn("unmatched native history reply", result["failures"][0])
+
+    def test_history_lists_correlate_ids_and_validate_the_selected_scope(self):
+        from scripts.check_protocol import pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        def check(*messages):
+            return self.validate_wire({"messages": messages}, lambda key: pinned_schema(modern, key),
+                                      "probe", output=lambda _: None, version="0.180.0")["failures"]
+
+        thread = {"threadId": "t"}
+        scope = {**thread, "turnId": "turn"}
+        item = {"turnId": "other", "item": {"type": "agentMessage", "id": "i", "text": "test"}}
+        fact = {"turnId": "other", "firstSeenOrdinal": 1, "record": {"type": "command"}}
+        turn = {"id": "turn", "status": "completed", "itemsView": "summary", "items": [], "metadata": {"data": [fact]}}
+        for method, params, bad in (("thread/items/list", scope, item), ("thread/turns/list", thread, turn)):
+            request = {"direction": "outbound", "message": {"id": 3, "method": method, "params": params}}
+            reply = {"direction": "inbound", "reply_to": method, "message": {"id": 3, "result": {"data": []}}}
+            with self.subTest(method=method):
+                self.assertFalse(check(request, reply))
+                self.assertTrue(check(reply))
+                self.assertTrue(check(request, reply, reply))
+                self.assertTrue(check(request, request, reply))
+                self.assertTrue(check(request, {**reply, "reply_to": "thread/list"}))
+                self.assertTrue(check(request, {**reply, "message": {**reply["message"], "id": 3.0}}))
+                self.assertTrue(check(request, {**reply, "message": {**reply["message"], "id": 4}}))
+                errors = check(request, {**reply, "message": {"id": 3, "result": {"data": [bad]}}})
+                self.assertEqual(len(errors), 1)
+                self.assertIn("Invalid or unmatched native history reply", errors[0])
+
+    def test_canonical_zero_id_history_checkpoints_stay_bound_to_flow_and_method(self):
+        method = "thread/items/list"
+        frames = self.fixture["messages"]
+        reply, = [f for f in frames if f.get("reply_to") == method and f["flow"] == "observation-checkpoints"]
+        request, = [f for f in frames if f["message"].get("method") == method and f["flow"] == reply["flow"]]
+        def check(*rows):
+            return self.validate_wire({**self.fixture, "messages": rows}, self.schema_for, "probe",
+                                      output=lambda _: None)["failures"]
+        self.assertFalse(check(reply, request))
+        self.assertTrue(check(reply, {**request, "flow": "other"}))
+        self.assertTrue(check({**reply, "message": {**reply["message"], "id": 1}}, request))
+        other = copy.deepcopy(request)
+        other["message"]["params"]["turnId"] = "other"
+        self.assertTrue(check(reply, request, other))
+
+    def test_null_account_samples_cannot_hide_incompatible_field_types(self):
+        from scripts.check_protocol import field_schema_nodes, pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        for method, fields in (("account/updated", ("authMode", "planType", "reason")),
+                               ("account/login/completed", ("loginId", "error", "onboardingEntrypoint"))):
+            key = "inbound:notification:" + method
+            params = dict.fromkeys(fields)
+            if method == "account/login/completed":
+                params["success"] = False
+            message = {"method": method, "params": params}
+            fixture = {"messages": [{"direction": "inbound", "message": message}]}
+            for field in fields:
+                schema = copy.deepcopy(pinned_schema(modern, key))
+                node, = field_schema_nodes(schema, ("params", field))
+                node.clear()
+                node["type"] = ["boolean", "null"]
+                with self.subTest(method=method, field=field):
+                    self.assertTrue(jsonschema.Draft7Validator(schema).is_valid(message))
+                    result = self.validate_wire(fixture, lambda _: schema, "probe", output=lambda _: None)
+                    self.assertEqual(result["failed_shapes"], {key})
+                    self.assertIn(field, result["failures"][0])
+
     def test_sandbox_variants_cannot_borrow_a_safety_field_from_a_sibling(self):
         from scripts.check_protocol import SchemaProblem, check_safety_variants
         keys = ["inbound:notification:thread/settings/updated",
@@ -245,7 +367,8 @@ class ProtocolGateFixture:
         supplemental = checker.native_samples(settings_environments=False)
         subset = json.loads((checker.FIXTURES / "native-schema.json").read_text(encoding="utf-8"))
         self.write_schema("ServerNotification", {"definitions": subset["definitions"], "oneOf": [
-            subset["schemas"]["inbound:notification:" + method]["allOf"][1] for method in notifications]})
+            subset["schemas"]["inbound:notification:" + method]["allOf"][1] for method in notifications] + [
+            {"properties": {"method": {"enum": [method]}}} for method in checker.OPT_OUT_NOTIFICATIONS]})
         extras = {"messages": [frame for frame in supplemental["messages"]
                                if frame["message"].get("method") in notifications]}
         self.enterContext(patch.object(checker, "native_samples", return_value=extras))
@@ -410,6 +533,13 @@ class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
         self.assertTrue(any("supplemental inbound:notification:item/fileChange/patchUpdated" in f for f in result["failures"]))
         self.assertIn("No validation sample for required notification error", result["failures"])
 
+    def test_suppression_requires_exact_declared_names_on_pins(self):
+        inventory = json.loads((self.bundle / "ServerNotification.json").read_text())
+        inventory["oneOf"][-1]["properties"]["method"]["enum"] = ["thread/realtime/outputAudio/delta/extra"]
+        self.write_schema("ServerNotification", inventory)
+        result = self.check("codex-cli 0.167.0", 1, "breaking")
+        self.assertIn("Missing reviewed notification opt-out thread/realtime/outputAudio/delta", result["failures"])
+
     def test_schema_reference_outside_the_bundle_fails_offline(self):
         self.write_schema("SampleParams", {"properties": {"value": {"$ref": "https://example.invalid/schema"}}})
         with patch("urllib.request.urlopen", side_effect=AssertionError("Unexpected network access")):
@@ -445,7 +575,8 @@ class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
         self.capture.assert_not_awaited()
 
     def test_requested_stdio_failure_prevents_both_pass_classes(self):
-        async def fail(command, validate, report):
+        async def fail(command, validate, report, *, opt_out):
+            self.assertEqual(opt_out, self.version == "codex-cli 0.167.0")
             report.update(status="failed", initialize="sent", failure="rpc_error")
         with patch.object(self.checker, "run_stdio_smoke", side_effect=fail):
             for version in ("codex-cli 0.167.0", "codex-cli 0.179.0"):
@@ -497,7 +628,12 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("codex.exe", job)
         self.assertIn("tests/fixtures/native-schema-hashes.json", job)
         self.assertIn('.codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest', job)
-        self.assertIn('.checks.response_contracts == {"required":11,"optional":29}', job)
+        self.assertIn('if $pin == "0.167.0" then', job)
+        self.assertIn('.checks.response_contracts == {"required":11,"optional":30}', job)
+        self.assertIn('.checks.optional_methods_missing == ["thread/images/read","thread/metadata/list"]', job)
+        self.assertIn('$pin == "0.180.0" and .checks.response_contracts == {"required":11,"optional":32}', job)
+        self.assertIn('.checks.optional_methods_missing == []', job)
+        self.assertIn('.checks.samples.total == 45', job)
         self.assertIn(".checks.unexercised_shapes == []", job)
         self.assertIn('python -m tests.session_probe --codex "$NATIVE_CODEX"', job)
         self.assertIn('python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"', job)

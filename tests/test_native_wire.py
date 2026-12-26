@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp.contract import (CODEX_TESTED_VERSIONS, NATIVE_METHODS, NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS,
-    NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, REQUIRED, REVIEWED_FIELD_LIMITS, THREAD_SAFETY_FIELDS,
+    NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, REQUIRED, REVIEWED_FIELD_LIMITS, REVIEWED_METHOD_LIMITS, THREAD_SAFETY_FIELDS,
     native_message_error, native_reply_error)
 from tests.native_samples import native_samples
 from tests.native_wire import capture_native_wire, normalise_frames
@@ -218,24 +218,30 @@ class NativeSchemaFixtureTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(captured["unchecked"]), 1)
                 self.assertIn("future/unknownApproval", captured["unchecked"][0])
                 self.assertTrue(any("availableDecisions" in field for field in captured["fake_extensions"]))
-                missing = []
+                missing, declared = [], []
                 for key, options in OPTIONAL_NATIVE_FIELDS.items():
                     root = "result" if key.startswith("inbound:response:") else "params"
                     for option, (kind, _) in options.items():
                         native = field_schema_types(lookup(key), [root, *option.split(".")])
                         if native:
                             self.assertIn(kind, native, (key, option))
+                            declared.append(key.split(":")[2] + "." + option)
                         else:
                             missing.append(key.split(":")[2] + "." + option)
                 self.assertEqual(sorted(missing), list(REVIEWED_FIELD_LIMITS[pin]))
-                fixture = native_samples(settings_environments=SETTINGS_ENVIRONMENTS not in missing)
-                extra = self.validate_wire(fixture, lookup, "supplemental", output=lambda _: None, version=pin)
+                unavailable = {prefix + method for method in REVIEWED_METHOD_LIMITS[pin]
+                               for prefix in ("outbound:request:", "inbound:response:", "inbound:error:")}
+                self.assertFalse(unavailable.intersection(schema["schemas"]))
+                fixture = native_samples(settings_environments=SETTINGS_ENVIRONMENTS not in missing, declared_fields=declared)
+                extra = self.validate_wire(fixture, lookup, "supplemental", output=lambda _: None, version=pin,
+                                           unavailable=unavailable)
+                self.assertEqual(extra["optional_absent"], unavailable)
                 self.assertFalse(extra["failures"] or extra["unchecked"], extra)
                 for key, msg in self.wire_shapes(fixture):
-                    if key.startswith("inbound:"):
+                    if key.startswith(("inbound:notification:", "inbound:request:")):
                         self.assertIsNone(native_message_error(msg), key)
                 shapes = set().union(*captured["shapes"].values(), *extra["shapes"].values())
-                self.assertTrue(contracted <= shapes, contracted - shapes)
+                self.assertEqual(contracted - shapes, contracted & unavailable)
                 self.assertEqual(shapes, set(schema["schemas"]))
 
     def test_missing_scope_is_rejected_even_when_draft_7_does_not_require_it(self):
@@ -324,6 +330,9 @@ class NativeSchemaFixtureTest(unittest.IsolatedAsyncioTestCase):
         message["params"]["futureOptional"] = {"value": True}
         check_inbound_contract(key, message, self.schema_for(key))
 
-    def test_existing_42_samples_are_retained(self):
+    def test_existing_42_samples_and_three_scoped_readers(self):
         from scripts.check_protocol import representative_samples
-        self.assertEqual(len(representative_samples()), 42)
+        samples = representative_samples()
+        for reader in ("ThreadItemsReadParams", "ThreadImageReadParams", "ThreadMetadataListParams"):
+            self.assertIn("turnId", samples.pop(reader))
+        self.assertEqual(len(samples), 42)

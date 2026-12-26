@@ -26,15 +26,15 @@ ARCHIVE = FIXTURES / "audit-v0.4.0"
 # Production result bytes with the current compact writer, including modern
 # metadata. Historical default-separator measurements stay in the audit tests.
 RESULT_BYTES = {
-    "full": (36924, 53410, 53559),
-    "core": (19252, 29560, 29709),
+    "full": (36928, 53414, 53563),
+    "core": (19256, 29564, 29713),
     "v0.4-full": (34615, 49177, 49326),
     "v0.4-core": (17550, 25440, 25589),
 }
 # Tools, inputs, described inputs, UTF-8 instruction bytes.
 DISCOVERY = {
-    "full": (29, 187, 187, 5432),
-    "core": (16, 100, 100, 3930),
+    "full": (29, 187, 187, 6093),
+    "core": (16, 100, 100, 4446),
     "v0.4-full": (34, 206, 124, 3246),
     "v0.4-core": (17, 102, 60, 1841),
 }

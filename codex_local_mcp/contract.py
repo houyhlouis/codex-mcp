@@ -6,6 +6,10 @@ from dataclasses import dataclass
 CODEX_MIN_VERSION = "0.167.0"
 CODEX_TESTED_VERSIONS = ("0.167.0", "0.180.0")
 NATIVE_HUMAN_APPROVAL = "disabled"
+MCP_TOOL_PROGRESS = "item/mcpToolCall/progress"
+# Native initialize accepts literal method names only. Never suppress a
+# lifecycle, accounting, permission, proposal, or tool-progress signal.
+OPT_OUT_NOTIFICATIONS = ("item/reasoning/textDelta", "thread/realtime/outputAudio/delta")
 MCP_LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 MCP_MODERN_VERSION = "2026-07-28"
 MCP_VERSIONS = (*MCP_LEGACY_VERSIONS, MCP_MODERN_VERSION)
@@ -30,7 +34,18 @@ NATIVE_METHODS.update(dict.fromkeys((
     "thread/queue/start", "thread/backgroundTerminals/list",
     "thread/backgroundTerminals/terminate", "thread/backgroundTerminals/clean",
     "thread/goal/set", "thread/goal/get", "thread/goal/clear",
+    "thread/items/read", "thread/images/read", "thread/metadata/list",
 ), OPTIONAL))
+
+REVIEWED_METHOD_LIMITS = {
+    "0.167.0": ("thread/images/read", "thread/metadata/list"),
+    "0.180.0": (),
+}
+OPTIONAL_METHOD_GUIDANCE = {
+    "thread/items/read": "Read a smaller item page or restart the broker with a tested Codex build",
+    "thread/images/read": "Read inline images or upgrade to Codex 0.180.0 and restart the broker",
+    "thread/metadata/list": "Read the original items or upgrade to Codex 0.180.0 and restart the broker",
+}
 
 # Only these calls can be dismissed as observations for operation delivery.
 # Unknown methods, server responses and new controls default to writes.
@@ -38,6 +53,7 @@ NATIVE_OBSERVATIONS = frozenset({
     "initialize", "initialized", "config/read", "account/read", "account/rateLimits/read",
     "model/list", "collaborationMode/list", "permissionProfile/list", "skills/list",
     "thread/list", "thread/loaded/list", "thread/read", "thread/turns/list", "thread/items/list",
+    "thread/items/read", "thread/images/read", "thread/metadata/list",
     "thread/goal/get", "thread/queue/list", "thread/backgroundTerminals/list",
 })
 
@@ -54,7 +70,10 @@ OPTIONAL_NATIVE_PARAMETERS = {
         "archived": ("boolean", _SCOPE_GUIDANCE),
     },
     "thread/items/list": {"deferImages": ("boolean", _HISTORY_GUIDANCE),
-                          "deferOutput": ("object", _HISTORY_GUIDANCE)},
+                          "deferOutput": ("object", _HISTORY_GUIDANCE),
+                          "cursor": ("string", "Restart the history query on a tested Codex build")},
+    "thread/items/read": {"deferImages": ("boolean", _HISTORY_GUIDANCE),
+                           "deferOutput": ("object", _HISTORY_GUIDANCE)},
     "thread/turns/list": {"deferImages": ("boolean", _HISTORY_GUIDANCE),
                           "itemsView": ("string", "Upgrade Codex for turn summaries and restart the broker")},
     "skills/list": {"forceReload": ("boolean", "Use a tested Codex build with skill discovery and restart the broker")},
@@ -65,25 +84,36 @@ OPTIONAL_NATIVE_PARAMETERS = {
 # trusting a particular settings snapshot.
 OPTIONAL_NATIVE_FIELDS = {
     **{f"outbound:request:{method}": fields for method, fields in OPTIONAL_NATIVE_PARAMETERS.items()},
+    "outbound:request:thread/items/list": {
+        **OPTIONAL_NATIVE_PARAMETERS["thread/items/list"],
+        "cursor.itemId": ("string", "Use the opaque item continuation instead of an item anchor")},
     "outbound:request:initialize": {
         "capabilities.requiredHumanApproval": ("boolean", "Keep human-only checkpoints disabled and use an interactive Codex client"),
         "capabilities.optOutNotificationMethods": ("array", "Keep filtering redundant streams locally"),
     },
     "inbound:notification:thread/settings/updated": {
         "threadSettings.environments": ("array", "Resume to reverify scope after a partial settings update")},
-    "inbound:response:thread/items/list": {
-        "data.*.outputDeferred": ("boolean", "Use smaller history pages and check the original output")},
+    "inbound:notification:account/updated": {
+        "reason": ("string", "Refresh account-scoped discovery after every account update")},
+    "inbound:response:thread/turns/list": {
+        "data.*.metadata": ("object", "Read the original items for turns without saved metadata"),
+        "data.*.itemsView": ("string", "Read the original items before treating a turn as complete")},
+    **{f"inbound:response:{method}": {
+        "data.*.outputDeferred": ("boolean", "Use smaller history pages and check the original output")}
+       for method in ("thread/items/list", "thread/items/read")},
 }
 OPTIONAL_FIELD_GUIDANCE = {f"{key.split(':')[2]}.{field}": advice
                            for key, fields in OPTIONAL_NATIVE_FIELDS.items()
                            for field, (_, advice) in fields.items()}
 
-# Informational only. The checker compares these lists with the generated
-# declarations on every pinned run. Observed field refusals are separate.
+# The checker compares these lists with generated declarations on every
+# pinned run. Observed field refusals are tracked separately per connection.
 REVIEWED_FIELD_LIMITS = {
-    "0.167.0": ("thread/items/list.data.*.outputDeferred", "thread/items/list.deferImages",
-                "thread/items/list.deferOutput", "thread/list.currentAccountOnly", "thread/list.includedThreadIds",
-                "thread/settings/updated.threadSettings.environments", "thread/turns/list.deferImages"),
+    "0.167.0": ("account/updated.reason", "thread/items/list.data.*.outputDeferred", "thread/items/list.deferImages",
+                "thread/items/list.deferOutput", "thread/items/read.data.*.outputDeferred", "thread/items/read.deferImages",
+                "thread/items/read.deferOutput", "thread/list.currentAccountOnly", "thread/list.includedThreadIds",
+                "thread/settings/updated.threadSettings.environments", "thread/turns/list.data.*.metadata",
+                "thread/turns/list.deferImages"),
     "0.180.0": (),
 }
 
@@ -94,6 +124,7 @@ NATIVE_NOTIFICATIONS = dict.fromkeys((
     "item/started", "item/completed", "item/fileChange/patchUpdated", "serverRequest/resolved", "error",
 ), REQUIRED)
 NATIVE_NOTIFICATIONS.update(dict.fromkeys((
+    "account/updated", "account/login/completed", MCP_TOOL_PROGRESS,
     "thread/archived", "thread/unarchived", "thread/deleted",
     "thread/queue/changed", "thread/goal/updated", "thread/goal/cleared",
     "thread/tokenUsage/updated", "turn/diff/updated",
@@ -144,6 +175,8 @@ NATIVE_RESPONSE_SCHEMAS = {
     "turn/settings/update": "TurnSettingsUpdateResponse", "thread/compact/start": "ThreadCompactStartResponse",
     "thread/revert": "ThreadRevertResponse", "review/start": "ReviewStartResponse",
     "thread/turns/list": "ThreadTurnsListResponse", "thread/items/list": "ThreadItemsListResponse",
+    "thread/items/read": "ThreadItemsReadResponse", "thread/images/read": "ThreadImageReadResponse",
+    "thread/metadata/list": "ThreadMetadataListResponse",
     "turn/start": "TurnStartResponse", "turn/steer": "TurnSteerResponse", "turn/interrupt": "TurnInterruptResponse",
     "thread/queue/add": "ThreadQueueAddResponse", "thread/queue/list": "ThreadQueueListResponse",
     "thread/queue/update": "ThreadQueueUpdateResponse", "thread/queue/delete": "ThreadQueueDeleteResponse",
@@ -180,6 +213,10 @@ _PERMISSION_FIELDS = {
 # means the handler accepts an absent value. Generic fallback aliases and
 # bridge-derived fields (for example proposedChanges) are not native inputs.
 INBOUND_FIELDS = {
+    "account/updated": {"?authMode": "string|null", "?planType": "string|null"},
+    "account/login/completed": {"success": "boolean", "?error": "string|null", "?loginId": "string|null",
+                                "?onboardingEntrypoint": "string|null"},
+    MCP_TOOL_PROGRESS: {"threadId": "string", "turnId": "string", "itemId": "string", "message": "string"},
     "thread/started": {**_nested_fields("thread", _THREAD_FIELDS), "thread.status": "object",
                        "?thread.agentNickname": "string|null", "?thread.agentRole": "string|null"},
     "thread/status/changed": {"threadId": "string", "status.type": "string"},
@@ -244,6 +281,7 @@ INBOUND_FIELDS = {
 }
 INBOUND_ITEM_FIELDS = {
     "agentMessage": {"text": "string"},
+    "mcpToolCall": {"status": "string"},
     "commandExecution": {"command": "string", "cwd": "string", "status": "string",
                          "?exitCode": "integer|null", "?durationMs": "integer|null"},
     "fileChange": {"changes": "array", "changes.*.path": "string", "changes.*.kind": "object",
@@ -285,12 +323,17 @@ def _fields_error(value, fields, prefix="params"):
 _TURN_FIELDS = {"id": "string", "status": "string", "items": "array", "items.*": "object",
                 "?rootTurnId": "string|null", "?error": "object|null"}
 _QUEUE_FIELDS = {"id": "string", "clientUserMessageId": "string", "input": "array", "input.*": "object"}
+_ITEM_ENTRY_FIELDS = {"turnId": "string", "item.id": "string", "item.type": "string",
+                      "?startedAtMs": "integer|null", "?completedAtMs": "integer|null"}
+_METADATA_FIELDS = {"data": "array", "?nextCursor": "string|null", "data.*.turnId": "string",
+                    "data.*.firstSeenOrdinal": "integer", "data.*.record.type": "string",
+                    "?data.*.sourceItemId": "string|null"}
 _PAGE_FIELDS = {
     "model/list": {"id": "string", "model": "string", "isDefault": "boolean",
                    "defaultReasoningEffort": "string", "supportedReasoningEfforts": "array",
                    "supportedReasoningEfforts.*.reasoningEffort": "string", "?serviceTiers": "array",
                    "?serviceTiers.*.id": "string"},
-    "thread/items/list": {"turnId": "string", "item.id": "string", "item.type": "string"},
+    "thread/items/list": _ITEM_ENTRY_FIELDS,
     "thread/backgroundTerminals/list": {"processId": "string", "?osPid": "integer|null"},
     "skills/list": {"cwd": "string", "skills": "array", "skills.*.name": "string",
                     "skills.*.path": "string", "skills.*.enabled": "boolean"},
@@ -306,6 +349,9 @@ _RESULT_FIELDS = {
     "thread/queue/delete": {"deleted": "boolean"},
     "thread/backgroundTerminals/terminate": {"terminated": "boolean"},
     "thread/goal/clear": {"cleared": "boolean"},
+    "thread/items/read": {"data": "array", **_nested_fields("data.*", _ITEM_ENTRY_FIELDS)},
+    "thread/images/read": {"?url": "string", "?result": "string"},
+    "thread/metadata/list": {**_METADATA_FIELDS, "unavailableTurnIds": "array", "unavailableTurnIds.*": "string"},
 }
 _SESSION_FIELDS = {
     "cwd": "string", "runtimeWorkspaceRoots": "array", "runtimeWorkspaceRoots.*": "string",
@@ -346,6 +392,61 @@ NATIVE_RESPONSE_FIELDS = {
 
 def _identity(value):
     return isinstance(value, str) and bool(value.strip()) and "\x00" not in value
+
+
+_HISTORY_PARAMS = {
+    "thread/turns/list": {"threadId", "cursor", "sortDirection", "limit", "itemsView", "deferImages"},
+    "thread/items/list": {"threadId", "turnId", "cursor", "sortDirection", "limit", "deferImages", "deferOutput"},
+    "thread/items/read": {"threadId", "turnId", "itemIds", "deferImages", "deferOutput"},
+    "thread/images/read": {"threadId", "turnId", "itemId", "index", "sourceKey"},
+    "thread/metadata/list": {"threadId", "turnId", "cursor", "limit"},
+}
+
+
+def native_history_request_error(method, params):
+    """Check bridge history scope and bounds before constructing a native frame."""
+    if method not in _HISTORY_PARAMS:
+        return None
+    if not isinstance(params, dict) or params.keys() - _HISTORY_PARAMS[method] or not _identity(params.get("threadId")):
+        return "invalid native history request or missing thread identity"
+    cursor = params.get("cursor")
+    anchor = isinstance(cursor, dict)
+    scoped = (method in ("thread/items/read", "thread/images/read", "thread/metadata/list")
+              or anchor or "deferOutput" in params or params.get("turnId") is not None)
+    if scoped and not _identity(params.get("turnId")):
+        return "native history requires a nonempty turn identity"
+    if anchor:
+        if (method != "thread/items/list" or set(cursor) != {"type", "itemId"}
+                or cursor["type"] != "item" or not _identity(cursor["itemId"])):
+            return "invalid item history anchor"
+    elif cursor is not None and not _identity(cursor):
+        return "invalid native history cursor"
+    if "limit" in params:
+        cap = 128 if method == "thread/metadata/list" else 2**32 - 1
+        if type(params["limit"]) is not int or not 1 <= params["limit"] <= cap:
+            return "invalid native history page size"
+    if params.get("sortDirection", "asc") not in ("asc", "desc"):
+        return "invalid native history sort direction"
+    if params.get("itemsView", "summary") not in ("notLoaded", "summary", "full"):
+        return "invalid native history view"
+    if method == "thread/items/read":
+        ids = params.get("itemIds")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 100
+                or not all(map(_identity, ids)) or len(set(ids)) != len(ids)):
+            return "native item reads require 1 to 100 distinct item identities"
+    if method == "thread/images/read":
+        index = params.get("index")
+        if (not _identity(params.get("itemId")) or type(index) is not int or not 0 <= index < 2**32
+                or params.get("sourceKey") is not None and not _identity(params["sourceKey"])):
+            return "invalid native image reference"
+    if "deferImages" in params and type(params["deferImages"]) is not bool:
+        return "deferImages must be a boolean"
+    if "deferOutput" in params:
+        flags = params["deferOutput"]
+        if (not isinstance(flags, dict) or not flags or flags.keys() - {"commandExecution", "mcpToolCall"}
+                or not all(type(value) is bool for value in flags.values())):
+            return "invalid saved-output deferral options"
+    return None
 
 
 def _record_error(kind, record):
@@ -390,6 +491,104 @@ def _page_error(method, result):
     return None
 
 
+def _history_source_conflict(record, thread, turn=None, item=None):
+    # The native shapes omit many identity echoes. If supplied, an echo must
+    # agree with the verified request and its containing turn or item.
+    return any(name in record and (not _identity(expected) or record[name] != expected)
+               for name, expected in (("threadId", thread), ("turnId", turn), ("itemId", item)))
+
+
+def _history_item_conflict(item, thread, turn):
+    item_id = item.get("id")
+    if _history_source_conflict(item, thread, turn, item_id):
+        return True
+    if item.get("type") == "imageGeneration":
+        parts = [item]
+    elif item.get("type") == "userMessage" and isinstance(item.get("content"), list):
+        parts = item["content"]
+    else:
+        return False
+    for index, part in enumerate(parts):
+        if not isinstance(part, dict) or "imageRef" not in part:
+            continue
+        ref = part["imageRef"]
+        if (not isinstance(ref, dict) or not _identity(item_id) or ref.get("turnId") != turn
+                or ref.get("itemId") != item_id or ref.get("threadId", thread) != thread
+                or type(ref.get("index")) is not int or ref["index"] != index
+                or ref.get("sourceKey") is not None and not _identity(ref["sourceKey"])):
+            return True
+    return False
+
+
+def _metadata_error(page, thread, turn):
+    error = _fields_error(page, _METADATA_FIELDS, "metadata")
+    if error:
+        return error
+    if _history_source_conflict(page, thread, turn):
+        return "metadata page identifies another source"
+    for row in page["data"]:
+        # There can be several facts from the same source item, including
+        # completion facts with no source item at all.
+        source = row.get("sourceItemId")
+        if (source is not None and not _identity(source) or not _identity(row["record"]["type"])
+                or _history_source_conflict(row, thread, turn, source)
+                or _history_source_conflict(row["record"], thread, turn, source)):
+            return "invalid metadata identity"
+    return None
+
+
+def _history_reply_error(method, params, result):
+    error = native_history_request_error(method, params)
+    if error:
+        return error
+    thread = params["threadId"]
+    target = params.get("itemId")
+    if method == "thread/items/read" and len(params["itemIds"]) == 1:
+        target = params["itemIds"][0]
+    if _history_source_conflict(result, thread, params.get("turnId"), target):
+        return "history result identifies another source"
+    if method == "thread/images/read":
+        if len({"url", "result"} & result.keys()) != 1:
+            return "image result requires exactly one of url or result"
+        if (type(result.get("index", 0)) is not int or result.get("index", params["index"]) != params["index"]
+                or "sourceKey" in result and result["sourceKey"] != params.get("sourceKey")):
+            return "image result identifies another source"
+        return None
+    if method == "thread/metadata/list":
+        if result["unavailableTurnIds"] not in ([], [params["turnId"]]):
+            return "invalid unavailable metadata turn identities"
+        return _metadata_error(result, thread, params["turnId"])
+    if method == "thread/turns/list":
+        for turn in result["data"]:
+            if (_history_source_conflict(turn, thread, turn["id"])
+                    or any(_history_item_conflict(item, thread, turn["id"]) for item in turn["items"])):
+                return "turn history identifies another source"
+            if turn.get("itemsView", "full") not in ("notLoaded", "summary", "full"):
+                return "invalid turn itemsView"
+            if turn.get("metadata") is not None:
+                error = _metadata_error(turn["metadata"], thread, turn["id"])
+                if error:
+                    return error
+        return None
+    if method == "thread/items/read" and result.get("nextCursor") is not None:
+        return "targeted item reads cannot have a continuation"
+    seen = set()
+    for row in result["data"]:
+        turn, item = row["turnId"], row["item"]
+        key = turn, item["id"]
+        if (not _identity(turn) or not _identity(item["id"]) or not _identity(item["type"]) or key in seen
+                or params.get("turnId") is not None and turn != params["turnId"]
+                or _history_source_conflict(row, thread, turn, item["id"])
+                or _history_item_conflict(item, thread, turn)
+                or method == "thread/items/read" and item["id"] not in params["itemIds"]):
+            return "unexpected or duplicate item identity"
+        seen.add(key)
+        if type(row.get("outputDeferred", False)) is not bool or (
+                row.get("outputDeferred") and item["type"] not in ("commandExecution", "mcpToolCall")):
+            return "invalid item output deferral"
+    return None
+
+
 def native_reply_error(method, params, message):
     """Validate a matched native reply. Neither malformed branch proves delivery."""
     if "method" in message or "params" in message or message.get("jsonrpc", "2.0") != "2.0":
@@ -405,11 +604,14 @@ def native_reply_error(method, params, message):
     result = message["result"]
     if not isinstance(result, dict):
         return "result must be an object"
-    if method.endswith("/list"):
-        return _page_error(method, result)
-    error = _fields_error(result, _RESULT_FIELDS.get(method, {}), "result")
+    if method.endswith("/list") and method != "thread/metadata/list":
+        error = _page_error(method, result)
+    else:
+        error = _fields_error(result, _RESULT_FIELDS.get(method, {}), "result")
     if error:
         return error
+    if method in _HISTORY_PARAMS:
+        return _history_reply_error(method, params, result)
     if method in ("thread/start", "thread/resume", "thread/fork", "thread/read", "thread/unarchive", "thread/revert"):
         error = _record_error("thread", result.get("thread"))
         if error:
@@ -488,6 +690,12 @@ def native_message_error(message):
     error = _fields_error(params, fields)
     if error:
         return error
+    if method in (MCP_TOOL_PROGRESS, "account/updated", "account/login/completed") and "id" in message:
+        return "notification cannot be a server request"
+    if method == MCP_TOOL_PROGRESS and not all(_identity(params[k]) for k in ("threadId", "turnId", "itemId")):
+        return "progress requires nonempty thread, turn and item identities"
+    if method == "account/updated":
+        return _fields_error(params, {"?reason": "string|null"})
     if "id" in message and method in NATIVE_SERVER_REQUESTS:
         error = _fields_error(params, {"?isBlocking": "boolean", **{
             "?" + field: expected for field, expected in INBOUND_OPTIONAL_EXTENSIONS.get(method, {}).items()}})
@@ -508,7 +716,7 @@ def native_message_error(message):
     if method in ("item/started", "item/completed"):
         item = params["item"]
         item_fields = INBOUND_ITEM_FIELDS.get(item["type"], {})
-        if method == "item/completed" or item["type"] == "fileChange":
+        if method == "item/completed" or item["type"] in ("fileChange", "mcpToolCall"):
             error = _fields_error(item, item_fields, "params.item")
             if error:
                 return error
@@ -568,19 +776,48 @@ def codex_compatibility(value):
     result = {"version": value, "status": status, "reason": reason,
               "required_human_approval": NATIVE_HUMAN_APPROVAL}
     if status == "tested":
+        absent = REVIEWED_METHOD_LIMITS[version.version]
+        result["optional_methods_missing"] = list(absent)
+        result["optional_method_guidance"] = {method: OPTIONAL_METHOD_GUIDANCE[method] for method in absent}
         missing = REVIEWED_FIELD_LIMITS[version.version]
         result["optional_fields_missing"] = list(missing)
         result["optional_field_guidance"] = {field: OPTIONAL_FIELD_GUIDANCE[field] for field in missing}
     return result
 
 
-def method_unavailable(error):
+def native_supports(backend, method, field=None):
+    """Allow a reviewed optional read or field unless this connection refused it."""
+    try:
+        pin = parse_codex_version(getattr(backend, "version", None)).version
+    except ValueError:
+        return False
+    if (pin not in CODEX_TESTED_VERSIONS or method not in NATIVE_METHODS and method not in NATIVE_NOTIFICATIONS
+            or method in REVIEWED_METHOD_LIMITS[pin] or method in getattr(backend, "unavailable_methods", ())):
+        return False
+    observed = getattr(backend, "compatibility", {}) or {}
+    if method in observed.get("optional_methods_missing", ()):
+        return False
+    if field is None:
+        return True
+    name = f"{method}.{field}"
+    missing = (*REVIEWED_FIELD_LIMITS[pin], *observed.get("optional_fields_missing", ()),
+               *observed.get("unavailable_optional_fields", ()))
+    return name in OPTIONAL_FIELD_GUIDANCE and not any(name == key or name.startswith(key + ".") for key in missing)
+
+
+def method_unavailable(error, method=None):
     """Recognise method availability errors, never ordinary argument failures."""
     if not isinstance(error, dict):
         return False
     if error.get("code") == -32601:
         return True
-    message = str(error.get("message", "")).strip().lower()
+    message = str(error.get("message", "")).strip()
+    # Older native decoders can fail at the method discriminator. A rejected
+    # parameter variant must never disable another call on this connection.
+    if error.get("code") == -32600 and method in NATIVE_METHODS and message.startswith(
+            f"Invalid request: unknown variant `{method}`, expected one of `initialize`,"):
+        return True
+    message = message.lower()
     if re.search(r"\b(?:method|request) (?:parameter|argument|field|id)\b", message):
         return False
     if message in ("unsupported", "not supported", "method not found"):
@@ -597,15 +834,17 @@ def unavailable_parameter(method, params, error):
     message = error.get("message")
     if not isinstance(message, str) or not isinstance(params, dict):
         return None
-    # Match a complete top-level key, including Rust's quoted "unknown
-    # field" spelling. A dotted/indexed subfield is not a refusal of its parent.
-    key = r"""(?:[`'"](\w+)[`'"]|(\w+))(?=$|[,;:\s]|\.$)"""
+    # Match the entire named field. A nested name cannot disable its parent.
+    key = r"""(?:[`'"]([\w.]+)[`'"]|(\w+(?:\.\w+)*))(?=$|[,;:\s]|\.$)"""
     for pattern in (r"\b(?:unsupported|unknown|unrecognised|unrecognized) (?:request )?"
                     r"(?:field|parameter|argument)\s*[:=]?\s*" + key,
                     r"\b(?:field|parameter|argument)\s+" + key + r"\s+(?:is )?(?:unsupported|not supported)\b"):
         match = re.search(pattern, message.strip(), re.I)
         if match:
             field = match.group(1) or match.group(2)
+            if (method == "initialize" and field in ("optOutNotificationMethods", "capabilities.optOutNotificationMethods")
+                    and isinstance(params.get("capabilities"), dict) and "optOutNotificationMethods" in params["capabilities"]):
+                return "capabilities.optOutNotificationMethods"
             if field in params and field in OPTIONAL_NATIVE_PARAMETERS.get(method, {}):
                 return field
     return None

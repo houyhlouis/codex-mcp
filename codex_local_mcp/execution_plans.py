@@ -5,11 +5,12 @@ import json
 import os
 import time
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .catalog_routes import step
 from . import plans, processes, projects
+from .evidence_pages import IDENTITY
 from .lifecycle import TERMINAL
 from .operation_contracts import OPERATIONS
 from .security import BridgeError, redact
@@ -48,6 +49,7 @@ class DispatchScope:
     directory: os.stat_result
     task_id: str | None
     thread_id: str | None
+    account_epoch: int
 
     def check(self, service, task=None):
         """Keep the accepted project and conversation through admission and native writes."""
@@ -76,6 +78,7 @@ class Scheduler:
         self.service, self.store, self.db = service, service.store, service.store.db
         self.worker, self.jobs, self.wait_versions, self.attempt_versions = None, {}, {}, {}
         self.live_starts = {}
+        self._handoff_scopes = {}
         self._scope = ContextVar("plan_dispatch", default=None)
         self.dirty, self.version = False, 0
         self.clock = time.time
@@ -248,11 +251,100 @@ class Scheduler:
                     ((identity, node["id"], pos, now) for pos, node in enumerate(canonical["nodes"])))
         self.enabled = True
         self.schedule()
-        return self.inspect(identity)
+        return self.inspect(identity, guidance=False)
 
-    def inspect(self, identity):
+    def _handoff_task(self, node):
+        # A plan row is historical evidence. Require the original live owner
+        # and directory as well before suggesting any context to the controller.
+        scope, checkpoint = self._handoff_scopes[node["plan_id"]][node["node_id"]]
+        task = self.store.task_head(node["task_id"])
+        self.service.trust.check_epoch(scope.account_epoch)
+        self.service.trust.check(checkpoint, scope.thread_id)
+        scope.check(self.service, task)
+        if scope.operation != node["operation_id"] or not self.service.trust.verified(task):
+            raise BridgeError("Plan handoff scope changed", code="scope_unverified")
+        return task
+
+    def _handoff_source(self, source, recipient):
+        if source["status"] != "succeeded" or not source["result_ref"]:
+            return False
+        try:
+            task = self._handoff_task(source)
+            if task["project_id"] != recipient["project_id"]:
+                return False
+            # A follow-up can ask about an earlier turn of its own task.
+            # A separate producer must still own its completed source turn.
+            if task["id"] != recipient["id"] and (task["status"] != "completed"
+                    or task["turn_status"] != "completed" or task["turn_id"] != source["turn_id"]):
+                return False
+            ref = json.loads(source["result_ref"])
+            ids = {"task_id": source["task_id"], "turn_id": source["turn_id"], "result_id": ref["result_id"]}
+            if (ref["tool"] != "codex_get" or ref["arguments"] != {"view": "result", **ids}
+                    or any(not isinstance(value, str) or ref[key] != value for key, value in ids.items())):
+                return False
+            row = self.db.execute(f"""SELECT {IDENTITY} FROM turn_results
+                WHERE id=:result_id AND task_id=:task_id AND turn_id=:turn_id
+                AND EXISTS (SELECT 1 FROM turns WHERE task_id=:task_id AND turn_id=:turn_id
+                    AND thread_id=:thread_id AND status='completed')
+                AND NOT EXISTS (SELECT 1 FROM result_expirations WHERE task_id=:task_id AND turn_id=:turn_id)""",
+                {**ids, "thread_id": task["thread_id"]}).fetchone()
+            if not row:
+                return False
+            # Verify the pinned revision and its category counts. Do not
+            # capture a newer result or copy evidence into request summaries.
+            metadata = self.store.evidence.pages.read(row, readonly=True)
+            if metadata is None:
+                return False
+            value, counts = metadata
+            evidence = value["evidence_completeness"]
+            preview = value.get("terminal_preview")
+            return (value["thread_id"] == task["thread_id"] and value["status"] == "completed"
+                    and evidence["complete"] is True and evidence["gaps"] == []
+                    and (any(counts[k] for k in ("agent_claims", "observed_commands", "reported_changes", "artifacts"))
+                         or isinstance(preview, dict) and bool(preview.get("summary"))))
+        except (BridgeError, KeyError, TypeError, ValueError):
+            return False
+
+    def _handoff_questions(self, node, requests, specs, rows):
+        """Annotate only a live ask_parent bound to this exact plan turn."""
+        if self.service.shutting_down or node["status"] != "running" or not node["turn_id"]:
+            return {}
+        parents = plans.handoff_sources(specs, node["node_id"])
+        if not parents:
+            return {}
+        questions = []
+        for item in requests:
+            if (item.get("kind") != "parent_question" or item.get("task_id") != node["task_id"]
+                    or item.get("status") != "pending" or item["id"] in self.service.response_tasks
+                    or item.get("requires_human") is not False or item.get("pending_request_id") != item["id"]):
+                continue
+            try:
+                live = self.service.review_request(item["id"])
+                params = self.service.raw_requests.get(item["id"])
+                if (live["method"] == "item/tool/call" and live["kind"] == "parent_question" and live["requires_human"] is False
+                        and live["revision"] == item["revision"] and live["task_id"] == node["task_id"]
+                        and params and params == live["params"] and params["tool"] == "ask_parent"
+                        and params["turnId"] == node["turn_id"] and isinstance(params["arguments"]["question"], str)
+                        and params["arguments"]["question"].strip()):
+                    questions.append(item["id"])
+            except (BridgeError, KeyError, TypeError):
+                continue
+        if not questions:
+            return {}
+        try:
+            task = self._handoff_task(node)
+        except (BridgeError, KeyError):
+            return {}
+        if task["status"] not in ("waiting", "running") or self.service.lifecycle.active_turn(task) != node["turn_id"]:
+            return {}
+        sources = [key for key in parents if key in rows and self._handoff_source(rows[key], task)]
+        return dict.fromkeys(questions, sources) if sources else {}
+
+    def inspect(self, identity, *, guidance=True):
         plan, nodes = self.record(identity), self.nodes(identity)
         canonical = self.canonical(plan)
+        specs = {node["id"]: node for node in canonical["nodes"]}
+        rows = {node["node_id"]: node for node in nodes}
         blocked = {item["id"]: item for item in json.loads(plan["decision"])["blocked"]}
         pending, summaries = [], []
         for node in nodes:
@@ -264,13 +356,17 @@ class Scheduler:
                 except BridgeError as exc:
                     request_error = bounded_result(exc.as_dict(), 8192)
                     requests["total"] = self.store.request_count(node["task_id"])
-            actions = []
+            actions, handoffs = [], {}
             if request_error:
                 actions.append(step("codex_requests", {"task_id": node["task_id"]},
                     reason="Restore access to the task's project, then inspect its pending requests"))
             elif requests["total"]:
+                if guidance and not plan["cancel_requested"]:
+                    handoffs = self._handoff_questions(node, requests["requests"], specs, rows)
                 actions.append(step("codex_requests", {"task_id": node["task_id"]},
-                    reason="Review and answer pending requests through their normal human or guidance route"))
+                    reason=("Read the ask_parent question via its detail link. Check each handoff_from node's result_ref. "
+                            "Share only authorized excerpts with codex_respond. Review approvals separately." if handoffs else
+                            "Review and answer pending requests through their normal human or guidance route")))
             if node["status"] == "uncertain":
                 if node["task_id"]:
                     task = self.store.task_head(node["task_id"])
@@ -312,7 +408,8 @@ class Scheduler:
                 "attempts": node["attempt"] + int(node["operation_id"] is not None),
                 "reason": extra.get("reason") or blocked.get(node["node_id"], {}).get("reason"),
                 "blocked_by": blocked.get(node["node_id"], {}).get("uncertain_nodes", []), "error": extra.get("error") or request_error,
-                "pending_requests": [{**{k: r[k] for k in REQUEST_FIELDS if k in r}, "details_truncated": True} for r in requests["requests"]],
+                "pending_requests": [{**{k: r[k] for k in REQUEST_FIELDS if k in r}, "details_truncated": True,
+                    **({"handoff_from": handoffs[r["id"]]} if r["id"] in handoffs else {})} for r in requests["requests"]],
                 "pending_requests_total": requests["total"],
                 "pending_requests_next_cursor": requests["next_cursor"], "next_steps": actions})
         return {"plan_id": identity, "spec": canonical, "revision": plan["revision"], "created_at": plan["created_at"],
@@ -353,7 +450,7 @@ class Scheduler:
             for job in cancel_jobs:
                 job.cancel()
             self.schedule()
-            result = self.inspect(plan_id)
+            result = self.inspect(plan_id, guidance=False)
         else:
             raise BridgeError("Unknown dependency plan action", code="invalid_arguments")
         return {"action": action, **result}
@@ -369,6 +466,9 @@ class Scheduler:
         data = {"thread_id": task.get("thread_id")}
         if token:
             data.update(start_token=token, before_turn_id=task.get("turn_id"))
+            if scope := self.scope(operation_id):
+                bound = replace(scope, task_id=task_id, thread_id=task["thread_id"])
+                self._handoff_scopes.setdefault(node["plan_id"], {})[node["node_id"]] = (bound, self.service.trust.snapshot())
         self.update(node["plan_id"], node["node_id"], fields, data=data)
         if turn_id:
             self.live_starts.pop(operation_id, None)
@@ -536,6 +636,7 @@ class Scheduler:
         for job in pending:
             job.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        self._handoff_scopes.clear()
 
     async def run(self):
         self.service.current_operation.set(None)
@@ -580,6 +681,8 @@ class Scheduler:
 
     def decision(self, identity, canonical):
         value = self.decide(identity, canonical)
+        if value["done"]:
+            self._handoff_scopes.pop(identity, None)
         plan = self.record(identity)
         if plan["decision"] != json.dumps(value) or bool(plan["done"]) != value["done"] or plan["outcome"] != value["outcome"]:
             with self.store.transaction():
@@ -768,7 +871,7 @@ class Scheduler:
         if "task_id" in args:
             self.bind(args["request_id"], args["task_id"])
         scope = DispatchScope(args["request_id"], key, path, directory, args.get("task_id"),
-                              task.get("thread_id") if task else None)
+                              task.get("thread_id") if task else None, self.service.trust.account_epoch)
         # The worker and the shielded operation inherit the binding even if
         # dispatch is cancelled while waiting for a native acknowledgement.
         token = self._scope.set(scope)

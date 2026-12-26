@@ -127,6 +127,8 @@ class CatalogClarityTest(unittest.TestCase):
                         self.assertEqual(examples["codex_requests"][0]["view"], "details")
                         self.assertEqual(examples["codex_prompt_human"], [{"pending_request_id": "R"}])
                         if profile is ToolProfile.FULL:
+                            self.assertIn("Only codex_plans inspect may show nodes[].pending_requests[].handoff_from for ask_parent",
+                                          instructions)
                             discovery, take = targets["codex_sessions"]
                             self.assertEqual(discovery["action"], "list")
                             self.assertEqual((take["action"], take["thread_id"], take["confirm_stopped"]),
@@ -135,7 +137,11 @@ class CatalogClarityTest(unittest.TestCase):
                                                                            "operation_id": "K6"}])
                             self.assertEqual(targets["codex_archive"], [{"action": "unarchive", "task_id": "T",
                                                                          "request_id": "K6"}])
-                        self.assertEqual(sum(map(len, examples.values())), 21 if profile.base == "full" else 16)
+                        else:
+                            self.assertNotIn("handoff_from", instructions)
+                        self.assertEqual(examples["codex_history"], [{"kind": "turns", "task_id": "T"}])
+                        self.assertEqual(targets["codex_history"], [{"kind": "turns", "task_id": "T", "limit": 50}])
+                        self.assertEqual(sum(map(len, examples.values())), 22 if profile.base == "full" else 17)
                     outcome, replay = targets["codex_events"]
                     self.assertEqual((outcome["view"], outcome["task_ids"]), ("outcome", ["T"]))
                     self.assertEqual((replay["after"], replay["wait_seconds"]), (40, 25))

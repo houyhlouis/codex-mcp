@@ -106,6 +106,25 @@ class NativeCompatibilityTest(ProtocolGateFixture, unittest.TestCase):
         for label in ("ThreadQueueAddParams", "raw inbound:response", "live outbound:request", "recorded outbound:request"):
             self.assertIn(label, failures)
 
+    def test_only_reviewed_readers_may_be_absent_and_only_on_the_minimum_pin(self):
+        for method in ("thread/images/read", "thread/metadata/list"):
+            self.add_client_request(method)
+        checks = self.check(PIN, 0, "pinned")["checks"]
+        self.assertEqual(checks["optional_methods_missing"], ["thread/images/read", "thread/metadata/list"])
+        self.assertEqual(set(checks["optional_method_steps"]), set(checks["optional_methods_missing"]))
+        self.assertEqual(checks["samples"]["optional_absent"], ["ThreadImageReadParams", "ThreadMetadataListParams"])
+        (self.root / self.checker.HASH_FIXTURE).write_text(json.dumps({"0.180.0": self.pinned}))
+        result = self.check("codex-cli 0.180.0", 1, "breaking")
+        for method in checks["optional_methods_missing"]:
+            self.assertIn("Missing optional outbound:request:" + method, result["failures"])
+
+    def test_an_unreviewed_method_addition_on_a_pin_requires_inspection(self):
+        self.add_client_request("thread/images/read", declared=True, documents=True)
+        pinned = self.checker.schema_bundle_sha256(self.bundle)
+        (self.root / self.checker.HASH_FIXTURE).write_text(json.dumps({"0.167.0": pinned}))
+        result = self.check(PIN, 1, "breaking")
+        self.assertIn("Reviewed method availability changed for thread/images/read", result["failures"])
+
     def test_required_absence_cannot_hide_behind_optional_gaps(self):
         self.add_client_request("thread/queue/add")
         self.add_client_request("turn/interrupt")

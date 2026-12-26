@@ -7,13 +7,14 @@ and descendants adopted between pages cannot move the delivery position.
 """
 
 import hashlib
+from pathlib import Path
 
-from . import evidence_routes
+from . import evidence_routes, native_sessions
 from .catalog_routes import step
 from .backend import OptionalCapabilityUnavailable
 from .pagination import Continuation
 from .results import bounded_result, result_size
-from .security import BridgeError
+from .security import BridgeError, redact
 
 PAGE_BUDGET = 6 * 1024 * 1024
 RESTART = "Restart codex_subagents on the available parent without cursor"
@@ -22,7 +23,9 @@ SOURCE_KINDS = ["subAgent", "subAgentThreadSpawn", "subAgentReview", "subAgentCo
 
 def _parent(service, task_id, continuing):
     try:
-        return service.checked_task(service.store.child_parent(task_id))
+        parent = service.checked_task(service.store.child_parent(task_id))
+        project = Path(parent["project"]).stat()
+        return {**parent, "directory_identity": (project.st_dev, project.st_ino)}
     except (BridgeError, OSError) as exc:
         if not continuing or (isinstance(exc, BridgeError) and exc.code == "state_invalid"):
             raise
@@ -32,11 +35,15 @@ def _parent(service, task_id, continuing):
 
 def _scope(parent):
     return tuple(parent.get(k) for k in ("id", "thread_id", "session_id", "parent_task_id", "root_task_id",
-                                         "project_id", "project", "archived"))
+                                         "project_id", "project", "directory_identity", "archived"))
 
 
-def _confirm_scope(service, parent, generation):
-    if (not service.backend.alive or service.backend.generation != generation
+def _reader(service):
+    return service.resources.connection, service.backend.generation, service.backend.version, service.trust.account_epoch
+
+
+def _confirm_scope(service, parent, reader):
+    if (not service.backend.alive or _reader(service) != reader
             or _scope(_parent(service, parent["id"], True)) != _scope(parent)):
         raise BridgeError(RESTART, code="cursor_expired", next_steps=[RESTART],
                           details={"cursor_kind": "subagents", "resume_cursor": None})
@@ -47,14 +54,21 @@ async def discover(service, parent, native, limit, archived):
     if not parent.get("thread_id"):
         raise BridgeError("Native discovery requires a bound parent thread", code="scope_unverified",
                           next_steps=["Wait for the parent thread or use refresh=false for cached descendants"])
-    generation = service.backend.generation
+    reader = _reader(service)
+    def guard():
+        _confirm_scope(service, parent, reader)
+
     try:
         page = await service.backend.call("thread/list", {"ancestorThreadId": parent["thread_id"],
-            "cursor": native, "limit": limit, "archived": archived, "sourceKinds": SOURCE_KINDS})
+            "cursor": native, "limit": limit, "archived": archived, "sourceKinds": SOURCE_KINDS,
+            **native_sessions.discovery_filters(service.backend)})
     except OptionalCapabilityUnavailable as exc:
         exc.next_steps.append("Restart codex_subagents with refresh=false and no cursor for cached descendants only")
         raise
-    _confirm_scope(service, parent, generation)
+    except BridgeError:
+        guard()
+        raise
+    guard()
     if not archived:
         for thread in page["data"]:
             if thread["id"] == parent["thread_id"] or thread.get("archived"):
@@ -63,10 +77,10 @@ async def discover(service, parent, native, limit, archived):
             if known and (known["id"] in service.loaded or known.get("archived") or known.get("deleted")
                           or not service.store.has_ancestor(known["id"], parent["id"])):
                 continue
-            await service.adopt_message_thread({"thread": thread}, ancestor_id=parent["id"])
+            await service.adopt_message_thread({"thread": thread}, ancestor_id=parent["id"], scope_guard=guard)
             # A join awaits native I/O. A later row must not be joined in
             # another connection or after losing access to this branch.
-            _confirm_scope(service, parent, generation)
+            guard()
     return page.get("nextCursor")
 
 
@@ -98,26 +112,24 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
     if cursor is not None and offset:
         raise BridgeError("Use cursor or offset separately", code="invalid_arguments")
     parent = _parent(service, task_id, cursor is not None)
+    if refresh and cursor is None:
+        await service.ensure_backend()
+        _confirm_scope(service, parent, _reader(service))
     codec = Continuation(service.store.scan_identity(), "subagents", RESTART,
-                         "id-asc-v04" if snapshots else "id-asc", _scope(parent), refresh, archived, limit=100000)
+                         "id-asc-v04" if snapshots else "id-asc", _scope(parent), refresh, archived,
+                         _reader(service) if refresh else None, limit=100000)
     phase, state = codec.read(cursor) if cursor is not None else ("discover" if refresh else "deliver", None)
     records, token, next_offset = [], None, None
     if phase == "discover":
         native, count, checkpoint = None, 0, None
         if state:
-            native, offset, connection, generation, count, checkpoint = state
-            if ((asserted_offset is not None and asserted_offset != offset)
-                    or connection != service.resources.connection or generation != service.backend.generation
-                    or not service.backend.alive):
+            native, offset, count, checkpoint = state
+            if (asserted_offset is not None and asserted_offset != offset) or not service.backend.alive:
                 raise codec.expired()
-        else:
-            await service.ensure_backend()
-            _confirm_scope(service, parent, service.backend.generation)
-        generation = service.backend.generation
         after = await discover(service, parent, native, limit, archived)
         if after is not None:
             # Checkpoint powers of two to catch cycles with constant token size.
-            if not isinstance(after, str) or not after or after == native:
+            if not isinstance(after, str) or not after or after == native or redact(after) != after:
                 raise codec.expired()
             digest = hashlib.sha256(after.encode()).hexdigest()
             if digest == checkpoint:
@@ -125,7 +137,7 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
             count += 1
             if count & (count - 1) == 0:
                 checkpoint = digest
-            token = codec.issue("discover", [after, offset, service.resources.connection, generation, count, checkpoint])
+            token = codec.issue("discover", [after, offset, count, checkpoint])
         else:
             phase, state = "deliver", None
 

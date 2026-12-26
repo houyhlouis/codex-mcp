@@ -13,7 +13,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from codex_local_mcp import __version__
 from scripts.sdk_fixture import (body, check_catalog, check_evidence, check_lazy_start, check_options, check_organization,
-                                 prepare_project, sdk_bridge, start_shared_broker, wait_status)
+                                 check_saved_history, history_read, prepare_project, sdk_bridge, start_shared_broker, wait_status)
 from scripts.sdk_tasks import GET, UPDATE, CANCEL, Handle, Report, TaskId, TaskUpdate, Tasks, poll
 from tests.helpers import read_fake_history, stop_test_broker
 
@@ -326,24 +326,33 @@ async def main():
         first = Probe()
         async with first.client(server) as client:
             await discovery(client, first, "full")
-            await check_lazy_start(client, config)
+            await check_lazy_start(client, config, native_version="0.180.0")
             await check_errors(client, "full")
             assert (await stop_test_broker(config))["stopped"]
             pid = await start_shared_broker(server)
             handle, key = await begin(client, first, project)
         second = Probe()
+        core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
         async with second.client(server, mode=PROTOCOL) as client:
             task, done = await finish(client, second, handle, key)
+            # Saved reads stay ordinary tool results even with Tasks and
+            # forms active. The original execution remains immutable.
+            reader = Probe()
+            async with reader.client(core) as peer:
+                link = await check_saved_history(client, config, task, reader=peer, deferred=True)
+            assert not reader.reviewed and len(second.reviewed) == 1
+            assert not reader.tasks.resolved and not second.tasks.resolved
+            assert await client.request(GET, TaskId(task_id=handle.task_id)) == done
             inline_turn = await inline_review(client, second, task["id"])
             failed, cancelled, interrupted_turn = await failure_and_cancel(client, second, task["id"])
             await check_organization(client, task)
 
         stopped = await stop_test_broker(config)
         assert stopped["stopped"] and stopped["pid"] == pid
-        core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
         third = Probe()
         async with third.client(core) as client:
             await discovery(client, third, "core")
+            await history_read(client, link, expired=True)
             for previous in (done, failed, cancelled):
                 recovered = await client.request(GET, TaskId(task_id=previous.task_id))
                 assert recovered == previous
@@ -367,7 +376,8 @@ async def main():
     print(f"Official MCP SDK {version('mcp')}, MCP {PROTOCOL} with test Tasks extension passed "
           "pre-install discovery, lazy startup, direct calls, both profiles, errors, capability changes, "
           "forms, completion, failure, cancellation, shared broker reconnect and restart with four native turns, "
-          "plus grandchild review and mixed input responses with three separate native turns")
+          "cross-profile deferred history, stale cursors and images, plus grandchild review and mixed input "
+          "responses with three separate native turns")
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import approvals, event_processor, operations, projects, sessions, native_sessions, skill_catalog
+from . import approvals, event_processor, operations, projects, sessions, native_sessions, skill_catalog, tool_progress
 from .operations import WorkspaceBusy
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
 from .catalog_routes import parent_guidance, recovery_guidance, tool_name
@@ -21,7 +21,7 @@ from .security import BridgeError, project_path, redact, within, same_path
 from .results import bounded_result
 from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns
 from .managed_worktrees import ManagedWorktrees
-from .operation_arguments import arguments as operation_arguments
+from . import history as saved_history
 from .operation_contracts import OPERATIONS
 from .operation_context import OperationContext
 from .task_dependencies import Dependencies
@@ -115,6 +115,8 @@ class Service(ExtendedControls):
         self.trust = sessions.SessionTrust(self)
         self.dependencies = Dependencies(self)
         self.backend.on_ingress = self.trust.on_ingress
+        self.backend.on_discard = self.trust.discard
+        self.backend.on_transfer = self.trust.transfer
         self.backend.write_guard = self.trust.write_guard
         self.backend.on_invalid_reply = self.quarantine_reply
         self.backend.on_thread_read = self.trust.observe_read
@@ -158,12 +160,17 @@ class Service(ExtendedControls):
 
     def native_write(self, method=None):
         context = self.operation_context.get()
-        if context and context.key == self.current_operation.get() and context.record_native_write(method):
-            self.scheduler.execution_sent(context.key)
+        if context and context.key == self.current_operation.get():
+            if context.account_epoch is not None:
+                self.trust.check_epoch(context.account_epoch, sent=context.native_write)
+            if context.record_native_write(method):
+                self.scheduler.execution_sent(context.key)
 
     def native_ack(self, method, result):
         context = self.operation_context.get()
         if context and context.key == self.current_operation.get():
+            if context.account_epoch is not None:
+                self.trust.check_epoch(context.account_epoch, sent=context.native_write)
             context.record_native_ack(method, result)
 
     def check_execution_reply(self, method, params, result, *, turn_boundary=None):
@@ -568,6 +575,10 @@ class Service(ExtendedControls):
         task["budget"], task["budget_stop"] = self.resources.policy(family)
         if view == "compact":
             task.pop("workspace_execution_project", None)
+        # Other controls build durable acknowledgements from get(). Only an
+        # ordinary live read may include the transient status of a tool call.
+        if self.current_operation.get() is None and (progress := tool_progress.current(self, task)):
+            task["progress_message"] = progress
         return {**bounded_result(decisions.task_view(task), 256 * 1024), **self.pending_fields(page), "view": view,
                 "family_status": "active" if active else "idle",
                 "subagents": [bounded_result({k: t.get(k) for k in ("id", "thread_id", "parent_task_id", "nickname", "status", "can_accept_direct_input")}, 8192)
@@ -1112,11 +1123,15 @@ class Service(ExtendedControls):
 
     async def native_pages(self, method, thread_id):
         values, cursor = [], None
+        checkpoint = self.trust.snapshot()
         for _ in range(100):
+            # Recovery must inspect every descendant, including any that
+            # account-filtered discovery might omit.
             identity = {"threadId": thread_id} if method != "thread/list" else {
                 "ancestorThreadId": thread_id, "archived": False,
                 "sourceKinds": ["subAgent", "subAgentThreadSpawn", "subAgentReview", "subAgentCompact", "subAgentOther"]}
             page = await self.backend.call(method, {**identity, "cursor": cursor, "limit": 200})
+            self.trust.check_account(checkpoint)
             if not isinstance(page.get("data"), list):
                 raise BridgeError("Native intent state is incomplete; workspace claims retained", code='state_conflict')
             values.extend(page["data"])
@@ -1203,6 +1218,7 @@ class Service(ExtendedControls):
 
     async def _reconcile_claims(self, task_id, *, explicit=False, check_only=False, recovery=False,
                                 submission_key=None, expected_goal=None, _attempt=0):
+        account = self.trust.account_epoch
         if explicit and not _attempt:
             self.reset_reconciliation(task_id)
         claims = self.store.claims(task_id=task_id)
@@ -1231,7 +1247,7 @@ class Service(ExtendedControls):
                     self.store.claim(task_id, claim["kind"], "inactive", expected_revision=claim["revision"])
             return
         observation = await self._observe_claims(task, explicit=explicit, check_only=check_only, recovery=recovery)
-        if observation is None:
+        if observation is None or account != self.trust.account_epoch:
             return
         can_retry = explicit and not recovery and _attempt < 2
         if observation.thread_changed:
@@ -1254,6 +1270,8 @@ class Service(ExtendedControls):
             if check_only:
                 return observation.report(decision)
             scanned, release_snapshot = await self.prepare_release_scan(task_id, decision.states, force=recovery)
+            if account != self.trust.account_epoch:
+                return
             outcome = reconciliation.apply_claims(self, observation, decision, scanned, release_snapshot,
                                                    explicit=explicit, recovery=recovery)
             if outcome == "stale":
@@ -1285,6 +1303,7 @@ class Service(ExtendedControls):
         task_id = task["id"]
         snapshot = {c["kind"]: c["revision"] for c in self.store.claims(task_id=task_id, include_inactive=True)}
         protocol_epoch = self.protocol_epochs.get(task_id, 0)
+        checkpoint = self.trust.snapshot()
         generation = self.backend.generation
         reading_thread = True
         try:
@@ -1295,6 +1314,7 @@ class Service(ExtendedControls):
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
             native = await self.read_reconciliation_thread(task["thread_id"])
+            self.trust.check_account(checkpoint)
             reading_thread = False
             not_loaded = native["status"]["type"] == "notLoaded"
             methods = self.reconciliation_methods(task) - ({"thread/backgroundTerminals/list"} if not_loaded else set())
@@ -1302,12 +1322,14 @@ class Service(ExtendedControls):
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
             goal = await self.backend.call("thread/goal/get", {"threadId": task["thread_id"]})
+            self.trust.check_account(checkpoint)
             if (not check_only and self.backend.alive and generation == self.backend.generation and isinstance(goal, dict)
                     and isinstance(goal.get("goal"), dict) and goal["goal"].get("status") == "active"):
                 if self.observe_goal(task_id, goal, snapshot.get("goal", 0)):
                     snapshot["goal"] = self.claim_snapshot(task_id, "goal")["revision"]
             queue = await self.native_pages("thread/queue/list", task["thread_id"])
             turn = await self.latest_turn(task_id)
+            self.trust.check_account(checkpoint)
             # Inspect processes after the terminal history fact, so a command
             # detached while ending the turn cannot hide behind an older list.
             terminal_token = self.terminal_token()
@@ -1317,6 +1339,7 @@ class Service(ExtendedControls):
                     snapshot["background"] = self.claim_snapshot(task_id, "background")["revision"]
             if not task.get("parent_task_id") and not check_only:
                 for thread in await self.native_pages("thread/list", task["thread_id"]):
+                    self.trust.check_account(checkpoint)
                     if thread.get("status", {}).get("type") == "notLoaded":
                         child = self.task_for_thread(thread["id"])
                         if child and child.get("root_task_id") == task["id"]:
@@ -1326,10 +1349,12 @@ class Service(ExtendedControls):
                             raise BridgeError("Stored descendant execution is not proven inactive; resume the family and inspect its history", code="state_conflict")
                         continue
                     child = await self.adopt_message_thread({"thread": thread})
+                    self.trust.check_account(checkpoint)
                     if child is None or child.get("root_task_id") != task["id"]:
                         raise BridgeError("Native descendant ownership is unknown; workspace claims retained", code='state_conflict')
                     if explicit or child["id"] not in self.reconciliation_failures or child["id"] not in self.reconciliation_timers:
                         await self.reconcile_claims(child["id"], explicit=explicit)
+            self.trust.check_account(checkpoint)
             unavailable = methods & self.backend.unavailable_methods
             if unavailable:
                 raise OptionalCapabilityUnavailable(sorted(unavailable)[0], self.backend.version, {})
@@ -1639,7 +1664,8 @@ class Service(ExtendedControls):
                     continue
                 target = TurnIdentity(task["id"], task["thread_id"], task["turn_id"])
                 # Track the turn worker through shutdown without occupying the family's checkpoint slot.
-                job = asyncio.create_task(self.budget_interrupt(family, stop_id, target, self.backend.generation))
+                job = asyncio.create_task(self.budget_interrupt(family, stop_id, target, self.backend.generation,
+                                                                self.trust.account_epoch))
                 self.budget_tasks[target] = job
                 job.add_done_callback(lambda done, key=target: self._finish_task(self.budget_tasks, key, done))
             await self.wake()
@@ -1648,9 +1674,9 @@ class Service(ExtendedControls):
             self.operation_context.reset(context)
             self.current_operation.reset(operation)
 
-    async def budget_interrupt(self, family, stop_id, target, generation):
+    async def budget_interrupt(self, family, stop_id, target, generation, account):
         def current(state):
-            return (not self.shutting_down and self.backend.generation == generation
+            return (not self.shutting_down and self.backend.generation == generation and self.trust.account_epoch == account
                 and self.resources.interrupt_current(family, target, stop_id, state))
 
         def before_send():
@@ -1711,7 +1737,27 @@ class Service(ExtendedControls):
     operation_fingerprint = staticmethod(operations.fingerprint)
 
     async def operation(self, key, name, args, function, *, legacy_args=None):
-        return await operations.submit(self, key, name, args, function, legacy_args=legacy_args)
+        # Capture before admission or a family lock can wait. Replayed
+        # receipts never run this callback. Local project controls have
+        # no native account and keep their original delivery semantics.
+        scope = self.scheduler.scope(key)
+        account = scope.account_epoch if scope else self.trust.account_epoch
+
+        async def control():
+            self.trust.check_epoch(account)
+            context = self.operation_context.get()
+            context.account_epoch = account
+            try:
+                result = await function()
+            except Exception:
+                if context.native_write:
+                    self.trust.check_epoch(account, sent=True)
+                raise
+            self.trust.check_epoch(account, sent=context.native_write)
+            return result
+
+        action = function if name in ("codex_projects", "codex_worktrees", "codex_plans") else control
+        return await operations.submit(self, key, name, args, action, legacy_args=legacy_args)
 
     async def _run_operation(self, key, name, family, function, admission=None):
         return await operations.run(self, key, name, family, function, admission)
@@ -1723,6 +1769,7 @@ class Service(ExtendedControls):
             values = locals().copy()
             values.pop("self")
             return await self.operation(request_id, "codex_start", values, lambda: self.start(**values))
+        account = self.trust.account_epoch
         project = Path(self.select_project(workdir, project_id, register=False)["path"])
         admission = self.admission()
         if not admission or Path(admission["project"]) != project:
@@ -1733,11 +1780,13 @@ class Service(ExtendedControls):
         with self.store.transaction():
             descriptor = self.register_project(project)
         await self.check_capacity(str(project))
+        self.trust.check_epoch(account)
         if scope:
             scope.check(self)
         requested_settings = {"model": model, "effort": effort, "access": access, "approval_mode": approval_mode,
                               "collaboration_mode": collaboration_mode, "service_tier": service_tier}
         model, effort = await self.choose_model(model, effort, service_tier)
+        self.trust.check_epoch(account)
         if service_tier == "default":
             # "default" means no explicit tier; it is not a catalog tier id.
             service_tier = None
@@ -1748,6 +1797,7 @@ class Service(ExtendedControls):
                 "approval_mode": approval_mode, "collaboration_mode": collaboration_mode,
                 "service_tier": service_tier, "name": name, "archived": False, "requested_settings": requested_settings}
         skill_guard = await self.add_input_attachments(task, inputs, images, skills, skill_scope=skill_scope)
+        self.trust.check_epoch(account)
         if scope:
             scope.check(self, task)
         with self.store.transaction():
@@ -1760,13 +1810,15 @@ class Service(ExtendedControls):
             snapshot = self.trust.snapshot()
             options = await self.thread_options(task)
             def start_guard():
+                self.trust.check_account(snapshot)
                 if scope:
                     scope.check(self, self.store.task_head(task["id"]))
                 if skill_guard:
                     skill_guard()
             result = await self.backend.call("thread/start", {**options, "ephemeral": False,
                                              "historyMode": "paginated", "dynamicTools": [PARENT_TOOL]},
-                                             **({"before_send": start_guard} if scope or skill_guard else {}))
+                                             before_send=start_guard)
+            self.trust.check_epoch(account, sent=True)
             fields = self.verify_thread(task, result, snapshot, create=True)
             with self.store.transaction():
                 self.lifecycle.attach(task["id"], result["thread"]["id"])
@@ -1896,6 +1948,7 @@ class Service(ExtendedControls):
             result = await self.backend.call("turn/start", params,
                 before_send=lambda: self.input_guard(task["id"], generation, params["input"], token,
                                                      checkpoint=checkpoint, skill_guard=skill_guard))
+            self.trust.check_epoch(checkpoint[2], sent=True)
             self.check_execution_reply("turn/start", params, result, turn_boundary=boundary)
             context = self.delegation_context.get()
             if context is not None:
@@ -1975,7 +2028,8 @@ class Service(ExtendedControls):
             bool(self.store.db.execute("SELECT 1 FROM tasks WHERE id=? AND json_extract(data,'$.native_conversation')='not_started'",
                 (task["id"],)).fetchone()))
 
-    async def resume(self, task_id, *, rebuild=True, require_stopped=False):
+    async def resume(self, task_id, *, rebuild=True, require_stopped=False, import_guard=None):
+        account = self.trust.account_epoch
         task = self.task(task_id, light=True)
         self.assert_writable_session(task, allow_recovery=True)
         if not task.get("thread_id") and self.start_inflight(task):
@@ -1988,7 +2042,7 @@ class Service(ExtendedControls):
             try:
                 message = self.recover_unstarted(task_id) if rebuild else None
                 if message is None:
-                    await self._resume(task_id, require_stopped=require_stopped)
+                    await self._resume(task_id, require_stopped=require_stopped, import_guard=import_guard)
             except Exception as exc:
                 if rebuild:
                     try:
@@ -2002,6 +2056,7 @@ class Service(ExtendedControls):
                         pass  # Preserve the original native/scope refusal.
                 raise
             recovery = await reconciliation.reconcile(self, task_id) if rebuild else None
+            self.trust.check_epoch(account)
             if self.store.task_head(task_id).get("turn_status") in TERMINAL and task_id not in self.protocol_quarantine:
                 self.inline_reviews.pop(task_id, None)
             if rebuild:
@@ -2014,7 +2069,8 @@ class Service(ExtendedControls):
             if self.store.claims(task_id=task_id):
                 self.schedule_reconciliation(task_id)
 
-    async def _resume(self, task_id, *, require_stopped=False):
+    async def _resume(self, task_id, *, require_stopped=False, import_guard=None):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         scope = self.scheduler.scope(self.current_operation.get())
         if scope:
@@ -2024,6 +2080,9 @@ class Service(ExtendedControls):
         if not task.get("thread_id"):
             raise BridgeError("No Codex thread was created for this task", code='state_conflict')
         await self.ensure_backend()
+        self.trust.check_epoch(account)
+        if import_guard:
+            import_guard()
         generation = self.backend.generation
         task = self.task(task_id)
         checkpoint = self.trust.snapshot()
@@ -2036,17 +2095,24 @@ class Service(ExtendedControls):
             await self.wake()
             return self.get(task_id)
         await self.check_capacity(task["project"], exclude=task_id)
+        self.trust.check_epoch(account)
         legacy_fork = None
         if ("native_forked_from_id" not in task and not task.get("forked_from_task_id")
                 and not task.get("native_child")):
             legacy_fork = await native_sessions.legacy_fork_source(self, task)
         options = await self.thread_options(task)
+        self.trust.check_epoch(account)
+        account_guard = await native_sessions.account_guard(self, task, checkpoint)
         snapshot = self.task(task_id)
         if not processes.pending(task):
             self.store.claim(task_id, "uncertain", "uncertain", {
                 "operation_id": self.current_operation.get(), "reason": "resume"})
         def resume_guard():
             self.trust.check(checkpoint, task["thread_id"])
+            if import_guard:
+                import_guard()
+            if account_guard:
+                account_guard()
             if scope:
                 scope.check(self)
         try:
@@ -2057,10 +2123,15 @@ class Service(ExtendedControls):
             raise
         except RpcError as exc:
             raise self.unavailable_conversation(task, exc, message="Codex could not resume this conversation. Inspect its history before retrying") from exc
+        self.trust.check_epoch(account, sent=True)
         task = self.task(task_id)
         if scope:
             scope.check(self, task)
         self.check_recovery(task_id, protocol_epoch, generation)
+        if import_guard:
+            import_guard()
+        if account_guard:
+            account_guard()
         candidate = {**task, "native_forked_from_id": legacy_fork} if legacy_fork else task
         fields = self.verify_thread(candidate, result, checkpoint, require_stopped=require_stopped or legacy_fork is not None)
         if task["revision"] != snapshot["revision"]:
@@ -2137,6 +2208,7 @@ class Service(ExtendedControls):
         self.require_direct_input(task)
         checkpoint = self.trust.snapshot()
         skill_guard = await self.add_input_attachments(task, inputs, images, skills)
+        self.trust.check_epoch(checkpoint[2])
         if mode == "steer":
             if task["status"] not in ("running", "waiting") or not expected_turn_id or task["turn_id"] != expected_turn_id:
                 raise BridgeError("Steering requires the current active expected_turn_id", code='stale_turn')
@@ -2148,6 +2220,7 @@ class Service(ExtendedControls):
             result = await self.backend.call("turn/steer", params,
                 before_send=lambda: self.input_guard(task_id, task["verified_generation"], inputs,
                                                      checkpoint=checkpoint, skill_guard=skill_guard))
+            self.trust.check_epoch(checkpoint[2], sent=True)
             self.check_execution_reply("turn/steer", params, result)
             with self.store.transaction():
                 self.store.event(task_id, "bridge/steered", {"text": prompt, "result": result})
@@ -2166,6 +2239,7 @@ class Service(ExtendedControls):
         return await self.start_turn(task, prompt, inputs, output_schema, checkpoint=checkpoint, skill_guard=skill_guard)
 
     async def send_interrupt(self, task_id, expected_turn_id, *, before_send=None):
+        account = self.trust.account_epoch
         task = self.task(task_id)
         identity = TurnIdentity(task_id, task["thread_id"], expected_turn_id)
 
@@ -2177,6 +2251,7 @@ class Service(ExtendedControls):
 
         def guard():
             # The original turn may have ended while waiting for the writer.
+            self.trust.check_epoch(account)
             check_target(self.store.task_head(task_id))
             if before_send is not None:
                 before_send()
@@ -2186,6 +2261,7 @@ class Service(ExtendedControls):
             raise BridgeError("Codex disconnected; resume to reconcile its history", code='state_conflict')
         params = {"threadId": task["thread_id"], "turnId": expected_turn_id}
         result = await self.backend.call("turn/interrupt", params, before_send=guard)
+        self.trust.check_epoch(account, sent=True)
         self.check_execution_reply("turn/interrupt", params, result)
         return identity
 
@@ -2199,39 +2275,7 @@ class Service(ExtendedControls):
         return self.get(task_id)
 
     async def history(self, task_id, kind="turns", cursor=None, limit=50, turn_id=None):
-        # Direct callers also select a native method. A filter that method
-        # cannot honor must fail before a broader history read.
-        query = {"task_id": task_id, "kind": kind, "limit": limit}
-        if turn_id is not None:
-            query["turn_id"] = turn_id
-        if cursor is not None:
-            query["cursor"] = cursor
-        operation_arguments("codex_history", query)
-        task = self.task(task_id)
-        if not task.get("thread_id"):
-            raise BridgeError("Task has no Codex thread", code='state_conflict')
-        await self.ensure_backend()
-        params = {"threadId": task["thread_id"], "cursor": cursor, "limit": limit,
-                  "sortDirection": "asc"}
-        if kind == "items":
-            params["turnId"] = turn_id
-        else:
-            params["itemsView"] = "summary"
-        try:
-            result = await self.backend.call("thread/" + kind + "/list", params)
-        except OptionalCapabilityUnavailable:
-            raise
-        except RpcError as exc:
-            raise self.unavailable_conversation(task, exc, message="Codex could not read the requested conversation history") from exc
-        if kind == "turns":
-            scope = native_turns.for_task(self.store, task_id)
-            scope.known.update(turn["id"] for turn in result.get("data", []))
-            result = {**result, "data": [{**turn, "logical_turn_id": native_turns.logical_id(turn, scope)} for turn in result.get("data", [])]}
-        result = self.safe_payload(result)
-        if len(result.get("data", [])) > limit:
-            raise BridgeError("Native history exceeded the requested page size; request a smaller page", code='state_conflict')
-        records = [bounded_result(item, 16384) for item in result.pop("data", [])]
-        return {**bounded_result(result, 128 * 1024), "data": records}
+        return await saved_history.page(self, task_id, kind, cursor, limit, turn_id)
 
     @staticmethod
     def safe_payload(value):

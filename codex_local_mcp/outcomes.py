@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 
-from . import approval_routes, evidence_routes
+from . import approval_routes, evidence_routes, tool_progress
 from .catalog_routes import step
 from .lifecycle import TERMINAL
 from .pagination import Continuation, TaskScan, signed, verified
@@ -199,7 +199,11 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
         if family not in usages:
             usages[family] = service.resources.usage(head["id"], compact=True)
         resource_revision = service.store.db.execute("SELECT revision FROM resource_families WHERE family_id=?", (family,)).fetchone()
-        claims = hashlib.sha256((claim_hashes[family].hexdigest() + ":" + str(resource_revision[0] if resource_revision else 0)).encode()).hexdigest()
+        progress = tool_progress.current(service, head)
+        # Include only the live display in the observation fingerprint. There
+        # is no journal sequence, claim or receipt for a progress notice.
+        claims = hashlib.sha256((claim_hashes[family].hexdigest() + ":" + str(resource_revision[0] if resource_revision else 0)
+                                 + (progress or "")).encode()).hexdigest()
         old = previous(cursors.get(head["id"]), identity, head["id"], descendants, seq)
         token = cursor(identity, head["id"], descendants, seq, claims)
         if old is None or old != (seq, claims):
@@ -228,6 +232,8 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
                 "family_usage": usages[family],
                 "budget_stop": service.resources.policy(family)[1],
                 "result_ref": ref, "cursor": token}
+            if progress:
+                item["progress_message"] = progress
             shown = evidence_routes.outcome(item, "full")
             if len(token) > CURSOR_LIMIT or result_size(shown) > 16384:
                 raise BridgeError("Outcome task metadata exceeds its budget; inspect codex_get for this task", code="result_too_large", ids={"task_id": head["id"]})

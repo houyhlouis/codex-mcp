@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from .contract import MCP_TOOL_PROGRESS, native_message_error, native_supports
+from .lifecycle import ACTIVE
 from .security import BridgeError, same_path
 
 
@@ -178,9 +180,11 @@ class Scope:
 @dataclass(frozen=True)
 class Ingress:
     thread_id: str
-    checkpoint: tuple[int, int]
+    checkpoint: tuple[int, int, int]
     observation_only: bool
     needs_child_adoption: bool = False
+    progress_epoch: int | None = None
+    account_only: bool = False
 
 
 @dataclass
@@ -201,6 +205,13 @@ class SessionTrust:
     def __init__(self, service):
         self.service = service
         self.sequence = 0
+        # Broker-local, monotonic across reader restarts. No account identity
+        # or authentication material belongs in a checkpoint.
+        self.account_epoch = 0
+        # Revoked owners must recheck current native visibility before a
+        # fresh grant. A reader reconnect cannot itself discharge this check.
+        self.account_checks = set()
+        self.account_grants = set()
         self.live = {}
         self.revisions = {}
         self.unowned = {}
@@ -218,28 +229,38 @@ class SessionTrust:
         self.changing.clear()
         self.restoring.clear()
         self.service.loaded.clear()
+        self.service.lifecycle.tool_progress.clear()
 
     def snapshot(self):
-        return self.service.backend.generation, self.sequence
+        return self.service.backend.generation, self.sequence, self.account_epoch
 
     def current(self, thread_id, snapshot):
-        generation, sequence = snapshot
+        generation, sequence, account = snapshot
         revision = self.revisions.get(thread_id)
         if revision is None:
             revision = self.unowned.get(thread_id, self.discarded)
-        return self.service.backend.generation == generation and revision <= sequence
+        return self.service.backend.generation == generation and account == self.account_epoch and revision <= sequence
 
     def current_request(self, request, task):
         thread_id = task.get("thread_id")
         return (thread_id == request["params"].get("threadId")
                 and request.get("session_revision") == self.revisions.get(thread_id, 0))
 
-    def check(self, snapshot, thread_id):
-        generation, _ = snapshot
+    def check_epoch(self, account, *, sent=False):
+        if account != self.account_epoch:
+            raise BridgeError("Native account changed. Inspect the task and verify the account before continuing",
+                              code="scope_unverified", uncertain=sent)
+
+    def check_account(self, snapshot, *, sent=False):
+        generation, _, account = snapshot
+        self.check_epoch(account, sent=sent)
         backend = self.service.backend
         if generation != backend.generation or not backend.alive:
             raise BridgeError("Codex connection changed during scope verification; resume before continuing",
                               code="scope_unverified")
+
+    def check(self, snapshot, thread_id):
+        self.check_account(snapshot)
         if not self.current(thread_id, snapshot):
             raise BridgeError("Native thread changed during this operation; resume before continuing",
                               code="state_conflict")
@@ -254,6 +275,8 @@ class SessionTrust:
             task["native_cwd"], task["project"], task["access"], task["native_permission_profile"],
             task["approval_mode"], task.get("native_forked_from_id"))
         self.service.loaded.add(task["id"])
+        self.account_grants.add(task["id"])
+        self.account_checks.discard(task["id"])
 
     def confirm_override(self, task, turn_id):
         if task.get("turn_id") == turn_id and self.verified(task):
@@ -321,9 +344,53 @@ class SessionTrust:
                 service.file_proposals.pop(key, None)
         service.lifecycle.invalidate_session(task, reason, quarantine=quarantine)
 
+    def _account_changed(self):
+        service = self.service
+        self.account_epoch += 1
+        # A close or reader restart can retire a live grant before the
+        # switch. Also protect work surviving a broker restart, including
+        # claims awaiting a complete native observation.
+        affected, self.account_grants = self.account_grants, set()
+        self.live.clear()
+        service.loaded.clear()
+        service.file_proposals.clear()
+        service.lifecycle.tool_progress.clear()
+        service.dependencies.turns.clear()
+        service.native_observations.clear()
+        service.deletion_requests.clear()
+        affected.update(t["id"] for _, t in service.store.records(
+            "tasks", light=True, visible=True, recovery=True) if not t.get("archived"))
+        # Also retire requests observed before their first verified grant.
+        # A switch cannot answer them, stop a turn, or attest to inactivity.
+        pending = {r["task_id"] for _, r in service.store.records(
+            "requests", statuses=("pending", "answering"), light=True)}
+        if not affected and not pending:
+            return
+        with service.observing_claims(), service.store.transaction():
+            for task_id in affected | pending:
+                task = service.store.task_head(task_id)
+                if task.get("deleted") or not task.get("thread_id"):
+                    continue
+                self.account_checks.add(task_id)
+                blocked = not task.get("archived") and (
+                    task["status"] in ACTIVE or task_id in pending or bool(service.store.claims(task_id=task_id)))
+                self.invalidate(task["thread_id"], "native_account_changed", quarantine=blocked)
+
     def on_ingress(self, message):
         """Fence before an earlier callback can delay delivery of this event."""
         method, params = message.get("method"), message.get("params")
+        if method in ("account/updated", "account/login/completed") and "id" not in message:
+            # Mark as consumed here so receive() also works with direct
+            # adapters, without applying a queued switch to a newer grant.
+            self.incoming[id(message)] = None
+            if isinstance(params, dict):
+                if method == "account/login/completed" and params.get("success") is False:
+                    return
+                if (method == "account/updated" and params.get("reason") == "workspaceRoutingReady"
+                        and native_supports(self.service.backend, method, "reason") and not native_message_error(message)):
+                    return  # The reviewed protocol explicitly guarantees the same owner.
+            self._account_changed()
+            return
         if not isinstance(params, dict):
             return
         thread = params.get("thread")
@@ -334,6 +401,15 @@ class SessionTrust:
         proposal = (method == "item/fileChange/patchUpdated" or method == "item/started"
                     and isinstance(item, dict) and item.get("type") == "fileChange")
         if "id" not in message:
+            if (method == MCP_TOOL_PROGRESS or method in ("item/started", "item/completed")
+                    and isinstance(item, dict) and item.get("type") == "mcpToolCall"):
+                # An older item or notice cannot inherit a later grant. An
+                # unknown child still follows normal item discovery, but this
+                # observation alone establishes no live progress binding.
+                scope = self.live.get(thread_id)
+                epoch = self.account_epoch if scope and scope.task_id in self.service.loaded else None
+                self.incoming[id(message)] = Ingress(thread_id, self.snapshot(), False, progress_epoch=epoch)
+                return
             if method == "thread/unarchived":
                 pending = self.restoring.get((self.service.backend.generation, thread_id))
                 if pending:
@@ -342,6 +418,8 @@ class SessionTrust:
                         # This event has no lineage. Only a matching reply can
                         # commit a legacy fork's unarchive and source together.
                         self.incoming[id(message)] = Ingress(thread_id, self.snapshot(), True)
+                        return
+                self.incoming[id(message)] = Ingress(thread_id, self.snapshot(), False, account_only=True)
                 return
             if method == "thread/settings/updated":
                 scope = self.live.get(thread_id)
@@ -352,6 +430,11 @@ class SessionTrust:
                     not isinstance(params.get("status"), dict) or params["status"].get("type") == "notLoaded")):
                 self.invalidate(thread_id, "native_thread_closed")
             elif method != "thread/started" and not proposal:
+                # A queued turn can otherwise start discovery of a child
+                # under a newer account. Ordinary per-thread revocations
+                # must still allow the worker to record terminal events.
+                if isinstance(method, str):
+                    self.incoming[id(message)] = Ingress(thread_id, self.snapshot(), False, account_only=True)
                 return
         # An existing owner can lack a revision before its first verification
         # on this connection. A delayed request must never inherit that grant.
@@ -362,11 +445,31 @@ class SessionTrust:
             needs_child_adoption = owner is None
             observation_only = (thread_id in self.revisions and thread_id not in self.live
                                 or owner is not None and not self.verified(owner))
-        # Only non-droppable entries. The event budget bounds this map, and
-        # disconnect clears any entries the dispatcher could not consume.
+        # The event budget bounds this map. Discard removes an evicted display
+        # notice and disconnect clears any entries the worker couldn't consume.
         self.incoming[id(message)] = Ingress(thread_id, self.snapshot(), observation_only, needs_child_adoption)
 
+    def discard(self, message):
+        self.incoming.pop(id(message), None)
+
+    def transfer(self, message, marker):
+        """Keep a compacted gap in its original reader and account."""
+        source = self.incoming.get(id(message))
+        target = self.incoming.get(id(marker))
+        if target and (not source or target.checkpoint[::2] != source.checkpoint[::2]):
+            return False
+        self.discard(message)
+        if source and not target:
+            self.incoming[id(marker)] = source
+        return True
+
+    def account_stale(self, ingress):
+        return bool(ingress and (ingress.checkpoint[0] != self.service.backend.generation
+                                 or ingress.checkpoint[2] != self.account_epoch))
+
     def stale(self, ingress):
+        if ingress.account_only:
+            return self.account_stale(ingress)
         return (not self.current(ingress.thread_id, ingress.checkpoint)
                 or ingress.observation_only and ingress.thread_id in self.revisions)
 
@@ -377,12 +480,14 @@ class SessionTrust:
 
     def write_guard(self, message):
         method, params = message.get("method"), message.get("params")
-        if not isinstance(params, dict) or not params.get("threadId"):
-            return None
-        if method.endswith(("/list", "/get", "/read")):
+        thread_id = params.get("threadId") if isinstance(params, dict) else None
+        if not thread_id and method not in ("thread/list", "thread/start"):
             return None
         snapshot = self.snapshot()
-        thread_id = params["threadId"]
+        if not thread_id or method.endswith(("/list", "/get", "/read")):
+            # A new root has no threadId yet. An opaque listing position
+            # must never be sent under a different account.
+            return lambda: self.check_account(snapshot)
         return lambda: self.check(snapshot, thread_id)
 
     def observe_read(self, thread):

@@ -191,7 +191,9 @@ class AuditWorkflowTest(ServiceHarness):
     async def test_f10_managed_checkpoint_disabled(self):
         await self.service.ensure_backend()
         initialize, = self.outbound("initialize")
-        capabilities = initialize["params"]["capabilities"]
+        capabilities = dict(initialize["params"]["capabilities"])
+        self.assertEqual(capabilities.pop("optOutNotificationMethods"),
+                         ["item/reasoning/textDelta", "thread/realtime/outputAudio/delta"])
         self.assertEqual({"capabilities": capabilities,
                           "requiredHumanApproval_advertised": "requiredHumanApproval" in capabilities},
                          FINDINGS["F10"]["observed"])

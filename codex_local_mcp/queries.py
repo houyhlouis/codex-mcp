@@ -10,7 +10,7 @@ import os
 import stat
 from pathlib import Path
 
-from . import approval_routes, decisions, outcomes
+from . import approval_routes, decisions, outcomes, tool_progress
 from .pagination import TaskScan
 from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
 from .security import BridgeError, project_boundaries
@@ -163,8 +163,9 @@ async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, incl
     if tasks_cursor is not None:
         raise BridgeError(f"codex_events view={view}: argument tasks_cursor does not apply", code="invalid_arguments",
                           next_steps=[outcomes.RESTART])
+    initial = None
     if task_id:
-        service.task(task_id, allow_deleted=True, light=True)
+        initial = tool_progress.current(service, service.task(task_id, allow_deleted=True, light=True))
     family_root = task_id if task_id and include_descendants else None
     clock = asyncio.get_running_loop().time
     deadline = clock() + min(wait_seconds, 25)
@@ -175,6 +176,8 @@ async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, incl
             remaining = deadline - clock()
             if result["events"] or page["total"] or remaining <= 0:
                 break
+            if task_id and tool_progress.current(service, service.store.task_head(task_id)) != initial:
+                break
             try:
                 await asyncio.wait_for(service.changed.wait(), remaining)
             except TimeoutError:
@@ -184,6 +187,10 @@ async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, incl
     if task_id:
         task = service.task(task_id, allow_deleted=True, light=True)
         result.update(task_status=task["status"], turn_id=task.get("turn_id"))
+        # Completion or revocation can coincide with a timeout. Read the
+        # display from the same freshly checked head as status and turn_id.
+        if progress := tool_progress.current(service, task):
+            result["progress_message"] = progress
         if view == "compact":
             result.update(counts=task["counts"], evidence_complete=task.get("evidence_complete"),
                           workspace_reserved=bool(service.store.claim_count(task.get("root_task_id", task_id))))

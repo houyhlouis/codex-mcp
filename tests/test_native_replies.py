@@ -163,14 +163,41 @@ class NativeReplyTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_empty_object_only_where_permitted(self):
         backend = self.backend()
+        scope = {"threadId": "affected", "turnId": "turn"}
+        targeted = {"thread/items/read": {**scope, "itemIds": ["item"]},
+                    "thread/images/read": {**scope, "itemId": "item", "index": 0},
+                    "thread/metadata/list": scope}
         for method in NATIVE_METHODS:
             with self.subTest(method=method):
                 if method in EMPTY_RESULTS:
                     self.assertEqual(await self.reply(backend, method, {"result": {}}), {})
                 else:
                     with self.assertRaises(NativeCompatibilityError):
-                        await self.reply(backend, method, {"result": {}})
+                        await self.reply(backend, method, {"result": {}}, targeted.get(method))
         self.assertTrue(backend.alive)
+
+    async def test_unscoped_history_never_writes_and_a_rejected_field_does_not_disable_a_method(self):
+        backend = self.backend()
+        scope = {"threadId": "affected", "turnId": "turn"}
+        for method in ("thread/items/read", "thread/images/read", "thread/metadata/list"):
+            with self.subTest(method=method), self.assertRaises(BridgeError) as caught:
+                await backend.call(method, {"threadId": "affected"})
+            self.assertEqual(caught.exception.code, "invalid_arguments")
+            self.assertTrue(backend.process.stdin.requests.empty())
+            self.assertFalse(backend.pending)
+        params = {**scope, "itemIds": ["item"], "deferImages": True}
+        error = {"code": -32602, "message": "unknown field `deferImages`, expected itemIds"}
+        with self.assertRaises(OptionalCapabilityUnavailable) as caught:
+            await self.reply(backend, "thread/items/read", {"error": error}, params)
+        self.assertEqual(caught.exception.details["field"], "deferImages")
+        self.assertFalse(backend.unavailable_methods)
+        self.assertEqual(await self.reply(backend, "thread/items/read", {"result": {"data": []}},
+                                         {**scope, "itemIds": ["item"]}), {"data": []})
+        refusal = {"code": -32600, "message":
+                   "Invalid request: unknown variant `thread/images/read`, expected one of `initialize`, `config/read`"}
+        with self.assertRaises(OptionalCapabilityUnavailable):
+            await self.reply(backend, "thread/images/read", {"error": refusal}, {**scope, "itemId": "image", "index": 0})
+        self.assertEqual(backend.unavailable_methods, {"thread/images/read"})
 
     async def test_consumed_identities_statuses_and_shapes(self):
         backend = self.backend()
@@ -203,7 +230,8 @@ class NativeReplyTest(unittest.IsolatedAsyncioTestCase):
                 ("config/read", {"config": {"mcp_servers": []}}),
                 ("model/list", {"data": [{"isDefault": "false"}]})):
             with self.subTest(method=method, bad=bad), self.assertRaises(NativeCompatibilityError):
-                await self.reply(backend, method, {"result": bad}, params)
+                request = {"threadId": "affected"} if method in ("thread/turns/list", "thread/items/list") else params
+                await self.reply(backend, method, {"result": bad}, request)
         self.assertTrue(backend.alive)
         for method, valid in (
                 ("thread/read", {"thread": thread}), ("turn/start", {"turn": turn}),

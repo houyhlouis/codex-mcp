@@ -299,8 +299,17 @@ class MCP:
                                    "message": "Waiting for Codex events"}})
                 result = await rpc(self.config, self.profile.broker_method(name, args), name=name, args=args)
                 if name == "codex_events" and type(token) in (str, int, float):
+                    # The token measures this poll, never the native execution.
+                    # Only one explicitly selected task can describe the poll.
+                    notice = {"progressToken": token, "progress": 1, "total": 1}
+                    selected = args.get("task_ids") or [args.get("task_id")]
+                    if len(selected) == 1 and selected[0] and not result.get("pending_requests_total"):
+                        rows = result.get("outcomes")
+                        source = result if rows is None else next((row for row in rows if row["id"] == selected[0]), {})
+                        if source.get("progress_message"):
+                            notice["message"] = source["progress_message"]
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
-                        "params": {"progressToken": token, "progress": 1, "total": 1}})
+                        "params": notice})
             identity = {"pending_request_id": args["request_id"], "request_id_kind": "pending_request"} if name == "codex_review_request" else {}
             result = redact(result_envelope(present_result(name, result, self.profile, args), **identity))
             if result_size(result) > RESULT_BUDGET:

@@ -58,7 +58,7 @@ class StdioProbeTest(unittest.IsolatedAsyncioTestCase):
                                      ANY_SENTINEL="test", CODEX_PROFILE="test", OPENAI_API_KEY="test", CODEX_API_KEY="test"))
         (self.root / "auth.json").write_text("caller-sentinel")
 
-    async def probe(self, body, *, timeout=5, block_write=False):
+    async def probe(self, body, *, timeout=5, block_write=False, opt_out=False):
         self.child.write_text(PRELUDE + body, encoding="utf-8")
         report = stdio.smoke_report(True)
         spawn = asyncio.create_subprocess_exec
@@ -79,12 +79,22 @@ class StdioProbeTest(unittest.IsolatedAsyncioTestCase):
                 raise stdio.ProbeFailure("schema_mismatch")
 
         with patch.object(stdio, "TIMEOUT", timeout), patch.object(asyncio, "create_subprocess_exec", side_effect=launch):
-            await asyncio.wait_for(stdio.run_stdio_smoke([sys.executable, str(self.child)], validate, report), timeout + 5)
+            await asyncio.wait_for(stdio.run_stdio_smoke([sys.executable, str(self.child)], validate, report,
+                                                        opt_out=opt_out), timeout + 5)
         self.assertIsNotNone(self.process.returncode)
         self.assertFalse(self.directory.exists())
         self.assertEqual((self.root / "auth.json").read_text(), "caller-sentinel")
         self.assertNotIn("sentinel", json.dumps(report))
         return report
+
+    async def test_pinned_smoke_sends_only_reviewed_notification_suppression(self):
+        for selected in (False, True):
+            capabilities = {"experimentalApi": True}
+            if selected:
+                capabilities["optOutNotificationMethods"] = ["item/reasoning/textDelta", "thread/realtime/outputAudio/delta"]
+            probe = f'assert request["params"]["capabilities"] == {capabilities!r}\n'
+            report = await self.probe(probe + ACK + CONFIG, opt_out=selected)
+            self.assertEqual(report["status"], "passed")
 
     async def test_only_handshake_and_local_config_are_sent_and_payloads_are_never_reported(self):
         report = await self.probe('emit({"method": "warning", "params": {"message": "payload-sentinel"}})\n' + ACK + CONFIG)

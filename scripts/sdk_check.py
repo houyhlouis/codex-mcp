@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from codex_local_mcp.tools import TOOLS
 from scripts.sdk_fixture import (body, check_catalog, check_evidence, check_lazy_start, check_options, check_organization,
-                                 prepare_project, sdk_bridge, wait_status)
+                                 check_saved_history, prepare_project, sdk_bridge, wait_status)
 
 
 async def check_invalid_arguments(session, name, args, field, ids):
@@ -133,6 +133,8 @@ async def main():
                             for row in task["pending_requests"]]
                         assert replay == {**task, "pending_requests": pending}
                         await check_review(legacy, task["id"], reviewed, explicit=False)
+                        await check_saved_history(session, config, task, reader=legacy, deferred=False)
+                        assert len(reviewed) == 1
                 pin = await check_evidence(session, task)
                 followup = body(await session.call_tool("codex_send", {"task_id": task["id"], "prompt": "approval",
                     "operation_id": "sdk-prompt"}))
@@ -155,7 +157,8 @@ async def main():
                 await check_tool_errors(session, "codex_organize", "tool_not_in_profile")
         print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
               f"pre-install initialize, lazy startup, {len(TOOLS)} tool schemas, full and core errors, structured results, "
-              "coding lifecycle, import assertions and retries, legacy and explicit review reads and forms passed")
+              "coding lifecycle, import assertions and retries, legacy and explicit review reads and forms, "
+              "cross-profile saved output and image reads passed")
 
 
 if __name__ == "__main__":

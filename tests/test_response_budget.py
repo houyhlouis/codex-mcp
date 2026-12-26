@@ -170,15 +170,31 @@ class ResponseBudgetTest(ServiceHarness):
             self.assertTrue(record["truncated"])
             self.assertIn("/diff", record["truncated_fields"])
         original = self.service.backend.call
+        native_cursors = []
+
         async def large_history(method, params, **kwargs):
             if method == "thread/items/list":
-                return {"data": [{"item": {"text": '\u754c"\\' * 2000000}}], "nextCursor": "next"}
+                native_cursors.append(params["cursor"])
+                if params["cursor"] == "next":
+                    return {"data": [], "nextCursor": None}
+                return {"data": [{"turnId": task["turn_id"], "item": {
+                    "id": "large", "type": "agentMessage", "text": '\u754c"\\' * 2000000}}], "nextCursor": "next"}
             return await original(method, params, **kwargs)
         with patch.object(self.service.backend, "call", large_history):
-            history = await dispatch(self.service, "codex_history", {"task_id": task["id"], "kind": "items"})
-        self.assertTrue(history["data"][0]["truncated"])
-        self.assertEqual(history["nextCursor"], "next")
-        await self.frame(history)
+            args = {"task_id": task["id"], "kind": "items"}
+            history = await dispatch(self.service, "codex_history", args)
+            self.assertTrue(history["data"][0]["truncated"])
+            self.assertLessEqual(result_size(history["data"][0]), 16384)
+            await self.frame(history)
+            cursor = history["nextCursor"]
+            self.assertNotEqual(cursor, "next")
+            for invalid in ("next", cursor + "x"):
+                with self.assertRaises(BridgeError) as rejected:
+                    await dispatch(self.service, "codex_history", {**args, "cursor": invalid})
+                self.assertEqual(rejected.exception.code, "cursor_expired")
+            final = await dispatch(self.service, "codex_history", {**args, "cursor": cursor})
+            self.assertIsNone(final["nextCursor"])
+            self.assertEqual(native_cursors, [None, "next"])
 
     async def test_changed_detail_page_disables_acceptance(self):
         task = await self.start_task("hold")

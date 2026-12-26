@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
-from . import approval_routes, approvals, authority, decisions, forms
+from . import approval_routes, approvals, authority, decisions, forms, tool_progress
 from .execution_results import acknowledged_turn, check_receipt, terminal_projection
 from .lifecycle import TERMINAL
 from .mcp_presentation import review_form, review_notice
@@ -452,6 +452,10 @@ class ProtocolTasks:
                 result["statusMessage"] = "Native execution needs recovery; use codex_resume and inspect the bound history"
             elif record["cancel_requested"]:
                 result["statusMessage"] = "Interrupt acknowledged; native completion is not yet confirmed"
+            elif (task.get("thread_id") == record["thread_id"] and task.get("turn_id") == record["turn_id"]
+                    and task.get("verified_generation") == record["generation"]
+                    and (progress := tool_progress.current(self.service, task))):
+                result["statusMessage"] = progress
         elif record["state"] == "failed":
             raise BridgeError("MCP task has no retained protocol failure", code="state_invalid")
         if encoded_size(result) > RESULT_BUDGET:
@@ -778,9 +782,9 @@ class ProtocolTasks:
             error = result["error_data"]
             # For interrupts, only the service's durable pre-write rejection
             # qualifies. A native error reply can itself have uncertain=False.
-            # Quarantine can report stale_turn for an unchanged turn in
-            # needs_resume. _cancel_args requires that exact turn to be active.
-            if error["uncertain"] is False and (error["code"] in ("state_conflict", "stale_turn") or (
+            # Account changes can revoke the same turn before the writer
+            # runs. A new attempt requires fresh authority for that turn.
+            if error["uncertain"] is False and (error["code"] in ("state_conflict", "stale_turn", "scope_unverified") or (
                     error["code"] in ("transport_unavailable", "native_timeout") and error["retryable"] is True)):
                 return "unsent"
             return "replay"
@@ -795,17 +799,17 @@ class ProtocolTasks:
                 or any(current[k] != record[k] for k in ("operation_id", "tool_name", "bridge_task_id", "thread_id", "turn_id", "generation"))):
             raise BridgeError("Stored MCP cancellation binding is invalid", code="state_invalid")
 
-    def _cancel_args(self, record):
-        args = self._interrupt_args(record, 0)
-        receipt = self._cancel_receipt(args)
-        if receipt != "unsent":
-            if receipt == "missing":
-                self._check_cancel_binding(record)
-            return args
+    def _live_cancel_target(self, record):
+        task = self.store.child_parent(record["bridge_task_id"])
+        turn = self.service.lifecycle.turn(task["id"], record["turn_id"])
+        return bool(self.service.trust.verified(task) and task.get("thread_id") == record["thread_id"]
+                    and task.get("turn_id") == record["turn_id"] and task.get("turn_status") == "inProgress"
+                    and task["status"] in ("running", "waiting", "interrupting")
+                    and turn and turn["thread_id"] == record["thread_id"] and turn["status"] == "inProgress")
 
+    def _cancel_attempt(self, record, base):
         # The first rejection's private outcome is retained with its task.
         # Keep the public receipt and the closed v0.3.0 handle layout intact.
-        base = args["request_id"]
         row = self.store.db.execute("SELECT data FROM operation_details WHERE id=? AND name='codex_interrupt' AND task_id=?",
             (base, record["bridge_task_id"])).fetchone()
         try:
@@ -817,6 +821,18 @@ class ProtocolTasks:
                 raise ValueError
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
             raise BridgeError("Stored MCP cancellation attempt is invalid", code="state_invalid") from exc
+        return row[0], details, attempt
+
+    def _cancel_args(self, record):
+        args = self._interrupt_args(record, 0)
+        receipt = self._cancel_receipt(args)
+        if receipt != "unsent":
+            if receipt == "missing":
+                self._check_cancel_binding(record)
+            return args
+
+        base = args["request_id"]
+        raw, details, attempt = self._cancel_attempt(record, base)
         if attempt:
             args = self._interrupt_args(record, attempt)
             receipt = self._cancel_receipt(args)
@@ -826,18 +842,17 @@ class ProtocolTasks:
         if receipt == "missing":
             # A caller reserved this attempt and may still be waiting for
             # admission. A second caller must dispatch the same key.
-            if self._cancel_receipt(self._interrupt_args(record, attempt - 1)) != "unsent":
+            previous = self._interrupt_args(record, attempt - 1)
+            if self._cancel_receipt(previous) != "unsent":
                 raise BridgeError("MCP cancellation attempt has no prior refusal", code="state_invalid")
-            return args
-        current = self.store.task_head(record["bridge_task_id"])
-        if (not self.service.backend.alive or current.get("thread_id") != record["thread_id"]
-                or current.get("turn_id") != record["turn_id"] or current["status"] not in ("running", "waiting", "interrupting")):
+            return args if self._live_cancel_target(record) else previous
+        if not self._live_cancel_target(record):
             return args
         # Reserve only on this explicit call, before yielding to dispatch.
-        outcome["cancel_attempt"] = attempt + 1
+        details["operation_outcome"]["cancel_attempt"] = attempt + 1
         with self.store.transaction():
             if not self.store.db.execute("UPDATE operation_details SET data=? WHERE id=? AND data=?",
-                    (json.dumps(details), base, row[0])).rowcount:
+                    (json.dumps(details), base, raw)).rowcount:
                 raise BridgeError("MCP cancellation attempt changed. Poll again", code="state_conflict")
         return self._interrupt_args(record, attempt + 1)
 
@@ -848,8 +863,24 @@ class ProtocolTasks:
             raise BridgeError("Stored MCP cancellation binding is invalid", code="state_invalid")
         record = self.refresh(record)
         if record["state"] not in FINAL:
-            await dispatch(self.service, "codex_interrupt", self._cancel_args(record),
-                           guard=lambda: self._check_cancel_binding(record))
+            args = self._cancel_args(record)
+            checkpoint = self.service.trust.snapshot()
+
+            def guard():
+                self._check_cancel_binding(record)
+                original = self._interrupt_args(record, 0)
+                if args == original:
+                    return
+                self.service.trust.check(checkpoint, record["thread_id"])
+                if not self._live_cancel_target(record):
+                    raise BridgeError("Resume the original active turn before retrying cancellation", code="scope_unverified")
+                _, _, attempt = self._cancel_attempt(record, original["request_id"])
+                if (not attempt or args != self._interrupt_args(record, attempt)
+                        or self._cancel_receipt(original) != "unsent"
+                        or attempt > 1 and self._cancel_receipt(self._interrupt_args(record, attempt - 1)) != "unsent"):
+                    raise BridgeError("MCP cancellation retry lost its pre-write rejection", code="state_invalid")
+
+            await dispatch(self.service, "codex_interrupt", args, guard=guard)
             latest = self.task_record(execution_id)
             if latest["state"] not in FINAL and not latest["cancel_requested"]:
                 update_execution(self.store, execution_id, {"cancel_requested": True}, expected=latest["revision"])

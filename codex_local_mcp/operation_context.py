@@ -42,6 +42,7 @@ class OperationContext:
     execution_write: bool = False
     process_admission_project: str | None = None
     delete_preflight: str | None = None
+    account_epoch: int | None = None
 
     @property
     def native_write(self) -> bool:

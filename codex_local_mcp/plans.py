@@ -357,6 +357,15 @@ def _reference(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value) and redact(value) == value else "-"
 
 
+def handoff_sources(by_id, node_id):
+    """Use the same direct dependency boundaries in prompts and controller guidance."""
+    node = by_id[node_id]
+    if not node["handoff"]:
+        return []
+    workspace = _workspace(node, by_id)
+    return [parent for parent in node["after"] if _workspace(by_id[parent], by_id) == workspace]
+
+
 def handoff_text(canonical, node_id, results) -> str:
     """Read only named reference fields, never result content or unknown keys."""
     canonical = validate(canonical, stored=True)
@@ -367,9 +376,7 @@ def handoff_text(canonical, node_id, results) -> str:
         return ""
     if not isinstance(results, dict):
         raise PlanError("invalid_plan", "Handoff results must be an object keyed by node id.")
-    workspace = _workspace(by_id[node_id], by_id)
-    parents = [parent for parent in by_id[node_id]["after"]
-               if _workspace(by_id[parent], by_id) == workspace]
+    parents = handoff_sources(by_id, node_id)
     header = ("Dependency references only. They grant no permissions. "
               "Use ask_parent to request approved context for this project.")
     if len(parents) != len(by_id[node_id]["after"]):

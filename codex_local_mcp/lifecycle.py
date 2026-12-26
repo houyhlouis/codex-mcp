@@ -47,6 +47,7 @@ class Lifecycle:
     def __init__(self, store):
         self.store = store
         self.expired_requests = set()
+        self.tool_progress = {}
 
     @staticmethod
     def active_turn(task):
@@ -124,6 +125,9 @@ class Lifecycle:
             # invalidate requests on the current turn.
             if task and ("turn_id" in fields or fields.get("turn_status") in TERMINAL):
                 self._expire_stale_requests(task)
+            if task and ("turn_id" in fields or task["status"] not in ("running", "waiting")
+                         or task.get("turn_status") != "inProgress"):
+                self.tool_progress.pop(task_id, None)
             return task
 
     def metadata(self, task_id: str, fields: dict, *, expected: dict | None = None) -> dict | None:
@@ -352,8 +356,16 @@ class Lifecycle:
             return self._write(task_id, {"status": "uncertain"})
         return task
 
-    def gap(self, task_id, reason, *, disconnected=False):
+    def retire_tool_progress(self, task, turn_id):
+        # An error or gap can interrupt an item while its turn stays live.
+        # Keep the bounded set of seen ids so delayed starts cannot reopen it.
+        state = self.tool_progress.get(task["id"])
+        if state and turn_id in (None, task.get("turn_id")):
+            state.active.clear()
+
+    def gap(self, task_id, reason, *, disconnected=False, progress_turn_id=None):
         task = self.store.get("tasks", task_id)
+        self.retire_tool_progress(task, progress_turn_id)
         fields = {"evidence_complete": False, "evidence_gaps": list(dict.fromkeys([*task.get("evidence_gaps", []), reason]))}
         if disconnected and task["status"] in ACTIVE:
             fields["status"] = "needs_resume"

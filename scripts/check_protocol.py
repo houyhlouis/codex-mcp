@@ -46,13 +46,14 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from codex_local_mcp.contract import (CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, NATIVE_METHODS, NATIVE_NOTIFICATIONS, REQUIRED, OPTIONAL,
     NATIVE_SERVER_REQUESTS, SERVER_RESPONSE_SCHEMAS, NATIVE_RESPONSE_SCHEMAS, INBOUND_FIELDS, INBOUND_ITEM_FIELDS, INBOUND_OPTIONAL_EXTENSIONS,
-    NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, REVIEWED_FIELD_LIMITS, VERSION_REQUIRED,
-    codex_compatibility, native_message_error, native_reply_error, parse_codex_version)
+    NATIVE_RESPONSE_FIELDS, OPTIONAL_NATIVE_FIELDS, OPTIONAL_METHOD_GUIDANCE, OPT_OUT_NOTIFICATIONS,
+    REVIEWED_FIELD_LIMITS, REVIEWED_METHOD_LIMITS, VERSION_REQUIRED,
+    codex_compatibility, native_history_request_error, native_message_error, native_reply_error, parse_codex_version)
 from codex_local_mcp.platforms import executable_argv
 from codex_local_mcp.probe_environment import probe_environment
 from scripts.protocol_stdio import ProbeFailure, run_stdio_smoke, smoke_report
 from tests.native_wire import capture_native_wire
-from tests.native_samples import native_samples
+from tests.native_samples import HISTORY_READS, native_samples
 from tests.mcp_wire import CATALOG_FIXTURE, capture_mcp_wire, revision_fixture
 from codex_local_mcp.tools import TOOLS
 from codex_local_mcp.security import BridgeError
@@ -137,6 +138,9 @@ def representative_samples():
         "ConfigReadParams": {"cwd": "/tmp/project", "includeLayers": False},
         "ThreadTurnsListParams": {"threadId": "thread", "limit": 50, "sortDirection": "asc", "itemsView": "summary", "cursor": None},
         "ThreadItemsListParams": {"threadId": "thread", "turnId": "turn", "limit": 50, "sortDirection": "asc", "cursor": None},
+        "ThreadItemsReadParams": {"threadId": "thread", "turnId": "turn", "itemIds": ["one", "two"]},
+        "ThreadImageReadParams": {"threadId": "thread", "turnId": "turn", "itemId": "image", "index": 1, "sourceKey": "message:0"},
+        "ThreadMetadataListParams": {"threadId": "thread", "turnId": "turn", "limit": 1, "cursor": "next"},
         "CommandExecutionRequestApprovalResponse": {"decision": "cancel"},
         "FileChangeRequestApprovalResponse": {"decision": "accept"},
         "PermissionsRequestApprovalResponse": {"permissions": {"network": {"enabled": True}}, "scope": "turn"},
@@ -375,7 +379,9 @@ def check_fields(message, schema, fields, *, guarded=()):
         # these keys when present. No inferred types for undeclared fields.
         if not native_types and raw_path in guarded:
             native_types = accepted
-        if not native_types.intersection(accepted):
+        # A null sample does not demonstrate that the non-null field still
+        # has a usable type. Preserve null-only checks for actual wire values.
+        if not native_types.intersection(accepted - {"null"} or accepted):
             raise SchemaProblem(f"Consumed field {'.'.join(path)} is absent or has an incompatible native schema type")
         for value in field_values(message, path):
             if value is MISSING:
@@ -391,6 +397,10 @@ def check_response_contract(key, message, schema):
     guarded = {"?config.mcp_servers", "?config.windows", "?config.windows.sandbox"} if method == "config/read" else ()
     paths = {("?" if name.startswith("?") else "") + "result." + name.lstrip("?"): kinds
              for name, kinds in fields.items()}
+    for name, (kind, _) in OPTIONAL_NATIVE_FIELDS.get(key, {}).items():
+        field = "result." + name
+        if any(value is not MISSING for value in field_values(message, field.split("."))):
+            paths["?" + field] = "object|null" if name == "data.*.metadata" else kind
     check_fields(message, schema, paths, guarded={"?result." + name[1:] for name in guarded})
 
 
@@ -398,11 +408,25 @@ def check_outbound_contract(message, schema):
     # Draft 7 permits unknown properties by default. Check the actual request
     # branch, not only the separately generated Params document.
     params = message.get("params")
+    if native_history_request_error(message["method"], params):
+        raise SchemaProblem("Invalid scoped native history request")
     if not isinstance(params, dict):
         return
     fields = {"params." + field: json_type(value) for field, value in params.items()}
     if message["method"] == "initialize" and "capabilities" in params:
         fields["params.capabilities.experimentalApi"] = "boolean"
+        if "optOutNotificationMethods" in params["capabilities"]:
+            fields["params.capabilities.optOutNotificationMethods"] = "array"
+            fields["params.capabilities.optOutNotificationMethods.*"] = "string"
+            if params["capabilities"]["optOutNotificationMethods"] != list(OPT_OUT_NOTIFICATIONS):
+                raise SchemaProblem("Unexpected notification suppression list")
+    if message["method"] in ("thread/items/list", "thread/items/read"):
+        if isinstance(params.get("cursor"), dict):
+            check_variant(schema, "params.cursor", params["cursor"])
+        if "deferOutput" in params:
+            check_variant(schema, "params.deferOutput", params["deferOutput"])
+        if "itemIds" in params:
+            fields["params.itemIds.*"] = "string"
     check_fields(message, schema, fields)
 
 
@@ -421,6 +445,8 @@ def check_inbound_contract(key, message, schema):
                        "?params.threadSettings.environments.*.cwd": "string",
                        "?params.threadSettings.environments.*.runtimeWorkspaceRoots": "array",
                        "?params.threadSettings.environments.*.runtimeWorkspaceRoots.*": "string"})
+    if method == "account/updated" and "reason" in message["params"]:
+        fields["params.reason"] = "string|null"
     item = message.get("params", {}).get("item", {})
     for path, kind in INBOUND_ITEM_FIELDS.get(item.get("type"), {}).items():
         fields[("?params.item." + path[1:]) if path.startswith("?") else ("params.item." + path)] = kind
@@ -483,6 +509,26 @@ def check_safety_variants(key, schema, version):
                                       "excludeTmpdirEnvVar": True, "excludeSlashTmp": True, "writableRoots": ["/project"]})
     if key == "inbound:notification:item/fileChange/patchUpdated":
         check_variant(schema, "params.changes.*.kind", {"type": "update", "move_path": "target"})
+    if key in ("inbound:response:thread/items/list", "inbound:response:thread/items/read"):
+        item = "result.data.*.item"
+        check_variant(schema, item, {"type": "commandExecution", "id": "command", "status": "completed",
+                                     "cwd": "/project", "command": "echo test", "commandActions": [],
+                                     "exitCode": 0, "aggregatedOutput": "test"})
+        check_variant(schema, item, {"type": "mcpToolCall", "id": "tool", "status": "completed", "arguments": {},
+                                     "server": "offline", "tool": "test", "result": {"content": []}})
+        if "array" not in field_schema_types(schema, [*item.split("."), "result", "content"]):
+            raise SchemaProblem("Missing native MCP item result.content array")
+        if field_schema_nodes(schema, [*item.split("."), "imageRef"]):
+            ref = {"turnId": "turn", "itemId": "image", "index": 0, "sourceKey": "message:0"}
+            check_variant(schema, item, {"type": "imageGeneration", "id": "image", "status": "completed", "imageRef": ref})
+            check_variant(schema, item + ".imageRef", ref)
+            check_variant(schema, item + ".content.*.imageRef", ref)
+    if key == "inbound:response:thread/images/read":
+        check_variant(schema, "result", {"url": "data:image/png;base64,AA=="})
+        check_variant(schema, "result", {"result": "AA=="})
+    if key == "inbound:response:thread/turns/list":
+        if field_schema_nodes(schema, ("result", "data", "*", "metadata")):
+            check_variant(schema, "result.data.*.metadata", {"data": [], "nextCursor": "next"})
     if key == "inbound:request:item/commandExecution/requestApproval":
         check_variant(schema, "params.networkApprovalContext", {"host": "example.invalid", "protocol": "https"})
         permissions = "params.additionalPermissions"
@@ -502,13 +548,38 @@ def check_safety_variants(key, schema, version):
     check_variant(schema, permissions + ".fileSystem.entries.*.path", path)
 
 
+HISTORY_LISTS = ("thread/items/list", "thread/turns/list")
+PAIRED_HISTORY = (*HISTORY_LISTS, *HISTORY_READS)
+
+
+def history_checkpoints(fixture):
+    """Index only the original format-1 observation checkpoints.
+
+    The canonical capture sorts replies first, sets their IDs to zero and
+    collapses repeated observations. Require a match against every possible
+    request scope in that flow. Ordered fixtures retain exact request IDs.
+    """
+    if (fixture.get("format") != 1 or not fixture.get("normalisation", "").endswith(
+            "observation replies pinned only at explicit settled checkpoints")):
+        return None
+    checkpoints = {}
+    for frame in fixture["messages"]:
+        message = frame["message"]
+        if (frame["direction"] == "outbound" and frame.get("flow") and "id" in message
+                and message.get("method") in HISTORY_LISTS):
+            checkpoints.setdefault((frame["flow"], message["method"]), []).append(message)
+    return checkpoints
+
+
 def validate_wire(fixture, schema_for, label, output=print, *, unavailable=(), version=None):
     checked = {"outbound": set(), "inbound": set()}
     counts = {"outbound": 0, "inbound": 0}
     unchecked, failures, omissions, extensions = [], [], set(), set()
     skipped, failed = set(), set()
-    for key, message in wire_shapes(fixture):
-        direction = key.split(":", 1)[0]
+    reads = {}
+    checkpoints = history_checkpoints(fixture)
+    for frame, (key, message) in zip(fixture["messages"], wire_shapes(fixture), strict=True):
+        direction, kind, method = key.split(":", 2)
         if key in unavailable:
             skipped.add(key)
             continue
@@ -538,6 +609,22 @@ def validate_wire(fixture, schema_for, label, output=print, *, unavailable=(), v
                 check_response_contract(key, message, schema)
             elif key.startswith("outbound:request:"):
                 check_outbound_contract(message, schema)
+                if method in PAIRED_HISTORY and not (checkpoints is not None and method in HISTORY_LISTS):
+                    if type(message["id"]) not in (str, int) or message["id"] in reads:
+                        raise SchemaProblem("Invalid or duplicate native history request id")
+                    reads[message["id"]] = message
+            if (direction == "inbound" and kind in ("response", "error")
+                    and (method in PAIRED_HISTORY or message.get("id") in reads)):
+                identifier = message["id"]
+                if type(identifier) not in (str, int):
+                    raise SchemaProblem("Invalid native history reply id")
+                if checkpoints is not None and method in HISTORY_LISTS:
+                    matches = checkpoints.pop((frame.get("flow"), method), []) if identifier == 0 else []
+                else:
+                    request = reads.pop(identifier, None)
+                    matches = [request] if request and request["method"] == method else []
+                if not matches or any(native_reply_error(method, match.get("params"), message) for match in matches):
+                    raise SchemaProblem("Invalid or unmatched native history reply")
         except SCHEMA_ERRORS as exc:
             failure = f"{key}: {schema_failure(exc)}"
             failed.add(key)
@@ -671,7 +758,7 @@ async def capture_mcp_revisions():
     return {version: await capture_mcp_wire(version) for version in MCP_VERSIONS}
 
 
-def inventory_coverage(index, strict, checks, failures):
+def inventory_coverage(index, strict, checks, failures, *, reviewed_absent=()):
     """Scope exceptions to missing methods in a valid, matching inventory."""
     required, absent, unexercised, failed = set(), set(), set(), set()
     missing = {REQUIRED: [], OPTIONAL: []}
@@ -704,20 +791,27 @@ def inventory_coverage(index, strict, checks, failures):
             if methods is None:
                 continue
             if method in methods:
+                if name == "ClientRequest" and method in reviewed_absent:
+                    failures.append(f"Reviewed method availability changed for {method}")
                 unexercised.add(key)
                 continue
             missing[policy].append(method)
-            if policy == REQUIRED or strict:
+            known_gap = name == "ClientRequest" and method in reviewed_absent
+            if policy == REQUIRED or strict and not known_gap:
                 failed.add(key)
                 failures.append(f"Missing {policy} {key}")
             else:
                 print(f"OPTIONAL ABSENT {key}")
                 absent.add(key)
                 absent.update(shape for shape, document in companions.items() if document not in index.files)
+                if name == "ClientRequest":
+                    absent.add(f"inbound:error:{method}")
     checks["required_methods_missing"] = sorted(missing[REQUIRED])
     checks["optional_methods_missing"] = sorted(missing[OPTIONAL])
     if missing[OPTIONAL]:
         checks["optional_method_guidance"] = "Use an available control or install a tested Codex build and restart the broker."
+        checks["optional_method_steps"] = {method: OPTIONAL_METHOD_GUIDANCE.get(method, checks["optional_method_guidance"])
+                                           for method in sorted(missing[OPTIONAL])}
     return required, absent, unexercised, failed
 
 
@@ -755,6 +849,10 @@ def optional_fields(index, version, absent, checks, failures):
                 if requested:
                     jsonschema.Draft7Validator(schema, registry=LOCAL_SCHEMAS).validate(
                         {"id": 1, "method": method, "params": requested})
+            if method == "initialize" and expected_limits is not None:
+                for name in OPT_OUT_NOTIFICATIONS:
+                    if name not in index.methods("ServerNotification"):
+                        failures.append(f"Missing reviewed notification opt-out {name}")
         except SCHEMA_ERRORS as exc:
             failures.append(f"{key} optional field inventory: {schema_failure(exc)}")
     checks["optional_fields_declared"] = sorted(declared)
@@ -768,7 +866,9 @@ def validate_generated(index, version, update_fixtures, *, checks=None):
     checks = {} if checks is None else checks
     raw_count, raw_shapes, failures = 0, set(), []
     strict = update_fixtures or codex_compatibility(version)["status"] != "untested"
-    required, absent, unexercised, failed = inventory_coverage(index, strict, checks, failures)
+    reviewed_absent = REVIEWED_METHOD_LIMITS.get(parse_codex_version(version).version, ())
+    required, absent, unexercised, failed = inventory_coverage(index, strict, checks, failures,
+                                                               reviewed_absent=reviewed_absent)
     optional_fields(index, version, absent, checks, failures)
     raw_skipped = set()
 
@@ -825,13 +925,15 @@ def validate_generated(index, version, update_fixtures, *, checks=None):
 
     shapes = check_wire(live, "live")
 
-    extra = check_wire(native_samples(settings_environments=SETTINGS_ENVIRONMENTS in checks["optional_fields_declared"]),
-                       "supplemental")
+    declared = checks["optional_fields_declared"]
+    extra = check_wire(native_samples(settings_environments=SETTINGS_ENVIRONMENTS in declared,
+                                      declared_fields=declared), "supplemental")
     failures.extend(report_unrecorded(live, supplemental_keys=extra["inbound"], required_failures=failed))
     counts = {REQUIRED: 0, OPTIONAL: 0}
     for method, policy in NATIVE_METHODS.items():
         key = f"inbound:response:{method}"
-        if key in shapes["inbound"] and key not in failed:
+        supplemental = method in HISTORY_READS and key in extra["inbound"]
+        if (key in shapes["inbound"] or supplemental) and key not in failed:
             counts[policy] += 1
         elif key not in failed and f"outbound:request:{method}" not in absent:
             failures.append(f"No validation sample for {policy} response {method}")
@@ -905,7 +1007,8 @@ def main(binary, update_fixtures=False, report_path=None, *, stdio_smoke=False):
                 index = SchemaIndex(directory)
                 if stdio_smoke:
                     phase = "Stdio smoke"
-                    asyncio.run(run_stdio_smoke(native_command(binary), lambda key, message: validate_stdio(index, key, message), smoke))
+                    asyncio.run(run_stdio_smoke(native_command(binary), lambda key, message: validate_stdio(index, key, message),
+                                                smoke, opt_out=status == "tested"))
                     if smoke["status"] != "passed":
                         failures.append(f"Stdio smoke failed ({smoke['failure']})")
                 phase = "Schema and fixture validation"
