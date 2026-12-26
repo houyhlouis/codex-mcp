@@ -3,9 +3,15 @@
   "source": "MCP tools/list result; shared by every supported revision",
   "tools": [
     {
-      "description": "Submitting graph may start work immediately. Cancel blocks starts and requests interrupts. One chat via codex_queue.",
+      "description": "Submitting a graph may start work immediately. Cancel blocks new steps and requests interrupts. One chat via codex_queue.",
       "inputSchema": {
         "$defs": {
+          "m": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^(?![\\s\\S]*[\\x00-\\x1f\\x7f-\\x9f])\\s*\\S",
+            "type": "string"
+          },
           "n": {
             "pattern": "^[A-Za-z0-9._-]{1,32}(?![\\s\\S])",
             "type": "string"
@@ -15,58 +21,75 @@
         "else": {
           "else": {
             "else": {
+              "else": {
+                "required": [
+                  "plan_id"
+                ]
+              },
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "submit"
+                  }
+                }
+              },
               "maxProperties": 3,
               "required": [
-                "plan_id",
                 "operation_id"
-              ]
+              ],
+              "then": {
+                "required": [
+                  "spec"
+                ]
+              }
             },
             "if": {
               "properties": {
                 "action": {
-                  "const": "list"
+                  "const": "validate"
                 }
               }
             },
             "then": {
-              "propertyNames": {
-                "enum": [
-                  "offset",
-                  "limit",
-                  "action"
-                ]
-              }
+              "maxProperties": 2,
+              "required": [
+                "spec"
+              ]
             }
           },
           "if": {
             "properties": {
               "action": {
-                "const": "inspect"
+                "const": "list"
               }
             }
           },
           "then": {
-            "maxProperties": 2,
-            "required": [
-              "plan_id"
-            ]
+            "propertyNames": {
+              "enum": [
+                "offset",
+                "limit",
+                "action"
+              ]
+            }
           }
         },
         "if": {
           "properties": {
             "action": {
-              "const": "submit"
+              "const": "inspect"
             }
           }
         },
         "properties": {
           "action": {
-            "description": "Inspect blockers first",
+            "description": "validate checks conflicts without running or saving",
             "enum": [
               "submit",
               "inspect",
               "list",
-              "cancel"
+              "cancel",
+              "validate"
             ]
           },
           "limit": {
@@ -84,7 +107,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "submit/cancel only. New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -97,7 +120,7 @@
           },
           "spec": {
             "additionalProperties": false,
-            "description": "after for dependencies. Serialize shared paths. send/review target start ancestor",
+            "description": "after for dependencies. Serialize shared paths. Only start takes settings. start/send need a nonempty prompt. send/review target start ancestor",
             "properties": {
               "max_parallel": {
                 "default": 2,
@@ -123,25 +146,31 @@
               "nodes": {
                 "items": {
                   "additionalProperties": false,
-                  "else": {
-                    "anyOf": [
-                      {
-                        "required": [
-                          "prompt"
-                        ]
-                      },
-                      {
-                        "properties": {
-                          "action": {
-                            "const": "review"
-                          }
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "action": {
+                          "const": "review"
                         }
                       }
-                    ],
+                    },
+                    {
+                      "properties": {
+                        "prompt": {
+                          "minLength": 1
+                        }
+                      },
+                      "required": [
+                        "prompt"
+                      ]
+                    }
+                  ],
+                  "else": {
                     "properties": {
                       "after": {
                         "minItems": 1
                       },
+                      "settings": false,
                       "target": {
                         "required": [
                           "node"
@@ -197,6 +226,41 @@
                       "maxLength": 16384,
                       "type": "string"
                     },
+                    "settings": {
+                      "additionalProperties": false,
+                      "minProperties": 1,
+                      "properties": {
+                        "access": {
+                          "enum": [
+                            "read",
+                            "write"
+                          ]
+                        },
+                        "approval_mode": {
+                          "enum": [
+                            "inherit",
+                            "ask",
+                            "approve_for_me"
+                          ]
+                        },
+                        "collaboration_mode": {
+                          "enum": [
+                            "default",
+                            "plan"
+                          ]
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/m"
+                        },
+                        "model": {
+                          "$ref": "#/$defs/m"
+                        },
+                        "service_tier": {
+                          "$ref": "#/$defs/m"
+                        }
+                      },
+                      "type": "object"
+                    },
                     "target": {
                       "additionalProperties": false,
                       "maxProperties": 1,
@@ -231,10 +295,7 @@
                           "node": false
                         }
                       }
-                    },
-                    "required": [
-                      "prompt"
-                    ]
+                    }
                   },
                   "type": "object"
                 },
@@ -243,7 +304,8 @@
                 "type": "array"
               },
               "version": {
-                "const": 1
+                "const": 1,
+                "type": "integer"
               }
             },
             "required": [
@@ -258,10 +320,9 @@
           "action"
         ],
         "then": {
-          "maxProperties": 3,
+          "maxProperties": 2,
           "required": [
-            "spec",
-            "operation_id"
+            "plan_id"
           ]
         },
         "type": "object"
@@ -270,15 +331,31 @@
       "outputSchema": {
         "anyOf": [
           {
+            "if": {
+              "properties": {
+                "action": {
+                  "const": "validate"
+                }
+              }
+            },
             "properties": {
               "action": {
                 "type": "string"
+              },
+              "conflicts": {
+                "type": "array"
               },
               "next_offset": {
                 "type": [
                   "integer",
                   "null"
                 ]
+              },
+              "next_steps": {
+                "type": "array"
+              },
+              "nodes": {
+                "type": "array"
               },
               "ok": {
                 "const": true
@@ -289,7 +366,20 @@
             },
             "required": [
               "action"
-            ]
+            ],
+            "then": {
+              "properties": {
+                "operation_id": false,
+                "spec": false
+              },
+              "required": [
+                "plan_id",
+                "nodes",
+                "max_parallel",
+                "conflicts",
+                "existing"
+              ]
+            }
           },
           {
             "properties": {
@@ -329,9 +419,19 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Broker health, sign-in, version and inbox. Task via codex_get.",
+      "description": "Broker health, sign-in, version, inbox or account limits. Task/family usage via codex_get.",
       "inputSchema": {
         "additionalProperties": false,
+        "else": {
+          "maxProperties": 1
+        },
+        "if": {
+          "properties": {
+            "view": {
+              "const": "health"
+            }
+          }
+        },
         "properties": {
           "requests_cursor": {
             "description": "pending_requests_next_cursor",
@@ -345,6 +445,14 @@
             "maximum": 200,
             "minimum": 1,
             "type": "integer"
+          },
+          "view": {
+            "default": "health",
+            "description": "Only health pages the inbox. No billing changes",
+            "enum": [
+              "health",
+              "limits"
+            ]
           }
         },
         "type": "object"
@@ -353,6 +461,22 @@
       "outputSchema": {
         "anyOf": [
           {
+            "anyOf": [
+              {
+                "required": [
+                  "codex_version",
+                  "state_schema_version",
+                  "pending_requests",
+                  "os_process_check",
+                  "pending_requests_next_cursor"
+                ]
+              },
+              {
+                "required": [
+                  "rateLimits"
+                ]
+              }
+            ],
             "properties": {
               "codex_version": {
                 "type": "string"
@@ -366,17 +490,13 @@
               "pending_requests": {
                 "type": "array"
               },
+              "rateLimits": {
+                "type": "object"
+              },
               "state_schema_version": {
                 "type": "integer"
               }
-            },
-            "required": [
-              "codex_version",
-              "state_schema_version",
-              "pending_requests",
-              "os_process_check",
-              "pending_requests_next_cursor"
-            ]
+            }
           },
           {
             "properties": {
@@ -414,8 +534,7 @@
     },
     {
       "annotations": {
-        "destructiveHint": false,
-        "readOnlyHint": false
+        "destructiveHint": false
       },
       "description": "List/register directories for codex_start. No key.",
       "inputSchema": {
@@ -546,82 +665,94 @@
     {
       "description": "Git checkouts. Inspect may register/reconcile. Others need worktrees=true. Handoff saves patch. Cleanup removes checkout.",
       "inputSchema": {
-        "$defs": {
-          "w": {
-            "maxLength": 100000,
-            "pattern": "^(/|[A-Za-z]:[\\\\/])",
-            "type": "string"
-          }
-        },
         "additionalProperties": false,
         "else": {
           "else": {
             "else": {
+              "else": {
+                "required": [
+                  "plan_id",
+                  "operation_id"
+                ]
+              },
+              "if": {
+                "properties": {
+                  "action": {
+                    "const": "plan"
+                  }
+                }
+              },
+              "oneOf": [
+                {
+                  "required": [
+                    "repo"
+                  ]
+                },
+                {
+                  "required": [
+                    "project_id"
+                  ]
+                }
+              ],
               "properties": {
-                "limit": false,
-                "offset": false,
-                "path": false,
-                "task_id": false
+                "keep_branch": false
               },
               "required": [
-                "project_id",
-                "operation_id"
-              ]
+                "name"
+              ],
+              "then": {
+                "properties": {
+                  "operation_id": false,
+                  "plan_id": false
+                }
+              }
             },
             "if": {
               "properties": {
                 "action": {
-                  "const": "handoff"
+                  "const": "cleanup"
                 }
               }
             },
+            "properties": {
+              "task_id": false
+            },
             "then": {
-              "maxProperties": 2,
+              "properties": {
+                "base": false,
+                "name": false,
+                "plan_id": false,
+                "repo": false
+              },
               "required": [
-                "task_id"
+                "project_id",
+                "operation_id"
               ]
             }
           },
           "if": {
             "properties": {
               "action": {
-                "const": "inspect"
+                "const": "handoff"
               }
             }
           },
           "properties": {
-            "base": false,
-            "name": false,
-            "plan_id": false,
-            "repo": false
+            "limit": false,
+            "offset": false,
+            "path": false
           },
           "then": {
-            "oneOf": [
-              {
-                "required": [
-                  "project_id"
-                ]
-              },
-              {
-                "required": [
-                  "path"
-                ]
-              }
-            ],
-            "properties": {
-              "keep_branch": false,
-              "operation_id": false,
-              "task_id": false
-            }
+            "maxProperties": 2,
+            "required": [
+              "task_id"
+            ]
           }
         },
         "if": {
           "properties": {
             "action": {
-              "enum": [
-                "plan",
-                "create"
-              ]
+              "const": "inspect"
             }
           }
         },
@@ -650,7 +781,7 @@
           },
           "limit": {
             "default": 50,
-            "description": "Tasks/claims per page",
+            "description": "Tasks/claims/page",
             "maximum": 200,
             "minimum": 1,
             "type": "integer"
@@ -668,14 +799,16 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "path": {
-            "$ref": "#/$defs/w",
-            "description": "Absolute checkout"
+            "description": "Absolute checkout",
+            "maxLength": 100000,
+            "pattern": "^(/|[A-Za-z]:[\\\\/])",
+            "type": "string"
           },
           "plan_id": {
             "description": "From plan for create",
@@ -684,13 +817,11 @@
             "type": "string"
           },
           "project_id": {
-            "description": "Cleanup or replace repo/path",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/task_id",
+            "description": "Cleanup or replace repo/path"
           },
           "repo": {
-            "$ref": "#/$defs/w",
+            "$ref": "#/properties/path",
             "description": "Absolute Git root"
           },
           "task_id": {
@@ -704,46 +835,26 @@
           "action"
         ],
         "then": {
-          "else": {
-            "required": [
-              "plan_id",
-              "operation_id"
-            ]
-          },
-          "if": {
-            "properties": {
-              "action": {
-                "const": "plan"
-              }
-            }
-          },
           "oneOf": [
-            {
-              "required": [
-                "repo"
-              ]
-            },
             {
               "required": [
                 "project_id"
               ]
+            },
+            {
+              "required": [
+                "path"
+              ]
             }
           ],
-          "properties": {
-            "keep_branch": false,
-            "limit": false,
-            "offset": false,
-            "path": false,
-            "task_id": false
-          },
-          "required": [
-            "name"
-          ],
-          "then": {
-            "properties": {
-              "operation_id": false,
-              "plan_id": false
-            }
+          "propertyNames": {
+            "enum": [
+              "project_id",
+              "path",
+              "offset",
+              "limit",
+              "action"
+            ]
           }
         },
         "type": "object"
@@ -811,9 +922,54 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "Models and efforts for codex_start. Access varies.",
+      "description": "Models, efforts and tiers. Access varies. Enabled project skills for codex_start/codex_send. Task input, collaboration and permissions. Children via codex_subagents.",
       "inputSchema": {
         "additionalProperties": false,
+        "else": {
+          "else": {
+            "maxProperties": 2,
+            "required": [
+              "task_id"
+            ]
+          },
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "skills"
+              }
+            }
+          },
+          "then": {
+            "oneOf": [
+              {
+                "required": [
+                  "task_id"
+                ]
+              },
+              {
+                "required": [
+                  "workdir"
+                ]
+              },
+              {
+                "required": [
+                  "project_id"
+                ]
+              }
+            ],
+            "properties": {
+              "cursor": false,
+              "limit": false
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "models"
+            }
+          }
+        },
         "properties": {
           "cursor": {
             "description": "Model nextCursor",
@@ -821,23 +977,132 @@
             "minLength": 1,
             "type": "string"
           },
+          "force_reload": {
+            "default": false,
+            "description": "Refresh the project's skills",
+            "type": "boolean"
+          },
+          "kind": {
+            "description": "Skills need one task_id, project_id or workdir",
+            "enum": [
+              "models",
+              "skills",
+              "capabilities"
+            ]
+          },
           "limit": {
             "default": 100,
             "description": "Models/page",
             "maximum": 200,
             "minimum": 1,
             "type": "integer"
+          },
+          "project_id": {
+            "$ref": "#/properties/cursor",
+            "description": "codex_projects id"
+          },
+          "task_id": {
+            "$ref": "#/properties/cursor",
+            "description": "Required for capabilities"
+          },
+          "workdir": {
+            "description": "Absolute project dir",
+            "maxLength": 100000,
+            "pattern": "^(/|[A-Za-z]:[\\\\/])",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "then": {
+          "propertyNames": {
+            "enum": [
+              "cursor",
+              "limit",
+              "kind"
+            ]
           }
         },
         "type": "object"
       },
-      "name": "codex_models",
+      "name": "codex_options",
       "outputSchema": {
         "anyOf": [
           {
+            "anyOf": [
+              {
+                "properties": {
+                  "enabled_skills": false,
+                  "force_reload": false,
+                  "kind": {
+                    "const": "models"
+                  },
+                  "native_methods": false,
+                  "scope": false
+                },
+                "required": [
+                  "data"
+                ]
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "skills"
+                  },
+                  "native_methods": false,
+                  "nextCursor": false
+                },
+                "required": [
+                  "data",
+                  "scope",
+                  "enabled_skills",
+                  "force_reload"
+                ]
+              },
+              {
+                "properties": {
+                  "data": false,
+                  "enabled_skills": false,
+                  "kind": {
+                    "const": "capabilities"
+                  }
+                },
+                "required": [
+                  "native_methods",
+                  "compatibility",
+                  "os_process_check",
+                  "can_accept_direct_input",
+                  "permission_profiles"
+                ]
+              }
+            ],
             "properties": {
+              "can_accept_direct_input": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "compatibility": {
+                "type": "object"
+              },
               "data": {
                 "type": "array"
+              },
+              "enabled_skills": {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "force_reload": {
+                "type": "boolean"
+              },
+              "native_methods": {
+                "type": "object"
               },
               "nextCursor": {
                 "type": [
@@ -847,10 +1112,19 @@
               },
               "ok": {
                 "const": true
+              },
+              "os_process_check": {
+                "type": "object"
+              },
+              "permission_profiles": {
+                "type": "object"
+              },
+              "scope": {
+                "type": "object"
               }
             },
             "required": [
-              "data"
+              "kind"
             ]
           },
           {
@@ -888,7 +1162,7 @@
       }
     },
     {
-      "description": "Start persistent chat (default write). Continue via codex_send.",
+      "description": "New persistent chat (default write). Continue via codex_send.",
       "inputSchema": {
         "$defs": {
           "s": {
@@ -930,7 +1204,7 @@
           },
           "collaboration_mode": {
             "default": "default",
-            "description": "Plan before work",
+            "description": "Plan first",
             "enum": [
               "default",
               "plan"
@@ -958,7 +1232,7 @@
           },
           "model": {
             "$ref": "#/$defs/s",
-            "description": "codex_models id"
+            "description": "codex_options model id"
           },
           "name": {
             "description": "Display name",
@@ -967,10 +1241,8 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/name",
+            "description": "New or exact retry"
           },
           "output_schema": {
             "description": "Final answer JSON Schema",
@@ -989,7 +1261,7 @@
             "description": "Model priority"
           },
           "skills": {
-            "description": "Enabled codex_skills names",
+            "description": "Exact codex_options enabled_skills names",
             "items": {
               "$ref": "#/$defs/s"
             },
@@ -1068,52 +1340,89 @@
     },
     {
       "annotations": {
-        "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Find bridge tasks newest first. Inspect via codex_get. Native via codex_sessions.",
+      "description": "Bridge tasks, newest first. Inspect via codex_get. Find native project sessions without registering. Take ownership via codex_import.",
       "inputSchema": {
         "additionalProperties": false,
+        "else": {
+          "oneOf": [
+            {
+              "required": [
+                "workdir"
+              ]
+            },
+            {
+              "required": [
+                "project_id"
+              ]
+            }
+          ],
+          "properties": {
+            "view": false
+          }
+        },
         "if": {
-          "required": [
-            "cursor"
-          ]
+          "properties": {
+            "source": {
+              "const": "bridge"
+            }
+          }
         },
         "properties": {
+          "archived": {
+            "default": false,
+            "description": "Native archived only",
+            "type": "boolean"
+          },
           "cursor": {
-            "description": "View next_cursor",
-            "maxLength": 2048,
+            "description": "Same scope next_cursor",
+            "maxLength": 100000,
             "minLength": 1,
             "type": "string"
           },
           "limit": {
             "default": 50,
-            "description": "Tasks/page",
+            "description": "Rows/page",
             "maximum": 200,
             "minimum": 1,
             "type": "integer"
           },
-          "offset": {
-            "default": 0,
-            "description": "Skip without cursor",
-            "maximum": 1000000,
-            "minimum": 0,
-            "type": "integer"
+          "project_id": {
+            "$ref": "#/properties/cursor",
+            "description": "codex_projects id"
+          },
+          "source": {
+            "default": "bridge",
+            "description": "Bridge tasks or native threads",
+            "enum": [
+              "bridge",
+              "native"
+            ]
           },
           "view": {
             "default": "default",
-            "description": "Detail or summary",
+            "description": "Bridge detail/summary",
             "enum": [
               "default",
               "compact"
             ]
+          },
+          "workdir": {
+            "description": "Absolute project dir",
+            "maxLength": 100000,
+            "pattern": "^(/|[A-Za-z]:[\\\\/])",
+            "type": "string"
           }
         },
         "then": {
           "properties": {
-            "offset": {
-              "const": 0
-            }
+            "archived": false,
+            "cursor": {
+              "maxLength": 2048
+            },
+            "project_id": false,
+            "workdir": false
           }
         },
         "type": "object"
@@ -1122,6 +1431,30 @@
       "outputSchema": {
         "anyOf": [
           {
+            "anyOf": [
+              {
+                "properties": {
+                  "sessions": false,
+                  "source": {
+                    "const": "bridge"
+                  }
+                },
+                "required": [
+                  "tasks"
+                ]
+              },
+              {
+                "properties": {
+                  "source": {
+                    "const": "native"
+                  },
+                  "tasks": false
+                },
+                "required": [
+                  "sessions"
+                ]
+              }
+            ],
             "properties": {
               "next_cursor": {
                 "type": [
@@ -1129,22 +1462,33 @@
                   "null"
                 ]
               },
-              "next_offset": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
               "ok": {
                 "const": true
+              },
+              "sessions": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "thread_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "thread_id"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "tasks": {
                 "type": "array"
               }
             },
             "required": [
-              "tasks",
-              "next_offset",
+              "source",
               "next_cursor"
             ]
           },
@@ -1183,57 +1527,25 @@
       }
     },
     {
-      "description": "Inspect task state, usage and claims. Turn results check budget. Poll codex_events.",
+      "annotations": {
+        "readOnlyHint": true
+      },
+      "description": "Task state, usage and claims. Poll codex_events. Output via codex_evidence.",
       "inputSchema": {
-        "$defs": {
-          "s": {
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
         "additionalProperties": false,
         "else": {
           "else": {
-            "else": {
-              "else": {
-                "properties": {
-                  "result_id": false,
-                  "turn_id": false
-                }
-              },
-              "if": {
-                "properties": {
-                  "view": {
-                    "const": "result"
-                  }
-                }
-              },
-              "properties": {
-                "artifact_id": false,
-                "limit": {
-                  "default": 50,
-                  "maximum": 200
-                }
+            "properties": {
+              "limit": {
+                "default": 50
               }
             },
-            "if": {
-              "properties": {
-                "view": {
-                  "const": "artifact"
-                }
-              }
-            },
-            "then": {
-              "properties": {
-                "limit": {
-                  "default": 65536
-                },
-                "result_id": false,
-                "turn_id": false
-              },
-              "required": [
-                "artifact_id"
+            "propertyNames": {
+              "enum": [
+                "task_id",
+                "offset",
+                "limit",
+                "view"
               ]
             }
           },
@@ -1243,17 +1555,6 @@
                 "const": "reconciliation"
               }
             }
-          },
-          "propertyNames": {
-            "enum": [
-              "task_id",
-              "turn_id",
-              "artifact_id",
-              "result_id",
-              "offset",
-              "limit",
-              "view"
-            ]
           },
           "then": {
             "maxProperties": 2
@@ -1270,10 +1571,6 @@
           }
         },
         "properties": {
-          "artifact_id": {
-            "$ref": "#/$defs/s",
-            "description": "Evidence ref"
-          },
           "claims_limit": {
             "default": 100,
             "description": "Claims/page",
@@ -1289,20 +1586,20 @@
             "type": "integer"
           },
           "limit": {
-            "description": "Artifact bytes or result/permissions records",
-            "maximum": 262144,
+            "description": "Receipts/page",
+            "maximum": 200,
             "minimum": 1,
             "type": "integer"
           },
           "offset": {
             "default": 0,
-            "description": "Next record or byte",
+            "description": "receipts_next_offset",
             "maximum": 9007199254740991,
             "minimum": 0,
             "type": "integer"
           },
           "requests_cursor": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/task_id",
             "description": "pending_requests_next_cursor"
           },
           "requests_limit": {
@@ -1312,40 +1609,26 @@
             "minimum": 1,
             "type": "integer"
           },
-          "result_id": {
-            "$ref": "#/$defs/s",
-            "description": "Pin revision across pages"
-          },
           "subagents_limit": {
-            "default": 50,
-            "description": "Children/page",
-            "maximum": 200,
-            "minimum": 1,
-            "type": "integer"
+            "$ref": "#/properties/requests_limit",
+            "description": "Children/page"
           },
           "subagents_offset": {
-            "default": 0,
-            "description": "subagents_next_offset",
-            "maximum": 1000000,
-            "minimum": 0,
-            "type": "integer"
+            "$ref": "#/properties/claims_offset",
+            "description": "subagents_next_offset"
           },
           "task_id": {
-            "$ref": "#/$defs/s",
-            "description": "codex_list id"
-          },
-          "turn_id": {
-            "$ref": "#/$defs/s",
-            "description": "Result turn, default current"
+            "description": "codex_list id",
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
           },
           "view": {
             "default": "default",
-            "description": "Compact summary, reconciliation report or permission receipts",
+            "description": "Compact summary, recovery or permission receipts",
             "enum": [
               "default",
               "compact",
-              "result",
-              "artifact",
               "reconciliation",
               "permissions"
             ]
@@ -1356,11 +1639,8 @@
         ],
         "then": {
           "properties": {
-            "artifact_id": false,
             "limit": false,
-            "offset": false,
-            "result_id": false,
-            "turn_id": false
+            "offset": false
           }
         },
         "type": "object"
@@ -1370,20 +1650,6 @@
         "anyOf": [
           {
             "properties": {
-              "artifact": {
-                "properties": {
-                  "artifact_id": {
-                    "type": "string"
-                  },
-                  "next_offset": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
-                  }
-                },
-                "type": "object"
-              },
               "budget": {
                 "type": "object"
               },
@@ -1419,20 +1685,6 @@
                   "integer",
                   "null"
                 ]
-              },
-              "result": {
-                "properties": {
-                  "next_offset": {
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
-                  },
-                  "result_id": {
-                    "type": "string"
-                  }
-                },
-                "type": "object"
               },
               "status": {
                 "type": "string"
@@ -1512,12 +1764,6 @@
       "description": "Wait or replay. Finish fragments then set after=cursor.",
       "inputSchema": {
         "$defs": {
-          "p": {
-            "default": 0,
-            "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
-          },
           "s": {
             "maxLength": 100000,
             "minLength": 1,
@@ -1525,39 +1771,6 @@
           }
         },
         "additionalProperties": false,
-        "anyOf": [
-          {
-            "properties": {
-              "task_id": false,
-              "task_ids": false,
-              "tasks_cursor": false
-            }
-          },
-          {
-            "oneOf": [
-              {
-                "required": [
-                  "task_id"
-                ]
-              },
-              {
-                "required": [
-                  "task_ids"
-                ]
-              },
-              {
-                "required": [
-                  "tasks_cursor"
-                ]
-              }
-            ],
-            "properties": {
-              "tasks_offset": {
-                "const": 0
-              }
-            }
-          }
-        ],
         "else": {
           "properties": {
             "after": false,
@@ -1576,22 +1789,47 @@
           }
         },
         "not": {
-          "properties": {
-            "event_offset": {
-              "minimum": 1
+          "anyOf": [
+            {
+              "properties": {
+                "event_offset": {
+                  "minimum": 1
+                },
+                "event_seq": {
+                  "const": 0
+                }
+              },
+              "required": [
+                "event_offset"
+              ]
             },
-            "event_seq": {
-              "const": 0
+            {
+              "required": [
+                "task_id",
+                "task_ids"
+              ]
+            },
+            {
+              "required": [
+                "task_id",
+                "tasks_cursor"
+              ]
+            },
+            {
+              "required": [
+                "task_ids",
+                "tasks_cursor"
+              ]
             }
-          },
-          "required": [
-            "event_offset"
           ]
         },
         "properties": {
           "after": {
-            "$ref": "#/$defs/p",
-            "description": "Journal cursor"
+            "default": 0,
+            "description": "Journal cursor",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
           },
           "cursors": {
             "additionalProperties": {
@@ -1603,11 +1841,11 @@
             "type": "object"
           },
           "event_offset": {
-            "$ref": "#/$defs/p",
-            "description": "Follow next_event_offset"
+            "$ref": "#/properties/after",
+            "description": "next_event_offset"
           },
           "event_seq": {
-            "$ref": "#/$defs/p",
+            "$ref": "#/properties/after",
             "description": "Keep fragment sequence"
           },
           "include_descendants": {
@@ -1641,7 +1879,7 @@
             "description": "Bridge id batch",
             "items": {
               "$ref": "#/$defs/s",
-              "description": "codex_list id"
+              "description": "codex_list task id"
             },
             "maxItems": 50,
             "minItems": 1,
@@ -1652,13 +1890,6 @@
             "maxLength": 2048,
             "minLength": 1,
             "type": "string"
-          },
-          "tasks_offset": {
-            "default": 0,
-            "description": "Global tasks skipped",
-            "maximum": 1000000,
-            "minimum": 0,
-            "type": "integer"
           },
           "view": {
             "default": "default",
@@ -1694,8 +1925,7 @@
           "properties": {
             "cursors": false,
             "task_ids": false,
-            "tasks_cursor": false,
-            "tasks_offset": false
+            "tasks_cursor": false
           }
         },
         "type": "object"
@@ -1782,9 +2012,27 @@
       }
     },
     {
-      "description": "Continue or steer. Answer via codex_respond. Later via codex_queue.",
+      "description": "Continue, steer or ask parent to delegate. Check codex_subagents. Answer via codex_respond. Later via codex_queue.",
       "inputSchema": {
         "$defs": {
+          "d": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?![\\s\\S])",
+            "type": "string"
+          },
+          "i": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "l": {
+            "items": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
           "s": {
             "maxLength": 100000,
             "minLength": 1,
@@ -1793,14 +2041,33 @@
         },
         "additionalProperties": false,
         "else": {
+          "else": {
+            "properties": {
+              "context_files": false,
+              "images": false,
+              "skills": false
+            }
+          },
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "steer"
+              }
+            }
+          },
           "properties": {
             "effort": false,
             "model": false,
             "output_schema": false
           },
-          "required": [
-            "expected_turn_id"
-          ]
+          "then": {
+            "properties": {
+              "contract": false
+            },
+            "required": [
+              "expected_turn_id"
+            ]
+          }
         },
         "if": {
           "properties": {
@@ -1818,13 +2085,105 @@
             "maxItems": 20,
             "type": "array"
           },
+          "contract": {
+            "additionalProperties": false,
+            "description": "Delegate guidance only, no authority. Optional expiry in ttl_seconds (60\u2013604800 seconds)",
+            "properties": {
+              "constraints": {
+                "$ref": "#/$defs/l"
+              },
+              "deliverables": {
+                "$ref": "#/$defs/l"
+              },
+              "evidence": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "artifact_id": {
+                      "$ref": "#/$defs/i"
+                    },
+                    "result_id": {
+                      "$ref": "#/$defs/i"
+                    },
+                    "sha256": {
+                      "maxLength": 64,
+                      "minLength": 64,
+                      "type": "string"
+                    },
+                    "task_id": {
+                      "$ref": "#/$defs/i"
+                    },
+                    "turn_id": {
+                      "$ref": "#/$defs/i"
+                    }
+                  },
+                  "required": [
+                    "task_id",
+                    "turn_id",
+                    "result_id",
+                    "sha256"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              "goal": {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "$ref": "#/$defs/d"
+              },
+              "options": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "$ref": "#/$defs/d"
+                    },
+                    "label": {
+                      "maxLength": 1024,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              "ttl_seconds": {
+                "maximum": 604800,
+                "minimum": 60,
+                "type": "integer"
+              },
+              "verification": {
+                "$ref": "#/$defs/l"
+              },
+              "version": {
+                "const": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "version",
+              "id"
+            ],
+            "type": "object"
+          },
           "effort": {
             "$ref": "#/$defs/s",
             "description": "Reasoning level"
           },
           "expected_turn_id": {
             "$ref": "#/$defs/s",
-            "description": "Steer on codex_get turn_id"
+            "description": "If active, codex_get turn_id"
           },
           "images": {
             "description": "Project-relative PNG/JPEG/WebP/GIF",
@@ -1836,18 +2195,19 @@
           },
           "mode": {
             "default": "follow_up",
-            "description": "follow_up idle, steer active",
+            "description": "follow_up idle, steer active, delegate starts or steers",
             "enum": [
               "follow_up",
-              "steer"
+              "steer",
+              "delegate"
             ]
           },
           "model": {
             "$ref": "#/$defs/s",
-            "description": "codex_models id"
+            "description": "codex_options model id"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -1861,7 +2221,7 @@
             "description": "Next instruction"
           },
           "skills": {
-            "description": "Enabled codex_skills names",
+            "description": "Exact codex_options enabled_skills names",
             "items": {
               "$ref": "#/$defs/s"
             },
@@ -1880,6 +2240,7 @@
         ],
         "then": {
           "properties": {
+            "contract": false,
             "expected_turn_id": false
           }
         },
@@ -1943,12 +2304,12 @@
       }
     },
     {
-      "description": "Reconnect and reconcile intent and claims without replay. Check codex_history.",
+      "description": "Reconnect, reconcile intent and claims without replay. Check codex_history.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2029,13 +2390,11 @@
         "additionalProperties": false,
         "properties": {
           "expected_turn_id": {
-            "description": "Active codex_get turn_id",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/task_id",
+            "description": "Active codex_get turn_id"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -2117,25 +2476,23 @@
       },
       "description": "Read saved native turns/items. Live via codex_events.",
       "inputSchema": {
-        "$defs": {
-          "s": {
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
         "additionalProperties": false,
-        "if": {
+        "not": {
           "properties": {
             "kind": {
               "const": "turns"
             }
-          }
+          },
+          "required": [
+            "turn_id"
+          ]
         },
         "properties": {
           "cursor": {
-            "$ref": "#/$defs/s",
-            "description": "Native nextCursor"
+            "description": "Native nextCursor",
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
           },
           "kind": {
             "default": "turns",
@@ -2153,22 +2510,17 @@
             "type": "integer"
           },
           "task_id": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/cursor",
             "description": "codex_list id"
           },
           "turn_id": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/cursor",
             "description": "Native id for items"
           }
         },
         "required": [
           "task_id"
         ],
-        "then": {
-          "properties": {
-            "turn_id": false
-          }
-        },
         "type": "object"
       },
       "name": "codex_history",
@@ -2232,9 +2584,31 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List pending IDs and kinds. Inspect via codex_review_request.",
+      "description": "List pending IDs and kinds or read a proposal without prompting. Ask via codex_prompt_human.",
       "inputSchema": {
         "additionalProperties": false,
+        "else": {
+          "properties": {
+            "cursor": false,
+            "limit": {
+              "default": 65536
+            },
+            "offset": {
+              "default": 0
+            },
+            "task_id": false
+          },
+          "required": [
+            "pending_request_id"
+          ]
+        },
+        "if": {
+          "properties": {
+            "view": {
+              "const": "list"
+            }
+          }
+        },
         "properties": {
           "cursor": {
             "description": "Inbox next_cursor",
@@ -2243,17 +2617,42 @@
             "type": "string"
           },
           "limit": {
-            "default": 50,
-            "description": "Requests/page",
-            "maximum": 200,
+            "description": "Requests or detail characters/page",
+            "maximum": 262144,
             "minimum": 1,
             "type": "integer"
           },
+          "offset": {
+            "description": "Character next_offset",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending_request_id": {
+            "$ref": "#/properties/cursor",
+            "description": "Open codex_requests id"
+          },
           "task_id": {
-            "description": "Family or omit for all",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/cursor",
+            "description": "Family or omit for all"
+          },
+          "view": {
+            "default": "list",
+            "description": "Inbox or passive details",
+            "enum": [
+              "list",
+              "details"
+            ]
+          }
+        },
+        "then": {
+          "properties": {
+            "limit": {
+              "default": 50,
+              "maximum": 200
+            },
+            "offset": false,
+            "pending_request_id": false
           }
         },
         "type": "object"
@@ -2262,9 +2661,42 @@
       "outputSchema": {
         "anyOf": [
           {
+            "anyOf": [
+              {
+                "required": [
+                  "requests",
+                  "next_cursor",
+                  "has_more",
+                  "total"
+                ]
+              },
+              {
+                "required": [
+                  "id",
+                  "kind",
+                  "task_id",
+                  "pending_request_id",
+                  "detail",
+                  "detail_offset",
+                  "detail_total_chars",
+                  "detail_sha256",
+                  "next_offset",
+                  "detail_complete"
+                ]
+              }
+            ],
             "properties": {
+              "detail_complete": {
+                "type": "boolean"
+              },
               "has_more": {
                 "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
               },
               "next_cursor": {
                 "type": [
@@ -2272,8 +2704,17 @@
                   "null"
                 ]
               },
+              "next_offset": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "ok": {
                 "const": true
+              },
+              "pending_request_id": {
+                "type": "string"
               },
               "requests": {
                 "items": {
@@ -2300,16 +2741,13 @@
                 },
                 "type": "array"
               },
+              "task_id": {
+                "type": "string"
+              },
               "total": {
                 "type": "integer"
               }
-            },
-            "required": [
-              "requests",
-              "next_cursor",
-              "has_more",
-              "total"
-            ]
+            }
           },
           {
             "properties": {
@@ -2407,6 +2845,11 @@
                           null,
                           false,
                           []
+                        ],
+                        "type": [
+                          "null",
+                          "boolean",
+                          "array"
                         ]
                       },
                       {
@@ -2471,15 +2914,19 @@
                 ]
               },
               {
-                "additionalProperties": false,
                 "properties": {
                   "action": {
                     "enum": [
                       "decline",
                       "cancel"
                     ]
-                  },
-                  "content": true
+                  }
+                },
+                "propertyNames": {
+                  "enum": [
+                    "action",
+                    "content"
+                  ]
                 },
                 "required": [
                   "action"
@@ -2517,7 +2964,8 @@
                         "type": "string"
                       },
                       "version": {
-                        "const": 1
+                        "const": 1,
+                        "type": "integer"
                       }
                     },
                     "required": [
@@ -2600,42 +3048,10 @@
       }
     },
     {
-      "description": "Read proposal or ask human. Omit mode and offset to prompt. Stays pending without forms. Code review via codex_review.",
+      "description": "Ask a human to review a request. It stays pending without forms. Read via codex_requests. Code review via codex_review.",
       "inputSchema": {
         "additionalProperties": false,
-        "else": {
-          "properties": {
-            "offset": false
-          }
-        },
-        "if": {
-          "properties": {
-            "mode": {
-              "const": "details"
-            }
-          }
-        },
         "properties": {
-          "limit": {
-            "default": 65536,
-            "description": "Characters/page",
-            "maximum": 262144,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "mode": {
-            "description": "details passive, prompt asks human",
-            "enum": [
-              "details",
-              "prompt"
-            ]
-          },
-          "offset": {
-            "description": "Character index, details default 0",
-            "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
-          },
           "pending_request_id": {
             "description": "Open codex_requests id",
             "maxLength": 100000,
@@ -2648,47 +3064,23 @@
         ],
         "type": "object"
       },
-      "name": "codex_review_request",
+      "name": "codex_prompt_human",
       "outputSchema": {
         "anyOf": [
           {
             "anyOf": [
               {
                 "required": [
-                  "id",
-                  "kind",
-                  "task_id"
-                ]
-              },
-              {
-                "required": [
-                  "status",
                   "request"
                 ]
               },
               {
                 "required": [
-                  "request_id",
-                  "status"
+                  "request_id"
                 ]
               }
             ],
             "properties": {
-              "detail_complete": {
-                "type": "boolean"
-              },
-              "id": {
-                "type": "string"
-              },
-              "kind": {
-                "type": "string"
-              },
-              "next_offset": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
               "ok": {
                 "const": true
               },
@@ -2700,91 +3092,11 @@
               },
               "status": {
                 "type": "string"
-              },
-              "task_id": {
-                "type": "string"
               }
             },
             "required": [
-              "pending_request_id"
-            ]
-          },
-          {
-            "properties": {
-              "error": {
-                "required": [
-                  "code",
-                  "message",
-                  "retryable",
-                  "uncertain",
-                  "next_steps",
-                  "ids"
-                ],
-                "type": "object"
-              },
-              "ok": {
-                "const": false
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "properties": {
-          "result_version": {
-            "const": 1
-          }
-        },
-        "required": [
-          "result_version",
-          "ok"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "description": "Task input, collaboration and permissions. Children via codex_subagents.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "task_id": {
-            "description": "codex_list id",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "task_id"
-        ],
-        "type": "object"
-      },
-      "name": "codex_capabilities",
-      "outputSchema": {
-        "anyOf": [
-          {
-            "properties": {
-              "compatibility": {
-                "type": "object"
-              },
-              "native_methods": {
-                "type": "object"
-              },
-              "ok": {
-                "const": true
-              },
-              "os_process_check": {
-                "type": "object"
-              }
-            },
-            "required": [
-              "native_methods",
-              "compatibility",
-              "os_process_check"
+              "pending_request_id",
+              "status"
             ]
           },
           {
@@ -2916,7 +3228,7 @@
             "type": "object"
           },
           "collaboration_mode": {
-            "description": "Plan before work",
+            "description": "Plan first",
             "enum": [
               "default",
               "plan"
@@ -2932,17 +3244,17 @@
           },
           "model": {
             "$ref": "#/$defs/s",
-            "description": "codex_models id"
+            "description": "codex_options model id"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "scope": {
             "default": "get",
-            "description": "get reads, current running, next future",
+            "description": "Read, change this turn or set defaults",
             "enum": [
               "get",
               "next",
@@ -3025,14 +3337,9 @@
       }
     },
     {
-      "description": "Find children (refresh=true or cached refresh=false). Follow cursor=nextCursor until null. For can_accept_direct_input=false use codex_delegate on parent.",
+      "description": "Find children (refresh=true or cached refresh=false). Follow cursor=nextCursor until null. For can_accept_direct_input=false use codex_send mode=delegate on parent.",
       "inputSchema": {
         "additionalProperties": false,
-        "if": {
-          "required": [
-            "cursor"
-          ]
-        },
         "properties": {
           "archived": {
             "default": false,
@@ -3052,35 +3359,19 @@
             "minimum": 1,
             "type": "integer"
           },
-          "offset": {
-            "default": 0,
-            "description": "Skip local rows",
-            "maximum": 1000000,
-            "minimum": 0,
-            "type": "integer"
-          },
           "refresh": {
             "default": true,
             "description": "May adopt/resume",
             "type": "boolean"
           },
           "task_id": {
-            "description": "Parent via codex_list",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/cursor",
+            "description": "codex_list parent"
           }
         },
         "required": [
           "task_id"
         ],
-        "then": {
-          "properties": {
-            "offset": {
-              "const": 0
-            }
-          }
-        },
         "type": "object"
       },
       "name": "codex_subagents",
@@ -3091,12 +3382,6 @@
               "nextCursor": {
                 "type": [
                   "string",
-                  "null"
-                ]
-              },
-              "next_offset": {
-                "type": [
-                  "integer",
                   "null"
                 ]
               },
@@ -3113,7 +3398,6 @@
             "required": [
               "subagents",
               "nextCursor",
-              "next_offset",
               "next_steps",
               "discovery_complete"
             ]
@@ -3153,223 +3437,16 @@
       }
     },
     {
-      "description": "Ask parent to delegate. Starts or steers. Check codex_subagents.",
-      "inputSchema": {
-        "$defs": {
-          "d": {
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}(?![\\s\\S])",
-            "type": "string"
-          },
-          "i": {
-            "maxLength": 128,
-            "minLength": 1,
-            "type": "string"
-          },
-          "l": {
-            "items": {
-              "maxLength": 1024,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 16,
-            "type": "array"
-          },
-          "s": {
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "properties": {
-          "contract": {
-            "additionalProperties": false,
-            "description": "Guidance only, no authority",
-            "properties": {
-              "constraints": {
-                "$ref": "#/$defs/l"
-              },
-              "deliverables": {
-                "$ref": "#/$defs/l"
-              },
-              "evidence": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "artifact_id": {
-                      "$ref": "#/$defs/i"
-                    },
-                    "result_id": {
-                      "$ref": "#/$defs/i"
-                    },
-                    "sha256": {
-                      "maxLength": 64,
-                      "minLength": 64,
-                      "type": "string"
-                    },
-                    "task_id": {
-                      "$ref": "#/$defs/i"
-                    },
-                    "turn_id": {
-                      "$ref": "#/$defs/i"
-                    }
-                  },
-                  "required": [
-                    "task_id",
-                    "turn_id",
-                    "result_id",
-                    "sha256"
-                  ],
-                  "type": "object"
-                },
-                "maxItems": 16,
-                "type": "array"
-              },
-              "goal": {
-                "maxLength": 4096,
-                "minLength": 1,
-                "type": "string"
-              },
-              "id": {
-                "$ref": "#/$defs/d"
-              },
-              "options": {
-                "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "id": {
-                      "$ref": "#/$defs/d"
-                    },
-                    "label": {
-                      "maxLength": 1024,
-                      "minLength": 1,
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "id",
-                    "label"
-                  ],
-                  "type": "object"
-                },
-                "maxItems": 16,
-                "type": "array"
-              },
-              "ttl_seconds": {
-                "maximum": 604800,
-                "minimum": 60,
-                "type": "integer"
-              },
-              "verification": {
-                "$ref": "#/$defs/l"
-              },
-              "version": {
-                "const": 1
-              }
-            },
-            "required": [
-              "version",
-              "id"
-            ],
-            "type": "object"
-          },
-          "expected_turn_id": {
-            "$ref": "#/$defs/s",
-            "description": "If active, codex_get turn_id"
-          },
-          "operation_id": {
-            "description": "Fresh or exact retry",
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "prompt": {
-            "$ref": "#/$defs/s",
-            "description": "Parent instructions"
-          },
-          "task_id": {
-            "$ref": "#/$defs/s",
-            "description": "Parent via codex_list"
-          }
-        },
-        "required": [
-          "task_id",
-          "prompt",
-          "operation_id"
-        ],
-        "type": "object"
-      },
-      "name": "codex_delegate",
-      "outputSchema": {
-        "anyOf": [
-          {
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "ok": {
-                "const": true
-              },
-              "status": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "status",
-              "thread_id",
-              "turn_id",
-              "operation_id"
-            ]
-          },
-          {
-            "properties": {
-              "error": {
-                "required": [
-                  "code",
-                  "message",
-                  "retryable",
-                  "uncertain",
-                  "next_steps",
-                  "ids"
-                ],
-                "type": "object"
-              },
-              "ok": {
-                "const": false
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "properties": {
-          "result_version": {
-            "const": 1
-          }
-        },
-        "required": [
-          "result_version",
-          "ok"
-        ],
-        "type": "object"
-      }
-    },
-    {
       "annotations": {
-        "destructiveHint": false,
-        "readOnlyHint": false
+        "destructiveHint": false
       },
       "description": "Copy idle chat without work or goal.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "last_turn_id": {
-            "description": "Through codex_history id",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/task_id",
+            "description": "Through codex_history id"
           },
           "name": {
             "description": "Display name",
@@ -3378,10 +3455,8 @@
             "type": "string"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/name",
+            "description": "New or exact retry"
           },
           "task_id": {
             "description": "codex_list id",
@@ -3454,115 +3529,37 @@
       }
     },
     {
-      "annotations": {
-        "destructiveHint": false,
-        "readOnlyHint": false
-      },
-      "description": "Rename chat. IDs stay. Copy via codex_fork.",
+      "description": "Rename a chat, archive or restore an idle family. Keeps history and IDs. Copy via codex_fork. Permanent removal via codex_delete.",
       "inputSchema": {
         "additionalProperties": false,
-        "properties": {
-          "name": {
-            "description": "Display name",
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "operation_id": {
-            "description": "Fresh or exact retry",
-            "maxLength": 200,
-            "minLength": 1,
-            "type": "string"
-          },
-          "task_id": {
-            "description": "codex_list id",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+        "else": {
+          "maxProperties": 3
+        },
+        "if": {
+          "properties": {
+            "action": {
+              "const": "rename"
+            }
           }
         },
-        "required": [
-          "task_id",
-          "name",
-          "operation_id"
-        ],
-        "type": "object"
-      },
-      "name": "codex_rename",
-      "outputSchema": {
-        "anyOf": [
-          {
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "ok": {
-                "const": true
-              },
-              "status": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "status",
-              "thread_id",
-              "turn_id",
-              "operation_id"
-            ]
-          },
-          {
-            "properties": {
-              "error": {
-                "required": [
-                  "code",
-                  "message",
-                  "retryable",
-                  "uncertain",
-                  "next_steps",
-                  "ids"
-                ],
-                "type": "object"
-              },
-              "ok": {
-                "const": false
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "properties": {
-          "result_version": {
-            "const": 1
-          }
-        },
-        "required": [
-          "result_version",
-          "ok"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Hide idle family. Keeps history unlike codex_delete.",
-      "inputSchema": {
-        "additionalProperties": false,
         "properties": {
           "action": {
-            "default": "archive",
-            "description": "Unarchive restores",
+            "description": "Archive hides, restore shows",
             "enum": [
+              "rename",
               "archive",
-              "unarchive"
+              "restore"
             ]
           },
-          "operation_id": {
-            "description": "Fresh or exact retry",
+          "name": {
+            "description": "Display name for rename only",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
+          },
+          "operation_id": {
+            "$ref": "#/properties/name",
+            "description": "New or exact retry"
           },
           "task_id": {
             "description": "codex_list id",
@@ -3573,11 +3570,17 @@
         },
         "required": [
           "task_id",
+          "action",
           "operation_id"
         ],
+        "then": {
+          "required": [
+            "name"
+          ]
+        },
         "type": "object"
       },
-      "name": "codex_archive",
+      "name": "codex_organize",
       "outputSchema": {
         "anyOf": [
           {
@@ -3635,18 +3638,16 @@
       }
     },
     {
-      "description": "Permanently delete idle family. Audit stays. Hide via codex_archive.",
+      "description": "Permanently delete idle family. Audit stays. Hide via codex_organize action=archive.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "confirm_thread_id": {
-            "description": "Exact codex_get thread_id",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/task_id",
+            "description": "Exact codex_get thread_id"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3730,7 +3731,7 @@
         "additionalProperties": false,
         "properties": {
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3811,17 +3812,16 @@
         "additionalProperties": false,
         "properties": {
           "before_turn_id": {
-            "description": "codex_history logical_turn_id inclusive",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/task_id",
+            "description": "codex_history logical_turn_id inclusive"
           },
           "confirm_history_only": {
             "const": true,
-            "description": "Confirm history removal"
+            "description": "Confirm history removal",
+            "type": "boolean"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -3916,66 +3916,63 @@
             "else": {
               "else": {
                 "else": {
-                  "propertyNames": {
-                    "enum": [
-                      "task_id",
-                      "queued_id",
-                      "cursor",
-                      "limit",
-                      "action",
-                      "operation_id"
-                    ]
-                  }
+                  "maxProperties": 4
                 },
                 "if": {
                   "properties": {
                     "action": {
-                      "const": "reorder"
+                      "const": "update"
                     }
                   }
                 },
+                "required": [
+                  "queued_id"
+                ],
                 "then": {
-                  "maxProperties": 4,
                   "required": [
-                    "ordered_ids"
+                    "prompt"
                   ]
                 }
               },
               "if": {
                 "properties": {
                   "action": {
-                    "const": "delete"
+                    "const": "start"
                   }
                 }
               },
               "then": {
-                "maxProperties": 4,
-                "required": [
-                  "queued_id"
-                ]
+                "properties": {
+                  "context_files": false,
+                  "images": false,
+                  "prompt": false,
+                  "skills": false
+                }
               }
             },
             "if": {
               "properties": {
                 "action": {
-                  "const": "update"
+                  "const": "add"
                 }
               }
             },
+            "properties": {
+              "ordered_ids": false
+            },
             "then": {
               "properties": {
-                "ordered_ids": false
+                "queued_id": false
               },
               "required": [
-                "prompt",
-                "queued_id"
+                "prompt"
               ]
             }
           },
           "if": {
             "properties": {
               "action": {
-                "const": "add"
+                "const": "reorder"
               }
             }
           },
@@ -3987,12 +3984,9 @@
             "operation_id"
           ],
           "then": {
-            "properties": {
-              "ordered_ids": false,
-              "queued_id": false
-            },
+            "maxProperties": 4,
             "required": [
-              "prompt"
+              "ordered_ids"
             ]
           }
         },
@@ -4044,7 +4038,7 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -4068,7 +4062,7 @@
             "description": "Listed id, optional for start"
           },
           "skills": {
-            "description": "Enabled codex_skills names",
+            "description": "Exact codex_options enabled_skills names",
             "items": {
               "$ref": "#/$defs/s"
             },
@@ -4161,15 +4155,8 @@
       }
     },
     {
-      "description": "Start code review turn on idle task. Poll codex_events. Approvals via codex_review_request.",
+      "description": "Run code review turn on idle task. Poll codex_events. Approvals via codex_prompt_human.",
       "inputSchema": {
-        "$defs": {
-          "s": {
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
         "additionalProperties": false,
         "else": {
           "else": {
@@ -4214,19 +4201,21 @@
         },
         "properties": {
           "branch": {
-            "$ref": "#/$defs/s",
-            "description": "Comparison base"
+            "description": "Comparison base",
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
           },
           "commit": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/branch",
             "description": "Revision SHA"
           },
           "instructions": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/branch",
             "description": "Custom focus"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -4242,7 +4231,7 @@
             ]
           },
           "task_id": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/branch",
             "description": "codex_list id"
           }
         },
@@ -4321,22 +4310,18 @@
     {
       "description": "List/stop background processes.",
       "inputSchema": {
-        "$defs": {
-          "s": {
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
         "additionalProperties": false,
         "else": {
           "else": {
-            "maxProperties": 3
+            "maxProperties": 4,
+            "required": [
+              "process_id"
+            ]
           },
           "if": {
             "properties": {
               "action": {
-                "const": "terminate"
+                "const": "clean"
               }
             }
           },
@@ -4344,10 +4329,7 @@
             "operation_id"
           ],
           "then": {
-            "maxProperties": 4,
-            "required": [
-              "process_id"
-            ]
+            "maxProperties": 3
           }
         },
         "if": {
@@ -4368,8 +4350,10 @@
             ]
           },
           "cursor": {
-            "$ref": "#/$defs/s",
-            "description": "Process nextCursor"
+            "description": "Process nextCursor",
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
           },
           "limit": {
             "default": 50,
@@ -4379,17 +4363,17 @@
             "type": "integer"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "process_id": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/cursor",
             "description": "Listed process"
           },
           "task_id": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/cursor",
             "description": "codex_list id"
           }
         },
@@ -4510,13 +4494,11 @@
             ]
           },
           "objective": {
-            "description": "Target to pursue",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
+            "$ref": "#/properties/task_id",
+            "description": "Desired outcome"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
@@ -4544,7 +4526,8 @@
           },
           "user_requested": {
             "const": true,
-            "description": "Explicit human request"
+            "description": "Explicit human request",
+            "type": "boolean"
           }
         },
         "required": [
@@ -4614,114 +4597,207 @@
       }
     },
     {
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "description": "List project skills for codex_start/codex_send. Needs existing task.",
+      "description": "Read turn results, captured artifacts or current Codex diff and reported files. No Git audit. Results check budget.",
       "inputSchema": {
         "additionalProperties": false,
+        "else": {
+          "else": {
+            "properties": {
+              "limit": {
+                "default": 65536
+              },
+              "result_id": false,
+              "turn_id": false
+            },
+            "required": [
+              "artifact_id"
+            ]
+          },
+          "if": {
+            "properties": {
+              "view": {
+                "const": "result"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "artifact_id": false,
+              "limit": {
+                "default": 50,
+                "maximum": 200
+              }
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "view": {
+              "const": "diff"
+            }
+          }
+        },
         "properties": {
-          "force_reload": {
-            "default": false,
-            "description": "Refresh native project catalog",
-            "type": "boolean"
+          "artifact_id": {
+            "$ref": "#/properties/task_id",
+            "description": "From result.artifacts"
+          },
+          "limit": {
+            "description": "Result records or artifact bytes",
+            "maximum": 262144,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "default": 0,
+            "description": "Next record or byte",
+            "maximum": 9007199254740991,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "result_id": {
+            "$ref": "#/properties/task_id",
+            "description": "Pin revision across pages"
           },
           "task_id": {
             "description": "codex_list id",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
+          },
+          "turn_id": {
+            "$ref": "#/properties/task_id",
+            "description": "Result turn, default current"
+          },
+          "view": {
+            "description": "Latest diff, turn result, artifact bytes",
+            "enum": [
+              "diff",
+              "result",
+              "artifact"
+            ]
           }
         },
         "required": [
-          "task_id"
+          "task_id",
+          "view"
         ],
+        "then": {
+          "maxProperties": 2
+        },
         "type": "object"
       },
-      "name": "codex_skills",
+      "name": "codex_evidence",
       "outputSchema": {
         "anyOf": [
           {
-            "properties": {
-              "data": {
-                "type": "array"
-              },
-              "ok": {
-                "const": true
-              }
-            },
-            "required": [
-              "data"
-            ]
-          },
-          {
-            "properties": {
-              "error": {
+            "anyOf": [
+              {
+                "properties": {
+                  "artifact": false,
+                  "result": false,
+                  "view": false
+                },
                 "required": [
-                  "code",
-                  "message",
-                  "retryable",
-                  "uncertain",
-                  "next_steps",
-                  "ids"
+                  "task_id",
+                  "turn_id",
+                  "diff_turn_id",
+                  "diff",
+                  "files",
+                  "source"
+                ]
+              },
+              {
+                "properties": {
+                  "artifact": false,
+                  "diff": false,
+                  "view": {
+                    "const": "result"
+                  }
+                },
+                "required": [
+                  "id",
+                  "status",
+                  "view",
+                  "result"
+                ]
+              },
+              {
+                "properties": {
+                  "diff": false,
+                  "result": false,
+                  "view": {
+                    "const": "artifact"
+                  }
+                },
+                "required": [
+                  "id",
+                  "status",
+                  "view",
+                  "artifact"
+                ]
+              }
+            ],
+            "properties": {
+              "artifact": {
+                "properties": {
+                  "artifact_id": {
+                    "type": "string"
+                  },
+                  "next_offset": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "artifact_id",
+                  "next_offset"
                 ],
                 "type": "object"
               },
-              "ok": {
-                "const": false
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "properties": {
-          "result_version": {
-            "const": 1
-          }
-        },
-        "required": [
-          "result_version",
-          "ok"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "annotations": {
-        "openWorldHint": false,
-        "readOnlyHint": true
-      },
-      "description": "Read current turn diff and files. Past via codex_get.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "task_id": {
-            "description": "codex_list id",
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "task_id"
-        ],
-        "type": "object"
-      },
-      "name": "codex_diff",
-      "outputSchema": {
-        "anyOf": [
-          {
-            "properties": {
               "diff": {
                 "type": "string"
+              },
+              "diff_turn_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "files": {
                 "type": "array"
               },
+              "id": {
+                "type": "string"
+              },
               "ok": {
                 "const": true
+              },
+              "result": {
+                "properties": {
+                  "next_offset": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "result_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "result_id",
+                  "next_offset"
+                ],
+                "type": "object"
+              },
+              "source": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
               },
               "task_id": {
                 "type": "string"
@@ -4732,137 +4808,46 @@
                   "null"
                 ]
               }
-            },
-            "required": [
-              "task_id",
-              "turn_id",
-              "diff",
-              "files"
-            ]
-          },
-          {
-            "properties": {
-              "error": {
-                "required": [
-                  "code",
-                  "message",
-                  "retryable",
-                  "uncertain",
-                  "next_steps",
-                  "ids"
-                ],
-                "type": "object"
-              },
-              "ok": {
-                "const": false
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "properties": {
-          "result_version": {
-            "const": 1
-          }
-        },
-        "required": [
-          "result_version",
-          "ok"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "annotations": {
-        "readOnlyHint": true
-      },
-      "description": "Account limits. Task usage via codex_get.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {},
-        "type": "object"
-      },
-      "name": "codex_usage",
-      "outputSchema": {
-        "anyOf": [
-          {
-            "properties": {
-              "ok": {
-                "const": true
-              },
-              "rateLimits": {
-                "type": "object"
-              }
-            },
-            "required": [
-              "rateLimits"
-            ]
-          },
-          {
-            "properties": {
-              "error": {
-                "required": [
-                  "code",
-                  "message",
-                  "retryable",
-                  "uncertain",
-                  "next_steps",
-                  "ids"
-                ],
-                "type": "object"
-              },
-              "ok": {
-                "const": false
-              }
-            },
-            "required": [
-              "error"
-            ]
-          }
-        ],
-        "properties": {
-          "result_version": {
-            "const": 1
-          }
-        },
-        "required": [
-          "result_version",
-          "ok"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Native CLI sessions beyond codex_list. Import claims stopped root.",
-      "inputSchema": {
-        "$defs": {
-          "s": {
-            "maxLength": 100000,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "additionalProperties": false,
-        "else": {
-          "properties": {
-            "cursor": false,
-            "limit": false
-          },
-          "required": [
-            "thread_id",
-            "confirm_stopped",
-            "operation_id"
-          ]
-        },
-        "if": {
-          "properties": {
-            "action": {
-              "const": "list"
             }
+          },
+          {
+            "properties": {
+              "error": {
+                "required": [
+                  "code",
+                  "message",
+                  "retryable",
+                  "uncertain",
+                  "next_steps",
+                  "ids"
+                ],
+                "type": "object"
+              },
+              "ok": {
+                "const": false
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "properties": {
+          "result_version": {
+            "const": 1
           }
         },
+        "required": [
+          "result_version",
+          "ok"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Take ownership of a stopped native root from codex_list. May resume it. Returns a bridge task id.",
+      "inputSchema": {
+        "additionalProperties": false,
         "oneOf": [
           {
             "required": [
@@ -4877,22 +4862,14 @@
         ],
         "properties": {
           "access": {
-            "description": "Import only. Match prior or default write",
+            "description": "Match prior or default write",
             "enum": [
               "read",
               "write"
             ]
           },
-          "action": {
-            "default": "list",
-            "description": "Import takes ownership",
-            "enum": [
-              "list",
-              "import"
-            ]
-          },
           "approval_mode": {
-            "description": "Import only. Match reviewer or inherit",
+            "description": "Match reviewer or inherit",
             "enum": [
               "inherit",
               "ask",
@@ -4906,32 +4883,24 @@
           },
           "confirm_stopped": {
             "const": true,
-            "description": "Stopped in all other clients"
-          },
-          "cursor": {
-            "$ref": "#/$defs/s",
-            "description": "Project nextCursor"
-          },
-          "limit": {
-            "default": 50,
-            "description": "Threads/page",
-            "maximum": 200,
-            "minimum": 1,
-            "type": "integer"
+            "description": "Stopped in all other clients",
+            "type": "boolean"
           },
           "operation_id": {
-            "description": "Fresh or exact retry",
+            "description": "New or exact retry",
             "maxLength": 200,
             "minLength": 1,
             "type": "string"
           },
           "project_id": {
-            "$ref": "#/$defs/s",
+            "$ref": "#/properties/thread_id",
             "description": "codex_projects id"
           },
           "thread_id": {
-            "$ref": "#/$defs/s",
-            "description": "Listed native root"
+            "description": "sessions[].thread_id",
+            "maxLength": 100000,
+            "minLength": 1,
+            "type": "string"
           },
           "workdir": {
             "description": "Absolute project dir",
@@ -4940,65 +4909,37 @@
             "type": "string"
           }
         },
-        "then": {
-          "propertyNames": {
-            "enum": [
-              "workdir",
-              "project_id",
-              "cursor",
-              "limit",
-              "archived",
-              "action"
-            ]
-          }
-        },
+        "required": [
+          "operation_id",
+          "thread_id",
+          "confirm_stopped"
+        ],
         "type": "object"
       },
-      "name": "codex_sessions",
+      "name": "codex_import",
       "outputSchema": {
         "anyOf": [
           {
-            "anyOf": [
-              {
-                "required": [
-                  "id",
-                  "status",
-                  "operation_id"
-                ]
-              },
-              {
-                "required": [
-                  "sessions",
-                  "nextCursor"
-                ]
-              }
-            ],
             "properties": {
               "id": {
                 "type": "string"
               },
-              "nextCursor": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
               "ok": {
                 "const": true
-              },
-              "sessions": {
-                "type": "array"
               },
               "status": {
                 "type": "string"
               },
               "thread_id": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": "string"
               }
-            }
+            },
+            "required": [
+              "id",
+              "status",
+              "thread_id",
+              "operation_id"
+            ]
           },
           {
             "properties": {

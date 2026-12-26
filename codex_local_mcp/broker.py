@@ -7,6 +7,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -101,6 +102,9 @@ async def run_broker(config):
     except BlockingIOError:
         os.close(lock)
         raise BridgeError("Broker is already running")
+    except BaseException:
+        os.close(lock)
+        raise
     store = None
     try:
         store = Store(config.state_dir)
@@ -157,6 +161,8 @@ async def run_broker(config):
                 result = await dispatch(service, "codex_respond", args, human=True)
             elif method == "v04_subagents" and request.get("name") == "codex_subagents":
                 result = await dispatch(service, "codex_subagents", request.get("args", {}), child_snapshots=True)
+            elif method == "v04_plans" and request.get("name") == "codex_plans":
+                result = await dispatch(service, "codex_plans", request.get("args", {}), legacy_plan=True)
             elif method == "native_discovery" and request.get("name") == "codex_sessions":
                 result = await dispatch(service, "codex_sessions", request.get("args", {}), native_discovery=True)
             elif method == "tool":
@@ -467,6 +473,30 @@ async def ping_existing(config):
     return await rpc(config, "ping", timeout=2)
 
 
+def _launch_broker(command, **options):
+    """Own the child's exit status without keeping the launcher alive."""
+    launched = threading.Event()
+    child = None
+
+    def reap():
+        launched.wait()
+        if child is not None:
+            child.wait()
+
+    # Reserve the waiter before spawning. Even cancellation during readiness
+    # or a stop requested by a different client must leave one owner.
+    try:
+        threading.Thread(target=reap, daemon=True, name="mcp-broker-reaper").start()
+    except RuntimeError as exc:
+        raise BridgeError("Cannot start the broker monitor", code="transport_unavailable",
+                          retryable=True, uncertain=False) from exc
+    else:
+        child = subprocess.Popen(command, **options)
+        return child
+    finally:
+        launched.set()
+
+
 async def ensure_broker(config):
     if isinstance(config, ParsedConfig):
         config = config.runtime
@@ -500,7 +530,7 @@ async def ensure_broker(config):
             if config.path:
                 command.extend(["--config", str(config.path)])
             command.append("broker")
-            child = subprocess.Popen(command,
+            child = _launch_broker(command,
                 cwd=str(Path(__file__).resolve().parent.parent),
                 env=config.subprocess_environment(),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
@@ -509,11 +539,7 @@ async def ensure_broker(config):
             os.close(log)
         while time.monotonic() < deadline:
             try:
-                result = await rpc(config, "ping", timeout=2)
-                # Do not wait for the daemon lifetime. Reap only a child that
-                # lost the startup race; a live daemon is intentionally detached.
-                child.poll()
-                return result
+                return await rpc(config, "ping", timeout=2)
             except (FileNotFoundError, ConnectionRefusedError):
                 if child.poll() is not None:
                     raise BridgeError("Broker failed to start; inspect the private broker.log")

@@ -35,6 +35,9 @@ class WireInventoryTest(unittest.TestCase):
                                    "thread/closed", "thread/settings/updated"})
         self.assertLessEqual({method for method, level in NATIVE_SERVER_REQUESTS.items() if level == REQUIRED}, incoming)
         self.assertEqual(fixture["codex_version"], "codex-cli 0.167.0")
+        skills = [skill for frame in fixture["messages"] if frame.get("reply_to") == "skills/list"
+                  for group in frame["message"]["result"]["data"] for skill in group["skills"]]
+        self.assertEqual([(s["name"], s["path"]) for s in skills], [("fixture-skill", "/fixture/fixture-skill/SKILL.md")])
         self.assertEqual(THREAD_SAFETY_FIELDS, ("activePermissionProfile", "cwd", "runtimeWorkspaceRoots", "approvalPolicy",
                                                 "approvalsReviewer", "sandbox"))
 

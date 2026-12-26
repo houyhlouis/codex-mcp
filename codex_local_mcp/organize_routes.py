@@ -1,8 +1,23 @@
 """Serve recovery choices without changing claim revisions or operation receipts."""
 
+import re
+
 from . import processes
 from .catalog_routes import available, public_route, task_snapshot
 from .results import tool_result
+from .security import BridgeError
+
+
+# v0.4 listed up to eight archived owners independently of its 32-claim
+# window. Recognize a complete, standalone bridge step without capturing
+# either identifier. The prose cannot supply a missing owner or authority.
+_OLD_ARCHIVE_STEP = re.compile(
+    r"For archived task \S+, use codex_archive action=unarchive, then codex_resume; "
+    r"or use codex_delete with confirm_thread_id=\S+")
+
+
+def _handoff(profile):
+    return "v0.4-full" if profile.legacy else "full"
 
 
 def _matches(text, key, thread_id=None, *, warning=False):
@@ -43,7 +58,7 @@ def prepare(error):
         return error
     if code == "state_conflict":
         key, thread = ids.get("task_id"), ids.get("thread_id")
-        if not key or not thread:
+        if not key or "thread_id" not in ids:
             return error
         old = processes.archived_guidance({"id": key, "thread_id": thread})
         if error.get("message") not in ("This conversation is archived. " + old, processes.MESSAGE + ". " + old):
@@ -56,15 +71,25 @@ def prepare(error):
         # Release receipts identified the blocking task in the claims and
         # described the archive choice in its own dedicated next_steps entry.
         if not owners:
-            owners = [{"task_id": key} for key in ids.get("task_ids", [])
-                      if any(_matches(step, key) for step in steps)]
+            keys = ids.get("task_ids", [])
+            owners = [{"task_id": key} for key in keys if any(_matches(step, key) for step in steps)]
+            total = error.get("blocking_claims_total")
+            if (type(total) is int and total > len(error["blocking_claims"])
+                    and any(isinstance(step, str) and _OLD_ARCHIVE_STEP.fullmatch(step)
+                            and not any(_matches(step, o["task_id"]) for o in owners) for step in steps)):
+                inspect = "Inspect codex_list and codex_get view=reconciliation to verify all owners and surviving processes."
+                return {**error, "message": "Workspace retained. This receipt omitted an archived owner. " + inspect,
+                        "next_steps": [inspect], "recovery_action": "inspect_archived"}
         if not owners:
             return error
         # Historical prose can contain arbitrary paths and nested claim errors.
         # Render this branch from typed metadata without editing those strings.
         message = "Workspace retained. Inspect codex_get workspace_claims and check for surviving processes."
         if code == "workspace_read_unavailable":
-            message += " Native activity could not be verified."
+            message += " Native activity could not be verified. Install a tested Codex version and restart."
+            # The generic retry would try to resume an owner before it has
+            # been restored. Only this exact bridge instruction is obsolete.
+            steps = [s for s in steps if s not in BridgeError.CODES[code][3]]
         steps = [s for s in steps if s not in (processes.MESSAGE,
                  "Use codex_resume with a new operation_id to re-check native state")
                  and not any(_matches(s, o["task_id"], o.get("thread_id")) for o in owners)]
@@ -76,16 +101,17 @@ def prepare(error):
 
 def failure(error, profile):
     current = error if error.get("recovery_action") == "restore_archived" else prepare(error)
-    if current.get("recovery_action") != "restore_archived" or not current.get("archived_owners"):
+    if current.get("recovery_action") not in ("restore_archived", "inspect_archived"):
         return error
     message = current["message"]
     if current.get("uncertain"):
         message += " Outcome uncertain. Inspect the task and its events before any new action."
-    advice = [_guidance(o["task_id"], o.get("thread_id"), profile) for o in current["archived_owners"]]
+    advice = [_guidance(o["task_id"], o.get("thread_id"), profile) for o in current.get("archived_owners", [])]
     steps = [profile.restart] if profile.base == "core" else [*current["next_steps"], *advice]
     if profile.base == "core":
         advice = [profile.restart]
-    return {**current, "message": " ".join([message, *advice]), "next_steps": steps}
+    return {**current, "message": " ".join([message, *advice]), "next_steps": steps,
+            "recovery_profile": _handoff(profile)}
 
 
 def _claims(owner, profile, threads):
@@ -125,7 +151,7 @@ def _recovery(owner, profile):
                 item = {**item, "tool": op.name, "arguments": {**args, op.field: choice}}
         elif profile.base == "core" and name and (not available(name, profile) or name == "codex_resume" and key in archived):
             if key not in handoffs:
-                visible.append({"handoff": "v0.4-full" if profile.legacy else "full", "task_id": key,
+                visible.append({"handoff": _handoff(profile), "task_id": key,
                                 "reason": _guidance(key, None, profile)})
                 handoffs.add(key)
             continue

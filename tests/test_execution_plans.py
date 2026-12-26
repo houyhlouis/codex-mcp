@@ -49,7 +49,7 @@ class ExecutionPlanTest(ServiceHarness):
             return await original(method, params, **kwargs)
         self.service.backend.call = record
 
-    async def test_diamond_success_waits_for_native_results_and_passes_only_references(self):
+    async def test_diamond_success_waits_for_native_results_and_withholds_foreign_references(self):
         sent, original = [], self.service.backend.call
         async def record(method, params, **kwargs):
             if method == "turn/start":
@@ -65,6 +65,8 @@ class ExecutionPlanTest(ServiceHarness):
         self.assertNotIn("Dependency references", sent[0])
         for node, prompt in zip(final["nodes"][1:], sent[1:]):
             self.assertIn("Dependency references only", prompt)
+            self.assertIn("References from other projects are withheld", prompt)
+            self.assertIn("ask_parent", prompt)
             self.assertNotIn("Fixture summary", prompt)
         for node in final["nodes"]:
             ref = node["result_ref"]
@@ -73,7 +75,9 @@ class ExecutionPlanTest(ServiceHarness):
             self.assertIsNotNone(ref["result_id"])
             task = self.service.get(node["task_id"])
             self.assertEqual((task["plan_id"], task["plan_node_id"]), (result["plan_id"], node["id"]))
-        self.assertIn(final["nodes"][0]["result_ref"]["result_id"], sent[1])
+            for prompt in sent:
+                self.assertNotIn(node["task_id"], prompt)
+                self.assertNotIn(node["result_ref"]["result_id"], prompt)
 
     async def test_acknowledgement_done_is_not_a_completed_node(self):
         result = await self.submit(self.spec(self.node("root", prompt="hold"), self.node("child", after=("root",))))
@@ -152,11 +156,11 @@ class ExecutionPlanTest(ServiceHarness):
         path.mkdir()
         value = self.spec(self.node("large", target={"workdir": str(path)}))
         original, calls = execution_plans.plans.validate, []
-        def validating(spec):
+        def validating(spec, **options):
             calls.append(spec)
             if len(calls) == 3:  # Input validation, identity lookup, then resolved scope.
                 raise plans.PlanError("too_large", "Plan exceeds 65536 UTF-8 bytes.")
-            return original(spec)
+            return original(spec, **options)
         with patch.object(execution_plans.plans, "validate", validating), self.assertRaises(BridgeError) as error:
             await self.submit(value, "resolved-invalid")
         self.assertEqual(error.exception.code, "invalid_arguments")

@@ -2,13 +2,17 @@
 
 import asyncio
 import json
+import os
 import time
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 
 from .catalog_routes import step
-from . import plans, processes
+from . import plans, processes, projects
 from .lifecycle import TERMINAL
-from .security import BridgeError, redact, within
+from .operation_contracts import OPERATIONS
+from .security import BridgeError, redact
 from .tools import dispatch, bounded_result, error_envelope, arguments, BY_NAME, legacy_operation_arguments
 
 TABLES = ("plans", "plan_nodes")
@@ -36,14 +40,50 @@ def invalid(error):
     return BridgeError(str(error), code="invalid_arguments", details={"plan_error": error.code})
 
 
+@dataclass(frozen=True)
+class DispatchScope:
+    operation: str
+    project_id: str
+    path: Path
+    directory: os.stat_result
+    task_id: str | None
+    thread_id: str | None
+
+    def check(self, service, task=None):
+        """Keep the accepted project and conversation through admission and native writes."""
+        try:
+            selected = service.select_project(project_id=self.project_id, register=False)
+            if (Path(selected["path"]) != self.path
+                    or not os.path.samestat(self.directory, self.path.stat(follow_symlinks=False))):
+                raise ValueError
+            if self.task_id:
+                task = service.store.task_head(self.task_id) if task is None else task
+                if task["id"] != self.task_id or task.get("thread_id") != self.thread_id:
+                    raise ValueError
+            if task:
+                live = service.trust.live.get(task.get("thread_id"))
+                if (task["project_id"] != self.project_id or Path(task["project"]) != self.path
+                        or Path(task.get("native_cwd", task["project"])) != self.path
+                        or live and (live.task_id != task["id"] or Path(live.project) != self.path or Path(live.cwd) != self.path)):
+                    raise ValueError
+        except (BridgeError, OSError, KeyError, TypeError, ValueError, RuntimeError):
+            raise BridgeError("The plan node's project or conversation changed before execution.",
+                              code="scope_unverified") from None
+
+
 class Scheduler:
     def __init__(self, service):
         self.service, self.store, self.db = service, service.store, service.store.db
         self.worker, self.jobs, self.wait_versions, self.attempt_versions = None, {}, {}, {}
         self.live_starts = {}
+        self._scope = ContextVar("plan_dispatch", default=None)
         self.dirty, self.version = False, 0
         self.clock = time.time
         self.enabled = bool(self.db.execute("SELECT 1 FROM plans WHERE done=0 LIMIT 1").fetchone())
+
+    def scope(self, operation):
+        scope = self._scope.get()
+        return scope if scope and scope.operation == operation else None
 
     def record(self, identity):
         row = self.db.execute("SELECT * FROM plans WHERE id=?", (identity,)).fetchone()
@@ -101,54 +141,111 @@ class Scheduler:
                     (*fields.values(), identity, node_id))
                 self.db.execute("UPDATE plans SET revision=revision+1,updated_at=? WHERE id=?", (self.clock(), identity))
 
-    def submit(self, spec):
-        from .projects import project_record
+    def _exists(self, identity):
+        self.check_expired(identity)
+        return bool(self.db.execute("SELECT 1 FROM plans WHERE id=?", (identity,)).fetchone())
+
+    def _resolve(self, node):
+        target = node["target"]
+        try:
+            path = Path(self.service.select_project(**target, register=False)["path"])
+            key = projects.project_id(path)
+        except (BridgeError, OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            raise plans.PlanError("invalid_target", f"Node {node['id']} needs an available project or an "
+                "accessible directory outside private storage without symlinks.") from exc
+        if target.get("project_id", key) != key or redact(str(path)) != str(path):
+            raise plans.PlanError("invalid_target", f"Node {node['id']} project could not be verified. Select its directory again.")
+        return key, path
+
+    def _prepare(self, spec, *, submitting=False):
+        """Check the graph and resolve each start without granting or registering anything."""
         try:
             canonical = plans.validate(spec)
             for node in canonical["nodes"]:
                 if node["action"] != "start" and "node" not in node["target"]:
                     raise plans.PlanError("invalid_target", "send and review nodes must name an earlier start node as target")
-                if redact(node["prompt"]) != node["prompt"] or redact(canonical["name"]) != canonical["name"]:
-                    raise plans.PlanError("invalid_plan", "A plan stores its prompts until they run; remove the value that looks like a password, token or key from node " + node["id"] + " and submit again")
-            existing = plans.plan_id(canonical)
-            self.check_expired(existing)
-            if self.db.execute("SELECT 1 FROM plans WHERE id=?", (existing,)).fetchone():
-                self.enabled = True
-                self.schedule()
-                return self.inspect(existing)
+            if redact(canonical) != canonical:
+                raise plans.PlanError("invalid_plan", "A plan stores its prompts and settings. Remove values that look like passwords, tokens or keys.")
+            # A saved canonical plan is also an inspection handle. Keep it
+            # usable after a project disappears. Preview always checks live scope.
+            identity = plans.plan_id(canonical)
+            if self._exists(identity) and submitting:
+                return identity, canonical, {}, True
             resolved = {}
             for node in canonical["nodes"]:
                 target = node["target"]
                 if "node" in target:
                     continue
-                try:
-                    descriptor = self.service.select_project(**target, register=False)
-                except BridgeError as exc:
-                    raise plans.PlanError("invalid_target", f"Node {node['id']} target is unavailable: {exc}") from exc
-                resolved[node["id"]] = descriptor["path"]
+                key, path = self._resolve(node)
+                resolved[node["id"]] = path
+                node["target"] = {"project_id": key}
             by_id = {n["id"]: n for n in canonical["nodes"]}
             for left, right in canonical["needs_resolution"]:
-                paths = [Path(resolved[by_id[n]["target"].get("node", n)]) for n in (left, right)]
-                if within(paths[0], paths[1]) or within(paths[1], paths[0]):
+                paths = [resolved[by_id[n]["target"].get("node", n)] for n in (left, right)]
+                if self.service.managed_worktrees.overlaps(*paths):
                     raise plans.PlanError("same_workspace_parallel", f"Nodes {left} and {right} may run in the same workspace; add a dependency.")
-            for node in canonical["nodes"]:
-                if node["id"] in resolved:
-                    node["target"] = {"project_id": project_record(resolved[node["id"]])["id"]}
             canonical = plans.validate(canonical)
             identity = plans.plan_id(canonical)
-            self.check_expired(identity)
-            with self.store.transaction():
-                for path in resolved.values():
-                    self.service.register_project(Path(path))
-                if not self.db.execute("SELECT 1 FROM plans WHERE id=?", (identity,)).fetchone():
-                    now = self.clock()
-                    state = {"nodes": {n["id"]: {"status": "pending", "since": now, "task_id": None, "result_ref": None} for n in canonical["nodes"]}}
-                    first = plans.step(canonical, state, now)
-                    self.db.execute("INSERT INTO plans VALUES (?,?,?,?,1,0,?,0,?)", (identity, json.dumps(canonical), now, now, first["outcome"], json.dumps(first)))
-                    self.db.executemany("INSERT INTO plan_nodes VALUES (?,?,?,'pending',?,NULL,NULL,NULL,0,NULL,'{}')",
-                        ((identity, node["id"], pos, now) for pos, node in enumerate(canonical["nodes"])))
+            return identity, canonical, resolved, self._exists(identity)
         except plans.PlanError as exc:
             raise invalid(exc) from exc
+
+    def _conflicts(self, workspaces):
+        # Read only the columns used by admission. Neither inspect a blocking
+        # task nor publish another project's identifiers, paths or errors.
+        # Bound the snapshot to the plan size and the configured task limit,
+        # independent of the number of native child and process claims.
+        families, busy = set(), set()
+        def observe(family, project):
+            if family is not None and len(families) < self.service.config.max_tasks:
+                families.add(family)
+            for key, workspace in workspaces.items():
+                if key not in busy and self.service.managed_worktrees.overlaps(workspace, project):
+                    busy.add(key)
+        for family, project in self.db.execute("SELECT family_id,project FROM workspace_claims WHERE state!='inactive'"):
+            observe(family, project)
+        for reservation in self.service.managed_worktrees.reservations():
+            family = None if reservation["operation_id"] in self.service.project_operations else reservation["family_id"]
+            observe(family, reservation["project"])
+        conflicts = []
+        if busy:
+            conflicts.append({"code": "workspace_busy", "nodes": [key for key in workspaces if key in busy],
+                "message": "A claim or reservation overlaps this workspace. Wait for release or pick a separate project."})
+        if len(families) >= self.service.config.max_tasks:
+            conflicts.append({"code": "max_tasks", "nodes": list(workspaces),
+                "message": "The concurrent task limit is full. Wait for a task family to finish."})
+        return conflicts
+
+    def validate(self, spec):
+        identity, canonical, resolved, existing = self._prepare(spec)
+        starts = {n["id"]: n for n in canonical["nodes"] if n["action"] == "start"}
+        defaults = OPERATIONS["codex_start"].defaults
+        workspaces, nodes = {}, []
+        for node in canonical["nodes"]:
+            start = starts[node["target"].get("node", node["id"])]
+            path = resolved[start["id"]]
+            workspaces[node["id"]] = path
+            nodes.append({"id": node["id"], "action": node["action"], "after": node["after"],
+                "start_node": start["id"], "scope": {**start["target"], "workdir": str(path)},
+                "settings": {"model": None, "effort": None, "service_tier": None, **defaults, **start.get("settings", {})}})
+        return {"plan_id": identity, "existing": existing, "max_parallel": canonical["max_parallel"],
+                "nodes": nodes, "conflicts": self._conflicts(workspaces)}
+
+    def submit(self, spec):
+        identity, canonical, resolved, existing = self._prepare(spec, submitting=True)
+        if not existing:
+            now = self.clock()
+            state = {"nodes": {n["id"]: {"status": "pending", "since": now, "task_id": None, "result_ref": None} for n in canonical["nodes"]}}
+            try:
+                first = plans.step(canonical, state, now)
+            except plans.PlanError as exc:
+                raise invalid(exc) from exc
+            with self.store.transaction():
+                for path in dict.fromkeys(resolved.values()):
+                    self.service.register_project(path)
+                self.db.execute("INSERT INTO plans VALUES (?,?,?,?,1,0,?,0,?)", (identity, json.dumps(canonical), now, now, first["outcome"], json.dumps(first)))
+                self.db.executemany("INSERT INTO plan_nodes VALUES (?,?,?,'pending',?,NULL,NULL,NULL,0,NULL,'{}')",
+                    ((identity, node["id"], pos, now) for pos, node in enumerate(canonical["nodes"])))
         self.enabled = True
         self.schedule()
         return self.inspect(identity)
@@ -223,7 +320,9 @@ class Scheduler:
             "outcome": plan["outcome"], "nodes": summaries, "decision": json.loads(plan["decision"]), "next_steps": pending[:32]}
 
     async def call(self, action, spec=None, plan_id=None, offset=0, limit=20):
-        if action == "submit":
+        if action == "validate":
+            result = self.validate(spec)
+        elif action == "submit":
             result = self.submit(spec)
         elif action == "inspect":
             result = self.inspect(plan_id)
@@ -232,16 +331,15 @@ class Scheduler:
             result = {"plans": [{"plan_id": r["id"], **{k: r[k] for k in ("created_at", "updated_at", "outcome")},
                 "done": bool(r["done"]), "cancel_requested": bool(r["cancel_requested"])} for r in rows[:limit]],
                 "next_offset": offset + limit if len(rows) > limit else None}
-        else:
+        elif action == "cancel":
             self.record(plan_id)
             cancel_jobs = []
             with self.store.transaction():
                 self.db.execute("UPDATE plans SET cancel_requested=1,revision=revision+1,updated_at=? WHERE id=? AND cancel_requested=0 AND done=0", (self.clock(), plan_id))
                 for node in self.nodes(plan_id):
                     if node["status"] == "dispatching" and not self.db.execute("SELECT 1 FROM operations WHERE id=?", (node["operation_id"],)).fetchone():
-                        # Operation admission is durable before any native I/O.
-                        # No row means this dispatch has not been accepted.
-                        self.update(plan_id, node["node_id"], {"status": "cancelled"}, data={"reason": "cancelled_before_dispatch"})
+                        if self._unadmitted(node):
+                            self.update(plan_id, node["node_id"], {"status": "cancelled"}, data={"reason": "cancelled_before_dispatch"})
                         job = self.jobs.get(("dispatch", plan_id, node["node_id"]))
                         if job:
                             cancel_jobs.append(job)
@@ -256,6 +354,8 @@ class Scheduler:
                 job.cancel()
             self.schedule()
             result = self.inspect(plan_id)
+        else:
+            raise BridgeError("Unknown dependency plan action", code="invalid_arguments")
         return {"action": action, **result}
 
     def bind(self, operation_id, task_id, *, token=None, turn_id=None):
@@ -349,6 +449,36 @@ class Scheduler:
             data={"reason": error["code"], "error": bounded_result(error, 8192)})
         return True
 
+    def preserve_admissions(self):
+        # Transient admission rows are cleared on restart. A row without its
+        # corresponding operation is evidence of incomplete durable state.
+        rows = self.db.execute("""SELECT n.plan_id,n.node_id FROM admissions a
+            JOIN plan_nodes n ON n.operation_id=a.operation_id
+            LEFT JOIN operations o ON a.operation_id=o.id
+            WHERE o.id IS NULL AND n.status IN ('dispatching','running')""").fetchall()
+        for row in rows:
+            self.update(row["plan_id"], row["node_id"], {"status": "uncertain"},
+                        data={"reason": "execution_uncertain", "reconciled": False})
+
+    def _unadmitted(self, node):
+        """With no operation row, only a proven pre-admission job may resume or cancel."""
+        if node["status"] == "uncertain":
+            return False
+        data = json.loads(node["data"])
+        operation, identity, node_id = node["operation_id"], node["plan_id"], node["node_id"]
+        args = data.get("dispatch_arguments")
+        evidence = self.db.execute("""SELECT 1 FROM operation_details WHERE id=?
+            UNION ALL SELECT 1 FROM operation_tombstones WHERE id=?
+            UNION ALL SELECT 1 FROM resource_reservations WHERE id=?
+            UNION ALL SELECT 1 FROM admissions WHERE operation_id=? LIMIT 1""", (operation,) * 4).fetchone()
+        if (node["status"] != "dispatching" or evidence or node["turn_id"] or data.get("start_token")
+                or not isinstance(args, dict) or args.get("request_id") != operation
+                or (data.get("tool") == "codex_start" and node["task_id"])
+                or operation != f"plan:{identity}:{node_id}:{node['attempt']}"):
+            self.update(identity, node_id, {"status": "uncertain"}, data={"reason": "execution_uncertain", "reconciled": False})
+            return False
+        return True
+
     def recover(self):
         for node in self.db.execute("SELECT n.* FROM plan_nodes n JOIN plans p ON p.id=n.plan_id WHERE p.done=0 AND n.status IN ('running','dispatching')").fetchall():
             operation = self.db.execute("SELECT state,fingerprint,result,json_extract(result,'$.operation_rejected') rejected,json_extract(result,'$.error_data.code') code FROM operations WHERE id=?", (node["operation_id"],)).fetchone()
@@ -410,6 +540,7 @@ class Scheduler:
     async def run(self):
         self.service.current_operation.set(None)
         self.service.operation_context.set(None)
+        self._scope.set(None)
         while self.dirty and not self.service.shutting_down:
             self.dirty = False
             for row in self.db.execute("SELECT id,spec,cancel_requested FROM plans WHERE done=0 ORDER BY created_at,id").fetchall():
@@ -419,6 +550,7 @@ class Scheduler:
                 decision = self.decide(identity, canonical)
                 for skipped in decision["skip"]:
                     self.update(identity, skipped["id"], {"status": skipped["status"]}, data={"reason": skipped["reason"]})
+                failed = False
                 for node_id in decision["dispatch"]:
                     node = next(n for n in self.nodes(identity) if n["node_id"] == node_id)
                     if node["status"] == "pending":
@@ -426,8 +558,14 @@ class Scheduler:
                         state = self.state(identity)["nodes"]
                         since = max([node["since"], *(state[parent]["since"] for parent in spec["after"])])
                         self.update(identity, node_id, {"status": "ready", "since": since})
-                    if self.wait_versions.get((identity, node_id), -1) < self.version:
-                        self.launch(identity, canonical, node_id)
+                    if (self.wait_versions.get((identity, node_id), -1) < self.version
+                            and not self.launch(identity, canonical, node_id)):
+                        # A synchronous refusal invalidates this entire decision.
+                        # Recompute skips and dispatches before starting more work.
+                        failed = self.dirty = True
+                        break
+                if failed:
+                    continue
                 for node_id in decision["interrupt"]:
                     self.launch_cancel(identity, node_id)
                 if row["cancel_requested"]:
@@ -493,24 +631,24 @@ class Scheduler:
             self.update(identity, node["node_id"], {"status": "failed"}, reconciled=node["status"] == "uncertain",
                 data={"reason": "task_deleted", "reconciled": False})
             return
+        if operation is None:
+            if self._unadmitted(node):
+                if cancelled:
+                    self.update(identity, node["node_id"], {"status": "cancelled"}, data={"reason": "cancelled_before_dispatch"})
+                else:
+                    self.launch_existing(identity, node)
+            return
         if cancelled and node["status"] == "uncertain":
             job = self.service.operation_tasks.get(node["operation_id"])
             reservation = self.db.execute("""SELECT 1 FROM resource_reservations WHERE id=?
                 AND (token IS NOT NULL OR native_key IS NOT NULL OR turn_id IS NOT NULL)""", (node["operation_id"],)).fetchone()
             expired = self.db.execute("SELECT 1 FROM operation_tombstones WHERE id=?", (node["operation_id"],)).fetchone()
             unsent = (not data.get("start_token") and not node["turn_id"] and not reservation and not expired
-                and (not operation or operation["state"] != "done") and (not job or job.done()))
+                and operation["state"] != "done" and (not job or job.done()))
             if unsent:
                 self.update(identity, node["node_id"], {"status": "failed"}, reconciled=True,
                     data={"reason": "cancelled_before_execution", "reconciled": False})
                 return
-        if operation is None:
-            if node["status"] == "dispatching":
-                if self.record(identity)["cancel_requested"]:
-                    self.update(identity, node["node_id"], {"status": "cancelled"}, data={"reason": "cancelled_before_dispatch"})
-                else:
-                    self.launch_existing(identity, node)
-            return
         if node["status"] == "uncertain" and not data.get("reconciled"):
             return
         if operation["state"] == "done" and operation["rejected"]:
@@ -587,37 +725,91 @@ class Scheduler:
         else:
             self.update(identity, node["node_id"], {"status": "failed"}, data={"reason": code}, reconciled=node["status"] == "uncertain")
 
-    def launch(self, identity, canonical, node_id):
-        key = ("dispatch", identity, node_id)
-        if key in self.jobs:
-            return
-        node = next(n for n in self.nodes(identity) if n["node_id"] == node_id)
-        spec = next(n for n in canonical["nodes"] if n["id"] == node_id)
-        operation = f"plan:{identity}:{node_id}:{node['attempt']}"
-        self.attempt_versions[(identity, node_id)] = self.version
+    def _dispatch_arguments(self, identity, canonical, spec, operation):
+        state = self.state(identity)["nodes"]
         prompt = spec["prompt"]
-        handoff = plans.handoff_text(canonical, node_id, self.state(identity)["nodes"])
+        handoff = plans.handoff_text(canonical, spec["id"], state) if prompt or spec["action"] == "review" else ""
         if handoff:
             prompt += "\n\n" + handoff
         args = {"request_id": operation}
         if spec["action"] == "start":
-            args.update(spec["target"], prompt=prompt)
+            args.update(spec["target"], prompt=prompt, **spec.get("settings", {}))
         else:
-            parent = next(n for n in self.nodes(identity) if n["node_id"] == spec["target"]["node"])
-            args["task_id"] = parent["task_id"]
+            args["task_id"] = state[spec["target"]["node"]]["task_id"]
             if spec["action"] == "send":
                 args["prompt"] = prompt
             elif prompt:
                 args.update(target="custom", instructions=("Review uncommitted changes in this project.\n\n" if not spec["prompt"] else "") + prompt)
+        return args
+
+    def _start_dispatch(self, identity, canonical, spec, args):
+        # Waiting on a dependency may outlive the project's registration.
+        # Check the destination again before binding or forwarding a prompt.
+        node_id = spec["id"]
+        start_id = spec["target"].get("node", node_id)
+        start = next(n for n in canonical["nodes"] if n["id"] == start_id)
+        task = None
+        try:
+            if not spec["prompt"] and spec["action"] != "review":
+                raise plans.PlanError("invalid_plan", f"Node {node_id} needs a nonempty prompt.")
+            key, path = self._resolve(start)
+            try:
+                directory = path.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise plans.PlanError("invalid_target", f"Node {node_id} project became unavailable.") from exc
+            if "task_id" in args:
+                task = self.store.task_head(args["task_id"])
+                if task.get("project_id") != key or not isinstance(task.get("project"), str) or Path(task["project"]) != path:
+                    raise plans.PlanError("invalid_target", f"Node {node_id} task no longer belongs to its start project.")
+        except (plans.PlanError, BridgeError) as exc:
+            error = invalid(exc) if isinstance(exc, plans.PlanError) else exc
+            self.update(identity, node_id, {"status": "failed"}, data={"reason": error.code, "error": error.as_dict()})
+            return False
+        if "task_id" in args:
+            self.bind(args["request_id"], args["task_id"])
+        scope = DispatchScope(args["request_id"], key, path, directory, args.get("task_id"),
+                              task.get("thread_id") if task else None)
+        # The worker and the shielded operation inherit the binding even if
+        # dispatch is cancelled while waiting for a native acknowledgement.
+        token = self._scope.set(scope)
+        try:
+            self.start_job(("dispatch", identity, node_id), self.execute(identity, node_id, "codex_" + spec["action"], args))
+        finally:
+            self._scope.reset(token)
+        return True
+
+    def launch(self, identity, canonical, node_id):
+        key = ("dispatch", identity, node_id)
+        if key in self.jobs:
+            return True
+        node = next(n for n in self.nodes(identity) if n["node_id"] == node_id)
+        spec = next(n for n in canonical["nodes"] if n["id"] == node_id)
+        operation = f"plan:{identity}:{node_id}:{node['attempt']}"
+        self.attempt_versions[(identity, node_id)] = self.version
+        args = self._dispatch_arguments(identity, canonical, spec, operation)
         self.update(identity, node_id, {"status": "dispatching", "operation_id": operation}, data={"dispatch_arguments": args, "tool": "codex_" + spec["action"], "reason": None, "ready_since": node["since"]})
-        if args.get("task_id"):
-            self.bind(operation, args["task_id"])
-        self.start_job(key, self.execute(identity, node_id, "codex_" + spec["action"], args))
+        return self._start_dispatch(identity, canonical, spec, args)
 
     def launch_existing(self, identity, node):
         data = json.loads(node["data"])
-        if data.get("dispatch_arguments") and data.get("tool"):
-            self.start_job(("dispatch", identity, node["node_id"]), self.execute(identity, node["node_id"], data["tool"], data["dispatch_arguments"]))
+        operation, node_id = node["operation_id"], node["node_id"]
+        # Older unsent jobs may include references from other projects.
+        # Derive this unadmitted request from the original, immutable plan.
+        canonical = self.canonical(self.record(identity))
+        states = self.state(identity)["nodes"]
+        if any(spec["on_failure"] == "stop" and states[spec["id"]]["status"] == "failed"
+               for spec in canonical["nodes"]):
+            self.update(identity, node_id, {"status": "skipped"}, data={"reason": "plan_stopped"})
+            return
+        spec = next(n for n in canonical["nodes"] if n["id"] == node_id)
+        args = self._dispatch_arguments(identity, canonical, spec, operation)
+        tool = "codex_" + spec["action"]
+        if data.get("tool") != tool or (node["task_id"] and node["task_id"] != args.get("task_id")):
+            self.update(identity, node_id, {"status": "uncertain"}, data={"reason": "execution_uncertain", "reconciled": False})
+            return
+        if args != data["dispatch_arguments"]:
+            self.update(identity, node_id, data={"dispatch_arguments": args})
+        self._start_dispatch(identity, canonical, spec, args)
 
     def start_job(self, key, work):
         if key in self.jobs:

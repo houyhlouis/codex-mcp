@@ -5,6 +5,7 @@ import re
 
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES, has_tasks, has_form
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.tools import dispatch
 from tests.helpers import normalise_bridge_version
 
@@ -63,11 +64,18 @@ def normalise_modern(value, base):
     return normalise_bridge_version(replace(value))
 
 
-async def capture_modern_wire(capabilities=None):
+async def capture_modern_wire(capabilities=None, *, profile=ToolProfile.FULL):
     from tests.test_mcp_modern import ModernMCPTest, FORM_CAPS
     case = ModernMCPTest()
     await case.asyncSetUp()
+    case.adapter.profile = profile
     capabilities = FORM_CAPS if capabilities is None else capabilities
+
+    def prompt(pending_id):
+        if profile.legacy:
+            return {"name": "codex_review_request", "arguments": {"request_id": pending_id}}
+        return {"name": "codex_prompt_human", "arguments": {"pending_request_id": pending_id}}
+
     async def request(identifier, method, params=None, caps=None):
         frame = {"jsonrpc": "2.0", "id": identifier, "method": method, "params": {**(params or {}),
             "_meta": {META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: capabilities if caps is None else caps}}}
@@ -86,7 +94,7 @@ async def capture_modern_wire(capabilities=None):
         task = case.store.all("tasks")[0]
         await case.until(task["id"], ("waiting",))
         pending_id = case.service.requests(task["id"])[0]["id"]
-        await request("review-no-form", "tools/call", {"name": "codex_review_request", "arguments": {"pending_request_id": pending_id}}, {})
+        await request("review-no-form", "tools/call", prompt(pending_id), {})
         if has_tasks(capabilities):
             task_id = created["result"]["taskId"]
             await request("missing-capability", "tasks/get", {"taskId": task_id}, {})
@@ -111,7 +119,7 @@ async def capture_modern_wire(capabilities=None):
         await dispatch(case.service, "codex_send", {"task_id": task["id"], "prompt": "approval", "operation_id": "wire-modern-review"})
         await case.until(task["id"], ("waiting",))
         pending_id = case.service.requests(task["id"])[0]["id"]
-        params = {"name": "codex_review_request", "arguments": {"pending_request_id": pending_id}}
+        params = prompt(pending_id)
         review = await request("review", "tools/call", params)
         if has_form(capabilities):
             key = next(iter(review["result"]["inputRequests"]))

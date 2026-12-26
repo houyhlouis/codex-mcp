@@ -10,8 +10,15 @@ Codex MCP 是面向**本地单用户**的集成工具。它假定主代理、bro
 - `serve` 通过 **Unix 套接字**（macOS/Linux）或**命名管道**（Windows）与 broker 通信。服务器不监听 TCP 或 HTTP 端口。
 - Unix 套接字的权限为 `0600`，所在文件夹的权限为 `0700`，连接时还会检查对端的用户 ID。Windows 命名管道为你的账户和 SYSTEM 显式设置了 DACL，拒绝远程客户端，并检查对端进程是否属于你的账户且未受限。
 - 在运行任何工具之前，broker 会检查客户端是否与自己的身份标识匹配。除了服务器版本和设置，身份标识还包括实际生效的 Codex 主目录（由 `CODEX_HOME` 指定，未设置或为空时使用 `~/.codex`）。
-- broker 只接受已登记的内部操作（当前默认 `full` 公开 `29` 个工具，可选 `core` 公开 `16` 个工具且 `codex_list` `source: "native"` 仅限 `full`，显式 `v0.4-full`/`v0.4-core` 保留已发布的 `34`/`17` 工具目录）、健康检查、供 `doctor` 读取的只读健康报告请求、MCP 2026-07-28 的 `mcp_tasks` 处理、本地人工审核答复和关停请求。健康报告包含版本和设置，绝不包含任务内容或凭据。服务器不透传 Codex 底层协议，也不提供 shell 工具。
-- 可选参数 `--tool-profile core` **不构成安全边界**。它只筛选单个 MCP 连接列出哪些工具（并将 `codex_list` 限制为 `source: "bridge"`）。通过 `full` 前端和命令行（`server.py call --tool-profile ...`）仍能使用全部 `29` 个当前工具。在这一边界之后，broker 按原有的稳定内部标识存储和分派。
+- broker 仅接受九条内部路由（`ping`、`health`、`tool`、`review`、`mcp_tasks`、`stop`、`v04_subagents`、`native_discovery` 和 `v04_plans`）。服务器不透传 Codex 底层协议，不提供 shell 工具，也不提供不受支持的授权。
+  - `ping` 返回 broker PID 与配置身份，`stop` 请求停止，`health` 返回供 `doctor` 使用的只读版本与设置快照（绝不含任务内容或凭据）。
+  - `tool` 分派所选工具集的已登记操作。`full` 公开 `29` 个工具，`core` 公开 `16` 个工具（将 `codex_list` 限制为 `source: "bridge"` 并隐藏 `codex_plans`），`v0.4-full` 保留 `34` 个工具，`v0.4-core` 保留 `17` 个工具。
+  - `review` 处理人工交互后的本地 CLI 与 MCP 表单答复。它要求传入 `review_revision`，用于确认当前请求与已展示的修订号及提案哈希一致（适用于命令与权限审批）。该路由本身不授予审批权限，也不针对同一操作系统账户构成安全边界。
+  - `mcp_tasks` 处理 MCP `2026-07-28` Tasks。
+  - `v04_subagents` 仅用于旧版 `v0.4-*` `codex_subagents` 快照。
+  - `native_discovery` 仅用于标准 `full` 的被动原生会话发现（内部 `codex_sessions` 的 `action: "list"`）。
+  - `v04_plans` 仅为旧版 `v0.4-full` `codex_plans` 的 `action: "submit"` 提供的私有适配路由。旧版的 `inspect`、`list` 和 `cancel` 仍走 `tool`，且 `v0.4-full` 拒绝 `validate` 并在新提交的 `action: "start"` 节点上拒绝 `settings`。
+- 前端工具集选择与允许列表过滤（包括 `--tool-profile core`）**不构成安全边界**。它们在 MCP 前端执行，与 broker 分离，仅筛选单个连接列出的工具（并将 `codex_list` 限制为 `source: "bridge"`）。通过 `full` 前端和命令行（`server.py call --tool-profile ...`）仍能使用全部 `29` 个当前工具。在前端之后，broker 维护并分派共享的操作标识。
 
 ## 项目边界与沙箱
 

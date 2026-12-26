@@ -19,6 +19,7 @@ from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch, validate
+from tests.contract_clients import route
 from tests.test_catalog_clarity import calls as instruction_calls
 from tests.test_catalog_delivery import listing
 from tests.test_mcp_errors import call
@@ -123,15 +124,36 @@ class SendRouteTest(unittest.IsolatedAsyncioTestCase):
 
     def test_every_visible_example_normalizes_to_the_original_operation(self):
         for profile in ToolProfile:
+            visible = {(name, selector) for name, op in profile.operations.items() if profile.base in op.profiles
+                       for selector in op.choices}
+            seen = set()
             for op in OPERATIONS.values():
-                if profile.base not in op.profiles:
-                    continue
                 for selector, choice in op.choices.items():
                     with self.subTest(profile=profile, name=op.name, selector=selector):
+                        expected = route(profile, op.name, selector)
+                        preview = op.name == "codex_plans" and selector == "validate"
+                        if preview:
+                            self.assertEqual(expected in visible, profile == ToolProfile.FULL)
+                        if expected not in visible:
+                            with self.assertRaises(ValueError):
+                                example(op.name, selector, profile=profile)
+                            if preview:
+                                with self.assertRaises(BridgeError) as refused:
+                                    frontend_call(op.name, choice.example, profile)
+                                self.assertEqual(refused.exception.code, "tool_not_in_profile" if profile.base == "core"
+                                                 else "invalid_arguments")
+                            continue
                         public, encoded = example(op.name, selector, profile=profile).split(" ", 1)
-                        target, args = frontend_call(public, json.loads(encoded), profile)
+                        supplied = json.loads(encoded)
+                        self.assertEqual((public, profile.operations[public].select(supplied)), expected)
+                        seen.add(expected)
+                        if preview:
+                            self.assertEqual((profile, public, supplied), (ToolProfile.FULL, op.name, choice.example))
+                            self.assertNotIn("operation_id", supplied)
+                        target, args = frontend_call(public, supplied, profile)
                         self.assertEqual((target, args), (op.name, arguments(op.name, choice.example)))
-                        check(op, args)
+                        check(profile.operations[target] if profile.legacy else op, args)
+            self.assertEqual(seen, visible)
 
     async def test_hidden_names_wrong_profile_and_ambiguous_keys_never_start_broker(self):
         for version in MCP_VERSIONS:

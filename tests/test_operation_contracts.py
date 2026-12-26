@@ -2,10 +2,12 @@
 
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from codex_local_mcp import forms, plans
+from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.mcp_call import invoke_tool
 from codex_local_mcp.operation_arguments import check
@@ -13,7 +15,8 @@ from codex_local_mcp.operation_contracts import DEFAULT_HINTS, OPERATIONS, effec
 from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch, tool_failure, validate
-from tests.test_service import ServiceHarness
+from tests.contract_clients import MOVED, ProfileHarness, route
+from tests.test_legacy_catalog import FROZEN
 
 try:
     from jsonschema import Draft202012Validator
@@ -30,7 +33,7 @@ MIGRATION = json.loads((ARCHIVE / "migration.json").read_bytes())
 # terminal and goal reads can reconcile claims. A result read can cause
 # budget enforcement, and child discovery can adopt and resume descendants.
 PASSIVE = {
-    "plans": ("inspect", "list"), "status": (None,), "projects": ("list",), "worktrees": ("plan",),
+    "plans": ("inspect", "list", "validate"), "status": (None,), "projects": ("list",), "worktrees": ("plan",),
     "models": (None,), "list": ("default", "compact"),
     "get": ("default", "compact", "artifact", "permissions", "reconciliation"),
     "events": ("default", "compact", "outcome"), "history": ("turns", "items"),
@@ -42,6 +45,57 @@ MIXED_KEYS = {
     "queue": ("add", "update", "delete", "reorder", "start"), "terminals": ("terminate", "clean"),
     "goal": ("set", "clear"), "sessions": ("import",),
 }
+
+
+# The release order is stable after replacing or folding each original
+# entry. A split operation need not occupy the slot of its old name.
+REPLACEMENTS = {
+    "codex_delegate": "codex_send", "codex_usage": "codex_status", "codex_review_request": "codex_prompt_human",
+    "codex_diff": "codex_evidence", "codex_sessions": "codex_import", "codex_models": "codex_options",
+    "codex_skills": "codex_options", "codex_capabilities": "codex_options",
+    "codex_rename": "codex_organize", "codex_archive": "codex_organize",
+}
+CURRENT_SELECTORS = {
+    "codex_status": ("view", ["health", "limits"], "health"),
+    "codex_options": ("kind", ["models", "skills", "capabilities"], None),
+    "codex_list": ("source", ["bridge", "native"], "bridge"),
+    "codex_get": ("view", ["default", "compact", "reconciliation", "permissions"], "default"),
+    "codex_evidence": ("view", ["diff", "result", "artifact"], None),
+    "codex_requests": ("view", ["list", "details"], "list"),
+    "codex_send": ("mode", ["follow_up", "steer", "delegate"], "follow_up"),
+    "codex_organize": ("action", ["rename", "archive", "restore"], None),
+    "codex_plans": ("action", ["submit", "inspect", "list", "cancel", "validate"], None),
+}
+# Counts include the generated negative and every missing or forbidden field.
+# The final column is the number permitted only by the old wire schema.
+COUNTS = {"full": (71, 552, 0), "core": (33, 210, 0),
+          "v0.4-full": (71, 526, 293), "v0.4-core": (31, 189, 91)}
+ORIGINAL = {new: old for old, new in MOVED.items()}
+
+
+def broker_example(profile, op, selector, values):
+    """Predict the original call independently of the production router."""
+    pair = op.name, selector
+    if profile.legacy or pair not in ORIGINAL:
+        return op.name, arguments(op.name, values)
+    original, selected = ORIGINAL[pair]
+    expected = dict(values)
+    expected.pop(op.field, None)
+    if pair != ("codex_list", "bridge") and selected is not None:
+        expected[OPERATIONS[original].field] = selected
+    return original, arguments(original, expected)
+
+
+def broker_check(profile, name, values):
+    target, decoded = frontend_call(name, values, profile)
+    op = profile.operations[target] if profile.legacy else OPERATIONS[target]
+    # v0.4 discovery checks the asserted offset against the signed cursor
+    # inside children.page, after removing it from the new page arguments.
+    checked = dict(decoded)
+    if profile.broker_method(target, decoded) == "v04_subagents" and "cursor" in decoded and decoded["refresh"]:
+        checked.pop("offset", None)
+    check(op, checked)
+    return target, decoded
 
 
 def catalogs():
@@ -95,57 +149,125 @@ def denied_cases(op, choice):
 
 
 class OperationContractTest(unittest.TestCase):
-    def assert_case(self, op, schema, validator, values, valid):
-        if validator is not None:
-            self.assertEqual(validator.is_valid(values), valid)
-        if valid:
+    def assert_case(self, op, schema, validator, values, valid, *, profile=None, signed_offset=False):
+        try:
             validate(values, schema)
-            decoded = arguments(op.name, values)
-            self.assertEqual(arguments(op.name, decoded), decoded)
-            check(op, decoded)
+        except BridgeError:
+            accepted = False
         else:
-            with self.assertRaises(BridgeError):
-                validate(values, schema)
-            with self.assertRaises(BridgeError):
-                check(op, arguments(op.name, values))
+            accepted = True
+        if validator is not None:
+            self.assertEqual(validator.is_valid(values), accepted, values)
+        # Compatibility profiles advertise the original schemas intact.
+        # Regardless of that vocabulary every negative must fail at runtime.
+        if valid or profile is None or not profile.legacy:
+            self.assertEqual(accepted, valid, values)
+
+        def normalize():
+            if profile is not None:
+                return broker_check(profile, op.name, values)
+            args = arguments(op.name, values)
+            check(op, args)
+            return op.name, args
+
+        if valid or signed_offset:
+            target, decoded = normalize()
+            self.assertEqual(arguments(target, decoded), decoded)
+            if profile is not None:
+                self.assertEqual((target, decoded), broker_example(profile, op, op.select(values), values))
+            if signed_offset:
+                self.assertTrue(accepted)
+                self.assertEqual(decoded["offset"], values["offset"])
+                self.assertEqual(profile.broker_method(target, decoded), "v04_subagents")
+        else:
+            with self.assertRaises(BridgeError, msg=values):
+                normalize()
+        return accepted
+
+    def exercise(self, op, schema, profile=None):
+        validator = Draft202012Validator(schema) if Draft202012Validator else None
+        totals = Counter()
+        for selector, choice in op.choices.items():
+            with self.subTest(selector=selector):
+                self.assertEqual(op.select(choice.example), selector)
+                self.assert_case(op, schema, validator, choice.example, True, profile=profile)
+                totals["choices"] += 1
+                if selector == op.default and selector is not None:
+                    implicit = {k: v for k, v in choice.example.items() if k != op.field}
+                    self.assert_case(op, schema, validator, implicit, True, profile=profile)
+                    if profile is None:
+                        self.assertEqual(arguments(op.name, implicit), arguments(op.name, choice.example))
+                    else:
+                        self.assertEqual(frontend_call(op.name, implicit, profile),
+                                         frontend_call(op.name, choice.example, profile))
+                for field in choice.exactly:
+                    alternative = {k: v for k, v in choice.example.items() if k not in choice.exactly}
+                    alternative[field] = sample(field, op.properties[field])
+                    # Pre-start skill discovery is new. The old client still
+                    # needs a task even though the broker can serve projects.
+                    visible = field in schema["properties"]
+                    if not visible:
+                        self.assertEqual((profile, op.name), (ToolProfile.V04_FULL, "codex_skills"))
+                    self.assertEqual(self.assert_case(op, schema, validator, alternative, visible, profile=profile), visible)
+                for case, values in denied_cases(op, choice):
+                    with self.subTest(variation=case):
+                        signed = (profile is not None and profile.legacy and op.name == "codex_subagents"
+                                  and selector is True and case == "negative")
+                        accepted = self.assert_case(op, schema, validator, values, False,
+                                                    profile=profile, signed_offset=signed)
+                        totals["negative"] += 1
+                        totals["runtime"] += accepted
+        return totals["choices"], totals["negative"], totals["runtime"]
+
+    def test_broker_choices_retain_all_original_selectors_and_guards(self):
+        self.assertEqual({name for name, op in OPERATIONS.items() if op.field}, MIGRATION["selectors"].keys())
+        totals = []
+        for name, op in OPERATIONS.items():
+            with self.subTest(name=name):
+                if op.field:
+                    frozen = MIGRATION["selectors"][name]
+                    values = frozen["values"] + (["validate"] if name == "codex_plans" else [])
+                    self.assertEqual((op.field, list(op.choices), op.default),
+                                     (frozen["field"], values, frozen.get("default")))
+                totals.append(self.exercise(op, op.input_schema()))
+        self.assertEqual(tuple(map(sum, zip(*totals, strict=True))), (72, 535, 0))
 
     def test_every_selector_every_revision_both_profiles(self):
         self.assertEqual(len(MCP_VERSIONS), 5)
-        self.assertEqual({name for name, op in OPERATIONS.items() if op.field}, MIGRATION["selectors"].keys())
+        self.assertEqual(set(COUNTS), set(ToolProfile))
         for profile, revision, catalog in catalogs():
-            archived = json.loads((ARCHIVE / f"tools-list-{profile}.json").read_bytes())["tools"]
-            self.assertEqual([t["name"] for t in archived], list(catalog))
-            count = 0
+            archived = {t["name"]: t for t in FROZEN[profile.base]}
+            expected = archived if profile.legacy else dict.fromkeys(REPLACEMENTS.get(n, n) for n in archived)
+            self.assertEqual(list(catalog), list(expected))
+            totals = []
             for name, tool in catalog.items():
-                op = OPERATIONS[name]
+                op = profile.operations[name]
                 schema = tool["inputSchema"]
-                self.assertEqual(schema["type"], "object")
-                self.assertIs(schema["additionalProperties"], False)
-                self.assertNotIn("request_id", schema["properties"])
-                validator = Draft202012Validator(schema) if Draft202012Validator else None
-                if validator and revision == MCP_VERSIONS[0]:
-                    validator.check_schema(schema)
-                if op.field:
-                    frozen = MIGRATION["selectors"][name]
-                    self.assertEqual((op.field, list(op.choices), op.default),
-                                     (frozen["field"], frozen["values"], frozen.get("default")))
-                for selector, choice in op.choices.items():
-                    count += 1
-                    with self.subTest(profile=profile, revision=revision, tool=name, selector=selector):
-                        self.assertEqual(op.select(choice.example), selector)
-                        self.assert_case(op, schema, validator, choice.example, True)
-                        if selector == op.default and selector is not None:
-                            implicit = {k: v for k, v in choice.example.items() if k != op.field}
-                            self.assert_case(op, schema, validator, implicit, True)
-                            self.assertEqual(arguments(name, implicit), arguments(name, choice.example))
-                        for field in choice.exactly:
-                            alternative = {k: v for k, v in choice.example.items() if k not in choice.exactly}
-                            alternative[field] = sample(field, op.properties[field])
-                            self.assert_case(op, schema, validator, alternative, True)
-                        for case, values in denied_cases(op, choice):
-                            with self.subTest(variation=case):
-                                self.assert_case(op, schema, validator, values, False)
-            self.assertEqual(count, 71 if profile == "full" else 31)
+                with self.subTest(profile=profile, revision=revision, tool=name):
+                    self.assertEqual(schema["type"], "object")
+                    self.assertIs(schema["additionalProperties"], False)
+                    if Draft202012Validator and revision == MCP_VERSIONS[0]:
+                        Draft202012Validator.check_schema(schema)
+                    if profile.legacy:
+                        self.assertEqual(schema, archived[name]["inputSchema"])
+                    else:
+                        self.assertNotIn("request_id", schema["properties"])
+                        self.assertEqual(schema["properties"].keys(), op.properties.keys())
+                    if op.field:
+                        if not profile.legacy and name in CURRENT_SELECTORS:
+                            field, values, default = CURRENT_SELECTORS[name]
+                            if name == "codex_list" and profile == ToolProfile.CORE:
+                                values = ["bridge"]
+                        else:
+                            frozen = MIGRATION["selectors"][name]
+                            field, values, default = frozen["field"], frozen["values"], frozen.get("default")
+                        self.assertEqual((op.field, list(op.choices), op.default), (field, values, default))
+                        prop = schema["properties"][field]
+                        self.assertEqual(prop.get("enum", [True, False]), values)
+                        self.assertEqual(prop.get("default"), default)
+                        self.assertEqual(field in schema.get("required", ()), default is None and name != "codex_review_request")
+                    totals.append(self.exercise(op, schema, profile))
+            self.assertEqual(tuple(map(sum, zip(*totals, strict=True))), COUNTS[profile], (profile, revision))
 
     def test_effects_key_requirements_and_lost_reply_retryability(self):
         self.assertEqual(DEFAULT_HINTS, {"readOnlyHint": False, "destructiveHint": True,
@@ -199,18 +321,85 @@ class OperationContractTest(unittest.TestCase):
                     self.assertEqual(arguments(name, injected), private)
                     self.assertFalse((private.keys() - {"request_id"}) - op.allowed(choice))
 
+    def test_each_public_action_keeps_its_effect_identity_and_applicable_defaults(self):
+        for profile in ToolProfile:
+            catalog = catalog_for(MCP_VERSIONS[-1], profile)
+            for descriptor in catalog:
+                name = descriptor["name"]
+                op = profile.operations[name]
+                schema = descriptor["inputSchema"]
+                if not profile.legacy:
+                    hints = effective_hints(descriptor.get("annotations"))
+                    self.assertEqual(hints["readOnlyHint"], all(c.passive for c in op.choices.values()))
+                    local = {"codex_events", "codex_requests"} | ({"codex_list"} if profile == ToolProfile.CORE else set())
+                    self.assertEqual(hints["openWorldHint"], name not in local)
+                for selector, choice in op.choices.items():
+                    with self.subTest(profile=profile, name=name, selector=selector):
+                        supplied = choice.example
+                        original, private = broker_example(profile, op, selector, supplied)
+                        target = OPERATIONS[original]
+                        action = target.choices[target.select(private)]
+                        self.assertEqual((choice.effect, choice.keyed, choice.confirmation),
+                                         (action.effect, action.keyed, action.confirmation))
+                        self.assertEqual(broker_check(profile, name, supplied), (original, private))
+                        if "request_id" in private:
+                            key = private["request_id"]
+                            self.assertEqual(supplied[target.identity], key)
+                            old = {k: v for k, v in supplied.items() if k != target.identity}
+                            for spelling in (old, supplied):
+                                values = {**spelling, "request_id": key}
+                                if profile.legacy:
+                                    validate(values, schema)
+                                    self.assertEqual(broker_check(profile, name, values), (original, private))
+                                else:
+                                    with self.assertRaises(BridgeError):
+                                        validate(values, schema)
+                                    with self.assertRaises(BridgeError):
+                                        frontend_call(name, values, profile)
+                            with self.assertRaises(BridgeError):
+                                frontend_call(name, {**supplied, "request_id": "different"}, profile)
+                        for other in {"operation_id", "pending_request_id"} - supplied.keys():
+                            with self.assertRaises(BridgeError):
+                                broker_check(profile, name, {**supplied, other: "unused"})
+                        # Host-injected defaults from a different operation
+                        # cannot be silently consumed by a translated route.
+                        injected = {**op.defaults, **supplied}
+                        if choice.target and injected.keys() - op.allowed(choice):
+                            with self.assertRaises(BridgeError):
+                                frontend_call(name, injected, profile)
+                        else:
+                            self.assertEqual(broker_check(profile, name, injected), (original, private))
+
     def check_variations(self, name, selector, accepted, rejected):
-        op = OPERATIONS[name]
+        # First exercise the original private operation, then the corresponding
+        # public route(s), even when the public name or selector changed.
+        original = OPERATIONS[name]
+        schema = original.input_schema()
+        validator = Draft202012Validator(schema) if Draft202012Validator else None
+        for valid, group in ((True, accepted), (False, rejected)):
+            for changes in group:
+                self.assert_case(original, schema, validator, {**original.choices[selector].example, **changes}, valid)
         for profile, revision, catalog in catalogs():
-            if name not in catalog:
-                self.assertNotIn(profile, op.profiles)
+            public, selected = route(profile, name, selector)
+            if public not in catalog:
+                self.assertNotIn(profile.base, profile.operations[public].profiles)
                 continue
-            schema = catalog[name]["inputSchema"]
+            op = profile.operations[public]
+            schema = catalog[public]["inputSchema"]
             validator = Draft202012Validator(schema) if Draft202012Validator else None
+            if selected not in op.choices:
+                self.assertEqual((profile, name, selector), (ToolProfile.V04_FULL, "codex_plans", "validate"))
+                self.assertNotIn("validate", schema["properties"]["action"]["enum"])
+                continue
             for valid, group in ((True, accepted), (False, rejected)):
                 for i, changes in enumerate(group):
-                    with self.subTest(profile=profile, revision=revision, name=name, selector=selector, valid=valid, case=i):
-                        self.assert_case(op, schema, validator, {**op.choices[selector].example, **changes}, valid)
+                    with self.subTest(profile=profile, revision=revision, name=public, selector=selected, valid=valid, case=i):
+                        values = {**op.choices[selected].example, **changes}
+                        permitted = self.assert_case(op, schema, validator, values, valid, profile=profile)
+                        if profile.legacy and name == "codex_plans":
+                            # v0.4 advertised an opaque object. Today's broker
+                            # must still catch every invalid graph shape.
+                            self.assertTrue(permitted)
 
     def test_plan_targets_graph_shape_and_canonical_resubmission(self):
         start = {"id": "a", "action": "start", "target": {"project_id": "P1"}, "prompt": "Inspect"}
@@ -236,8 +425,43 @@ class OperationContractTest(unittest.TestCase):
             {**follow, "after": []}, {**review, "after": [1]}, {k: v for k, v in review.items() if k != "after"},
             *({k: v for k, v in n.items() if k != "prompt"} for n in (start, follow)),
         )]
-        self.check_variations("codex_plans", "submit", [{"spec": spec} for spec in accepted],
-                              [{"spec": spec} for spec in invalid])
+        for action in ("submit", "validate"):
+            self.check_variations("codex_plans", action, [{"spec": spec} for spec in accepted],
+                                  [{"spec": spec} for spec in invalid])
+
+    def test_plan_start_settings_are_current_only_and_do_not_leak_to_dependent_nodes(self):
+        start = {"id": "a", "action": "start", "prompt": "Read", "target": {"project_id": "P1"}}
+        settings = {"access": "read", "approval_mode": "ask", "collaboration_mode": "plan",
+                    "model": "small", "effort": "high", "service_tier": "default"}
+        spec = {"version": 1, "name": "Test", "nodes": [{**start, "settings": settings}]}
+        for profile, revision, catalog in catalogs():
+            with self.subTest(profile=profile, revision=revision):
+                if profile.base == "core":
+                    self.assertNotIn("codex_plans", catalog)
+                    with self.assertRaises(BridgeError) as exc:
+                        frontend_call("codex_plans", {"action": "validate", "spec": spec}, profile)
+                    self.assertEqual(exc.exception.code, "tool_not_in_profile")
+                    continue
+                op = profile.operations["codex_plans"]
+                schema = catalog[op.name]["inputSchema"]
+                validator = Draft202012Validator(schema) if Draft202012Validator else None
+                for action in ("submit", "validate"):
+                    values = {"action": action, "spec": spec}
+                    if action == "submit":
+                        values["operation_id"] = "plan"
+                    accepted = self.assert_case(op, schema, validator, values, not profile.legacy, profile=profile)
+                    self.assertEqual(accepted, not profile.legacy or action == "submit")
+                    if action == "submit" and profile.legacy:
+                        with self.assertRaises(BridgeError) as exc:
+                            broker_check(profile, op.name, values)
+                        self.assertEqual(exc.exception.details["plan_error"], "invalid_plan")
+        bad = [{"spec": {**spec, "nodes": [{**start, "settings": value}]}} for value in (
+            {}, None, {"access": "root"}, {"approval_mode": "never"}, {"model": "x" * 129}, {"effort": "x\n"},
+            {"service_tier": ""}, {"collaboration_mode": "auto"}, {"unexpected": True})]
+        bad.extend({"spec": {**spec, "nodes": [start, {"action": action, "id": "b", "target": {"node": "a"},
+                   "after": ["a"], "settings": settings, "prompt": "Read"}]}} for action in ("send", "review"))
+        for action in ("submit", "validate"):
+            self.check_variations("codex_plans", action, [], bad)
 
     def test_guidance_is_bounded_and_a_typed_decision_supplements_text(self):
         ref = {"task_id": "T", "turn_id": "U", "result_id": "R", "sha256": "a" * 64}
@@ -346,7 +570,7 @@ class OperationContractTest(unittest.TestCase):
                     forms.validate_response(req, req["params"], {"action": "accept", "content": {"field": "ok"}})
 
 
-class BrokerMatrixTest(ServiceHarness):
+class BrokerMatrixTest(ProfileHarness):
     async def test_invalid_fragment_and_response_shapes_do_not_access_live_state(self):
         changes = self.store.db.total_changes
         with (patch.object(self.service, "events") as events,
@@ -402,80 +626,115 @@ class BrokerMatrixTest(ServiceHarness):
             await dispatch(self.service, "codex_respond", {"pending_request_id": key, "response": {"text": "Proceed"}})
             reply.assert_awaited_once()
 
+    async def invoke(self, profile, version, name, values):
+        async def local(config):
+            self.assertIs(config, self.cfg)
+
+        async def execute(target, args):
+            method = profile.broker_method(target, args)
+            return await self.exchange(self.cfg, method, name=target, args=args)
+
+        params = {"name": name, "arguments": values}
+        return await invoke_tool(self.cfg, profile, version, params, local, execute)
+
     async def test_all_invalid_choices_fail_before_service_admission_or_native_work(self):
         changes = self.store.db.total_changes
-
-        async def execute(name, values):
-            return await dispatch(self.service, name, values)
-
         with (patch.object(self.service.backend, "call") as native,
               patch.object(self.service, "operation") as operation,
               patch.object(self.service, "respond") as respond,
               patch.object(self.service, "review_request") as review):
-            for profile, revision, catalog in catalogs():
-                for name in catalog:
-                    for selector, choice in OPERATIONS[name].choices.items():
-                        with self.subTest(profile=profile, revision=revision, name=name, selector=selector):
-                            params = {"name": name, "arguments": choice.negative}
-                            try:
-                                reply = await invoke_tool(self.cfg, profile, revision, params, AsyncMock(), execute)
-                            except BridgeError as exc:
-                                self.assertLess(revision, "2025-11-25")
-                                code = exc.code
-                            else:
-                                self.assertTrue(reply["isError"])
-                                code = json.loads(reply["content"][0]["text"])["error"]["code"]
-                            self.assertIn(code, {"invalid_arguments", "user_request_required", "stale_turn"})
+            attempts = Counter()
+            for profile, revision, name, selector in self.matrix():
+                op = profile.operations[name]
+                for variation, values in denied_cases(op, op.choices[selector]):
+                    with self.subTest(profile=profile, revision=revision, name=name, selector=selector, case=variation):
+                        try:
+                            reply = await self.invoke(profile, revision, name, values)
+                        except BridgeError as exc:
+                            self.assertLess(revision, "2025-11-25")
+                            error = exc.as_dict()
+                        else:
+                            self.assertTrue(reply["isError"])
+                            error = json.loads(reply["content"][0]["text"])["error"]
+                        if (profile.legacy and name == "codex_subagents" and selector is True
+                                and variation == "negative"):
+                            # A v0.4 cursor can assert an offset. The sample's
+                            # forged cursor is refused before child discovery.
+                            self.assertEqual((error["code"], error["cursor_kind"], error["resume_cursor"]),
+                                             ("cursor_expired", "subagents", None))
+                        elif selector == "steer" and variation in ("forbidden model", "forbidden effort",
+                                                                  "forbidden output_schema"):
+                            self.assertEqual(error["code"], "state_conflict")
+                        else:
+                            self.assertIn(error["code"], {"invalid_arguments", "user_request_required", "stale_turn"})
+                        self.assertFalse(error["uncertain"] or error["retryable"])
+                        attempts[profile, revision] += 1
+            self.assertEqual(attempts, {(p, v): COUNTS[p][1] for p in ToolProfile for v in MCP_VERSIONS})
             native.assert_not_called()
             operation.assert_not_called()
             review.assert_not_called()
             respond.assert_not_called()
         self.assertEqual(self.store.db.total_changes, changes)
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM admissions").fetchone())
 
     async def test_each_positive_choice_routes_one_call_with_the_declared_identity(self):
         # Record the exact service method and receipt boundary separately
-        # from live native cases, without requiring 510 new conversations.
+        # from live native cases, without creating additional conversations.
         async def once(key, name, values, run, *, legacy_args):
             self.assertEqual(key, values["request_id"])
             return await run()
 
-        for profile, revision, catalog in catalogs():
-            for name in catalog:
-                op = OPERATIONS[name]
+        for profile, revision, name, selector in self.matrix():
+            with self.subTest(profile=profile, revision=revision, name=name, selector=selector):
+                op = profile.operations[name]
+                choice = op.choices[selector]
+                target, expected = broker_example(profile, op, selector, choice.example)
                 method = {"codex_list": "list_tasks", "codex_requests": "request_page"}.get(
-                    name, name.removeprefix("codex_"))
-                for selector, choice in op.choices.items():
-                    with self.subTest(profile=profile, revision=revision, name=name, selector=selector):
-                        service = Mock()
-                        service.operation = AsyncMock(side_effect=once)
-                        sync = method in ("get", "projects", "list_tasks", "request_page", "review_request")
-                        control = Mock(return_value={}) if sync else AsyncMock(return_value={})
-                        setattr(service, method, control)
-                        service.public_request.return_value = {"id": "R1", "kind": "parent_question", "task_id": "T1"}
-                        params = {"name": name, "arguments": choice.example}
-
-                        async def execute(tool, args):
-                            return await dispatch(service, tool, args)
-
-                        reply = await invoke_tool(self.cfg, profile, revision, params, AsyncMock(), execute)
-                        self.assertIs(reply["ok"], True)
-                        self.assertEqual(service.operation.await_count, int(choice.keyed))
-                        if choice.keyed:
-                            self.assertEqual(reply["operation_id"], choice.example["operation_id"])
-                            self.assertEqual(service.operation.call_args.args[1], name)
-                        if op.identity == "pending_request_id":
-                            self.assertEqual(reply["pending_request_id"], "R1")
-                            self.assertNotIn("operation_id", reply)
-                        if method == "review_request":
-                            control.assert_called_once_with("R1")
-                            service.respond.assert_not_called()
-                            self.assertEqual("request" in reply, selector == "prompt")
-                            continue
-                        expected = arguments(name, choice.example)
-                        if choice.keyed and method != "start":
-                            key = expected.pop("request_id")
-                            if method == "queue":
-                                expected["operation_id"] = key
-                        if method == "respond":
-                            expected.update(human=False, review_source=None)
-                        control.assert_called_once_with(**expected)
+                    target, target.removeprefix("codex_"))
+                service = Mock(store=self.store)
+                service.operation = AsyncMock(side_effect=once)
+                sync = method in ("get", "projects", "list_tasks", "request_page", "review_request")
+                result = {"sessions": [], "nextCursor": None} if method == "sessions" else {}
+                control = Mock(return_value=result) if sync else AsyncMock(return_value=result)
+                setattr(service, method, control)
+                service.public_request.return_value = {"id": "R1", "kind": "parent_question", "task_id": "T1"}
+                self.calls.clear()
+                with (patch.object(self, "service", service),
+                      patch("codex_local_mcp.children.page", AsyncMock(return_value={})) as snapshot):
+                    reply = await self.invoke(profile, revision, name, choice.example)
+                self.assertIs(reply["ok"], True)
+                (channel, called, sent), = self.calls
+                self.assertEqual((called, sent), (target, expected))
+                self.assertEqual(service.operation.await_count, int(choice.keyed))
+                if choice.keyed:
+                    self.assertEqual(reply["operation_id"], choice.example["operation_id"])
+                    self.assertEqual(service.operation.call_args.args[1:3], (target, expected))
+                if "pending_request_id" in choice.example:
+                    self.assertEqual(reply["pending_request_id"], "R1")
+                    self.assertNotIn("operation_id", reply)
+                if target == "codex_subagents" and profile.legacy:
+                    self.assertEqual(channel, "v04_subagents")
+                    snapshot.assert_awaited_once_with(service, **expected, snapshots=True,
+                                                      asserted_offset=expected["offset"])
+                    control.assert_not_called()
+                    continue
+                snapshot.assert_not_called()
+                if target == "codex_sessions" and expected["action"] == "list" and not profile.legacy:
+                    self.assertEqual(channel, "native_discovery")
+                    expected["scoped_discovery"] = True
+                elif target == "codex_plans" and selector == "submit" and profile.legacy:
+                    self.assertEqual(channel, "v04_plans")
+                else:
+                    self.assertEqual(channel, "tool")
+                if method == "review_request":
+                    control.assert_called_once_with("R1")
+                    service.respond.assert_not_called()
+                    self.assertEqual("request" in reply, expected.get("mode") == "prompt")
+                    continue
+                if choice.keyed and method != "start":
+                    key = expected.pop("request_id")
+                    if method == "queue":
+                        expected["operation_id"] = key
+                if method == "respond":
+                    expected.update(human=False, review_source=None)
+                control.assert_called_once_with(**expected)

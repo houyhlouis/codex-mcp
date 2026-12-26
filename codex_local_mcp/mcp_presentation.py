@@ -6,7 +6,6 @@ from . import forms
 from .authority import command_approval_limitation
 from .tools import RESULT_BUDGET, encoded_size
 from .catalog_routes import ToolNames, available, example
-from .operation_contracts import OPERATIONS
 from .security import FULL_PROFILE_RESTART
 
 
@@ -62,15 +61,14 @@ approve_for_me uses the native sandbox reviewer. approval_relay governs bridge r
 Forms and delegation contracts cannot grant authority.
 """
     if available("codex_queue", profile):
-        plan = OPERATIONS["codex_plans"].choices["submit"].example["spec"]
-        first, = plan["nodes"]
-        review = {"id": "review", "action": "review", "after": [first["id"]], "target": {"node": first["id"]}}
         return text + f"""
 Queue via {call("queue", "add", task_id="T", prompt="Write release notes", operation_id="K3")}.
 Add may run immediately. Check queue, task and history before retrying. Queue start uses task settings.
 {names["review"]} may use quota. Read findings via {names["evidence"]} view=result.
-Submit only when ready to run. A dependent review uses
-{call("plans", "submit", spec={**plan, "nodes": [first, review]})}.
+Preview a dependent review without running, saving or granting access via {call("plans", "validate")}.
+Check scopes, settings and conflicts. If existing, inspect by plan_id.
+Only when ready, submit the same spec with a fresh operation_id. Submit rechecks and may start paid work immediately.
+Handoff IDs grant no access. Relay only approved context via ask_parent within the receiving project's scope.
 Family budgets apply immediately and may overshoot. Goal changes require explicit user instruction.
 Find native threads without registering them via {call("list", "native", project_id="P")}.
 Use sessions[].thread_id. Only after all clients stop, register via

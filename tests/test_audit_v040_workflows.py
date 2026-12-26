@@ -22,6 +22,7 @@ from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from tests.contract_clients import route
 from tests.helpers import ControlledService
 from tests.native_wire import RecordingAppServer, wait_for
 from tests.test_catalog_delivery import listing
@@ -242,49 +243,81 @@ class AuditWorkflowTest(ServiceHarness):
 
     async def test_f13_schema_runtime_matrix(self):
         expected = FINDINGS["F13"]["observed"]
-        matrix, live, rejected = [], [], 0
+        matrix, live, rejected = [], [], Counter()
         ensure_broker = AsyncMock()
+        # Keep the release messages pinned by the frozen digest. Only a
+        # translated selector or revised recovery wording changes a refusal.
+        messages = {
+            ("codex_get", "result"): "Result record limit must be between 1 and 200",
+            ("codex_evidence", "result"): "arguments.limit: number outside bounds",
+            ("codex_evidence", "artifact"): "codex_evidence view=artifact: argument artifact_id is required",
+            ("codex_prompt_human", None): "arguments: unknown field offset",
+        }
 
-        async def execute(name, arguments):
-            return await dispatch(self.service, name, arguments)
+        async def exercise(profile, version, name, values, code, message):
+            async def execute(target, args):
+                method = profile.broker_method(target, args)
+                return await dispatch(self.service, target, args, legacy_plan=method == "v04_plans")
 
-        for profile, count in expected["cases_per_revision"].items():
-            frozen = json.loads(CORPUS.with_name(f"tools-list-{profile}.json").read_bytes())["tools"]
+            try:
+                reply = await invoke_tool(self.cfg, profile, version, {"name": name, "arguments": values},
+                                          ensure_broker, execute)
+            except BridgeError as exc:
+                self.assertLess(version, "2025-11-25")
+                error = exc.as_dict()
+            else:
+                self.assertTrue(reply["isError"])
+                body = json.loads(reply["content"][0]["text"])
+                if version >= "2025-06-18":
+                    self.assertEqual(reply["structuredContent"], body)
+                error = body["error"]
+            self.assertEqual((error["code"], error["message"]), (code, message))
+            self.assertFalse(error["uncertain"] or error["retryable"])
+            rejected[profile] += 1
+
+        changes = self.store.db.total_changes
+        for base, count in expected["cases_per_revision"].items():
+            current, legacy = ToolProfile(base), ToolProfile("v0.4-" + base)
+            frozen = json.loads(CORPUS.with_name(f"tools-list-{base}.json").read_bytes())["tools"]
             released = {tool["name"]: tool["inputSchema"] for tool in frozen}
             for revision in MCP_VERSIONS:
-                frame, _ = await listing(profile, revision)
-                schemas = {tool["name"]: tool["inputSchema"] for tool in frame["result"]["tools"]}
-                self.assertEqual(schemas.keys(), released.keys())
+                actual = {}
+                for profile in (current, legacy):
+                    frame, _ = await listing(profile, revision)
+                    actual[profile] = {tool["name"]: tool["inputSchema"] for tool in frame["result"]["tools"]}
+                self.assertEqual(actual[legacy], released)
+                self.assertEqual(actual[current].keys(), {name for name, op in current.operations.items()
+                                                          if base in op.profiles})
                 cases = [case for case in expected["cases"] if case["tool"] in released]
                 self.assertEqual(len(cases), count)
                 for case in cases:
                     name, args = case["tool"], case["arguments"]
-                    with self.subTest(profile=profile, revision=revision, tool=name, args=args):
-                        matrix.append([profile, revision, name, args, released[name]])
-                        live.append([profile, revision, name, args, schemas[name]])
+                    with self.subTest(profile=base, revision=revision, tool=name, args=args):
+                        matrix.append([base, revision, name, args, released[name]])
                         validate(args, released[name])
+                        original = OPERATIONS[name]
+                        selector = original.select(args)
+                        public, selected = route(current, name, selector)
+                        supplied = dict(args)
+                        if public != name:
+                            supplied.pop(original.field)
+                            if selected is not None:
+                                supplied[current.operations[public].field] = selected
+                        schema = actual[current][public]
+                        live.append([base, revision, public, supplied, schema])
                         with self.assertRaises(BridgeError):
-                            validate(args, schemas[name])
+                            validate(supplied, schema)
                         if Draft202012Validator is not None:
                             previous = Draft202012Validator(released[name])
                             previous.validate(args)
                             self.assertFalse(previous.is_valid({**args, "unknown_field": True}))
-                            current = Draft202012Validator(schemas[name])
-                            self.assertFalse(current.is_valid(args))
-                            self.assertFalse(current.is_valid({**args, "unknown_field": True}))
-                        params = {"name": name, "arguments": args}
-                        try:
-                            reply = await invoke_tool(self.cfg, ToolProfile(profile), revision, params,
-                                                      ensure_broker, execute)
-                        except BridgeError as exc:
-                            # Legacy adapters may report invalid arguments as protocol errors.
-                            self.assertLess(revision, "2025-11-25")
-                            error = exc.as_dict()
-                        else:
-                            self.assertTrue(reply["isError"])
-                            error = json.loads(reply["content"][0]["text"])["error"]
-                        self.assertEqual((error["code"], error["message"]), (case["code"], case["message"]))
-                        rejected += 1
+                            validator = Draft202012Validator(schema)
+                            self.assertFalse(validator.is_valid(supplied))
+                            self.assertFalse(validator.is_valid({**supplied, "unknown_field": True}))
+                        await exercise(legacy, revision, name, args, case["code"],
+                                       messages.get((name, selector), case["message"]))
+                        await exercise(current, revision, public, supplied, case["code"],
+                                       messages.get((public, selected), case["message"]))
 
         # A stdlib-only checkout must still match every independently validated
         # (profile, revision, tool, arguments, schema) tuple byte for byte.
@@ -311,13 +344,24 @@ class AuditWorkflowTest(ServiceHarness):
         self.assertEqual(hashlib.sha256(previous_raw).hexdigest(),
                          "ef78d96ba33413e0200783f47f53e7057701bfc758bc193bb3ed827f09ad47cd")
         self.assertEqual(len(live), expected["schema_acceptances"])
-        self.assertTrue(all(a[:4] == b[:4] and a[4] != b[4] for a, b in zip(matrix, live, strict=True)))
+        for old, new in zip(matrix, live, strict=True):
+            self.assertEqual(old[:2], new[:2])
+            self.assertNotEqual(old[4], new[4])
+            if old[2] == new[2]:
+                self.assertEqual(old[3], new[3])
+            else:
+                self.assertEqual(old[3].keys() - new[3].keys(),
+                                 {OPERATIONS[old[2]].field} - new[3].keys())
+                self.assertEqual({k: old[3][k] for k in new[3]}, new[3])
         for _, _, name, _, schema in live:
             if name == "codex_events":
                 cursor = schema["properties"]["tasks_cursor"]
                 self.assertEqual((cursor["type"], cursor["minLength"], cursor["maxLength"]), ("string", 1, 2048))
                 self.assertIn("tasks_next_cursor", cursor["description"])
-        self.assertEqual(rejected, expected["bridge_rejections"])
+        self.assertEqual(rejected, {p: expected["cases_per_revision"][p.base] * len(MCP_VERSIONS)
+                                    for p in ToolProfile})
+        self.assertEqual(sum(rejected.values()), 2 * expected["bridge_rejections"])
+        self.assertEqual(self.store.db.total_changes, changes)
         self.assertIsNone(self.store.db.execute("SELECT 1 FROM operations").fetchone())
         self.assertFalse(self.service.backend.frames)
 

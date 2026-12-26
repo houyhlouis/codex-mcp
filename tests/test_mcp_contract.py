@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from codex_local_mcp.contract import MCP_LEGACY_VERSIONS as MCP_VERSIONS
 from codex_local_mcp.mcp import MCP
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.tools import TOOLS, result_envelope, tool_catalog
 from tests.mcp_wire import CATALOG_FIXTURE, capture_mcp_wire, message_shape, revision_fixture
@@ -37,8 +38,14 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(frames[1])["result"], {"tools": tool_catalog(version)})
             self.assertEqual(frames[1], catalog_bytes(json.loads(frames[1])) + b"\n")
 
-    def check_transcript(self, fixture):
+    def check_transcript(self, fixture, profile=ToolProfile.FULL):
         version = fixture["protocol_version"]
+        requests = {frame["message"]["id"]: frame["message"]["params"] for frame in fixture["messages"]
+                    if frame["direction"] == "inbound" and frame["message"].get("method") == "tools/call"}
+        self.assertEqual(requests["unsupported"], {"name": "codex_usage", "arguments": {}} if profile.legacy else
+                         {"name": "codex_status", "arguments": {"view": "limits"}})
+        self.assertEqual(requests["review"], {"name": "codex_review_request", "arguments": {"request_id": "fixture-request"}}
+                         if profile.legacy else {"name": "codex_prompt_human", "arguments": {"pending_request_id": "fixture-request"}})
         responses = {frame["message"]["id"]: frame["message"] for frame in fixture["messages"]
                      if frame["direction"] == "outbound" and "result" in frame["message"]}
         self.assertEqual(responses["initialize"]["result"]["protocolVersion"], version)
@@ -51,7 +58,7 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
             tools = json.loads((FIXTURES / CATALOG_FIXTURE).read_text(encoding="utf-8"))["tools"]
             if version < "2025-06-18":
                 tools = [{k: v for k, v in t.items() if k != "outputSchema"} for t in tools]
-        self.assertEqual(tools, tool_catalog(version))
+        self.assertEqual(tools, tool_catalog(version, profile))
         self.assertTrue(tools)
         self.assertEqual(len({tool["name"] for tool in tools}), len(tools))
         self.assertTrue(all(tool["inputSchema"]["type"] == "object" for tool in tools))
@@ -59,12 +66,20 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(called["isError"])
         self.assertEqual(json.loads(called["content"][0]["text"]), result_envelope({"projects": [], "next_offset": None}))
         self.assertEqual("structuredContent" in called, version >= "2025-06-18")
-        unsupported = responses["unsupported"]["result"]
-        self.assertTrue(unsupported["isError"])
-        error = json.loads(unsupported["content"][0]["text"])["error"]
-        self.assertEqual(error["code"], "optional_native_capability_unavailable")
-        self.assertEqual(error["method"], "account/rateLimits/read")
-        self.assertEqual("structuredContent" in unsupported, version >= "2025-06-18")
+        usage = [call for call in fixture["broker_calls"] if call["name"] == "codex_usage"]
+        if profile is ToolProfile.V04_CORE:
+            self.assertFalse(usage)
+            hidden, = [f["message"]["error"] for f in fixture["messages"]
+                       if f["direction"] == "outbound" and f["message"]["id"] == "unsupported"]
+            self.assertEqual((hidden["code"], hidden["data"]["error"]["code"]), (-32602, "tool_not_in_profile"))
+        else:
+            self.assertEqual(usage, [{"method": "tool", "name": "codex_usage", "args": {}}])
+            unsupported = responses["unsupported"]["result"]
+            self.assertTrue(unsupported["isError"])
+            error = json.loads(unsupported["content"][0]["text"])["error"]
+            self.assertEqual(error["code"], "optional_native_capability_unavailable")
+            self.assertEqual(error["method"], "account/rateLimits/read")
+            self.assertEqual("structuredContent" in unsupported, version >= "2025-06-18")
         elicitation = fixture["client_capabilities"].get("elicitation")
         form = elicitation is not None and (elicitation == {} or "form" in elicitation)
         expected_form = version >= "2025-06-18" and form
@@ -72,13 +87,24 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
                    if frame["message"].get("method") == "elicitation/create"]
         self.assertEqual(len(prompts), int(expected_form))
         reviews = [call for call in fixture["broker_calls"] if call["method"] == "review"]
+        review = responses["review"]["result"]
+        body = json.loads(review["content"][0]["text"])
+        self.assertFalse(review["isError"])
+        self.assertEqual(body["pending_request_id"], "fixture-request")
+        if version >= "2025-06-18":
+            self.assertEqual(review["structuredContent"], body)
         if expected_form:
             self.assertEqual("mode" in prompts[0]["params"], version >= "2025-11-25")
             self.assertEqual(prompts[0]["params"].get("mode", "form"), "form")
-            self.assertEqual(reviews[0]["args"]["response"], {"decision": "decline"})
+            shown = json.loads(prompts[0]["params"]["message"].rsplit("\n", 1)[1])
+            self.assertEqual((shown["id"], shown["revision"]), ("fixture-request", 1))
+            self.assertEqual([call["args"] for call in reviews], [{"request_id": shown["id"],
+                "response": {"decision": "decline"}, "review_source": "host_elicitation", "review_revision": shown["revision"]}])
+            self.assertEqual(body["status"], "sent")
         else:
             self.assertFalse(reviews)
-            self.assertEqual(json.loads(responses["review"]["result"]["content"][0]["text"])["status"], "pending")
+            self.assertEqual(body["status"], "pending")
+            self.assertEqual(body["request"]["detail_tool"], "codex_review_request" if profile.legacy else "codex_requests")
 
     async def test_all_supported_revisions_match_recorded_real_adapter_shapes(self):
         for version in MCP_VERSIONS:
@@ -114,5 +140,6 @@ class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
         for version in MCP_VERSIONS:
             for capabilities in ({}, {"elicitation": {}}, {"elicitation": {"form": {}}},
                                  {"elicitation": {"url": {}}}, {"elicitation": {"form": {}, "url": {}}}):
-                with self.subTest(version=version, capabilities=capabilities):
-                    self.check_transcript(await capture_mcp_wire(version, capabilities))
+                for profile in ToolProfile:
+                    with self.subTest(version=version, capabilities=capabilities, profile=profile):
+                        self.check_transcript(await capture_mcp_wire(version, capabilities, profile=profile), profile)

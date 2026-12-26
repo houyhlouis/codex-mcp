@@ -9,6 +9,7 @@ import json
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 
 from . import decisions, forms, plans
 from .resources import LIMITS
@@ -52,6 +53,7 @@ def exactly_one(fields):
 # Lexical constraints are portable. The service additionally verifies native
 # membership, path ownership and the resolved scope on the broker host.
 TEXT = string()
+SHORT_TEXT = string(maxLength=200)
 PATH = {"type": "string", "maxLength": 100000, "pattern": r"^(/|[A-Za-z]:[\\/])"}
 HASH = string(minLength=64, maxLength=64)
 OFFSET = integer(0, maximum=1000000)
@@ -64,9 +66,9 @@ PROJECT = {"workdir": PATH, "project_id": TEXT}
 ATTACHMENTS = {key: {"type": "array", "items": TEXT, "maxItems": count}
                for key, count in (("images", 10), ("context_files", 20), ("skills", 10))}
 TURN = {"model": TEXT, "effort": TEXT, "output_schema": {"type": "object"}}
-ACCESS = enum("read", "write")
-APPROVAL = enum("inherit", "ask", "approve_for_me")
-COLLABORATION = enum("default", "plan")
+ACCESS = plans.START_SETTINGS["properties"]["access"]
+APPROVAL = plans.START_SETTINGS["properties"]["approval_mode"]
+COLLABORATION = plans.START_SETTINGS["properties"]["collaboration_mode"]
 BUDGET = closed({key: integer(None, 1, limit) for key, limit in LIMITS.items()})
 KEY = "operation_id"
 PENDING = "pending_request_id"
@@ -79,13 +81,17 @@ TARGET = closed({**PROJECT, "node": NODE_ID}, minProperties=1, maxProperties=1)
 NODE = closed({
     "id": NODE_ID, "action": enum("start", "send", "review"), "target": TARGET,
     "prompt": {"type": "string", "maxLength": plans.PROMPT_BYTES},
+    "settings": plans.START_SETTINGS,
     "after": {"type": "array", "items": NODE_ID}, "priority": integer(0, -10, 10),
     "on_failure": enum("stop", "continue", default="stop"), "handoff": flag(True),
 }, ("id", "action", "target"), **{
+    # Require the caller's own prompt before any handoff text is appended.
+    "anyOf": [{"properties": {"action": {"const": "review"}}},
+              {"required": ["prompt"], "properties": {"prompt": {"minLength": 1}}}],
     "if": {"properties": {"action": {"const": "start"}}},
-    "then": {"required": ["prompt"], "properties": {"target": {"properties": {"node": False}}}},
-    "else": {"required": ["after"], "properties": {"target": {"required": ["node"]}, "after": {"minItems": 1}},
-             "anyOf": [{"required": ["prompt"]}, {"properties": {"action": {"const": "review"}}}]},
+    "then": {"properties": {"target": {"properties": {"node": False}}}},
+    "else": {"required": ["after"], "properties": {"target": {"required": ["node"]}, "after": {"minItems": 1},
+                                                  "settings": False}},
 })
 # The Codex MCP client otherwise assigns string type to numeric and boolean
 # constants when building the model-facing function parameters.
@@ -208,15 +214,15 @@ class Operation:
     def annotations(self):
         effects = {choice.effect for choice in self.choices.values()}
         passive = effects == {"read"}
-        # MCP defaults are destructive=true, idempotent=false, openWorld=true.
+        # MCP defaults are readOnly=false, destructive=true, idempotent=false, openWorld=true.
         # Exact-key replay is distinct from retrying a mutation with a new key.
-        hints = {"readOnlyHint": passive}
+        hints = {"readOnlyHint": True} if passive else {}
         # Destructive/idempotent hints only apply to non-read-only tools.
         if not passive and effects <= {"read", "register", "create_and_register", "fork", "rename"}:
             hints["destructiveHint"] = False
         if self.local:
             hints["openWorldHint"] = False
-        return None if effective_hints(hints) == DEFAULT_HINTS else hints
+        return hints or None
 
     def input_schema(self):
         """Factor common requirements out of the closed selector branches."""
@@ -369,7 +375,7 @@ class Operation:
 # Only repeated, owned fragments become local references. Descriptions at
 # their use sites remain specific to the field. Keep the expanded shapes in
 # the registry for broker checks and for clients of the Python API.
-_SHARED = {"s": TEXT, "n": NODE_ID, "l": decisions.LINES, "i": decisions.IDENTIFIER,
+_SHARED = {"s": TEXT, "t": SHORT_TEXT, "n": NODE_ID, "m": plans.SETTING_VALUE, "l": decisions.LINES, "i": decisions.IDENTIFIER,
            "d": GUIDANCE_ID, "w": PATH, "p": POSITION, "r": PAGE, "o": OFFSET}
 
 
@@ -393,7 +399,7 @@ def compact_schema(op):
         if copies < 2:
             continue
         names = [k for k, value in schema["properties"].items() if value is spec]
-        if copies == len(names) <= 3 and spec.get("type") in ("string", "integer"):
+        if copies == len(names) <= 4 and spec.get("type") in ("string", "integer"):
             # Only direct parameters with independent descriptions share a
             # named scalar. Resolution never depends on JSON property order.
             name = min(names, key=lambda k: (len(k), k))
@@ -421,6 +427,10 @@ EXAMPLES = {
     "response": {"text": "Use SQLite."}, PENDING: "R1", "process_id": "B1",
     "branch": "main", "commit": "a" * 40, "instructions": "Inspect errors",
 }
+_PREVIEW = {"version": 1, "name": "Inspect", "nodes": [
+    {**EXAMPLES["spec"]["nodes"][0], "settings": {"access": "read", "approval_mode": "ask"}},
+    {"id": "review", "action": "review", "after": ["a"], "target": {"node": "a"}},
+]}
 
 
 def _examples(op):
@@ -460,7 +470,7 @@ def operation(name, fields, *, core=False, local=False, common=(), selector=None
     if selector:
         fields[selector] = flag(default) if type(default) is bool else enum(*choices, default=default)
     if any(c.keyed for c in choices.values()):
-        fields[KEY] = string(maxLength=200)
+        fields[KEY] = SHORT_TEXT
     return _examples(Operation("codex_" + name, ("full", "core") if core else ("full",), selector,
                                default, fields, common, choices, constraints or {}, local))
 
@@ -491,6 +501,7 @@ OPERATIONS = {op.name: op for op in (
             "inspect": Choice("read", ("plan_id",)),
             "list": Choice("read", optional=("offset", "limit")),
             "cancel": Choice("interrupt", ("plan_id",), keyed=True),
+            "validate": Choice("read", ("spec",), example={"spec": _PREVIEW}, negative={KEY: "unused"}),
         }),
     operation("status", INBOX, core=True, negative={"requests_limit": 0}),
     operation("projects", {"path": PATH, "offset": OFFSET, "limit": LARGE_PAGE},
@@ -513,7 +524,7 @@ OPERATIONS = {op.name: op for op in (
     operation("models", {"cursor": TEXT, "limit": LARGE_PAGE}, core=True, negative={"limit": 201}),
     operation("start", {**PROJECT, "prompt": TEXT, **TURN, "access": {**ACCESS, "default": "write"},
         "approval_mode": {**APPROVAL, "default": "inherit"}, "collaboration_mode": {**COLLABORATION, "default": "default"},
-        "service_tier": TEXT, "name": string(maxLength=200), **ATTACHMENTS}, common=("prompt",), core=True,
+        "service_tier": TEXT, "name": SHORT_TEXT, **ATTACHMENTS}, common=("prompt",), core=True,
         choices={None: Choice("start_turn", optional=(*TURN, "access", "approval_mode", "collaboration_mode",
                                 "service_tier", "name", *ATTACHMENTS), keyed=True, exactly=SCOPE)}),
     operation("list", {"offset": OFFSET, "cursor": CURSOR, "limit": PAGE}, core=True, local=True,
@@ -585,8 +596,8 @@ OPERATIONS = {op.name: op for op in (
                            negative={"cursor": "C", "offset": 1}) for v, effect in ((True, "adopt_resume"), (False, "read"))}),
     mutation("delegate", {"prompt": TEXT, "expected_turn_id": TEXT, "contract": GUIDANCE},
              core=True, required=("prompt",), effect="delegate"),
-    mutation("fork", {"name": string(maxLength=200), "last_turn_id": TEXT}, effect="fork"),
-    mutation("rename", {"name": string(maxLength=200)}, required=("name",), effect="rename"),
+    mutation("fork", {"name": SHORT_TEXT, "last_turn_id": TEXT}, effect="fork"),
+    mutation("rename", {"name": SHORT_TEXT}, required=("name",), effect="rename"),
     task("archive", selector="action", default="archive", choices={
         "archive": Choice("archive", keyed=True), "unarchive": Choice("restore", keyed=True)}),
     mutation("delete", {"confirm_thread_id": TEXT}, required=("confirm_thread_id",),
@@ -639,6 +650,19 @@ OPERATIONS = {op.name: op for op in (
                              keyed=True, confirmation="confirm_stopped", example={"project_id": "P1"}),
         }),
 )}
+
+
+def _legacy_plans():
+    # v0.4 published an opaque spec, but its graph parser rejected settings.
+    # Keep this check at the broker so older receipts can still be recovered.
+    operation = OPERATIONS["codex_plans"]
+    choices = {key: choice for key, choice in operation.choices.items() if key != "validate"}
+    spec = deepcopy(PLAN)
+    del spec["properties"]["nodes"]["items"]["properties"]["settings"]
+    return replace(operation, choices=choices, properties={**operation.properties, "action": enum(*choices), "spec": spec})
+
+
+LEGACY_PLANS = _legacy_plans()
 
 
 def _public_choice(source, field, value):
@@ -720,8 +744,10 @@ def _cursor_scan(name, offset):
         # Global scans have no selector on the first page. A later page
         # takes one scan cursor, never an explicit task selection as well.
         selectors = ("task_id", "task_ids", "tasks_cursor")
-        constraints = {"not": source.constraints["not"], "oneOf": [
-            {"properties": dict.fromkeys(selectors, False)}, *exactly_one(selectors)["oneOf"]]}
+        # Codex projects false property schemas to strings. A oneOf arm
+        # for no selector would then also match a single ID or cursor.
+        conflicts = [{"required": list(pair)} for pair in combinations(selectors, 2)]
+        constraints = {"not": {"anyOf": [source.constraints["not"], *conflicts]}}
     return replace(source, properties={k: v for k, v in source.properties.items() if k != offset},
                    choices=choices, constraints=constraints)
 

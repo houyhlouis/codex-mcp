@@ -82,6 +82,26 @@ class CompactInputsTest(unittest.TestCase):
                         if validator:
                             self.assertEqual(validator.is_valid(supplied), expected, supplied)
 
+    def test_event_selectors_allow_individual_reads_and_keep_conflicts_out(self):
+        selectors = {"task_id": "T1", "task_ids": ["T1"], "tasks_cursor": "next"}
+        for profile in ("full", "core"):
+            schema = next(t["inputSchema"] for t in catalog_for(MCP_VERSIONS[-1], profile) if t["name"] == "codex_events")
+            validator = Draft202012Validator(schema) if Draft202012Validator else None
+            for count in range(len(selectors) + 1):
+                for selected in itertools.combinations(selectors, count):
+                    for view in (None, "default", "compact", "outcome"):
+                        args = {key: selectors[key] for key in selected}
+                        if view is not None:
+                            args["view"] = view
+                        allowed = count <= 1 and (view == "outcome" or not args.keys() & {"task_ids", "tasks_cursor"})
+                        if allowed:
+                            validate(args, schema)
+                        else:
+                            with self.assertRaises(BridgeError, msg=args):
+                                validate(args, schema)
+                        if validator:
+                            self.assertEqual(validator.is_valid(args), allowed, args)
+
     def test_references_cannot_escape_or_expand_external_form_policy(self):
         source = {"type": "string", "minLength": 1, "maxLength": 3}
         for ref in ("https://invalid.example/schema", "#anchor", "#", "#/other/field",

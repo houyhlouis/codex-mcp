@@ -538,11 +538,24 @@ class ExtendedControls:
             await self.rename(child["id"], name)
         return self.get(child["id"])
 
+    def _organization_owner(self, task, generation):
+        current = self.task(task["id"], light=True)
+        fields = ("thread_id", "session_id", "project_id", "project", "native_cwd", "parent_task_id", "root_task_id")
+        if generation != self.backend.generation or any(current.get(k) != task.get(k) for k in fields):
+            raise BridgeError("Conversation ownership changed during verification", code="scope_unverified")
+        return current
+
     async def rename(self, task_id, name):
         task = self.task(task_id)
         await self.ensure_backend()
-        await self.backend.call("thread/name/set", {"threadId": task["thread_id"], "name": name})
+        generation = self.backend.generation
+
+        def guard():
+            self._organization_owner(task, generation)
+
+        await self.backend.call("thread/name/set", {"threadId": task["thread_id"], "name": name}, before_send=guard)
         with self.store.transaction():
+            guard()
             self.lifecycle.metadata(task_id, {"name": name})
             self.store.event(task_id, "bridge/renamed", {"name": name})
         return self.get(task_id)
@@ -558,6 +571,73 @@ class ExtendedControls:
         else:
             raise BridgeError("Unknown archive action", code="invalid_arguments")
 
+    def _archive_guard(self, task, action, generation):
+        # Native events do not take the family lock. Keep the ownership,
+        # activity and visibility observations used for this verification.
+        task_id = task["id"]
+        family = task.get("root_task_id") or task_id
+        restoring = action == "unarchive"
+
+        def members():
+            owners, turns, busy = {}, {}, False
+            for _, member in self.store.records("tasks", family_id=task_id, light=True):
+                key = member["id"]
+                owners[key] = (member.get("thread_id"), member.get("session_id"), member.get("parent_task_id"),
+                               member["project_id"], member.get("deleted", False))
+                turns[key] = member.get("turn_id")
+                busy = busy or member["status"] in BUSY
+            return owners, turns, busy
+
+        def claims():
+            return {(c["task_id"], c["kind"]): c for c in self.store.claims(family_id=family)
+                    if c["task_id"] in owners}
+
+        owners, turns, _ = members()
+        previous = {key: claim["revision"] for key, claim in claims().items()}
+        start = self.store.highwater()
+
+        def check(*, reservation=None, acknowledged=False):
+            current = self._organization_owner(task, generation)
+            changed = BridgeError("Task family changed during verification. Inspect codex_get and codex_events.",
+                                  code="state_conflict", uncertain=acknowledged)
+            if not acknowledged:
+                self.require_archive_transition(current, action)
+            current_owners, current_turns, busy = members()
+            if current_owners != owners:
+                raise changed
+            progress = restoring and acknowledged and current_turns != turns
+            # An opposite visibility event can leave the old flag unchanged,
+            # and fresh intent can share a claim with an older process hold.
+            # Inspect only relevant observations since this verification.
+            opposite = "thread/archived" if restoring else "thread/unarchived"
+            if self.store.highwater() > start and self.store.db.execute(self.store.family_query() + """
+                    SELECT 1 FROM events WHERE seq>? AND task_id IN (SELECT id FROM family) AND
+                    (kind=? OR (? AND (kind IN ('thread/queue/changed','thread/goal/updated')
+                        OR (kind='thread/status/changed' AND json_extract(data,'$.status.type')='active'))))
+                    LIMIT 1""", (task_id, start, opposite, not progress)).fetchone():
+                raise changed
+            if progress:
+                # Restoring can expose a new turn. Its lifecycle state,
+                # pending requests and claims belong to that turn.
+                return
+            if current_turns != turns or busy or self.store.request_count(task_id):
+                raise changed
+            outstanding = claims()
+            if (reservation is not None and not acknowledged
+                    and outstanding.get((task_id, "uncertain"), {}).get("revision") != reservation):
+                raise changed
+            for key, claim in outstanding.items():
+                if key == (task_id, "uncertain") and claim["revision"] == reservation:
+                    continue
+                if previous.get(key) == claim["revision"] and (restoring or workspace_processes.held(claim)):
+                    continue
+                if (restoring and acknowledged and key[1] == "background"
+                        and claim["data"].get("reason") == "unarchive"):
+                    continue
+                raise changed
+
+        return check
+
     async def archive(self, task_id, action="archive"):
         task = self.task(task_id)
         # Another operation may have changed the family while this one
@@ -570,6 +650,7 @@ class ExtendedControls:
             self.require_idle(task, family=True)
         await self.ensure_backend()
         checkpoint = self.trust.snapshot()
+        check = self._archive_guard(task, action, checkpoint[0])
         candidate = None
         try:
             legacy = None
@@ -585,17 +666,35 @@ class ExtendedControls:
             raise
         except RpcError as exc:
             raise self.unavailable_conversation(task, exc) from exc
+
+        claim_revision = None
         if action == "unarchive":
             await self.check_capacity(task["project"], exclude=task_id)
+            check()
             with self.trust.unarchive_candidate(task, checkpoint, candidate) as pending:
                 previous_claim = self.claim_snapshot(task_id, "uncertain")
                 self.begin_reservation()
                 self.store.claim(task_id, "uncertain", "uncertain", {
                     "operation_id": self.current_operation.get(), "reason": "unarchive"})
                 claim_revision = self.claim_snapshot(task_id, "uncertain")["revision"]
+                blocked = False
+
+                def restoring():
+                    nonlocal blocked
+                    try:
+                        if pending.announced:
+                            raise BridgeError("Codex already announced this restore. Inspect codex_get.",
+                                              code="state_conflict")
+                        if pending.guard:
+                            pending.guard()
+                        check(reservation=claim_revision)
+                    except BridgeError:
+                        blocked = True
+                        raise
+
                 try:
                     params = {"threadId": task["thread_id"]}
-                    result = await self.backend.call("thread/unarchive", params, before_send=pending.guard)
+                    result = await self.backend.call("thread/unarchive", params, before_send=restoring)
                     if pending.guard:
                         pending.guard()
                     self.check_execution_reply("thread/unarchive", params, result)
@@ -605,16 +704,24 @@ class ExtendedControls:
                     if (not refused and isinstance(exc, RpcError) and not pending.announced
                             and not (context and context.native_effect)):
                         refused = await native_sessions.archive_state_unchanged(self, task, root)
-                    if (refused and not pending.announced and not (context and context.native_effect)
+                    # A guard refusal precedes this write even if another
+                    # client restored the family. Undo only our own claim.
+                    if blocked or (refused and not pending.announced and not (context and context.native_effect)
                             and self.store.task_head(task_id)["revision"] == task["revision"]
                             and self.trust.current(task["thread_id"], checkpoint)):
-                        self.restore_rejected_claim(task_id, "uncertain", claim_revision, previous_claim)
+                        restored = self.restore_rejected_claim(task_id, "uncertain", claim_revision, previous_claim)
+                        if blocked and not restored:
+                            # A newer claim superseded our reservation. Leave
+                            # it intact. The writer still rejected this call.
+                            self.reservation_rejected()
                     raise
                 finally:
-                    self.schedule_reconciliation(task_id)
+                    if not blocked:
+                        self.schedule_reconciliation(task_id)
         else:
-            await self.backend.call("thread/" + action, {"threadId": task["thread_id"]})
+            await self.backend.call("thread/archive", {"threadId": task["thread_id"]}, before_send=check)
         with self.store.transaction():
+            check(reservation=claim_revision, acknowledged=True)
             if candidate:
                 self.lifecycle.metadata(task_id, {k: candidate[k] for k in ("session_id", "native_forked_from_id")})
             for key in self.family_ids(task_id):

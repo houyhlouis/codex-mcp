@@ -365,6 +365,9 @@ class StabilizationTest(ServiceHarness):
         self.assertFalse(result["archived"])
         self.assertEqual(result["status"], "running")
         self.assertEqual(result["diff"], "+ progress")
+        self.assertTrue(result["workspace_reserved"])
+        claim = self.service.claim_snapshot(task["id"], "turn")
+        self.assertEqual((claim["state"], claim["data"]["turn_id"]), ("active", "native-next"))
 
     async def test_revert_ack_does_not_erase_new_turn_evidence(self):
         task = await self.start_task()

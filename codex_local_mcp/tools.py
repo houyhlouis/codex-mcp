@@ -4,7 +4,7 @@ import hashlib
 
 from . import catalog_guidance, catalog_routes, forms
 from .operation_arguments import arguments, check, legacy_operation_arguments
-from .operation_contracts import OPERATIONS, PUBLIC_OPERATIONS, PENDING, compact_schema, integer, string
+from .operation_contracts import LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS, PENDING, compact_schema, integer, string
 from .profiles import ToolProfile
 from .result_contracts import (output_schema, object_schema, TEXT, FLAG, NUMBER, OBJECT, ARRAY,
                                NULLABLE_TEXT, NULLABLE_NUMBER, TASK_RESULT, ERROR_RESULT, SUCCESS_SCHEMAS)
@@ -159,7 +159,8 @@ def _option_result(name, result):
                       next_steps=[advice])
 
 
-async def dispatch(service, name, values, *, human=False, guard=None, child_snapshots=False, native_discovery=False):
+async def dispatch(service, name, values, *, human=False, guard=None, child_snapshots=False, native_discovery=False,
+                   legacy_plan=False):
     if child_snapshots and name != "codex_subagents":
         raise BridgeError("Child snapshots require codex_subagents", code="invalid_arguments")
     review_source = None
@@ -169,6 +170,8 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         review_source = values.pop("review_source", None)
         revision = values.pop("review_revision", None)
     args = arguments(name, values)
+    if legacy_plan and (name != "codex_plans" or args["action"] != "submit"):
+        raise BridgeError("The v0.4 plan route only accepts submit", code="invalid_arguments")
     if native_discovery and (name != "codex_sessions" or args.get("action") != "list"):
         raise BridgeError("Native discovery can only list conversations", code="invalid_arguments")
     try:
@@ -190,7 +193,8 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
             check(OPERATIONS[name], args)
             result = await children.page(service, **args, snapshots=True, asserted_offset=values.get("offset"))
         else:
-            result = await _dispatch(service, name, args, human=human, review_source=review_source, guard=guard)
+            op = LEGACY_PLANS if legacy_plan else OPERATIONS[name]
+            result = await _dispatch(service, op, args, human=human, review_source=review_source, guard=guard)
     except BridgeError as exc:
         exc.retryable = _annotate_tool_error(name, args, exc.ids, exc.code, exc.retryable)
         raise
@@ -212,9 +216,9 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
     return bounded_result(result)
 
 
-async def _dispatch(service, name, values, *, human=False, review_source=None, guard=None):
+async def _dispatch(service, op, values, *, human=False, review_source=None, guard=None):
     args = dict(values)
-    op = OPERATIONS[name]
+    name = op.name
     needs_operation = op.choices[op.select(args)].keyed
     key = args.get("request_id")
     try:

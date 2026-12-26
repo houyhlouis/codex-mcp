@@ -2,11 +2,12 @@
 
 from enum import StrEnum
 
-from .operation_contracts import CORE_OPERATIONS, OPERATIONS, PUBLIC_OPERATIONS
+from .operation_contracts import CORE_OPERATIONS, LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS
 from .security import BridgeError, FULL_PROFILE_RESTART
 
 
 CORE_TOOLS = tuple(name for name, op in PUBLIC_OPERATIONS.items() if "core" in op.profiles)
+_LEGACY_OPERATIONS = {**OPERATIONS, "codex_plans": LEGACY_PLANS}
 
 
 class ToolProfile(StrEnum):
@@ -26,7 +27,7 @@ class ToolProfile(StrEnum):
     @property
     def operations(self):
         if self.legacy:
-            return OPERATIONS
+            return _LEGACY_OPERATIONS
         return CORE_OPERATIONS if self is ToolProfile.CORE else PUBLIC_OPERATIONS
 
     @property
@@ -48,6 +49,8 @@ class ToolProfile(StrEnum):
     def broker_method(self, name, args=None):
         if self is ToolProfile.FULL and name == "codex_sessions" and args and args.get("action") == "list":
             return "native_discovery"
+        if self is ToolProfile.V04_FULL and name == "codex_plans" and args and args.get("action") == "submit":
+            return "v04_plans"
         # A v0.4 child page needs a local snapshot in the same scope as
         # discovery. Keep this choice outside public tool arguments.
         return "v04_subagents" if self.legacy and name == "codex_subagents" else "tool"

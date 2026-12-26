@@ -6,24 +6,59 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import plans, tools
+from codex_local_mcp.catalog_routes import frontend_call
+from codex_local_mcp.mcp_call import prompts
+from codex_local_mcp.operation_contracts import OPERATIONS
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
-from tests.test_result_contract import check_result
+from tests.contract_clients import route
+from tests.test_result_contract import check_result, check_schema
 from tests.test_service import ServiceHarness
 
 
-_ARCHIVE = Path(__file__).with_name("fixtures") / "audit-v0.4.0" / "tools-list-full.json"
-_RELEASE_PROPS = {t["name"]: t["inputSchema"]["properties"] for t in json.loads(_ARCHIVE.read_bytes())["tools"]}
+_ARCHIVE = Path(__file__).with_name("fixtures") / "audit-v0.4.0"
+_MIGRATION = json.loads((_ARCHIVE / "migration.json").read_bytes())
+_RELEASE_PROPS = {t["name"]: t["inputSchema"]["properties"]
+                  for t in json.loads((_ARCHIVE / "tools-list-full.json").read_bytes())["tools"]}
+# Only defaults restricted to specific actions in tools.ACTION_FIELDS at
+# 55498873463dc6eb97123da183c8c443ac9b612a. The descriptors supply their values.
+_ACTION_DEFAULTS = {
+    "codex_plans": {"offset": ("list",), "limit": ("list",)},
+    "codex_worktrees": {"base": ("plan", "create"), "keep_branch": ("cleanup",),
+                        "offset": ("inspect",), "limit": ("inspect",)},
+    "codex_queue": {"limit": ("list",)},
+    "codex_terminals": {"limit": ("list",)},
+    "codex_goal": {"user_requested": ("set", "clear")},
+    "codex_sessions": {"limit": ("list",), "confirm_stopped": ("import",)},
+}
 
 
-def old_legacy_arguments(name, args):
-    legacy_args = dict(args)
-    # The old broker copied defaults even from inapplicable branches. In
-    # particular two false confirmations have disappeared from discovery.
-    for field, schema in _RELEASE_PROPS[name].items():
-        if "default" in schema:
-            legacy_args.setdefault(field, schema["default"])
-    return legacy_args
+def release_selector(name, raw):
+    rule = _MIGRATION["selectors"].get(name)
+    if name == "codex_review_request" and "mode" not in raw:
+        return "details" if "offset" in raw else "prompt"
+    return raw.get(rule["field"], rule.get("default")) if rule else None
+
+
+def historical_inputs(name, raw):
+    """Reconstruct v0.4 and earlier receipt inputs from the original wire call."""
+    defaults = {k: v["default"] for k, v in _RELEASE_PROPS[name].items() if "default" in v}
+    earlier = {**defaults, **raw}
+    for alias, names in _MIGRATION["request_id_aliases"].items():
+        if name in names and alias in earlier:
+            key = earlier.pop(alias)
+            if earlier.setdefault("request_id", key) != key:
+                raise ValueError("Conflicting historical identities")
+    if name == "codex_review_request" and earlier.get("mode") == "details":
+        earlier.setdefault("offset", 0)
+    released = dict(earlier)
+    for field, actions in _ACTION_DEFAULTS.get(name, {}).items():
+        if released["action"] not in actions:
+            # Even a client-injected literal default disappeared in v0.4.
+            if released.pop(field) != defaults[field]:
+                raise ValueError(f"Unexpected {name} argument {field}")
+    return released, earlier
 
 
 def old_fingerprint(name, args):
@@ -31,6 +66,46 @@ def old_fingerprint(name, args):
 
 
 class LegacyArgumentsTest(unittest.TestCase):
+    def test_historical_inputs_match_archived_private_calls_and_both_digests(self):
+        for name, sample in _MIGRATION["operations"].items():
+            with self.subTest(tool=name):
+                released, earlier = historical_inputs(name, sample["arguments"])
+                self.assertEqual(released, sample["normalized"])
+                self.assertEqual(earlier, sample.get("legacy_defaults", released))
+                self.assertEqual(old_fingerprint(name, released), sample["fingerprint"])
+                self.assertEqual(old_fingerprint(name, earlier), sample.get("legacy_fingerprint", sample["fingerprint"]))
+
+    def check_public_identity(self, name, normalized, fields):
+        """Translate the old call independently, preserving its private receipt input."""
+        selector = release_selector(name, normalized)
+        public, selected = route(ToolProfile.FULL, name, selector)
+        supplied = dict(fields)
+        if public != name:
+            supplied.pop(_MIGRATION["selectors"].get(name, {}).get("field"), None)
+            field = ToolProfile.FULL.operations[public].field
+            if field:
+                supplied[field] = selected
+            if public == "codex_prompt_human":
+                # The old frontend injected the default page size even for
+                # forms. The dedicated prompt has no paging input.
+                self.assertEqual(supplied.pop("limit"), tools.DETAIL_CHARS)
+        schema = tools.BY_NAME[public]["inputSchema"]
+        check_schema(supplied, schema, "arguments")
+        expected = dict(normalized)
+        if name == "codex_review_request":
+            self.assertEqual(prompts(name, normalized), public == "codex_prompt_human")
+            expected.setdefault("mode", selector)
+        self.assertEqual(frontend_call(public, supplied, "full"), (name, expected))
+        if "request_id" in normalized:
+            wrong = {**supplied, "request_id": normalized["request_id"]}
+            with self.assertRaises(BridgeError):
+                tools.validate(wrong, schema)
+            with self.assertRaises(BridgeError):
+                frontend_call(public, wrong, "full")
+        if name in _MIGRATION["operations"] and "request_id" in normalized:
+            self.assertEqual(old_fingerprint(name, expected), Service.operation_fingerprint(name, normalized))
+        return public
+
     def test_every_request_id_tool_and_action_preserves_legacy_identity(self):
         key = {"request_id": "retry"}
         task = {"task_id": "task"}
@@ -85,11 +160,14 @@ class LegacyArgumentsTest(unittest.TestCase):
         }
         self.assertEqual(set(cases), {name for name, props in _RELEASE_PROPS.items() if "request_id" in props})
         identities = {"operation_id", "pending_request_id"}
-        self.assertEqual(set(cases), {name for name, descriptor in tools.BY_NAME.items()
-            if identities.intersection(descriptor["inputSchema"]["properties"])})
+        self.assertEqual(set(cases), {name for name, op in OPERATIONS.items() if op.identity in identities})
+        current = set()
         for name, samples in cases.items():
-            normalized = [tools.arguments(name, raw) for raw in samples]
-            schema = tools.BY_NAME[name]["inputSchema"]
+            normalized, earlier = zip(*(historical_inputs(name, raw) for raw in samples))
+            self.assertEqual(tuple(tools.arguments(name, raw) for raw in samples), normalized, name)
+            self.assertEqual([frontend_call(name, raw, "v0.4-full") for raw in samples],
+                             [(name, args) for args in normalized])
+            schema = OPERATIONS[name].input_schema()
             properties = schema["properties"]
             self.assertNotIn("request_id", properties)
             identity = "pending_request_id" if name in ("codex_respond", "codex_review_request") else "operation_id"
@@ -105,8 +183,15 @@ class LegacyArgumentsTest(unittest.TestCase):
                         choices = normalized[2:]
                     else:
                         choices = normalized
+                    self.assertEqual({args[selector] for args in choices}, set(_RELEASE_PROPS[name][selector]["enum"]), name)
+                    if name == "codex_plans":
+                        preview = {"action": "validate", "spec": spec}
+                        self.assertEqual(frontend_call(name, preview, "full"), (name, preview))
+                        with self.assertRaises(BridgeError):
+                            frontend_call(name, preview, "v0.4-full")
+                        choices = [*choices, preview]
                     self.assertEqual({args[selector] for args in choices}, set(properties[selector]["enum"]), name)
-            for args in normalized:
+            for args, expected in zip(normalized, earlier, strict=True):
                 with self.subTest(tool=name, args=args):
                     canonical = dict(args)
                     if "request_id" in canonical:
@@ -122,19 +207,23 @@ class LegacyArgumentsTest(unittest.TestCase):
                             tools.arguments(name, {**args, other: args["request_id"]})
                     tools.validate(canonical, schema)
                     self.assertEqual(tools.arguments(name, canonical), args)
+                    public = self.check_public_identity(name, args, canonical)
+                    if "request_id" in args:
+                        current.add(public)
                     original = dict(args)
-                    expected = old_legacy_arguments(name, args)
                     actual = tools.legacy_operation_arguments(name, args)
                     self.assertIsNot(actual, args)
                     self.assertEqual(args, original)
                     self.assertEqual(actual, expected)
                     self.assertEqual(Service.operation_fingerprint(name, actual), old_fingerprint(name, expected))
+        self.assertEqual(current, {name for name, descriptor in tools.BY_NAME.items()
+                                   if identities.intersection(descriptor["inputSchema"]["properties"])})
 
 
 class StoredOperationTest(ServiceHarness):
     def store_legacy_result(self, name, values, result):
-        args = tools.arguments(name, values)
-        fingerprint = old_fingerprint(name, old_legacy_arguments(name, args))
+        args, earlier = historical_inputs(name, values)
+        fingerprint = old_fingerprint(name, earlier)
         self.store.db.execute("INSERT INTO operations(id,fingerprint,state,result,task_id) VALUES (?,?,'done',?,?)",
             (args["request_id"], fingerprint, json.dumps(result), args.get("task_id", result.get("id"))))
         return self.store.db.execute("SELECT * FROM operations WHERE id=?", (args["request_id"],)).fetchone()
@@ -159,6 +248,23 @@ class StoredOperationTest(ServiceHarness):
                 await tools.dispatch(self.service, name, {**values, "prompt": "Different"})
             self.assertEqual(conflict.exception.code, "operation_conflict")
             self.assertEqual(conflict.exception.ids, {"operation_id": "retry", "task_id": "task"})
+            # The released spelling must reach the same old receipt as the
+            # new key, without reserving a second queue slot or a new family.
+            changes = self.store.db.total_changes
+            old = {k: v for k, v in values.items() if k != "operation_id"}
+            with (patch.object(self.service, "_admit", side_effect=AssertionError("replay admitted")),
+                  patch.object(self.service, "queue", side_effect=AssertionError("queue write repeated"))):
+                for profile, supplied in (("full", values), ("v0.4-full", {**old, "request_id": "retry"}),
+                                          ("v0.4-full", {**values, "request_id": "retry"})):
+                    target, private = frontend_call(name, supplied, profile)
+                    self.assertEqual(await tools.dispatch(self.service, target, private), replay)
+                    with self.assertRaises(BridgeError) as mismatch:
+                        await tools.dispatch(self.service, target, {**private, "prompt": "Different"})
+                    self.assertEqual(mismatch.exception.code, "operation_conflict")
+                    self.assertEqual(mismatch.exception.ids, conflict.exception.ids)
+            self.assertEqual(self.store.db.total_changes, changes)
+            self.assertIsNone(self.store.db.execute("SELECT 1 FROM admissions").fetchone())
+            self.assertFalse(self.service.operation_tasks)
             native.assert_not_called()
 
     async def test_plan_node_matches_legacy_operation_without_dispatching_native_work(self):

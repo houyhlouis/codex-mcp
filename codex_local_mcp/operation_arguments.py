@@ -6,13 +6,14 @@ An old *outcome* takes precedence over any newly tightened input rule.
 """
 
 from .authority import validate_settings_reviewer
-from .operation_contracts import KEY, OPERATIONS, PENDING, SCOPE, TURN
+from .operation_contracts import KEY, LEGACY_PLANS, OPERATIONS, PENDING, SCOPE, TURN
 from .security import BridgeError
 from .trusted_inputs import validate
 
 
 _FIELDS = {"request_id", *(field for op in OPERATIONS.values() for field in op.properties)}
 _SCHEMAS = {name: op.input_schema() for name, op in OPERATIONS.items()}
+_LEGACY_PLAN_SCHEMA = LEGACY_PLANS.input_schema()
 _LEGACY_DEFAULTS = {"confirm_stopped": False, "user_requested": False}
 
 
@@ -197,13 +198,15 @@ def _diagnose(op, selector, choice, values, failure):
         return _error(f"{prefix} limit must be between 1 and 200")
     if op.name == "codex_queue" and selector == "reorder":
         return _error("Provide a nonempty list of unique ordered_ids")
-    if op.name == "codex_plans" and selector == "submit":
+    if op.name == "codex_plans" and selector in ("validate", "submit"):
         # Recover specific graph diagnostics for malformed node targets.
         from . import plans
         try:
             canonical = plans.validate(values["spec"])
         except plans.PlanError as exc:
             return _error(str(exc), details={"plan_error": exc.code})
+        if op is LEGACY_PLANS and any("settings" in n for n in canonical["nodes"]):
+            return _error("Plan node settings require --tool-profile full", details={"plan_error": "invalid_plan"})
         if any(n["action"] != "start" and "node" not in n["target"] for n in canonical["nodes"]):
             return _error("send and review nodes must name an earlier start node as target",
                           details={"plan_error": "invalid_target"})
@@ -220,7 +223,7 @@ def check(op, args):
     selector = op.select(values)
     choice = op.choices[selector]
     try:
-        validate(values, _SCHEMAS[op.name])
+        validate(values, _LEGACY_PLAN_SCHEMA if op is LEGACY_PLANS else _SCHEMAS[op.name])
     except BridgeError as exc:
         raise _diagnose(op, selector, choice, values, exc) from None
     if op.name == "codex_events" and selector == "outcome":

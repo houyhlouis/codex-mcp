@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 from codex_local_mcp import catalog_routes, processes, tools
@@ -11,6 +12,7 @@ from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import error_envelope, tool_result
 from codex_local_mcp.security import BridgeError
+from codex_local_mcp.store import Store
 from tests import test_audit_v040_baseline as audit, test_legacy_catalog
 from tests.helpers import stop_test_broker
 from tests.test_mcp_errors import call
@@ -174,6 +176,7 @@ class OrganizationRecoveryTest(ServiceHarness):
                         self.assertEqual(error["code"], "state_conflict" if name == "codex_send" else "workspace_busy")
                         self.assertEqual(error["ids"]["operation_id"], key)
                         self.assertIs(error["uncertain"], name == "codex_start")
+                        self.assertEqual(error["recovery_profile"], "v0.4-full" if profile.legacy else "full")
                         if profile.base == "core":
                             self.assertEqual(error["next_steps"], [profile.restart])
                             for tool in ("codex_organize", "codex_archive", "codex_delete", "codex_resume"):
@@ -188,3 +191,237 @@ class OrganizationRecoveryTest(ServiceHarness):
                                 self.assertIn("confirm_thread_id=native-T1", error["message"])
         self.assertFalse(self.service.backend.alive)
         self.assertEqual(self.store.db.total_changes, before)
+
+    async def test_first_delivery_and_replay_do_not_pin_a_frontend_profile(self):
+        task = await self.start_task()
+        key = task["id"]
+        await self.until(key, ("completed",))
+        await self.service.archive(key)
+        await self.reconciliation_idle()
+        with patch.object(self.service.backend, "call", side_effect=AssertionError("archived send reached native")):
+            for index, first in enumerate(ToolProfile):
+                operation = f"blocked-{index}"
+                original = None
+                for profile in (first, *ToolProfile):
+                    with self.subTest(first=first, profile=profile):
+                        args = {"task_id": key, "prompt": "No work",
+                                "request_id" if profile.legacy else "operation_id": operation}
+                        shown = await self.invoke(MCP_VERSIONS[-1], profile, "codex_send", args)
+                        error = shown["error"]
+                        self.assertEqual(error["code"], "state_conflict")
+                        self.assertEqual(error["ids"]["task_id"], key)
+                        self.assertEqual(error["ids"]["thread_id"], task["thread_id"])
+                        self.assertEqual(error["recovery_profile"], "v0.4-full" if profile.legacy else "full")
+                        if profile.base == "core":
+                            self.assertEqual(error["next_steps"], [profile.restart])
+                        else:
+                            target = "codex_archive action=unarchive" if profile.legacy else "codex_organize action=restore"
+                            self.assertIn(target, error["next_steps"][-1])
+                        stored, = self.store.db.execute("SELECT result FROM operations WHERE id=?", (operation,))
+                        if original is None:
+                            original = stored[0]
+                            self.assertEqual(json.loads(original)["error_data"]["recovery_profile"], "full")
+                        self.assertEqual(stored[0], original)
+        self.assertTrue(self.service.task(key)["archived"])
+
+    async def test_archived_plan_node_requires_distinct_authorized_actions(self):
+        project = self.service.register_project(self.root)
+        self.service.lifecycle.create({"id": "T1", "thread_id": "native-T1", "status": "archived",
+            "project_id": project["id"], "project": str(self.root), "archived": True, "turn_id": None})
+        spec = {"version": 1, "name": "Archived owner", "nodes": [{"id": "sample", "action": "start",
+            "target": {"project_id": project["id"]}, "prompt": OLD_STEP}]}
+        db = self.store.db
+        with (patch.object(self.service.scheduler, "schedule", return_value=None),
+              patch.object(self.service.backend, "call", side_effect=AssertionError("inspection made a native call"))):
+            identity = self.service.scheduler.submit(spec)["plan_id"]
+            extra = json.dumps({"reason": "uncertain", "error": ARCHIVED["error_data"],
+                                "dispatch_arguments": {"prompt": OLD_STEP}})
+            db.execute("UPDATE plan_nodes SET status='uncertain', task_id='T1', data=? WHERE plan_id=?", (extra, identity))
+            db.execute("UPDATE plans SET cancel_requested=1 WHERE id=?", (identity,))
+            before = db.total_changes
+            inspect = {"action": "inspect", "plan_id": identity}
+            for version in MCP_VERSIONS:
+                for profile in (ToolProfile.FULL, ToolProfile.V04_FULL):
+                    with self.subTest(version=version, profile=profile):
+                        response = await self.invoke(version, profile, "codex_plans", inspect)
+                        node, = response["nodes"]
+                        self.assertEqual(response["spec"]["nodes"][0]["prompt"], OLD_STEP)
+                        self.assertEqual(response["next_steps"], node["next_steps"])
+                        restore, resume, delete = node["next_steps"]
+                        target = "codex_archive" if profile.legacy else "codex_organize"
+                        action = "unarchive" if profile.legacy else "restore"
+                        self.assertEqual(restore["tool"], target)
+                        self.assertEqual(restore["arguments"], {"task_id": "T1", "action": action})
+                        self.assertEqual(resume["tool"], "codex_resume")
+                        self.assertEqual(resume["arguments"], {"task_id": "T1"})
+                        self.assertEqual(delete["tool"], "codex_delete")
+                        self.assertEqual(delete["arguments"], {"task_id": "T1", "confirm_thread_id": "native-T1"})
+                        self.assertIn(f"{target} action={action}", node["error"]["next_steps"][0])
+                        for step in node["next_steps"]:
+                            self.assertIs(step["requires_new_operation_id"], True)
+                            with self.assertRaises(BridgeError):
+                                catalog_routes.frontend_call(step["tool"], step["arguments"], profile)
+                            key = "request_id" if profile.legacy else "operation_id"
+                            _, normalized = catalog_routes.frontend_call(
+                                step["tool"], {**step["arguments"], key: "fresh-" + step["tool"]}, profile)
+                            self.assertEqual(normalized["request_id"], "fresh-" + step["tool"])
+            self.assertEqual(db.total_changes, before)
+            self.assertEqual(db.execute("SELECT data FROM plan_nodes WHERE plan_id=?", (identity,)).fetchone()[0], extra)
+            db.execute("UPDATE plan_nodes SET status='cancelled', data='{}' WHERE plan_id=?", (identity,))
+            final = await self.invoke(MCP_VERSIONS[-1], "full", "codex_plans", inspect)
+            self.assertEqual(final["next_steps"], [])
+            self.assertEqual(final["nodes"][0]["next_steps"], [])
+            self.assertIsNone(final["nodes"][0]["error"])
+        self.assertFalse(self.service.backend.alive)
+
+    async def test_mixed_admission_keeps_each_owner_and_marks_unknown_delivery(self):
+        project = self.service.register_project(self.root)
+        claims = []
+        for key, kind in (("T1", "uncertain"), ("T2", "goal"), ("T3", "queue")):
+            self.service.lifecycle.create({"id": key, "thread_id": "native-" + key, "project": str(self.root),
+                "project_id": project["id"], "status": "archived" if key == "T1" else "idle",
+                "archived": key == "T1", "turn_id": None})
+            data = {"reason": processes.REASON, "error": OLD_PROCESS + ". " + OLD_STEP} if key == "T1" else {}
+            claims.append({"task_id": key, "family_id": key, "kind": kind, "revision": 1, "data": data,
+                           "state": "uncertain" if key == "T1" else "active"})
+        failure = self.service.workspace_busy("Mixed activity", claims, [])
+        original = error_envelope(failure)
+        self.assertTrue(original["error"]["uncertain"])
+        for profile in ToolProfile:
+            with self.subTest(profile=profile):
+                shown = catalog_routes.present_failure(original, profile)["error"]
+                self.assertEqual(shown["ids"], original["error"]["ids"])
+                self.assertEqual(shown["blocking_claims"], original["error"]["blocking_claims"])
+                self.assertIs(shown["uncertain"], True)
+                self.assertIn("uncertain", shown["message"])
+                if profile.base == "core":
+                    self.assertEqual(shown["next_steps"], [profile.restart])
+                    for tool in ("codex_archive", "codex_organize", "codex_delete", "codex_goal", "codex_queue"):
+                        self.assertNotIn(tool, json.dumps(shown))
+                else:
+                    advice = shown["next_steps"]
+                    self.assertTrue(any("codex_goal" in s and "user's request" in s and "task_id=T2" in s for s in advice))
+                    self.assertTrue(any("codex_queue" in s and "task_id=T3" in s for s in advice))
+                    route = "codex_archive action=unarchive" if profile.legacy else "codex_organize action=restore"
+                    self.assertIn(route + " task_id=T1", advice[-1])
+                    self.assertIn("confirm_thread_id=native-T1", advice[-1])
+                    self.assertNotIn("task_id=T2", advice[-1])
+        self.assertEqual(original, error_envelope(failure))
+        claims[0]["data"]["unavailable_method"] = "thread/read"
+        unavailable = error_envelope(self.service.workspace_busy("Unknown native state", claims, []))
+        for profile in ToolProfile:
+            error = catalog_routes.present_failure(unavailable, profile)["error"]
+            self.assertEqual(error["code"], "workspace_read_unavailable")
+            self.assertEqual(error["unavailable_methods"], ["thread/read"])
+            self.assertIn("Install a tested Codex version", error["message"])
+            self.assertFalse(set(error["next_steps"]) & set(BridgeError.CODES[error["code"]][3]))
+
+
+class OrganizationPresentationTest(unittest.TestCase):
+    def test_v040_clipped_owner_is_never_recovered_from_text(self):
+        # In 5549887 the first 32 claims and the first eight archive steps
+        # were chosen independently. Only the text identifies owner 33.
+        owners = [f"owner-{i:02}" for i in range(1, 33)]
+        error = copy.deepcopy(BUSY["error_data"])
+        error["ids"]["task_ids"] = owners
+        error["blocking_claims"] = [{**error["blocking_claims"][0], "task_id": key} for key in owners]
+        error["blocking_claims_total"] = 33
+        error["next_steps"][-1] = OLD_STEP.replace("T1", "owner-33")
+        error["message"] = OLD_BUSY.replace("T1", "owner-33")
+        original = copy.deepcopy(error)
+        for profile in ToolProfile:
+            with self.subTest(profile=profile):
+                answer = catalog_routes.present_failure({"error": error}, profile)["error"]
+                self.assertEqual(answer["ids"]["task_ids"], owners)
+                self.assertTrue(answer["uncertain"])
+                self.assertIn("codex_get view=reconciliation", answer["message"])
+                self.assertEqual(answer["recovery_action"], "inspect_archived")
+                self.assertEqual(answer["recovery_profile"], "v0.4-full" if profile.legacy else "full")
+                for term in ("owner-33", "codex_organize", "codex_archive", "codex_resume", "codex_delete"):
+                    self.assertNotIn(term, json.dumps(answer))
+                if profile.base == "core":
+                    self.assertEqual(answer["next_steps"], [profile.restart])
+        self.assertEqual(error, original)
+        for step in ("quoted " + OLD_STEP, OLD_STEP + " quoted"):
+            quoted = {"error": {**error, "next_steps": [step]}}
+            self.assertIs(catalog_routes.present_failure(quoted, "full"), quoted)
+
+    def test_only_bridge_process_warnings_change_in_tasks_and_checkout_reports(self):
+        warning = OLD_PROCESS + ". " + OLD_STEP
+        opaque = {"tool": "codex_archive", "arguments": {"action": "unarchive", "task_id": "T1"},
+                  "message": OLD_ERROR, "next_steps": [OLD_STEP]}
+        claim = {"kind": "uncertain", "state": "uncertain", "task_id": "T1",
+                 "data": {"reason": processes.REASON, "error": warning, "commands_preview": [OLD_STEP]}}
+        rows = [claim, {**claim, "state": "inactive"}, {**claim, "kind": "background"},
+                {**claim, "data": {**claim["data"], "error": warning + " (quoted)"}},
+                {**claim, "data": {**claim["data"], "reason": "operator_note"}}]
+        snapshot = {**RENAME, "workspace_claims": rows, "summary": OLD_STEP, "error": opaque}
+        report = {"next_steps": [], "operations": [{"tool": "codex_archive", "requested": opaque}],
+                  "native": opaque, "workspace_claims": rows}
+        checkout = {"workspace_claims": rows, "working_tree_error": BUSY["error_data"],
+                    "working_tree_reason": OLD_BUSY, "branch": OLD_STEP}
+        original = copy.deepcopy((snapshot, report, checkout))
+        for profile in ToolProfile:
+            with self.subTest(profile=profile):
+                visible = catalog_routes.present_result("codex_get", snapshot, profile)
+                self.assertEqual(visible["workspace_claims"][1:], rows[1:])
+                first = visible["workspace_claims"][0]["data"]
+                self.assertEqual(first["commands_preview"], [OLD_STEP])
+                self.assertEqual(visible["summary"], OLD_STEP)
+                self.assertEqual(visible["error"], opaque)
+                if profile.base == "core":
+                    self.assertIn(profile.restart, first["error"])
+                    self.assertNotIn("codex_delete", first["error"])
+                else:
+                    target = "codex_archive action=unarchive" if profile.legacy else "codex_organize action=restore"
+                    self.assertIn(target, first["error"])
+                    self.assertIn("confirm_thread_id=native-T1", first["error"])
+                read = {"view": "reconciliation", "reconciliation": report}
+                result = catalog_routes.present_result("codex_get", read, profile)["reconciliation"]
+                for field in ("operations", "native", "next_steps"):
+                    self.assertEqual(result[field], report[field])
+                self.assertIs(catalog_routes.present_result("codex_history", snapshot, profile), snapshot)
+                self.assertIs(catalog_routes.present_result("codex_queue", snapshot, profile, {"action": "list"}), snapshot)
+                raw = {"resultType": "complete", **tool_result({**snapshot, "request_id_kind": "operation"})}
+                reply = catalog_routes.present_protocol(raw, profile)
+                self.assertEqual(reply["structuredContent"], {**visible, "request_id_kind": "operation"})
+                self.assertEqual(json.loads(reply["content"][0]["text"]), reply["structuredContent"])
+                if profile.base == "full":
+                    view = catalog_routes.present_result("codex_worktrees", checkout, profile, {"action": "inspect"})
+                    self.assertEqual(view["working_tree_reason"], view["working_tree_error"]["message"])
+                    self.assertIn(target, view["working_tree_reason"])
+                    self.assertIn(target, view["workspace_claims"][0]["data"]["error"])
+                    self.assertEqual(view["branch"], OLD_STEP)
+        self.assertEqual((snapshot, report, checkout), original)
+
+
+class OrganizationCliTest(unittest.IsolatedAsyncioTestCase):
+    setUp = test_legacy_catalog.ProfileTransportTest.setUp
+    launch = test_legacy_catalog.ProfileTransportTest.launch
+    cli_call = test_legacy_catalog.ProfileTransportTest.cli_call
+
+    async def test_call_adapts_release_rows_in_both_directions_without_starting_native(self):
+        rows = [(key, digest, state, json.dumps(result), owner) for key, digest, state, result, owner, _ in ROWS]
+        with closing(Store(self.state)) as store, store.transaction():
+            store.db.executemany("INSERT INTO operations VALUES (?,?,?,?,?)", rows)
+        self.addAsyncCleanup(stop_test_broker, self.config)
+        for profile in ToolProfile:
+            with self.subTest(profile=profile):
+                field = "request_id" if profile.legacy else "operation_id"
+                call = {"task_id": "T1", field: "archived", "prompt": "No work"}
+                refusal = await self.cli_call("codex_send", call, profile, failure=True)
+                if profile.base == "core":
+                    self.assertIn(profile.restart, refusal)
+                else:
+                    target = "codex_archive action=unarchive" if profile.legacy else "codex_organize action=restore"
+                    self.assertIn(target, refusal)
+                    name = "codex_archive" if profile.legacy else "codex_organize"
+                    action = "unarchive" if profile.legacy else "restore"
+                    restored = await self.cli_call(name, {"task_id": "T1", field: "restore", "action": action}, profile)
+                    self.assertEqual(restored, tools.result_envelope(RESTORE, operation_id="restore",
+                                                                     request_id_kind="operation"))
+        await stop_test_broker(self.config)
+        with closing(Store(self.state)) as store:
+            self.assertEqual([tuple(r) for r in store.db.execute("SELECT * FROM operations ORDER BY rowid")], rows)
+            self.assertFalse(store.all("tasks"))
+        self.assertFalse((self.state / "fake-history.json").exists())

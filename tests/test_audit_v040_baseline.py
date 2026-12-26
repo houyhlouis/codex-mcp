@@ -16,7 +16,7 @@ from codex_local_mcp.service import Service
 from scripts.routing import protocol
 from scripts.routing.fixture import trial_fixture
 from tests.test_catalog_delivery import listing
-from tests.test_tool_profiles import request
+from tests.test_tool_profiles import CORE_NAMES, FULL_NAMES, request
 
 
 ROOT = Path(__file__).with_name("fixtures")
@@ -257,6 +257,15 @@ class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
             arm = released["B" if profile == "full" else "C"]
             self.assertEqual(arm.tools, descriptors)
             self.assertEqual(arm.instructions, (ARCHIVE / f"instructions-{profile}.txt").read_bytes().decode())
+            compatibility = arm.instructions
+            if profile == "core":
+                # The only compatibility wording change names the explicit
+                # full release profile now that the default catalog has moved.
+                before, after = compatibility.split("--tool-profile full\n(or without --tool-profile), reconnect")
+                compatibility = before + "--tool-profile v0.4-full,\nreconnect" + after
+            current = candidates[profile]
+            current_names = [name for name in FULL_NAMES if profile == "full" or name in CORE_NAMES]
+            self.assertEqual([t["name"] for t in current.tools], current_names)
             stats = metrics["profiles"][profile]
             self.assertEqual(tuple(stats["revisions"]), REVISIONS)
             self.assertEqual(stats["headroom_bytes"], 54000 - stats["revisions"][REVISIONS[-1]]["result_bytes"])
@@ -264,33 +273,36 @@ class ReleaseDiscoveryTest(unittest.IsolatedAsyncioTestCase):
                 with (self.subTest(profile=profile, version=version),
                       patch("codex_local_mcp.mcp.ensure_broker") as legacy,
                       patch("codex_local_mcp.mcp_modern.ensure_broker") as modern):
-                    host = MCP(None, profile)
-                    host.write = AsyncMock()
                     def visible(catalog):
                         if version >= "2025-06-18":
                             return catalog
                         return [{k: v for k, v in t.items() if k != "outputSchema"} for t in catalog]
 
-                    current = candidates[profile]
-                    expected = {"tools": visible(current.tools)}
                     historical = {"tools": visible(arm.tools)}
+                    fields = {}
                     if version == REVISIONS[-1]:
-                        greeting = await request(host, version, "server/discover")
                         historical.update(modern_fields)
                         fields = {**modern_fields, "_meta": {metadata: server}}
-                        expected.update(fields)
+                        method, params = "server/discover", None
                         handshake = {**fields, "supportedVersions": list(REVISIONS),
                                      "capabilities": {"tools": {}, "extensions": {"io.modelcontextprotocol/tasks": {}}}}
                     else:
-                        greeting = await request(host, version, "initialize", {"protocolVersion": version,
-                            "clientInfo": {"name": "snapshot", "version": "1"}, "capabilities": {}})
+                        method, params = "initialize", {"protocolVersion": version,
+                            "clientInfo": {"name": "snapshot", "version": "1"}, "capabilities": {}}
                         handshake = {"serverInfo": server, "protocolVersion": version,
                                      "capabilities": {"tools": {"listChanged": False}}}
-                    self.assertEqual(greeting["result"], {**handshake, "instructions": current.instructions})
-                    frame, raw = await listing(profile, version, raw=True)
-                    self.assertEqual(frame, {"jsonrpc": "2.0", "id": "tools", "result": expected})
-                    self.assertEqual(raw, json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
-                    self.assertEqual([t["name"] for t in frame["result"]["tools"]], [t["name"] for t in descriptors])
+                    for selected, catalog, instructions in (
+                            (profile, current.tools, current.instructions),
+                            ("v0.4-" + profile, descriptors, compatibility)):
+                        with self.subTest(selected=selected):
+                            host = MCP(None, selected)
+                            host.write = AsyncMock()
+                            greeting = await request(host, version, method, params)
+                            self.assertEqual(greeting["result"], {**handshake, "instructions": instructions})
+                            frame, raw = await listing(selected, version, raw=True)
+                            expected = {"tools": visible(catalog), **fields}
+                            self.assertEqual(frame, {"jsonrpc": "2.0", "id": "tools", "result": expected})
+                            self.assertEqual(raw, json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
                     # Reproduce the release from the frozen offline routing arms
                     # with the exact v0.4.0 metadata and default separators.
                     prior_frame = {"jsonrpc": "2.0", "id": "tools", "result": historical}

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from codex_local_mcp.broker import rpc
 from codex_local_mcp.config import load_config
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import FRAME_LIMIT
 from tests.helpers import install_fake_codex, write_config, stop_test_broker, temp_root
@@ -29,6 +30,7 @@ class Client:
         self.notifications = []
 
     async def start(self, capabilities=None, version="2025-11-25", *, tool_profile=None):
+        self.profile = ToolProfile(tool_profile or ToolProfile.FULL)
         options = () if tool_profile is None else ("--tool-profile", tool_profile)
         self.process = await asyncio.create_subprocess_exec(sys.executable, str(REPO / "server.py"),
             "--config", str(self.config), "serve", *options, cwd=tempfile.gettempdir(), stdin=asyncio.subprocess.PIPE,
@@ -74,9 +76,14 @@ class Client:
         result = reply["result"]
         if result.get("isError"):
             raise AssertionError(result)
-        return json.loads(result["content"][0]["text"])
+        body = json.loads(result["content"][0]["text"])
+        if "structuredContent" in result and result["structuredContent"] != body:
+            raise AssertionError("Structured tool result differs from the text fallback")
+        return body
 
     async def close(self, kill=False):
+        if not hasattr(self, "process"):
+            return ""
         if self.process.returncode is None:
             if kill:
                 self.process.kill()
@@ -89,32 +96,27 @@ class Client:
 
 class MCPTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="mcp-wire-", dir=temp_root())
-        self.base = Path(self.temp.name).resolve()
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="mcp-wire-", dir=temp_root()))).resolve()
         (self.base / "projects").mkdir()
         fixture = install_fake_codex(self.base)
         self.config_file = self.base / "config.toml"
         write_config(self.config_file, self.base / "state", fixture)
         self.config = load_config(str(self.config_file))
-        self.clients = []
-
-    async def asyncTearDown(self):
-        for client in self.clients:
-            if client.process.returncode is None:
-                await client.close()
-        await stop_test_broker(self.config)
-        self.temp.cleanup()
+        # LIFO cleanup closes every frontend before the broker, even if a
+        # different client fails. The directory goes last, after broker.log.
+        self.addAsyncCleanup(stop_test_broker, self.config)
 
     async def client(self, **kwargs):
         client = Client(self.config_file)
-        self.clients.append(client)
+        self.addAsyncCleanup(client.close)
         await client.start(**kwargs)
         return client
 
-    async def task(self, client, prompt="echo", project="a", request_id="start"):
+    async def task(self, client, prompt="echo", project="a", operation_id="start"):
         directory = str(self.base / "projects" / project)
         descriptor = await client.tool("codex_projects", action="create", path=directory)
-        return await client.tool("codex_start", project_id=descriptor["project_id"], prompt=prompt, request_id=request_id)
+        key = "request_id" if client.profile.legacy else "operation_id"
+        return await client.tool("codex_start", project_id=descriptor["project_id"], prompt=prompt, **{key: operation_id})
 
     async def until(self, client, task_id, statuses=("completed", "waiting", "interrupted")):
         async def wait():
@@ -126,14 +128,20 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         return await asyncio.wait_for(wait(), 10)
 
     async def test_handshake_tools_and_no_raw_execution(self):
-        client = await self.client()
-        reply = await client.request("tools/list")
-        names = [t["name"] for t in reply["result"]["tools"]]
-        self.assertEqual(len(names), 34)
-        self.assertIn("codex_plans", names)
-        self.assertNotIn("command/exec", names)
-        self.assertEqual((await client.request("command/exec"))["error"]["code"], -32601)
-        self.assertEqual((await client.request("ping"))["result"], {})
+        for profile, count in ((None, 29), ("core", 16), ("v0.4-full", 34), ("v0.4-core", 17)):
+            with self.subTest(profile=profile):
+                client = await self.client(tool_profile=profile)
+                reply = await client.request("tools/list")
+                names = [t["name"] for t in reply["result"]["tools"]]
+                self.assertEqual(len(names), count)
+                self.assertEqual(len(set(names)), count)
+                self.assertEqual("codex_plans" in names, client.profile.base == "full")
+                self.assertEqual("codex_review_request" in names, client.profile.legacy)
+                self.assertEqual("codex_prompt_human" in names, not client.profile.legacy)
+                self.assertNotIn("command/exec", names)
+                self.assertEqual((await client.request("command/exec"))["error"]["code"], -32601)
+                self.assertEqual((await client.request("ping"))["result"], {})
+        self.assertFalse(self.config.state_dir.exists())
 
     async def test_result_contract_aliases_and_compact_views_cross_ipc(self):
         for version in ("2024-11-05", "2025-06-18"):
@@ -190,16 +198,29 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current["status"], "running")
         events = await second.tool("codex_events", task_id=task["id"], after=0)
         self.assertTrue(events["events"])
-        await second.tool("codex_interrupt", task_id=task["id"], expected_turn_id=current["turn_id"], request_id="stop")
+        await second.tool("codex_interrupt", task_id=task["id"], expected_turn_id=current["turn_id"], operation_id="stop")
         self.assertEqual((await self.until(second, task["id"]))["status"], "interrupted")
 
     async def test_two_clients_share_same_broker(self):
-        first, second = await asyncio.gather(self.client(), self.client())
-        await asyncio.gather(first.tool("codex_projects"), second.tool("codex_projects"))
+        # A failed first request must not leave the other client starting
+        # its broker after teardown has already checked the endpoint.
+        async def together(*calls):
+            outcomes = await asyncio.gather(*calls, return_exceptions=True)
+            failures = [item for item in outcomes if isinstance(item, BaseException)]
+            if failures:
+                raise BaseExceptionGroup("Concurrent MCP startup failed", failures)
+            return outcomes
+
+        first, second = await together(self.client(), self.client())
+        await together(first.tool("codex_projects"), second.tool("codex_projects"))
         pid = (await rpc(self.config, "ping"))["pid"]
         task = await self.task(first, "hold")
         current = await second.tool("codex_get", task_id=task["id"])
         self.assertEqual(current["thread_id"], task["thread_id"])
+        legacy = await self.client(tool_profile="v0.4-full")
+        replay = await legacy.tool("codex_start", project_id=task["project_id"], prompt="hold", request_id="start")
+        self.assertEqual(replay, task)
+        self.assertEqual(len((await second.tool("codex_history", task_id=task["id"]))["data"]), 1)
         self.assertEqual((await rpc(self.config, "ping"))["pid"], pid)
 
     async def test_broker_crash_recovery_does_not_replay_turn_or_approval(self):
@@ -213,9 +234,10 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(current["status"], "needs_resume")
         self.assertEqual(current["pending_requests"], [])
         reply = await client.request("tools/call", {"name": "codex_respond", "arguments": {
-            "request_id": request["id"], "response": {"decision": "accept"}}})
+            "pending_request_id": request["id"], "response": {"decision": "accept"}}})
         self.assertTrue(reply["result"]["isError"])
-        result = await client.tool("codex_resume", task_id=task["id"], request_id="resume")
+        self.assertEqual(reply["result"]["structuredContent"]["error"]["code"], "stale_request")
+        result = await client.tool("codex_resume", task_id=task["id"], operation_id="resume")
         self.assertEqual(result["status"], "idle")
         history = await client.tool("codex_history", task_id=task["id"])
         self.assertEqual(len(history["data"]), 1)
@@ -224,21 +246,32 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         client = await self.client()
         task = await self.task(client, "approval")
         req = (await self.until(client, task["id"]))["pending_requests"][0]
-        result = await client.tool("codex_review_request", request_id=req["id"])
+        result = await client.tool("codex_prompt_human", pending_request_id=req["id"])
         self.assertEqual(result["status"], "pending")
-        await client.tool("codex_respond", request_id=req["id"], response={"decision": "decline"})
+        legacy = await self.client(tool_profile="v0.4-full")
+        previous = await legacy.tool("codex_review_request", request_id=req["id"])
+        self.assertEqual(previous["status"], "pending")
+        self.assertEqual(previous["pending_request_id"], result["pending_request_id"])
+        await client.tool("codex_respond", pending_request_id=req["id"], response={"decision": "decline"})
 
     async def test_elicitation_accept_goes_through_human_channel(self):
         client = await self.client(capabilities={"elicitation": {"form": {}}})
         task = await self.task(client, "approval")
         req = (await self.until(client, task["id"]))["pending_requests"][0]
-        review = asyncio.create_task(client.tool("codex_review_request", request_id=req["id"]))
+        detail = await client.tool("codex_requests", view="details", pending_request_id=req["id"])
+        self.assertTrue(detail["detail_complete"])
+        self.assertEqual(json.loads(detail["detail"])["id"], req["id"])
+        self.assertTrue(client.server_requests.empty())
+        review = asyncio.create_task(client.tool("codex_prompt_human", pending_request_id=req["id"]))
         prompt = await asyncio.wait_for(client.server_requests.get(), 5)
         self.assertEqual(prompt["method"], "elicitation/create")
         self.assertEqual(prompt["params"]["mode"], "form")
         self.assertNotIn("default", prompt["params"]["requestedSchema"]["properties"]["decision"])
         await client.send({"jsonrpc": "2.0", "id": prompt["id"], "result": {"action": "accept", "content": {"decision": "accept"}}})
-        self.assertEqual((await review)["status"], "sent")
+        answered = await review
+        self.assertEqual(answered["status"], "sent")
+        self.assertEqual(answered["receipt"]["decision_source"], "host_elicitation")
+        self.assertTrue(answered["receipt"]["one_shot"])
         self.assertEqual((await self.until(client, task["id"]))["status"], "completed")
 
     async def test_file_elicitation_accept_binds_displayed_proposal(self):
@@ -246,7 +279,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         task = await self.task(client, "file_approval")
         req = (await self.until(client, task["id"]))["pending_requests"][0]
         self.assertEqual(req["kind"], "file_approval")
-        review = asyncio.create_task(client.tool("codex_review_request", request_id=req["id"]))
+        review = asyncio.create_task(client.tool("codex_prompt_human", pending_request_id=req["id"]))
         prompt = await asyncio.wait_for(client.server_requests.get(), 5)
         self.assertIn("\ncontent_redacted: false\nredaction_count: 0\n", prompt["params"]["message"])
         displayed = json.loads(prompt["params"]["message"].rsplit("\n", 1)[1])
@@ -278,18 +311,21 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         client = await self.client(capabilities={"elicitation": {"form": {}}})
         task = await self.task(client, "approval")
         req = (await self.until(client, task["id"]))["pending_requests"][0]
-        review = asyncio.create_task(client.tool("codex_review_request", request_id=req["id"]))
-        prompt = await asyncio.wait_for(client.server_requests.get(), 5)
-        await client.send({"jsonrpc": "2.0", "id": prompt["id"], "result": {"action": "cancel"}})
-        self.assertEqual((await review)["status"], "pending")
-        self.assertEqual((await client.tool("codex_get", task_id=task["id"]))["status"], "waiting")
+        legacy = await self.client(tool_profile="v0.4-full", capabilities={"elicitation": {"form": {}}})
+        for caller, name, field in ((legacy, "codex_review_request", "request_id"),
+                                    (client, "codex_prompt_human", "pending_request_id")):
+            review = asyncio.create_task(caller.tool(name, **{field: req["id"]}))
+            prompt = await asyncio.wait_for(caller.server_requests.get(), 5)
+            await caller.send({"jsonrpc": "2.0", "id": prompt["id"], "result": {"action": "cancel"}})
+            self.assertEqual((await review)["status"], "pending")
+            self.assertEqual((await client.tool("codex_get", task_id=task["id"]))["status"], "waiting")
 
     async def test_invalid_arguments_follow_negotiated_revision_without_broker_startup(self):
         for version in ("2025-06-18", "2025-11-25"):
             with self.subTest(version=version):
                 client = await self.client(version=version)
                 reply = await client.request("tools/call", {"name": "codex_start", "arguments": {
-                    "root": "work", "prompt": "hello", "request_id": "x", "sandbox": "danger-full-access"}})
+                    "root": "work", "prompt": "hello", "operation_id": "x", "sandbox": "danger-full-access"}})
                 if version == "2025-06-18":
                     self.assertEqual(reply["error"]["code"], -32602)
                     detail = reply["error"]["data"]
@@ -329,7 +365,7 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         result = await client.request("tools/call", {"name": "codex_projects", "arguments": {}})
         self.assertNotIn("structuredContent", result["result"])
         other = Client(self.config_file)
-        self.clients.append(other)
+        self.addAsyncCleanup(other.close)
         reply = await other.start(version="2026-07-28")
         self.assertEqual(reply["result"]["protocolVersion"], "2025-11-25")
 

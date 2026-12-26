@@ -1,5 +1,6 @@
 """Small cross-platform process, locking and stdio primitives."""
 import asyncio
+import errno
 import io
 import os
 import platform
@@ -32,13 +33,23 @@ def default_state_dir():
 def lock_file(fd):
     if IS_WINDOWS:
         import msvcrt
-        if os.fstat(fd).st_size == 0:
-            os.write(fd, b"\0")
+        # Windows byte locks can extend past EOF. Lock before initializing:
+        # two first openers can both observe size zero, then one writes a
+        # byte the other has already locked, raising EACCES before locking.
         os.lseek(fd, 0, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
             raise BlockingIOError("Local broker lock is held") from exc
+        try:
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+        except BaseException:
+            unlock_file(fd)
+            raise
     else:
         import fcntl
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

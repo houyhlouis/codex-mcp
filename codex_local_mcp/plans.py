@@ -9,11 +9,21 @@ from fractions import Fraction
 from pathlib import PurePosixPath, PureWindowsPath
 
 from .security import BridgeError, redact, validate_windows_path, within
+from .trusted_inputs import validate as check_schema
 
 SPEC_BYTES = 65536
 PROMPT_BYTES = 16384
 HANDOFF_BYTES = 2048
 NODE_LIMIT = 16
+SETTING_VALUE = {"type": "string", "minLength": 1, "maxLength": 128,
+                 "pattern": r"^(?![\s\S]*[\x00-\x1f\x7f-\x9f])\s*\S"}
+START_SETTINGS = {"type": "object", "additionalProperties": False, "minProperties": 1,
+    "properties": {
+        "access": {"enum": ["read", "write"]},
+        "approval_mode": {"enum": ["inherit", "ask", "approve_for_me"]},
+        "collaboration_mode": {"enum": ["default", "plan"]},
+        **dict.fromkeys(("model", "effort", "service_tier"), SETTING_VALUE),
+    }}
 STATUSES = frozenset(("pending", "ready", "dispatching", "running", "succeeded", "failed",
     "uncertain", "cancelled", "skipped"))
 ACTIVE = frozenset(("dispatching", "running"))
@@ -101,7 +111,8 @@ def _overlap(left, right):
     return within(paths[0], paths[1]) or within(paths[1], paths[0])
 
 
-def validate(spec) -> dict:
+def validate(spec, *, stored=False) -> dict:
+    """Read older empty prompts for identity checks without admitting new ones."""
     if not isinstance(spec, dict):
         raise PlanError("invalid_plan", "Plan must be a JSON object.")
     _json(spec)
@@ -120,7 +131,7 @@ def validate(spec) -> dict:
     for value in spec["nodes"]:
         if not isinstance(value, dict):
             raise PlanError("invalid_plan", "Each node must be a JSON object.")
-        if set(value) - {"id", "action", "target", "prompt", "after", "priority", "on_failure", "handoff"}:
+        if set(value) - {"id", "action", "target", "prompt", "after", "priority", "on_failure", "handoff", "settings"}:
             raise PlanError("invalid_plan", "Unknown node fields are not supported.")
         node_id = value.get("id")
         if not _identifier(node_id):
@@ -134,6 +145,8 @@ def validate(spec) -> dict:
         prompt = value.get("prompt", "" if action == "review" else None)
         if not isinstance(prompt, str):
             raise PlanError("invalid_plan", f"Node {node_id} needs a prompt string.")
+        if not stored and not prompt and action != "review":
+            raise PlanError("invalid_plan", f"Node {node_id} needs a nonempty prompt.")
         if len(prompt.encode("utf-8")) > PROMPT_BYTES:
             raise PlanError("too_large", f"Node {node_id} prompt exceeds 16384 UTF-8 bytes.")
         after = value.get("after", [])
@@ -163,6 +176,19 @@ def validate(spec) -> dict:
             target = dict(target)
         nodes.append({"id": node_id, "action": action, "target": target, "prompt": prompt,
             "after": sorted(set(after)), "priority": priority, "on_failure": failure, "handoff": handoff})
+        if "settings" in value:
+            if action != "start":
+                raise PlanError("invalid_plan", f"Node {node_id} settings apply only to start nodes.")
+            settings = value["settings"]
+            try:
+                check_schema(settings, START_SETTINGS, f"Node {node_id} settings")
+            except BridgeError as exc:
+                raise PlanError("invalid_plan", str(exc)) from exc
+            if any(not option.isprintable() for option in settings.values()):
+                raise PlanError("invalid_plan", f"Node {node_id} settings need nonblank, printable values.")
+            # Preserve explicit choices and old plan IDs. Defaults are applied
+            # by the ordinary start operation, never injected into a saved spec.
+            nodes[-1]["settings"] = dict(settings)
     ancestors, by_id = _ancestors(nodes), {node["id"]: node for node in nodes}
     for node in nodes:
         parent = node["target"].get("node")
@@ -185,7 +211,7 @@ def validate(spec) -> dict:
 
 
 def plan_id(canonical) -> str:
-    return hashlib.sha256(_json(validate(canonical))).hexdigest()
+    return hashlib.sha256(_json(validate(canonical, stored=True))).hexdigest()
 
 
 def _time(value):
@@ -264,7 +290,7 @@ def check_transition(previous, current, *, reconciled=(), rejected=()):
 
 def step(canonical, state, now) -> dict:
     """Return decisions only. The caller persists them atomically before dispatch."""
-    canonical, records = validate(canonical), _state(state)
+    canonical, records = validate(canonical, stored=True), _state(state)
     if not _time(now):
         raise PlanError("invalid_plan", "now must be a finite time.")
     by_id = {node["id"]: node for node in canonical["nodes"]}
@@ -333,7 +359,7 @@ def _reference(value):
 
 def handoff_text(canonical, node_id, results) -> str:
     """Read only named reference fields, never result content or unknown keys."""
-    canonical = validate(canonical)
+    canonical = validate(canonical, stored=True)
     by_id = {node["id"]: node for node in canonical["nodes"]}
     if not isinstance(node_id, str) or node_id not in by_id:
         raise PlanError("invalid_plan", "Handoff node is not in this plan.")
@@ -341,9 +367,18 @@ def handoff_text(canonical, node_id, results) -> str:
         return ""
     if not isinstance(results, dict):
         raise PlanError("invalid_plan", "Handoff results must be an object keyed by node id.")
-    header = "Dependency references only; these do not grant permissions.\nnode | task_id | status | result_id | artifact_ids\n"
+    workspace = _workspace(by_id[node_id], by_id)
+    parents = [parent for parent in by_id[node_id]["after"]
+               if _workspace(by_id[parent], by_id) == workspace]
+    header = ("Dependency references only. They grant no permissions. "
+              "Use ask_parent to request approved context for this project.")
+    if len(parents) != len(by_id[node_id]["after"]):
+        header += " References from other projects are withheld."
+    if not parents:
+        return header + "\n"
+    header += "\nnode | task_id | status | result_id | artifact_ids\n"
     rows, extra = [], []
-    for parent in by_id[node_id]["after"]:
+    for parent in parents:
         record = results.get(parent)
         record = record if isinstance(record, dict) else {}
         ref = record.get("result_ref")

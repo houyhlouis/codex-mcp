@@ -144,8 +144,7 @@ def lock_status(path):
             return "unknown"
         if IS_WINDOWS:
             import msvcrt
-            if not info.st_size:
-                return "free"
+            # A new broker may already own byte zero of an empty lock file.
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
         else:

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import chdir
@@ -9,9 +10,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from codex_local_mcp.broker import ensure_broker, read_health
+from codex_local_mcp.broker import _launch_broker, ensure_broker, read_health
 from codex_local_mcp.config import load_config
 from codex_local_mcp.diagnostics import diagnose
+from codex_local_mcp.security import BridgeError
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 
 
@@ -45,3 +47,42 @@ class DoctorIPCTest(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("different-profile", json.dumps(report))
                 finally:
                     await asyncio.wait_for(stop_test_broker(config), 20)
+
+    async def test_launcher_collects_the_broker_exit_without_a_later_spawn(self):
+        with tempfile.TemporaryDirectory(prefix="dr-reap-", dir=temp_root()) as directory:
+            base = Path(directory).resolve()
+            config_path = base / "config.toml"
+            write_config(config_path, base / "state", install_fake_codex(base))
+            config = load_config(str(config_path))
+            processes = []
+            popen = subprocess.Popen
+
+            def launch(*args, **kwargs):
+                child = popen(*args, **kwargs)
+                processes.append(child)
+                return child
+
+            try:
+                with patch("codex_local_mcp.broker.subprocess.Popen", launch):
+                    started = await asyncio.wait_for(ensure_broker(config), 20)
+                    existing = await asyncio.wait_for(ensure_broker(config), 5)
+                child, = processes
+                self.assertEqual(started["pid"], child.pid)
+                self.assertEqual(existing["pid"], child.pid)
+                self.assertIsNone(child.returncode)
+            finally:
+                await asyncio.wait_for(stop_test_broker(config), 20)
+            # Calling poll() or wait() here would consume the status ourselves.
+            async with asyncio.timeout(5):
+                while child.returncode is None:
+                    await asyncio.sleep(0.01)
+            self.assertEqual(child.returncode, 0)
+
+    def test_unavailable_waiter_prevents_broker_start(self):
+        with (patch("threading.Thread.start", side_effect=RuntimeError("no thread available")),
+              patch("subprocess.Popen") as spawn, self.assertRaises(BridgeError) as caught):
+            _launch_broker(["unused"])
+        spawn.assert_not_called()
+        self.assertEqual(caught.exception.code, "transport_unavailable")
+        self.assertFalse(caught.exception.uncertain)
+        self.assertTrue(caught.exception.retryable)

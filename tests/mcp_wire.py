@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp.mcp import MCP
 from codex_local_mcp.backend import OptionalCapabilityUnavailable
 from codex_local_mcp.contract import MCP_MODERN_VERSION
+from codex_local_mcp.profiles import ToolProfile
 from tests.helpers import normalise_bridge_version
 
 CATALOG_FIXTURE = "mcp-tools.json"
@@ -41,18 +42,20 @@ class RecordingMCP(MCP):
             self.elicited.set()
 
 
-async def capture_mcp_wire(version, capabilities=None):
+async def capture_mcp_wire(version, capabilities=None, *, profile=ToolProfile.FULL):
+    profile = ToolProfile(profile)
     if version == MCP_MODERN_VERSION:
         from tests.modern_wire import capture_modern_wire
-        return await asyncio.wait_for(capture_modern_wire(capabilities), 30)
-    return await asyncio.wait_for(_capture_mcp_wire(version, capabilities), 15)
+        return await asyncio.wait_for(capture_modern_wire(capabilities, profile=profile), 30)
+    return await asyncio.wait_for(_capture_mcp_wire(version, capabilities, profile), 15)
 
 
-async def _capture_mcp_wire(version, capabilities=None):
+async def _capture_mcp_wire(version, capabilities, profile):
     capabilities = {"elicitation": {"form": {}}} if capabilities is None else capabilities
     adapter = RecordingMCP()
+    adapter.profile = profile
     broker_calls = []
-    review = {"id": "fixture-request", "task_id": "fixture-task", "kind": "command_approval",
+    review = {"id": "fixture-request", "task_id": "fixture-task", "kind": "command_approval", "revision": 1,
               "params": {"command": "printf fixture", "cwd": "/fixture/project",
                          "availableDecisions": ["decline", "cancel", "accept"]}}
 
@@ -81,10 +84,13 @@ async def _capture_mcp_wire(version, capabilities=None):
         await asyncio.wait_for(adapter.handle(incoming({"jsonrpc": "2.0", "id": "tools", "method": "tools/list", "params": {}})), 5)
         await asyncio.wait_for(adapter.handle(incoming({"jsonrpc": "2.0", "id": "call", "method": "tools/call", "params": {
             "name": "codex_projects", "arguments": {"action": "list"}}})), 5)
-        await asyncio.wait_for(adapter.handle(incoming({"jsonrpc": "2.0", "id": "unsupported", "method": "tools/call", "params": {
-            "name": "codex_usage", "arguments": {}}})), 5)
-        request = incoming({"jsonrpc": "2.0", "id": "review", "method": "tools/call", "params": {
-            "name": "codex_review_request", "arguments": {"request_id": "fixture-request"}}})
+        limits = ({"name": "codex_usage", "arguments": {}} if profile.legacy else
+                  {"name": "codex_status", "arguments": {"view": "limits"}})
+        await asyncio.wait_for(adapter.handle(incoming({"jsonrpc": "2.0", "id": "unsupported",
+                                                        "method": "tools/call", "params": limits})), 5)
+        prompt = ({"name": "codex_review_request", "arguments": {"request_id": review["id"]}} if profile.legacy else
+                  {"name": "codex_prompt_human", "arguments": {"pending_request_id": review["id"]}})
+        request = incoming({"jsonrpc": "2.0", "id": "review", "method": "tools/call", "params": prompt})
         reviewing = asyncio.create_task(adapter.handle(request))
         elicitation = capabilities.get("elicitation")
         form = elicitation is not None and (elicitation == {} or "form" in elicitation)

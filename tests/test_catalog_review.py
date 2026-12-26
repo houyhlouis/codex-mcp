@@ -5,7 +5,12 @@ import unittest
 from unittest.mock import Mock
 
 from codex_local_mcp import tools
+from codex_local_mcp.catalog_routes import frontend_call, present_result
+from codex_local_mcp.contract import MCP_MODERN_VERSION
+from codex_local_mcp.profiles import ToolProfile, catalog_for
+from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.security import BridgeError
+from tests.test_result_contract import check_result, check_schema
 
 
 REVIEW = "codex_review_request"
@@ -42,10 +47,13 @@ class ApprovalSelectorTest(unittest.IsolatedAsyncioTestCase):
         service = Mock()
         service.review_request.return_value = request
         service.public_request.return_value = request
+        legacy_schema = next(t["outputSchema"] for t in catalog_for(MCP_MODERN_VERSION, ToolProfile.V04_FULL)
+                             if t["name"] == REVIEW)
 
         async def fetch(**args):
             value = await tools.dispatch(service, REVIEW, {"pending_request_id": "R", **args})
-            tools.validate(value, tools.BY_NAME[REVIEW]["outputSchema"])
+            check_schema(value, legacy_schema)
+            check_schema(value, output_schema(REVIEW, expanded=True))
             self.assertEqual((value["pending_request_id"], value["request_id_kind"]), ("R", "pending_request"))
             self.assertNotIn("operation_id", value)
             service.review_request.assert_called_with("R")
@@ -66,5 +74,13 @@ class ApprovalSelectorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pending["status"], "pending")
         self.assertEqual(pending["request"]["id"], "R")
         self.assertIn("local review command", pending["next_step"])
+        for name, args, expected in (("codex_requests", {"view": "details", "limit": 15}, first),
+                                     ("codex_prompt_human", {}, pending)):
+            with self.subTest(name=name):
+                method, values = frontend_call(name, {"pending_request_id": "R", **args}, ToolProfile.FULL)
+                self.assertEqual(method, REVIEW)
+                actual = await tools.dispatch(service, method, values)
+                self.assertEqual(actual, expected)
+                check_result(name, present_result(method, actual, ToolProfile.FULL, values))
         service.operation.assert_not_called()
         service.respond.assert_not_called()

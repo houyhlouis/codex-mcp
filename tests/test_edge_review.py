@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import diagnostics, windows
 from codex_local_mcp.incidents import export_incident, preview, write_export
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.retention import backup
@@ -131,13 +132,24 @@ class TaskReviewTest(ServiceHarness):
         codes = ("state_invalid", "state_newer_schema", "state_migration_failed", "duplicate_thread_id", "operation_expired",
             "cursor_expired", "maintenance_busy", "prune_plan_invalid", "artifact_not_found", "artifact_version_mismatch",
             "artifact_too_large", "result_expired", "maintenance_failed")
-        for code in codes:
-            with self.subTest(code=code):
-                error = BridgeError("Injected storage failure", code=code, details={"resume_after": 12, "applied": False})
-                with patch.object(self.service, "get", side_effect=error):
-                    response = await self.request("tools/call", {"name": "codex_get", "arguments": {"task_id": "missing"}})
-                self.assertEqual(response["result"]["structuredContent"]["error"], error.as_dict())
-                self.assertTrue(response["result"]["isError"])
+        for profile in ToolProfile:
+            # Profile selection is fixed when the modern adapter starts.
+            self.adapter = RecordingMCP()
+            self.adapter.config, self.adapter.profile = self.cfg, profile
+            for code in codes:
+                with self.subTest(profile=profile, code=code):
+                    error = BridgeError("Injected storage failure", code=code, details={"resume_after": 12, "applied": False})
+                    with patch.object(self.service, "get", side_effect=error):
+                        response = await self.request("tools/call", {"name": "codex_get", "arguments": {"task_id": "missing"}})
+                    expected = error.as_dict()
+                    if code == "artifact_not_found":
+                        self.assertEqual(expected["next_steps"], ["Read codex_get view=result for retained references"])
+                        if not profile.legacy:
+                            expected["next_steps"] = ["Read codex_evidence view=result for retained references"]
+                    result = response["result"]
+                    self.assertEqual(result["structuredContent"]["error"], expected)
+                    self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+                    self.assertTrue(result["isError"])
 
     async def test_cancel_ack_does_not_override_completion_that_won_the_race(self):
         created = await self.task("hold")

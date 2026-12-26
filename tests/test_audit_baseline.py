@@ -9,6 +9,7 @@ from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.results import encoded_size
 from scripts.routing.protocol import compact
+from tests.test_tool_profiles import CORE_NAMES, FULL_NAMES, compare_profiles
 
 
 BASELINE = Path(__file__).with_name("fixtures") / "audit-v0.3.0"
@@ -104,10 +105,16 @@ class AuditBaselineTest(unittest.TestCase):
     def test_current_profiles_preserve_names_and_share_argument_and_result_shapes(self):
         for revision in MCP_VERSIONS:
             with self.subTest(revision=revision):
-                full = catalog_for(revision, "full")
-                core = catalog_for(revision, "core")
+                full = catalog_for(revision, "v0.4-full")
+                core = catalog_for(revision, "v0.4-core")
                 self.assertCountEqual([t["name"] for t in full], self.names)
                 self.assertCountEqual([t["name"] for t in core], self.metrics["core_names"])
                 by_name = {t["name"]: t for t in full}
                 for tool in core:
                     self.assertEqual(shape(tool), shape(by_name[tool["name"]]))
+
+                current = catalog_for(revision, "full")
+                current_core = catalog_for(revision, "core")
+                self.assertEqual(tuple(t["name"] for t in current), FULL_NAMES)
+                self.assertCountEqual([t["name"] for t in current_core], CORE_NAMES)
+                compare_profiles(self, current, current_core)

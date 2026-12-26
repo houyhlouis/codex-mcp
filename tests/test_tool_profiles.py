@@ -11,13 +11,22 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import __version__, cli, mcp_presentation, tools
 from codex_local_mcp.catalog_routes import frontend_call
-from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
 from codex_local_mcp.mcp import MCP
 from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_SERVER, META_VERSION
 from tests.mcp_wire import CATALOG_FIXTURE
 
+# Keep the independently expected order separate from the adapter registry and
+# the generated capture. The compatibility order comes from the pinned archive.
+FULL_NAMES = (
+    "codex_plans", "codex_status", "codex_projects", "codex_worktrees", "codex_options",
+    "codex_start", "codex_list", "codex_get", "codex_events", "codex_send", "codex_resume",
+    "codex_interrupt", "codex_history", "codex_requests", "codex_respond", "codex_prompt_human",
+    "codex_settings", "codex_subagents", "codex_fork", "codex_organize", "codex_delete",
+    "codex_compact", "codex_revert", "codex_queue", "codex_review", "codex_terminals",
+    "codex_goal", "codex_evidence", "codex_import",
+)
 CORE_NAMES = {
     "codex_status", "codex_projects", "codex_options", "codex_start", "codex_send",
     "codex_interrupt", "codex_resume", "codex_list", "codex_get", "codex_events",
@@ -65,7 +74,13 @@ def compare_profiles(test, full, core):
                 test.assertEqual(set(bridge["properties"]), {"source", "tasks", "next_cursor", "ok"})
                 test.assertEqual(bridge["not"], {"required": ["sessions"]})
                 test.assertIn("sessions", descriptor["outputSchema"]["anyOf"][0]["properties"])
-                descriptor["outputSchema"] = output_schema(name, profile="core")
+                # The error envelope and version fields are unchanged. The
+                # success branch cannot describe a native result in core.
+                descriptor["outputSchema"]["anyOf"][0] = {
+                    "required": ["source", "tasks", "next_cursor"],
+                    "properties": {"ok": {"const": True}, "source": {"const": "bridge"},
+                                   "tasks": {"type": "array"}, "next_cursor": {"type": ["string", "null"]}},
+                    "not": {"required": ["sessions"]}}
             descriptor["annotations"] = {"readOnlyHint": True, "openWorldHint": False}
             descriptor["inputSchema"] = {"type": "object", "additionalProperties": False,
                 "properties": {"source": {"enum": ["bridge"], "default": "bridge", "description": "Bridge tasks"},
@@ -135,6 +150,7 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(handshake["instructions"], mcp_presentation.INSTRUCTIONS)
             compare_profiles(self, full, core)
             self.assertEqual([t["name"] for t in full], list(ToolProfile.FULL.operations))
+            self.assertEqual(tuple(t["name"] for t in full), FULL_NAMES)
             self.assertEqual({t["name"] for t in core}, CORE_NAMES)
             for options in ((), ("full",), ("core",)):
                 with self.subTest(version=version, profile=options):
@@ -280,8 +296,8 @@ class ToolProfileTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(*replies)
 
     async def test_hidden_calls_and_unknown_names_never_reach_the_broker(self):
-        for version, caps in ((MCP_VERSIONS[0], {}), (MCP_MODERN_VERSION, {}),
-                              (MCP_MODERN_VERSION, {"extensions": {MCP_TASKS_EXTENSION: {}}})):
+        for version, caps in [*((v, {}) for v in MCP_VERSIONS),
+                              (MCP_MODERN_VERSION, {"extensions": {MCP_TASKS_EXTENSION: {}}})]:
             module = "codex_local_mcp.mcp_modern" if version == MCP_MODERN_VERSION else "codex_local_mcp.mcp"
             with (patch(module + ".ensure_broker", new_callable=AsyncMock) as ensure,
                   patch(module + ".rpc", new_callable=AsyncMock) as rpc):

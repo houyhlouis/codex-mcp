@@ -4,27 +4,23 @@ import asyncio
 import base64
 import json
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 
 from codex_local_mcp import worktrees as git
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS, NATIVE_OBSERVATIONS
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.protocol_tasks import ProtocolTasks
+from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, dispatch, validate
-from tests.helpers import ControlledService, read_fake_history, thread_wakeups
-from tests.native_wire import RecordingAppServer, wait_for
+from codex_local_mcp.tools import arguments, dispatch
+from tests.contract_clients import ProfileHarness, route
+from tests.helpers import read_fake_history, thread_wakeups
+from tests.native_wire import wait_for
 from tests.test_managed_worktrees import isolated_git
-from tests.test_mcp_errors import call
-from tests.test_result_contract import Draft202012Validator, check_result
-from tests.test_service import ServiceHarness
+from tests.test_operation_identity import old_fingerprint
+from tests.test_result_contract import check_schema
 
 
-class ContractWorkflowsTest(ServiceHarness):
-    def new_service(self):
-        return ControlledService(replace(self.cfg, worktrees=True), self.store, backend_factory=RecordingAppServer)
-
+class ContractWorkflowsTest(ProfileHarness):
     def _tearDownAsyncioRunner(self):
         loop = getattr(self, "worktree_loop", None)
         if loop is not None and not loop.is_closed():
@@ -32,94 +28,128 @@ class ContractWorkflowsTest(ServiceHarness):
                 return super()._tearDownAsyncioRunner()
         return super()._tearDownAsyncioRunner()
 
-    async def exchange(self, config, method, *, name, args):
-        # Replace only broker transport. Forms go through the actual task manager.
-        if method == "mcp_tasks":
-            return await self.manager.handle(name, args)
-        self.assertEqual(method, "tool")
-        return await dispatch(self.service, name, args)
-
-    def outbound(self, start):
-        return [f["message"] for f in self.service.backend.frames[start:] if f["direction"] == "outbound"]
-
     def native(self, method):
         calls = [m["params"] for m in self.outbound(self.first) if m.get("method") == method]
         self.assertEqual(len(calls), 1, method)
         return calls[0]
 
-    async def replay(self, op, args, receipt):
-        """Read the receipt through each compatible frontend without re-executing."""
-        alias = dict(args)
-        alias["request_id"] = alias.pop("operation_id")
-        changes, position = self.store.db.total_changes, len(self.service.backend.frames)
-        for profile in op.profiles:
-            for version in MCP_VERSIONS:
-                with self.subTest(key=alias["request_id"], profile=profile, version=version):
-                    params = {"name": op.name, "arguments": alias}
-                    frame, _, _ = await call(version, params, profile=profile, exchange=self.exchange)
-                    result = frame["result"]
-                    self.assertFalse(result["isError"])
-                    self.assertEqual(json.loads(result["content"][0]["text"]), receipt)
-                    if version >= "2025-06-18":
-                        self.assertEqual(result["structuredContent"], receipt)
-                    else:
-                        self.assertNotIn("structuredContent", result)
-                    self.assertEqual(self.store.db.total_changes, changes)
-                    self.assertEqual(self.outbound(position), [])
+    def clients(self, name, selector):
+        for profile, catalog in self.catalogs.items():
+            public, choice = route(profile, name, selector)
+            if public in catalog and choice in profile.operations[public].choices:
+                for version in reversed(MCP_VERSIONS):
+                    yield profile, version
+
+    def receipt_for(self, receipt, profile):
+        # Only a pending summary's passive link differs on these task receipts.
+        if not profile.legacy or not receipt.get("pending_requests"):
+            return receipt
+        expected = deepcopy(receipt)
+        for request in expected["pending_requests"]:
+            rid = request["pending_request_id"]
+            self.assertEqual(request["detail_tool"], "codex_requests")
+            self.assertEqual(request["detail_arguments"], {"view": "details", "pending_request_id": rid})
+            request.update(detail_tool="codex_review_request",
+                           detail_arguments={"mode": "details", "pending_request_id": rid})
+        return expected
+
+    async def evidence(self, profile, version, link):
+        name, args = link["tool"], link["arguments"]
+        self.assertEqual(name, "codex_get" if profile.legacy else "codex_evidence")
+        check_schema(args, self.catalogs[profile][name]["inputSchema"], "arguments")
+        frame = await self.request(profile, version, name, args)
+        page = self.response(frame, profile, version, name)[args["view"]]
+        for field in ("task_id", "turn_id", "artifact_id", "result_id"):
+            if field in args:
+                self.assertEqual(page[field], args[field])
+        return page
+
+    async def run_choice(self, client, name, selector, bindings, *, prompt=False):
+        profile, version = client
+        public, selected = route(profile, name, selector)
+        op = profile.operations[public]
+        choice = op.choices[selected]
+        values = {**deepcopy(choice.example), **bindings}
+        if name == "codex_list" and selector == "compact":
+            values["view"] = selector
+        self.assertEqual(op.select(values), selected)
+        if profile.legacy and op.identity in values:
+            values["request_id"] = values.pop(op.identity)
+        check_schema(values, self.catalogs[profile][public]["inputSchema"], "arguments")
+        first = len(self.service.backend.frames)
+        before = len(self.calls)
+        interactive = name == "codex_review_request" and selector == "prompt"
+        frame = await self.request(profile, version, public, values, forms=not interactive or prompt)
+        if prompt:
+            reply = frame["result"]
+            self.assertEqual(reply["resultType"], "input_required")
+            (key, form), = reply["inputRequests"].items()
+            self.assertEqual(form["method"], "elicitation/create")
+            self.assertEqual(self.outbound(first), [])
+            # Simulate explicit human denial. Merely opening a form sends nothing.
+            answer = {"action": "accept", "content": {"decision": "decline"}}
+            frame = await self.request(profile, version, public, values,
+                                       requestState=reply["requestState"], inputResponses={key: answer})
+        value = self.response(frame, profile, version, public)
+        if interactive:
+            if not prompt:
+                self.assertEqual(value["status"], "pending")
+                self.assertEqual(self.outbound(first), [])
+        else:
+            # Check actual broker inputs against the stable operation separately
+            # from the public examples, including aliases and selector defaults.
+            original = {**OPERATIONS[name].choices[selector].example, **bindings}
+            decoded = arguments(name, original)
+            (_, target, sent), = self.calls[before:]
+            self.assertEqual((target, sent), (name, decoded))
+            if choice.keyed:
+                self.assertEqual(value["operation_id"], decoded["request_id"])
+                self.assertEqual(value["request_id_kind"], "operation")
+                row = self.store.db.execute("SELECT fingerprint,state FROM operations WHERE id=?",
+                                            (decoded["request_id"],)).fetchone()
+                self.assertEqual(tuple(row), (old_fingerprint(name, decoded), "done"))
+        if choice.passive:
+            for message in self.outbound(first):
+                self.assertIn(message.get("method"), NATIVE_OBSERVATIONS, public)
+        if "pending_request_id" in bindings:
+            self.assertEqual(value["pending_request_id"], bindings["pending_request_id"])
+            self.assertEqual(value["request_id_kind"], "pending_request")
+            self.assertNotIn("operation_id", value)
+        if name in ("codex_worktrees", "codex_plans", "codex_events", "codex_get", "codex_list", "codex_subagents"):
+            self.assertEqual(value[OPERATIONS[name].field], selector)
+        if public in ("codex_list", "codex_options") and not profile.legacy:
+            self.assertEqual(value[op.field], selected)
+        self.seen.add((profile, version, public, selected))
+        self.routed.add((name, selector))
+        return value
 
     async def example(self, tool, selector=None, **bindings):
         name = "codex_" + tool
-        op = OPERATIONS[name]
-        choice = op.choices[selector]
-        # Supply fixture identities only where the example already used a field.
+        choice = OPERATIONS[name].choices[selector]
         self.assertLessEqual(bindings.keys(), choice.example.keys())
-        args = {**deepcopy(choice.example), **bindings}
-        self.assertEqual(op.select(args), selector)
-        schema = BY_NAME[name]["inputSchema"]
-        validate(args, schema)
-        if Draft202012Validator:
-            Draft202012Validator(schema).validate(args)
+        primary, *others = self.clients(name, selector)
+        self.assertEqual(primary, (ToolProfile.FULL, MCP_MODERN_VERSION))
         self.first = len(self.service.backend.frames)
-        params = {"name": name, "arguments": args}
-        caps = {"elicitation": {"form": {}}}
-        frame, _, _ = await call(MCP_MODERN_VERSION, params, caps=caps, exchange=self.exchange)
-        self.assertNotIn("error", frame, frame)
-        reply = frame["result"]
         if tool == "review_request" and selector == "prompt":
-            self.assertEqual(reply["resultType"], "input_required")
-            (key, request), = reply["inputRequests"].items()
-            self.assertEqual(request["method"], "elicitation/create")
-            self.assertEqual(self.outbound(self.first), [])
-            # Simulate explicit human denial. Merely opening the prompt sends nothing.
-            answer = {"action": "accept", "content": {"decision": "decline"}}
-            params.update(requestState=reply["requestState"], inputResponses={key: answer})
-            frame, _, _ = await call(MCP_MODERN_VERSION, params, caps=caps, exchange=self.exchange)
-            reply = frame["result"]
-        self.assertEqual(reply["resultType"], "complete")
-        value = reply["structuredContent"]
-        self.assertEqual(value, json.loads(reply["content"][0]["text"]))
-        check_result(name, value)
-        self.assertFalse(reply["isError"], (name, selector, value))
-        self.assertTrue(value["ok"])
-        if choice.passive:
-            for message in self.outbound(self.first):
-                self.assertIn(message.get("method"), NATIVE_OBSERVATIONS, name)
-        if choice.keyed:
-            self.assertEqual(value["operation_id"], args["operation_id"])
-            self.assertEqual(value["request_id_kind"], "operation")
-            await self.replay(op, args, value)
-        if "pending_request_id" in args:
-            self.assertEqual(value["pending_request_id"], args["pending_request_id"])
-            self.assertEqual(value["request_id_kind"], "pending_request")
-            self.assertNotIn("operation_id", value)
-        if tool in ("worktrees", "plans", "events", "get", "list", "subagents"):
-            self.assertEqual(value[op.field], selector)
-        self.seen.add((name, selector))
-        return value
+            # No-form clients may inspect the fallback without consuming the request.
+            for client in others:
+                await self.run_choice(client, name, selector, bindings)
+            return await self.run_choice(primary, name, selector, bindings, prompt=True)
+        receipt = await self.run_choice(primary, name, selector, bindings)
+        if tool == "respond":
+            return receipt  # Additional clients get separate live questions.
+        changes, position = self.store.db.total_changes, len(self.service.backend.frames)
+        for client in others:
+            with self.subTest(tool=name, selector=selector, client=client):
+                value = await self.run_choice(client, name, selector, bindings)
+                if choice.keyed:
+                    self.assertEqual(value, self.receipt_for(receipt, client[0]))
+                    self.assertEqual(self.store.db.total_changes, changes)
+                    self.assertEqual(self.outbound(position), [])
+        return receipt
 
     async def test_every_choice_in_offline_workflows(self):
-        self.seen = set()
-        self.manager = ProtocolTasks(self.service)
+        self.seen, self.routed = set(), set()
         self.worktree_loop = asyncio.get_running_loop()
         self.enterContext(thread_wakeups())
         self.enterContext(isolated_git(self.base))
@@ -132,6 +162,7 @@ class ContractWorkflowsTest(ServiceHarness):
         selected = await self.example("projects", "select", path=str(other))
         listing = await self.example("projects", "list")
         self.assertCountEqual([p["id"] for p in listing["projects"]], [created["id"], selected["id"]])
+        skills = await self.preflight_skills(selected)
         commit = await self.worktree(created)
         task = await self.example("start", project_id=created["id"], operation_id="source")
         self.assertEqual(self.native("thread/start")["cwd"], created["path"])
@@ -144,8 +175,23 @@ class ContractWorkflowsTest(ServiceHarness):
         await self.review_and_preserve(task, commit)
         await self.inbox_and_children(task)
         await self.plan(selected)
-        self.assertEqual(self.seen, {(name, key) for name, op in OPERATIONS.items() for key in op.choices})
+        await self.remaining_answers(selected, skills)
+        self.assertEqual(self.routed, {(name, key) for name, op in OPERATIONS.items() for key in op.choices})
+        self.assertEqual(self.seen, set(self.matrix()))
         self.assertTrue(self.store.check_projections()["consistent"])
+
+    async def preflight_skills(self, project):
+        for profile in (ToolProfile.FULL, ToolProfile.CORE):
+            for version in MCP_VERSIONS:
+                for scope in ({"workdir": project["path"]}, {"project_id": project["id"]}):
+                    args = {"kind": "skills", **scope, "force_reload": True}
+                    frame = await self.request(profile, version, "codex_options", args)
+                    value = self.response(frame, profile, version, "codex_options")
+                    self.assertEqual(value["scope"], {"workdir": project["path"], **scope})
+                    self.assertTrue(value["force_reload"])
+                    self.assertEqual(value["enabled_skills"], ["fixture-skill"])
+        self.assertFalse(self.service.list_tasks()["tasks"])
+        return value["enabled_skills"]
 
     async def worktree(self, project):
         repo = Path(project["path"])
@@ -170,12 +216,24 @@ class ContractWorkflowsTest(ServiceHarness):
         self.assertEqual(state["shared_resources"][0]["task_access"], "not_granted")
         tracked = path / "parser.txt"
         original = tracked.read_bytes()
-        tracked.write_bytes(b"parser changed\n")
-        handoff = await self.example("worktrees", "handoff", task_id=tid)
+        captures = []
+        for client in self.clients("codex_worktrees", "handoff"):
+            profile, version = client
+            # A handoff captures bytes. Each client submits a distinct change.
+            change = f"parser changed {profile} {version}".encode()
+            tracked.write_bytes(change + b"\n")
+            handoff = await self.run_choice(client, "codex_worktrees", "handoff", {"task_id": tid})
+            link = handoff["artifact_ref"]
+            self.assertEqual(link, {"tool": "codex_get" if profile.legacy else "codex_evidence",
+                "arguments": {"task_id": tid, "view": "artifact", "artifact_id": handoff["artifact_id"]}})
+            captures.append((client, change, link))
         tracked.write_bytes(original)
         removed = await self.example("worktrees", "cleanup", project_id=linked)
         self.assertTrue(removed["removed"])
         self.assertFalse(path.exists())
+        for (profile, version), change, link in captures:
+            artifact = await self.evidence(profile, version, link)
+            self.assertIn(b"+" + change, base64.b64decode(artifact["data"]))
         page = await self.example("get", "artifact", task_id=tid, artifact_id=handoff["artifact_id"])
         self.assertEqual(page["artifact"]["turn_id"], task["turn_id"])
         self.assertIn(b"+parser changed", base64.b64decode(page["artifact"]["data"]))
@@ -207,6 +265,7 @@ class ContractWorkflowsTest(ServiceHarness):
         self.assertEqual((outcome["id"], outcome["turn_id"]), (tid, turn))
         self.assertEqual(outcome["result_ref"]["captured_result_id"], result["result_id"])
         self.assertEqual((result["task_id"], result["turn_id"]), (tid, turn))
+        self.assertEqual(await self.evidence(ToolProfile.CORE, MCP_MODERN_VERSION, outcome["result_ref"]), result)
         diff = await self.example("diff", task_id=tid)
         self.assertEqual((diff["diff_turn_id"], diff["diff"]), (turn, "+ example"))
         resumed = await self.example("resume", task_id=tid)
@@ -388,9 +447,41 @@ class ContractWorkflowsTest(ServiceHarness):
         refreshed = await self.example("subagents", True, task_id=tid)
         self.assertEqual([t["id"] for t in refreshed["subagents"]], [child])
         self.assertIn(child, self.service.loaded)
-        self.assertEqual(self.native("thread/list")["ancestorThreadId"], task["thread_id"])
+        scopes = [m["params"]["ancestorThreadId"] for m in self.outbound(self.first)
+                  if m.get("method") == "thread/list"]
+        self.assertEqual(scopes, [task["thread_id"]] * len(ToolProfile) * len(MCP_VERSIONS))
+
+    async def remaining_answers(self, project, skills):
+        # A delivered response cannot be replayed. Give each remaining
+        # profile and revision its own pending request on one conversation.
+        _, *clients = self.clients("codex_respond", None)
+        self.first = len(self.service.backend.frames)
+        args = {"operation_id": "questions", "project_id": project["id"], "prompt": "parent", "skills": skills}
+        frame = await self.request(ToolProfile.CORE, MCP_MODERN_VERSION, "codex_start", args)
+        task = self.response(frame, ToolProfile.CORE, MCP_MODERN_VERSION, "codex_start")
+        self.assertEqual(self.native("skills/list")["cwds"], [project["path"]])
+        self.assertEqual([v["name"] for v in self.native("turn/start")["input"] if v["type"] == "skill"], skills)
+        tid = task["id"]
+        for index, client in enumerate(clients):
+            if index:
+                await self.service.send(tid, "parent")
+            question, = (await self.until(tid, ("waiting",)))["pending_requests"]
+            rid = question["id"]
+            value = await self.run_choice(client, "codex_respond", None, {"pending_request_id": rid})
+            self.assertEqual((value["request_id"], value["status"]), (rid, "sent"))
+            await self.until(tid, ("completed",))
 
     async def plan(self, project):
+        graph = deepcopy(OPERATIONS["codex_plans"].choices["validate"].example["spec"])
+        graph["nodes"][0]["target"]["project_id"] = project["id"]
+        changes = self.store.db.total_changes
+        preview = await self.example("plans", "validate", spec=graph)
+        self.assertEqual(self.store.db.total_changes, changes)
+        self.assertEqual(self.outbound(self.first), [])
+        self.assertEqual(preview["conflicts"], [])
+        self.assertEqual(preview["nodes"][1]["after"], ["a"])
+        self.assertEqual(preview["nodes"][1]["settings"]["access"], "read")
+        self.assertEqual(preview["nodes"][1]["settings"]["approval_mode"], "ask")
         spec = deepcopy(OPERATIONS["codex_plans"].choices["submit"].example["spec"])
         node, = spec["nodes"]
         node["target"]["project_id"] = project["id"]
@@ -410,3 +501,23 @@ class ContractWorkflowsTest(ServiceHarness):
         await wait_for(self.service, lambda: inspect(identity)["done"])
         self.assertEqual(self.native("turn/interrupt")["turnId"], running["turn_id"])
         self.assertEqual(inspect(identity)["outcome"], "cancelled")
+        # Submit the exact preview after its separate cancellation scenario.
+        selected = await self.example("plans", "submit", spec=graph, operation_id="review-plan")
+        identity = selected["plan_id"]
+        self.assertEqual(identity, preview["plan_id"])
+        await wait_for(self.service, lambda: inspect(identity)["done"])
+        self.assertEqual(inspect(identity)["outcome"], "succeeded")
+        for method in ("thread/start", "turn/start"):
+            params = self.native(method)
+            self.assertEqual(params["permissions"], self.service.backend.profile("read"))
+            self.assertEqual(params["approvalsReviewer"], "user")
+        self.assertEqual(self.native("review/start")["threadId"], self.native("turn/start")["threadId"])
+        for profile in (ToolProfile.FULL, ToolProfile.V04_FULL):
+            args = {"action": "inspect", "plan_id": identity}
+            frame = await self.request(profile, MCP_MODERN_VERSION, "codex_plans", args)
+            plan = self.response(frame, profile, MCP_MODERN_VERSION, "codex_plans")
+            for step in plan["nodes"]:
+                link = step["result_ref"]
+                self.assertEqual(link["arguments"]["result_id"], link["result_id"])
+                result = await self.evidence(profile, MCP_MODERN_VERSION, link)
+                self.assertEqual(result["turn_id"], step["turn_id"])

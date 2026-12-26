@@ -6,7 +6,9 @@ import sqlite3
 from contextlib import closing
 from unittest.mock import patch
 
-from codex_local_mcp import processes
+from codex_local_mcp import catalog_routes, processes
+from codex_local_mcp.profiles import ToolProfile
+from codex_local_mcp.results import error_envelope
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError, private_file
 from codex_local_mcp.store import SCHEMA_V1, Store
@@ -175,12 +177,46 @@ class LegacyProcessScanTest(ServiceHarness):
         self.assertIn(task["id"], str(failure.exception))
         self.assertIn("codex_archive action=unarchive, then codex_resume", str(failure.exception))
         self.assertIn("confirm_thread_id=" + task["thread_id"], str(failure.exception))
+        writes = self.store.db.total_changes
+        for profile in ToolProfile:
+            with self.subTest(profile=profile):
+                shown = catalog_routes.present_result("codex_get", current, profile)
+                live = next(c for c in shown["workspace_claims"] if c["data"].get("reason") == processes.REASON)
+                message = live["data"]["error"]
+                self.assertIn(task["id"], message)
+                self.assertIn("stop what remains", message)
+                error = catalog_routes.present_failure(error_envelope(failure.exception), profile)["error"]
+                self.assertEqual(error["recovery_profile"], "v0.4-full" if profile.legacy else "full")
+                if profile.base == "core":
+                    self.assertIn(profile.restart, message)
+                    self.assertEqual(error["next_steps"], [profile.restart])
+                    for action in ("codex_archive", "codex_organize", "codex_delete", "codex_resume"):
+                        self.assertNotIn(action, message)
+                else:
+                    target = "codex_archive action=unarchive" if profile.legacy else "codex_organize action=restore"
+                    for advice in (message, error["message"], error["next_steps"][-1]):
+                        self.assertIn(target + " task_id=" + task["id"], advice)
+                        self.assertIn("confirm_thread_id=" + task["thread_id"], advice)
+                        self.assertIn("new operation_id", advice)
+        self.assertEqual(self.store.db.total_changes, writes)
+        self.assertIn(claim, self.store.claims(task_id=task["id"]))
         with self.assertRaises(BridgeError):
             await dispatch(self.service, "codex_resume", {"task_id": task["id"], "operation_id": "archived-resume-refused"})
         row = self.store.db.execute("SELECT state,result FROM operations WHERE id='archived-resume-refused'").fetchone()
         self.assertEqual(row["state"], "done")
         self.assertTrue(json.loads(row["result"])["operation_rejected"])
-        await dispatch(self.service, "codex_archive", {"task_id": task["id"], "action": "unarchive", "operation_id": "restore-legacy"})
+        name, args = catalog_routes.frontend_call("codex_organize",
+            {"task_id": task["id"], "action": "restore", "operation_id": "restore-legacy"}, "full")
+        self.assertEqual((name, args), catalog_routes.frontend_call("codex_archive",
+            {"task_id": task["id"], "action": "unarchive", "request_id": "restore-legacy"}, "v0.4-full"))
+        restored = await dispatch(self.service, name, args)
+        self.assertFalse(restored["archived"])
+        for profile in ToolProfile:
+            shown = catalog_routes.present_result(name, restored, profile, args)
+            for item in shown["workspace_claims"]:
+                if item["data"].get("reason") == processes.REASON:
+                    self.assertNotIn("action=restore", item["data"]["error"])
+                    self.assertNotIn("action=unarchive", item["data"]["error"])
         result = await dispatch(self.service, "codex_resume", {"task_id": task["id"], "operation_id": "ack-legacy"})
         self.assertTrue(result["process_state"]["acknowledged"])
         self.assertFalse(result["workspace_reserved"])

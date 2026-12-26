@@ -5290,7 +5290,7 @@
                   "description": "Fixture skill",
                   "enabled": true,
                   "name": "fixture-skill",
-                  "path": "/fixture/state/SKILL.md",
+                  "path": "/fixture/fixture-skill/SKILL.md",
                   "scope": "user"
                 }
               ]

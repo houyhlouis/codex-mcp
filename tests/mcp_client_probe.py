@@ -72,9 +72,36 @@ def check_parameters(tools):
                 check(actual.get("type") == "boolean" and actual.get("enum") == [True],
                       f"{name}.{field}: confirmation must remain boolean true")
         for choice in PUBLIC_OPERATIONS[name].choices.values():
+            validate(choice.example, source)
             validate(choice.example, target)
+        if name == "codex_events":
+            # A projected oneOf can accept an unfiltered scan while
+            # rejecting single-task journals and global continuations.
+            for args in ({"task_id": "T1", "after": 1, "event_seq": 2, "event_offset": 1},
+                         {"view": "compact", "task_id": "T1", "include_descendants": False},
+                         {"view": "outcome", "task_id": "T1"},
+                         {"view": "outcome", "tasks_cursor": "next"},
+                         {"view": "outcome", "task_ids": ["T1", "T2"]}):
+                validate(args, source)
+                validate(args, target)
 
     # Include nested controls absent from the minimal registry examples.
+    plan = received["codex_plans"]
+    spec = plan["properties"]["spec"]["properties"]
+    check(spec["version"].get("type") == "integer" and spec["version"].get("enum") == [1],
+          "Plan version must remain integer 1")
+    settings = spec["nodes"]["items"]["properties"]["settings"]
+    controls = {"access": "read", "approval_mode": "ask", "collaboration_mode": "plan",
+                "model": "small", "effort": "low", "service_tier": "priority"}
+    check(settings.get("additionalProperties") is False and settings["properties"].keys() == controls.keys(),
+          "Plan settings must retain the six closed controls")
+    sample = PUBLIC_OPERATIONS["codex_plans"].choices["validate"].example["spec"]
+    start, review = sample["nodes"]
+    graph = {**sample, "nodes": [{**start, "settings": controls, "handoff": False}, review]}
+    validate({"action": "validate", "spec": graph}, plan)
+    validate({"action": "submit", "spec": graph, "operation_id": "probe"}, plan)
+    for follow in ({**review, "prompt": ""}, {**review, "action": "send", "prompt": "Check"}):
+        validate({"action": "validate", "spec": {**graph, "nodes": [start, follow]}}, plan)
     options = received["codex_options"]
     check(options["properties"]["kind"].get("enum") == ["models", "skills", "capabilities"],
           "codex_options: lost the available choices")

@@ -2,7 +2,7 @@
 
 English | [简体中文](tools.zh-CN.md) · [Back to README](../README.md) · [Usage guide](usage.md)
 
-The server exposes `29` tools by default (`--tool-profile full`). A server started with `--tool-profile core` exposes `16` overlapping tool names with a narrower `codex_list` (`source: "bridge"` only). See [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. JSON Schema accepts integral floats such as `1.0` for integer fields, whereas bridge arguments and plan integer fields require actual JSON integer syntax such as `1` instead of `1.0` or `true`. Use decimal integer tokens for paging limits, priority, and other integer fields, because versioned operation fingerprints can depend on exact JSON types. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`. See [Results and errors](#results-and-errors).
+The default `full` profile exposes `29` tools. The optional `core` profile exposes `16` overlapping tools with a narrower `codex_list` (`source: "bridge"` only). See [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. JSON Schema accepts integral floats such as `1.0` for integer fields, whereas bridge arguments and plan integer fields require actual JSON integer syntax such as `1` instead of `1.0` or `true`. Use decimal integer tokens for paging limits, priority, and other integer fields, because versioned operation fingerprints can depend on exact JSON types. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`. See [Results and errors](#results-and-errors).
 
 There is deliberately no tool for arbitrary shell commands, file reads, configuration changes, login/logout, tokens or raw Codex protocol calls.
 
@@ -220,8 +220,9 @@ The bridge refuses these conflicting or incomplete argument combinations before 
 | `codex_events` `view: "outcome"` with both `task_id` and `task_ids` | `invalid_arguments` | `Use task_id or between 1 and 50 task_ids for outcome observation` |
 | `codex_events` `view: "outcome"` with `task_id`/`task_ids` and a non-zero `tasks_offset` (`v0.4-full`/`v0.4-core`) | `invalid_arguments` | `tasks_offset applies only to outcome observation without task_id or task_ids` |
 | `codex_events` `view: "outcome"` with `cursors` for a task that is not selected | `invalid_arguments` | `Outcome cursors must name only the selected task_ids` |
-| `codex_list` or `codex_subagents` with `cursor` and a nonzero `offset` (`v0.4-full`/`v0.4-core`) | `invalid_arguments` | `codex_list: use cursor or offset separately` / `codex_subagents: use cursor or offset separately` |
-| `codex_events` with `tasks_cursor` and a nonzero `tasks_offset` (`v0.4-full`/`v0.4-core`) | `invalid_arguments` | `Use tasks_cursor or tasks_offset separately` |
+| `codex_list` with `cursor` (`v0.4-full`/`v0.4-core`), or `offset` (`full`/`core`) | `invalid_arguments` | `arguments: unknown field` / `arguments: unknown field offset` (direct broker calls using `OPERATIONS["codex_list"]` raise `codex_list: use cursor or offset separately` for `cursor` with a nonzero `offset`) |
+| `codex_subagents` with `cursor` and a nonzero `offset` on `refresh: false` (`v0.4-full`/`v0.4-core`), or `offset` (`full`/`core`) | `invalid_arguments` | `codex_subagents: use cursor or offset separately` / `arguments: unknown field offset` (on `refresh: true`, `v0.4` accepts `offset` with `cursor` to assert the discovery token offset and raises `cursor_expired` on mismatch) |
+| `codex_events` with `tasks_cursor` (`v0.4-full`/`v0.4-core`), or `tasks_offset` (`full`/`core`) | `invalid_arguments` | `arguments: unknown field` / `arguments: unknown field tasks_offset` (direct broker calls using `OPERATIONS["codex_events"]` raise `Use tasks_cursor or tasks_offset separately` for `tasks_cursor` with a nonzero `tasks_offset`) |
 | `codex_evidence` without `view` | `invalid_arguments` | `codex_evidence: argument view is required` |
 | `codex_evidence` `view: "result"` with `limit` above 200 or `view: "artifact"` with `limit` above 262144 | `invalid_arguments` | `arguments.limit: number outside bounds` |
 | `codex_evidence` `view: "artifact"` without `artifact_id` | `invalid_arguments` | `codex_evidence view=artifact: argument artifact_id is required` |
@@ -237,7 +238,7 @@ Because the refusal happens during argument validation, a new call is not record
 
 `serve` and `call` accept an optional `--tool-profile {full,core,v0.4-full,v0.4-core}` option (`python3 server.py [--config FILE] serve [--tool-profile {full,core,v0.4-full,v0.4-core}]` or `python3 server.py [--config FILE] call [--tool-profile {full,core,v0.4-full,v0.4-core}] TOOL --args JSON`, and `codex-local-mcp` when installed as a package). The default is `full`. An invalid value is refused by the command line with exit code 2. Other commands (`review`, `doctor`, `status`, `stop`, …) do not take `--tool-profile`.
 
-Explicit `v0.4-full` and `v0.4-core` retain the released `v0.4.0` `34` and `17` tool catalogs, allowlists, input spellings (including `request_id`) and guidance throughout `0.5.x`. Their old descriptor catalogs remain unchanged. The only intentional compatibility instruction text difference is that `v0.4-core` restart guidance names `--tool-profile v0.4-full` explicitly, because `--tool-profile full` selects current names. Legacy profiles preserve old caller vocabulary, real receipts and forms, while current runtime safety and argument rules still apply to fresh requests. For example, never supply `expected_turn_id` on a new `follow_up`, and `output_schema` (even `{}`) is invalid on steering. On current `full` and `core`, `codex_send` `mode: "delegate"` replaces `codex_delegate`, `codex_status` `view: "limits"` replaces standalone `codex_usage`, `codex_requests` `view: "details"` and `codex_prompt_human` replace `codex_review_request`, `codex_evidence` (`view: "result"`, `view: "artifact"` or `view: "diff"`) replaces `codex_get` `view: "result"`/`"artifact"` and `codex_diff`, `codex_options` (`kind: "models"`, `"skills"` or `"capabilities"`) replaces standalone `codex_models`, `codex_skills` and `codex_capabilities`, and `request_id` is rejected as an input field. On current `full` only, `codex_list` `source: "native"` handles passive native session discovery, `codex_import` handles stopped-root import, and `codex_organize` (`action`: `rename`, `archive` or `restore`) replaces standalone `codex_rename` and `codex_archive` (with legacy `unarchive` mapped to `restore`). Neither `core` profile authorizes native discovery, import, or conversation organization, which require explicit handoff to `full` (or `v0.4-full` for legacy clients). Canonical `codex_list`, `codex_subagents` and global `codex_events` `view: "outcome"` also drop numeric scan offsets in favor of opaque cursors. Explicit `v0.4-full` and `v0.4-core` retain those released `v0.4.0` names, routes and numeric scan offsets during `0.5.x`, with `v0.4-full` retaining `codex_sessions`, `codex_models`, `codex_skills`, `codex_capabilities`, `codex_rename` and `codex_archive` and `v0.4-core` retaining `codex_models` only.
+Explicit `v0.4-full` retains `34` tools and `v0.4-core` retains `17` tools, keeping the released `v0.4.0` allowlists, input spellings (including `request_id`), and guidance throughout `0.5.x`. Their old descriptor catalogs remain unchanged. The only intentional compatibility instruction text difference is that `v0.4-core` restart guidance names `--tool-profile v0.4-full` explicitly, because `--tool-profile full` selects current names. Legacy profiles preserve old caller vocabulary, real receipts and forms, while current runtime safety and argument rules still apply to fresh requests. For example, never supply `expected_turn_id` on a new `follow_up`, and `output_schema` (even `{}`) is invalid on steering. On current `full` and `core`, `codex_send` `mode: "delegate"` replaces `codex_delegate`, `codex_status` `view: "limits"` replaces standalone `codex_usage`, `codex_requests` `view: "details"` and `codex_prompt_human` replace `codex_review_request`, `codex_evidence` (`view: "result"`, `view: "artifact"` or `view: "diff"`) replaces `codex_get` `view: "result"`/`"artifact"` and `codex_diff`, `codex_options` (`kind: "models"`, `"skills"` or `"capabilities"`) replaces standalone `codex_models`, `codex_skills` and `codex_capabilities`, and `request_id` is rejected as an input field. On current `full` only, `codex_list` `source: "native"` handles passive native session discovery, `codex_import` handles stopped-root import, and `codex_organize` (`action`: `rename`, `archive` or `restore`) replaces standalone `codex_rename` and `codex_archive` (with legacy `unarchive` mapped to `restore`). Neither `core` profile authorizes native discovery, import, or conversation organization, which require explicit handoff to `full` (or `v0.4-full` for legacy clients). Canonical `codex_list`, `codex_subagents` and global `codex_events` `view: "outcome"` also drop numeric scan offsets in favor of opaque cursors. Explicit `v0.4-full` and `v0.4-core` retain those released `v0.4.0` names, routes and numeric scan offsets during `0.5.x`, with `v0.4-full` retaining `codex_sessions`, `codex_models`, `codex_skills`, `codex_capabilities`, `codex_rename` and `codex_archive` and `v0.4-core` retaining `codex_models` only.
 
 `full` stays the default for every existing and new configuration. The `core` profile is **optional and not yet recommended as default**, because formal measured comparison has not passed (exploratory first-action pilots are recorded in [development](development.md#2026-12-25-stage-6-ordered-interface-comparisons)).
 
@@ -248,6 +249,44 @@ To configure a client with `core`, add `"--tool-profile", "core"` right after `"
   `codex_status`, `codex_projects`, `codex_options`, `codex_start`, `codex_list`, `codex_get`, `codex_events`, `codex_send`, `codex_resume`, `codex_interrupt`, `codex_history`, `codex_requests`, `codex_respond`, `codex_prompt_human`, `codex_subagents`, `codex_evidence`.
 - **Only in `full` (`13` full-only tools)**
   `codex_plans`, `codex_worktrees`, `codex_settings`, `codex_fork`, `codex_organize`, `codex_delete`, `codex_compact`, `codex_revert`, `codex_queue`, `codex_review`, `codex_terminals`, `codex_goal`, `codex_import`.
+
+### Migrating pinned 0.4.0 allowlists
+
+Pinned `0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`) clients can keep explicit `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) during `0.5.x`. The table lists every route and paging change for moving to canonical `--tool-profile full` (`29` tools) or `--tool-profile core` (`16` tools).
+
+| Legacy route | Legacy scope | Canonical route | Canonical scope |
+|---|---|---|---|
+| `codex_delegate` | `v0.4-full`, `v0.4-core` | `codex_send` with canonical `mode: "delegate"` | `full`, `core` |
+| `codex_usage` | `v0.4-full` | `codex_status` with canonical `view: "limits"` | `full`, `core` |
+| `codex_models` | `v0.4-full`, `v0.4-core` | `codex_options` with `kind: "models"` | `full`, `core` |
+| `codex_skills` | `v0.4-full` | `codex_options` with `kind: "skills"` (one of `task_id`, `project_id` or `workdir`) | `full`, `core` |
+| `codex_capabilities` | `v0.4-full` | `codex_options` with `kind: "capabilities"` (`task_id`) | `full`, `core` |
+| `codex_sessions` (`action: "list"`) | `v0.4-full` | `codex_list` with canonical `source: "native"` | `full` only |
+| `codex_sessions` (`action: "import"`) | `v0.4-full` | `codex_import` (`confirm_stopped: true`, `operation_id`) | `full` only |
+| `codex_get` (`view: "result"` or `"artifact"`) | `v0.4-full`, `v0.4-core` | `codex_evidence` with explicit `view: "result"` or `"artifact"` | `full`, `core` |
+| `codex_diff` | `v0.4-full`, `v0.4-core` | `codex_evidence` with `view: "diff"` (no `offset`) | `full`, `core` |
+| `codex_review_request` (`mode: "details"`, or any `offset` including `0`) | `v0.4-full`, `v0.4-core` | `codex_requests` with canonical `view: "details"` and `pending_request_id` (passive even when `offset` is omitted) | `full`, `core` |
+| `codex_review_request` (`mode: "prompt"` without `offset`, or both `mode` and `offset` omitted) | `v0.4-full`, `v0.4-core` | `codex_prompt_human` with `pending_request_id` only | `full`, `core` |
+| `codex_rename` | `v0.4-full` | `codex_organize` with `action: "rename"` and `name` | `full` only |
+| `codex_archive` (`action: "archive"` or omitted) | `v0.4-full` | `codex_organize` with required `action: "archive"` | `full` only |
+| `codex_archive` (`action: "unarchive"`) | `v0.4-full` | `codex_organize` with required `action: "restore"` | `full` only |
+| `codex_status` (no `view` in `v0.4.0`) | `v0.4-full`, `v0.4-core` | `codex_status` with canonical `view: "health"` (default) | `full`, `core` |
+| `codex_requests` (no `view` in `v0.4.0`) | `v0.4-full`, `v0.4-core` | `codex_requests` with canonical `view: "list"` (default) | `full`, `core` |
+| `codex_list` (`offset`, `next_offset`, no `source` in `v0.4.0`) | `v0.4-full`, `v0.4-core` | `codex_list` with canonical `source: "bridge"` (default) and `cursor` / `next_cursor` | `full`, `core` |
+| `codex_subagents` (`refresh: true` + `cursor`, then `refresh: false` + `offset` / `next_offset`) | `v0.4-full`, `v0.4-core` | `codex_subagents` single `cursor` / `nextCursor` sequence | `full`, `core` |
+| `codex_events` global `view: "outcome"` (`tasks_offset`, `tasks_next_offset`) | `v0.4-full`, `v0.4-core` | `codex_events` global `view: "outcome"` (`tasks_cursor`, `tasks_next_cursor`) | `full`, `core` |
+
+The migration table above covers every renamed, consolidated, split, or repaged `v0.4.0` route. The remaining `v0.4.0` names kept their tool names on the canonical surface and are listed below by use and current scope, accounting for all `34` `v0.4.0` tools across the table and this list.
+
+- **Shared retained names (`full` and `core`).** Projects and task lifecycle use `codex_projects`, `codex_start`, `codex_resume`, and `codex_interrupt`. History and request replies use `codex_history` and `codex_respond`.
+- **`full`-only retained names.** Plans, worktrees, and settings use `codex_plans`, `codex_worktrees`, and `codex_settings`. Conversation controls use `codex_fork`, `codex_delete`, `codex_compact`, and `codex_revert`. Queues, reviews, terminals, and goals use `codex_queue`, `codex_review`, `codex_terminals`, and `codex_goal`.
+- **Canonical selector additions.** Historical `v0.4.0` descriptors had no `view` on `codex_status` or `codex_requests`, no `source` on `codex_list`, and no `mode: "delegate"` on `codex_send`. Individual tool selectors and parameters may evolve across releases.
+- **Legacy `offset` and `refresh` rules.** On explicit `v0.4-full` and `v0.4-core`, `codex_list` accepts `offset` only (rejecting `cursor`), and `codex_events` accepts `tasks_offset` only (rejecting `tasks_cursor`). `codex_subagents` accepts `offset` with `cursor` during `refresh: true` to assert the discovery token position (`cursor_expired` on mismatch), and rejects `cursor` with a nonzero `offset` during `refresh: false`.
+- **Compatible non-scan offsets.** `event_offset`, `subagents_offset`, `claims_offset`, `permissions` `offset`, `codex_projects` `offset`, `codex_evidence` `offset`, `codex_requests` `details` `offset`, `codex_worktrees` `inspect` `offset`, and `codex_plans` `list` `offset` remain available.
+
+Canonical `full` and `core` accept `operation_id` on keyed state-changing actions and `pending_request_id` on live request calls, and reject `request_id` as an input field. Explicit `v0.4-full` and `v0.4-core` retain `request_id` input acceptance and equal-alias checks. Responses preserve actual returned keys (`operation_id` or `pending_request_id`, plus `request_id_kind`). Stored `operations` and `operation_tombstones` preserve historical fingerprint matching across canonical and legacy profiles so exact retries still return their stored receipt, refusal, uncertainty record, or expiry tombstone. Never replay blindly when `uncertain` is `true`.
+
+Profiles are fixed per connection. Moving between `v0.4-*` and canonical profiles, or from `core` to `full`, requires explicit permission to restart the MCP server with the chosen `--tool-profile`, reconnect the client, and refresh cached tool schemas before calling new names. Issued approval and elicitation forms are single-use without replay and bind to one proposal revision and one `requestState`. Legacy omitted-mode forms continue only through the original omitted-mode path on a `v0.4` profile.
 
 **Server instructions.** The instructions sent when the client connects (`initialize` and `server/discover`) match the profile. `core` sends shorter text that does not name hidden tools. For unavailable work, it leaves the requested operation pending, provides a `full`-profile handoff, and explains how to restart the MCP server with `--tool-profile full` (or without `--tool-profile`), reconnect the client, and refresh cached schemas, while shared `core` tool descriptors give no hidden tool calls. On a `core` connection, server-owned failure guidance (`budget_exceeded`, `worktree_plan_mismatch`, `worktree_interrupted`, and broker-tagged `recovery_profile: "full"`) and `reconciliation.next_steps` on `codex_get` and `codex_resume` redirect `full`-only actions (including `codex_resume` for an archived task requiring `codex_organize` `action: "restore"`, or `codex_archive` on `v0.4-full`) into a `full` handoff with restart instructions, leaving arbitrary native data, evidence, and error text untouched. Both profiles keep the same safety rules, requiring clients to never infer approval from silence or a timeout, reuse `operation_id` only for an identical retry when safe, and after a restart use `codex_resume` and read `codex_history` before sending more work.
 
@@ -265,17 +304,19 @@ The server never substitutes another tool. A tool name that is unknown in `full`
 
 **Fixed per connection, and not a security boundary.** Profiles are filters, not independent authority. The profile cannot be switched while connected. Update the client configuration, let the client restart the MCP server, reconnect, and refresh the client's cached tool list. The profile is not stored in the settings file and does not change the broker identity. Behind that boundary, the broker stores and dispatches original stable identities, so a `core` frontend and a `full` frontend with the same settings share one broker and see the same tasks.
 
-**Baseline catalog size table (pre-consolidation `34` `full` and `17` `core` UTF-8 bytes, pending final `29` / `16` sizes)**
+**Current catalog size table (`29` `full` and `16` `core` tools, UTF-8 bytes)**
 
-`tools/list` uses compact JSON separators only, leaving other JSON framing unchanged.
+`tools/list` uses compact JSON separators only, leaving other JSON framing unchanged. Historical Stage 5 pre-consolidation sizes remain recorded in [development](development.md#2026-12-25-stage-5-matched-comparison).
 
 | MCP revision | `full` normalized compact | `core` normalized compact | `full` `tools/list` result | `core` `tools/list` result |
 |---|---:|---:|---:|---:|
-| `2024-11-05, 2025-03-26` | 36,759 | 18,487 | 36,759 | 18,487 |
-| `2025-06-18, 2025-11-25` | 53,359 | 27,662 | 53,359 | 27,662 |
-| `2026-07-28` | 53,359 | 27,662 | 53,508 | 27,811 |
+| `2024-11-05, 2025-03-26` | 36,924 | 19,252 | 36,924 | 19,252 |
+| `2025-06-18, 2025-11-25` | 53,410 | 29,560 | 53,410 | 29,560 |
+| `2026-07-28` | 53,410 | 29,560 | 53,559 | 29,709 |
 
-The `2026-07-28` result columns include response metadata. Compact `core` lists about 48.2% fewer catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately across the supported revisions at 3,553 UTF-8 bytes for `full` and 2,857 UTF-8 bytes for `core`. Published input descriptions cover 189/189 fields in `full` and 97/97 in `core` (compared with 124/206 and 60/102 in `v0.4.0`, which included aliases). No current published TDQS score exists. Byte counts stay separate from model measurements, and only a paired evaluation with a real model can measure tool-selection quality.
+The `2026-07-28` result columns include response metadata. Compact `core` lists `44.7%` fewer normalized catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately across the supported revisions at `5,432` UTF-8 bytes for `full` and `3,930` UTF-8 bytes for `core`.
+
+Top-level input descriptions cover `187/187` fields in `full` and `100/100` in `core` (compared with `124/206` and `60/102` in released `v0.4.0`, which included aliases). Released `v0.4.0` has a historical published Glama TDQS inspection recorded in [development](development.md#frozen-v040-audit-baseline). A comparable published inspection of this unreleased `0.5.0` candidate remains unverified. Byte counts stay separate from model measurements, and only a paired evaluation with a real model can measure tool-selection quality.
 
 ## Projects, status and models
 
@@ -350,7 +391,7 @@ The protocol checker report adds `checks.optional_fields_missing`, `checks.optio
 
 `summary` is the latest agent message written by Codex and can be an interim message while work is running. After a disconnect, `codex_resume` sets `summary` to the latest agent message of the turn in the order of Codex's saved history (using the server's journal copy when it holds richer text for that same message). Reading Codex's history during recovery stays within the existing 5-second limit: the first 100 items of the turn in order, plus up to two pages of 100 items from the newest end for longer turns. A command's exit code 0 does not by itself prove that all requested tests passed; read the output and the final report.
 
-**`codex_list` paging.** Canonical `codex_list` uses `next_cursor` as `cursor` (up to 2,048 characters) and neither accepts nor returns numeric scan offsets. Pass `next_cursor` back as `cursor` unchanged for the same query until it is `null`, even if an intermediate page is empty. If the project, connection or scope changes, follow the restart guidance. For `source: "bridge"`, each signed `page:` token binds to the database identity, retention epoch, `rowid-desc` order, and `view`. Changing `view`, advancing the retention epoch during maintenance (`VACUUM`), or sending an invalid token fails with `cursor_expired`. New tasks inserted above the watermark do not shift active pages, deletions leave tombstones so positions remain stable, and project and protected-path access is rechecked on every page. Explicit `v0.4-full` and `v0.4-core` retain numeric `offset` and `next_offset` for bridge scans during `0.5.x`. Non-scan offsets (`event_offset`, `codex_get` `subagents_offset`, `claims_offset` and `permissions` `offset`, `codex_projects` `offset`, `codex_evidence` record/byte `offset`, `codex_requests` `view: "details"` `offset`, `codex_worktrees` `inspect` `offset`, and `codex_plans` `list` `offset`) remain available.
+**`codex_list` paging.** Canonical `codex_list` uses `next_cursor` as `cursor` and neither accepts nor returns numeric scan offsets. Pass `next_cursor` back as `cursor` unchanged for the same query until it is `null`, even if an intermediate page is empty. If the project, connection or scope changes, follow the restart guidance. For `source: "bridge"`, each signed `page:` scan token (up to 2,048 characters) binds to the database identity, retention epoch, `rowid-desc` order, and `view`. For `source: "native"` (`full` only), pass the opaque native continuation back unchanged for the same query. Changing `view`, advancing the retention epoch during maintenance (`VACUUM`), or sending an invalid token fails with `cursor_expired`. New tasks inserted above the watermark do not shift active pages, deletions leave tombstones so positions remain stable, and project and protected-path access is rechecked on every page. Explicit `v0.4-full` and `v0.4-core` retain numeric `offset` and `next_offset` for bridge scans during `0.5.x`. Non-scan offsets (`event_offset`, `codex_get` `subagents_offset`, `claims_offset` and `permissions` `offset`, `codex_projects` `offset`, `codex_evidence` record/byte `offset`, `codex_requests` `view: "details"` `offset`, `codex_worktrees` `inspect` `offset`, and `codex_plans` `list` `offset`) remain available.
 
 **Steering (`codex_send` with `mode: "steer"`).** Pass the running turn's ID as `expected_turn_id`. Without it, the call fails with `stale_turn` (`Steering requires the current active expected_turn_id`). For new calls, `mode: "steer"` refuses `model`, `effort`, and `output_schema` (including `{}`) with `state_conflict` (`Change model/effort on a follow-up turn, not during steering`), and `mode: "follow_up"` refuses `expected_turn_id` with `invalid_arguments` (`codex_send mode=follow_up: argument expected_turn_id does not apply`). Already stored outcomes keep the historical matching path, recognizing earlier ignored fields including `{}` on `steer` and redundant `expected_turn_id` on `follow_up`.
 
@@ -794,60 +835,93 @@ This is a safety rule. The server's own Git runs outside the sandbox, and a task
 
 ## Plans
 
-A plan lets the main agent describe a few steps and their order once, for example "analyse two approaches in two worktrees, then implement one, then review it". The server starts each step when the steps before it have finished, within the usual limits, and records the outcome. It never retries anything on its own and never merges, deploys or decides for the main agent.
+A plan lets the main agent describe a few steps and their order once, for example "analyse two approaches in two worktrees, then implement one, then review it". `codex_plans` is available in canonical `full` only (`core` and `v0.4-core` hide it). Moving from `core` to `full` requires explicit authorization, restart, and reconnect with `--tool-profile full`. On `v0.4-core`, restart with `--tool-profile v0.4-full` for legacy plan actions, or explicitly choose `--tool-profile full` to use `validate` or start-node `settings`. On explicit `--tool-profile v0.4-full`, `codex_plans` routes `submit` through the private `v04_plans` route, keeps `inspect`, `list`, and `cancel` on `tool`, rejects `validate`, and rejects `settings` on `action: "start"` nodes for new submissions (`Plan node settings require --tool-profile full`). Historical receipt lookup still runs first. The server starts each step after its dependencies succeed, within normal limits, and never retries on its own, merges, deploys, or decides for the main agent.
 
 | `action` | Arguments | What it does |
 |---|---|---|
-| `submit` | `spec`, `operation_id` | Checks the plan, stores it, and can start real Codex work through normal task admission |
+| `validate` | `spec` (keyless, rejects `operation_id`) | Checks the graph and resolves each `start` scope without creating a task, granting permissions, registering a project, reserving a workspace, scheduling work, or calling Codex |
+| `submit` | `spec`, `operation_id` | Checks and stores the plan, registers resolved start projects, and can start real paid Codex work immediately through normal task admission |
 | `inspect` | `plan_id` | State of every step, what blocks it, and what to do next |
 | `list` | `offset` (0), `limit` (20) | Plans, newest first |
 | `cancel` | `plan_id`, `operation_id` | Stops new steps from starting and asks running steps to interrupt. Running steps can still be finishing when `cancel` returns |
 
-A plan (`spec`) requires `version: 1`, a `name` and 1 to 16 `nodes`, plus optional `max_parallel` (how many steps may run at once, 1 to 4, default 2):
+A plan (`spec`) requires `version: 1`, a `name` (up to 64 characters), and 1 to 16 `nodes`, plus optional `max_parallel` (1 to 4, default 2). The total canonical spec is limited to 65,536 UTF-8 bytes.
+
+Preview first with keyless `validate` and explicit read-only human-reviewed `settings` on `action: "start"` nodes.
+
+```json
+{"action": "validate", "spec": {"version": 1, "name": "inspect-parser", "nodes": [
+  {"id": "a", "action": "start", "target": {"project_id": "PROJECT_ID"}, "prompt": "Inspect the parser and report findings.", "settings": {"access": "read", "approval_mode": "ask"}},
+  {"id": "review", "action": "review", "after": ["a"], "target": {"node": "a"}}
+]}}
+```
+
+Only after explicit authorization, submit the identical `spec` with a fresh `operation_id`. Every `submit` can begin paid Codex work immediately under normal budget, scope, identity, and approval rules.
+
+```json
+{"action": "submit", "operation_id": "plan-inspect-1", "spec": {"version": 1, "name": "inspect-parser", "nodes": [
+  {"id": "a", "action": "start", "target": {"project_id": "PROJECT_ID"}, "prompt": "Inspect the parser and report findings.", "settings": {"access": "read", "approval_mode": "ask"}},
+  {"id": "review", "action": "review", "after": ["a"], "target": {"node": "a"}}
+]}}
+```
+
+Multi-start plans run independent branches in separate worktrees or projects before a dependent review step.
 
 ```json
 {"action": "submit", "operation_id": "plan-1", "spec": {"version": 1, "name": "parser-fix", "max_parallel": 2, "nodes": [
   {"id": "a", "action": "start", "target": {"project_id": "WORKTREE_A"}, "prompt": "Fix the parser bug with approach A and add tests."},
   {"id": "b", "action": "start", "target": {"project_id": "WORKTREE_B"}, "prompt": "Fix the parser bug with approach B and add tests."},
-  {"id": "review", "action": "review", "target": {"node": "a"}, "after": ["a", "b"], "prompt": "Compare with the other approach before you review."}
+  {"id": "review", "action": "review", "target": {"node": "a"}, "after": ["a", "b"], "prompt": "Review approach A in this worktree. If you need authorized context from the controller, call ask_parent."}
 ]}}
 ```
 
+**What `validate` returns.** The response includes `action: "validate"`, `plan_id` (SHA-256 of the canonical spec), `existing` (`true` if that exact canonical plan is already stored, while a pruned plan ID fails with `operation_expired`), `max_parallel`, `nodes`, and `conflicts`. Each entry in `nodes` lists `id`, `action`, `after`, `start_node` (originating `start` node), `scope` (resolved `project_id` and `workdir`), and `settings` (the intended or requested settings merged with start defaults `access: "write"`, `approval_mode: "inherit"`, `collaboration_mode: "default"`, and `null` for unset `model`, `effort`, and `service_tier`). `validate` executes no step, creates no reservation, and verifies no actual access or availability until `start` runs.
+
+**Scope checks and drift.** Admission resolves each start project without redirecting if a project changes (`invalid_target`). Through admission, dispatch, and native writes, the server rechecks the accepted project path, `project_id`, `task_id`, `thread_id`, `native_cwd`, and live session binding. If the project or conversation changes before execution, admission or pre-write checks reject the step with `scope_unverified`.
+
+**Live contention.** `validate` reports active `workspace_busy` and `max_tasks` conditions in `conflicts` with `nodes` and a generic `message` without revealing another project's identifiers, paths, or errors. Those conditions leave the plan valid.
+
+**Start node `settings`.** Place optional `settings` as an object directly on a node with `action: "start"` (there is no nested `start` object). `settings` requires `minProperties: 1`, rejects unknown fields, and is rejected on `send` and `review` nodes. The six typed fields are `access` (`"read"` or `"write"`), `approval_mode` (`"inherit"`, `"ask"`, or `"approve_for_me"`), `collaboration_mode` (`"default"` or `"plan"`), and nonblank printable strings `model`, `effort`, and `service_tier` (1 to 128 characters). Omitted fields stay absent from the saved canonical spec and default at execution (`write`, `inherit`, `default`, with unset model choices deferred). Explicit `settings` change the canonical spec and its `plan_id`. Omitted specs keep their historical `plan_id` and replay behavior. Scope, project registration, actual access, and model, effort, and tier availability are checked again when each node runs.
+
 | Node field | Meaning |
 |---|---|
-| `id` | Required. A short name: letters, digits, `.`, `_`, `-`, up to 32 characters |
-| `action` | Required: `start` (a new task), `send` (a follow-up) or `review` (a code review) |
-| `target` | Required. For `start`: `{"project_id": ...}` or an absolute `{"workdir": ...}`. For `send` and `review`: `{"node": ID}`, naming an earlier `start` step that is also in `after` |
-| `prompt` | Required for `start` and `send` (only `review` may leave out `prompt`), up to 16 KiB. Must not contain anything that looks like a password, token or key, because the plan stores it until the step runs |
-| `after` | Optional list of step `id` values that this step depends on and that must succeed first |
-| `priority` | -10 to 10 (0). Higher starts first; a step that waits long gains priority, so none is starved |
-| `on_failure` | `stop` (default): when this step fails, no further step of the plan starts. `continue`: only the steps that depend on it are skipped |
-| `handoff` | `true` (default): the prompt gets a short list of references to the results of the steps it depends on (task, result and artifact IDs, never their content). Codex has no direct access to MCP tools or cross-project material and should ask the main agent through `ask_parent` for permitted excerpts |
+| `id` | Required. A short name using letters, digits, `.`, `_`, or `-`, up to 32 characters |
+| `action` | Required. `start` (a new task), `send` (a follow-up), or `review` (a code review) |
+| `target` | Required. For `start`, `{"project_id": ...}` or an absolute `{"workdir": ...}`. For `send` and `review`, `{"node": ID}`, naming a direct or transitive `start` ancestor reached through `after` |
+| `prompt` | Required and nonempty for new `start` and `send` nodes (only `review` may omit `prompt` or pass an empty string, while stored older empty prompts remain readable only for identity checks), up to 16,384 UTF-8 bytes. Stored until execution, so prompts and `settings` must exclude anything that looks like a password, token, or key |
+| `settings` | Optional on `start` nodes only (`access`, `approval_mode`, `collaboration_mode`, `model`, `effort`, `service_tier`). Rejected on `send`, `review`, and `v0.4-full` |
+| `after` | Optional list of direct dependency `id` values that must succeed first. Only direct dependencies feed `handoff` references |
+| `priority` | Integer `-10` to `10` (default `0`). Higher starts first. Waiting steps gain priority so none is starved |
+| `on_failure` | `stop` (default) skips later `pending` and `ready` steps with reason `plan_stopped` after a failure, including a synchronous pre-dispatch failure. `continue` skips only dependent steps |
+| `handoff` | `true` (default) adds a bounded reference block (`2,048` bytes, up to `64` artifacts per direct dependency) for same-workspace direct dependencies only (task, result, and artifact IDs, never content). Generated handoff text never authorizes execution by itself. Cross-project references are withheld (`References from other projects are withheld.`). Native Codex uses `ask_parent` for authorized excerpts and must never be told to call MCP directly or read across projects |
 
-**Steps that could run at the same time must not use the same folder.** Two such steps must either use different projects, or one must come `after` the other. The server checks this when the plan is submitted, also for a project named once by ID and once by path. Worktrees from [`codex_worktrees`](#worktrees) are the usual way to give parallel steps their own folder.
+**Graph validation and contention.** Semantic graph validation failures return `invalid_arguments` with `details.plan_error` (`invalid_plan`, `cycle`, `unknown_dependency`, `duplicate_id`, `same_workspace_parallel`, `too_large`, or `invalid_target`). Some front-end argument checks return `invalid_arguments` without `details.plan_error`. Unordered steps cannot use the same or overlapping resolved workspaces (including mixed `project_id` and `workdir` references), so fix the graph by adding a dependency in `after` or assigning separate projects or worktrees from [`codex_worktrees`](#worktrees). Live `workspace_busy` and `max_tasks` conditions appear in `validate`'s `conflicts` array and keep waiting steps in `ready` on `submit` without failing the plan or occupying a parallel slot.
 
-**A step succeeds** when its turn has finished in Codex, its subagents have finished successfully and no request is waiting for an answer. Codex accepting the request is not enough. A step fails when its turn fails or is interrupted, or when its family's [budget](#family-usage-and-budgets) stops it.
+**A step succeeds** when its turn has finished in Codex, its subagents have finished successfully and no request is waiting for an answer. Codex accepting the request is not enough. A step fails when its turn fails or is interrupted, when its family's [budget](#family-usage-and-budgets) stops it, or when admission or scope checks fail before dispatch (for example `invalid_target` or `scope_unverified`).
 
-**Every step runs through the normal rules**: project reservations, the leftover-process check, budgets and `max_tasks`. If a step cannot start yet because its folder is busy, it waits and is tried again on the next change, without being counted as a failure. Questions and approvals from a step's task come to the main agent as for any task, and the plan waits for them.
+**Synchronous pre-dispatch failures.** If a step fails synchronously before dispatch begins, the scheduler stops launching from the current decision batch and recomputes skips and dispatches first. When that node uses `on_failure: "stop"`, later `pending` and `ready` steps are skipped with reason `plan_stopped`.
 
-**When an outcome is unknown**, for example after a lost reply or a restart while a step was running, the step is `uncertain`. It keeps its slot, the steps after it wait, and nothing is started again for it. `inspect` names the task; call `codex_resume` for it, and the plan continues once the task's outcome is known.
+**Normal admission rules.** Every step runs under project reservations, the leftover-process check, budgets, and `max_tasks`. A step waiting on a busy folder or full capacity stays `ready` and tries again on the next change without counting as a failure. Questions and approvals from a step's task come to the main agent as for any task, and the plan waits for them.
 
-A step only counts as started when the server knows which Codex turn is its own: the turn ID Codex returned, or a turn that began after the server sent the step's request. A turn that existed before, in that task or in another task of its family, never counts, and neither does a new turn of a task whose [goal](#settings-and-subagents) or queue could have started it on its own. If the reply with the turn ID was lost in such a case, the step stays `uncertain`; the server does not assume that the latest turn is the step's.
+**When an outcome is unknown**, for example after a lost reply or a restart while a step was running, the step becomes `uncertain`. It keeps its slot, later steps wait, and nothing is started again for it. `inspect` names the task. Call `codex_resume` for that task so the plan can continue once the outcome is known.
 
-**Ending a plan that stays blocked.** Sometimes `codex_resume` cannot settle a step, because the server never learned which turn belonged to it. Read the task's history yourself, stop the task family, then `cancel` the plan and delete the step's task with `codex_delete`. The step then ends as `cancelled` with the reason `task_deleted`, and the plan can finish. This does not record the step as successful.
+**Turn ownership.** A step counts as started only when the server knows which Codex turn belongs to it, either from the turn ID Codex returned or from a turn that began after the server sent the step's request. Turns that existed before, in that task or another task of its family, never count. Neither does a new turn of a task whose [goal](#settings-and-subagents) or queue could have started it on its own. If the reply with the turn ID was lost in such a case, the step stays `uncertain` because the server does not assume the latest turn is the step's.
 
-Step reasons you may see in `inspect`:
+**Ending a plan that stays blocked.** Sometimes `codex_resume` cannot settle a step because the server never learned which turn belonged to it. Read the task's history yourself, stop the task family, then `cancel` the plan and delete the step's task with `codex_delete`. The step then ends as `cancelled` with the reason `task_deleted`, and the plan can finish. This does not record the step as successful.
+
+Step reasons you may see in `inspect`.
 
 | Reason | Meaning |
 |---|---|
 | `cancelled_before_dispatch` | The plan was cancelled before the step was sent |
 | `cancelled_before_execution` | The step was being sent when the plan was cancelled, and the records show that nothing ran |
-| `task_deleted` | The step's task was deleted after the plan was cancelled; its outcome stays unknown |
+| `plan_stopped` | A step with `on_failure: "stop"` failed (including synchronously before dispatch) and stopped further launches |
+| `task_deleted` | The step's task was deleted after the plan was cancelled, so its outcome stays unknown |
 | `not_started` | The step's task [never reached Codex](#a-task-that-never-reached-codex) |
 
 **Results.** `inspect` shows for every step its `status` (`pending`, `ready`, `dispatching`, `running`, `succeeded`, `failed`, `uncertain`, `cancelled`, `skipped`), the `task_id` and `turn_id`, a `result_ref`, the reason it waits or was skipped, its pending requests, and `next_steps`. The plan's `outcome` is `running`, `blocked`, `succeeded`, `failed` or `cancelled`. A step's task shows `plan_id` and `plan_node_id`.
 
-**Submitting the same plan again** returns the stored plan instead of a second copy. Once a cleanup has removed a finished plan, the same plan cannot run again under its old identity; give it a different `name` to run it as a new plan.
+**Same-key replay.** Submitting the exact same canonical plan again returns the stored plan instead of creating a second copy. Standard `operation_id` replay rules apply to the `submit` call itself. Once cleanup removes a finished plan, that identity cannot run again, so assign a different `name` to run it as a new plan.
 
 ## Rich input
 
@@ -855,7 +929,7 @@ Accepted by `codex_start`, `codex_send` (`follow_up` and `steer`, not `delegate`
 
 | Field | Meaning and limits |
 |---|---|
-| `context_files` | Up to 20 project-relative UTF-8 text files whose contents are added to the prompt as context; at most 262,144 bytes (256 KiB) each and 524,288 bytes (512 KiB) in total, both inclusive, measured in bytes on disk (a leading UTF-8 byte-order mark counts toward the limits and is kept). Exceeding the total fails with `invalid_arguments` (`Combined context files exceed 512 KiB`). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the given project-relative path; file content is never shown; `retryable: false`, `uncertain: false`): nothing is sent to Codex, no task is created, no workspace is reserved and task status is unchanged. Refusals are recorded under their `operation_id`, so send the corrected call with a new key (`codex_send` with `mode: "delegate"` rejects `context_files`, `images`, `skills` and `output_schema`) |
+| `context_files` | Up to 20 project-relative UTF-8 text files whose contents are added to the prompt as context; at most 262,144 bytes (256 KiB) each and 524,288 bytes (512 KiB) in total, both inclusive, measured in bytes on disk (a leading UTF-8 byte-order mark counts toward the limits and is kept). Exceeding the total fails with `invalid_arguments` (`Combined context files exceed 512 KiB`). A file that is not valid UTF-8 is refused before anything happens with `invalid_arguments` (`Context file "notes/bad.txt" is not valid UTF-8 text`, with the given project-relative path; file content is never shown; `retryable: false`, `uncertain: false`): nothing is sent to Codex, no task is created, no workspace is reserved and task status is unchanged. Because context-file checks run inside `codex_start`, `codex_send`, and `codex_queue` (`add`/`update`) after admission reserves `operation_id`, these refusals are recorded under `operation_id` and the corrected call needs a new key (unlike pre-admission schema and argument validation failures, which leave `operation_id` unused). `codex_send` with `mode: "delegate"` rejects `context_files`, `images`, `skills`, and `output_schema` |
 | `images` | Up to 10 project-relative paths with extension `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (any letter case), 20 MiB each. Not URLs or image data. Copied to private storage before Codex reads them |
 | `skills` | Up to 10 exact enabled skill names from `codex_options` (`kind: "skills"`, never paths). Each name must identify one enabled skill and is rechecked at use |
 | `output_schema` | A JSON Schema for the final answer (`codex_start` and follow-up `codex_send` only. New `mode: "steer"` and `mode: "delegate"` calls refuse `output_schema`, including `{}`) |
@@ -1056,7 +1130,7 @@ A thread-scoped `elicitation` request with no native `turnId` stays pending acro
 
 ## MCP 2026-07-28 and Tasks
 
-A client that speaks MCP 2026-07-28 gets the same `29` tools (or the `16` core tools with `--tool-profile core`, with `codex_list` restricted to `source: "bridge"`). Legacy `--tool-profile v0.4-full` and `--tool-profile v0.4-core` retain the released `34` and `17` catalogs. Nothing changes for clients on older versions. Three things work differently on the new version.
+A client using MCP `2026-07-28` gets the same tool set for its selected profile (`29` tools on `full`, `16` tools on `core` with `codex_list` restricted to `source: "bridge"`, `34` tools on explicit `v0.4-full`, and `17` tools on explicit `v0.4-core`). Clients on earlier MCP revisions keep their existing handshake and transport flow while still receiving the tool catalog selected by `--tool-profile`. Three things work differently on `2026-07-28`.
 
 **No handshake.** Every request names its protocol version and the client's capabilities. `server/discover` is answered without starting the broker or Codex. Only the stdio transport is supported.
 

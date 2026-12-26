@@ -98,10 +98,10 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `Project directory overlaps private state or credential storage` 或 `Project directory overlaps the operator configuration or Codex credentials` | 项目目录必须位于[受保护路径](security.zh-CN.md#项目边界与沙箱)之外，也不能包含这些路径。检查范围还包括路径解析后指向的实际位置。 |
 | `State database schema version ... is newer than supported version ...` | 这个状态文件夹上次是由更新版本的 codex-mcp 使用的。请把代码更新到那个版本，或者把 `state_dir` 指向另一个文件夹。数据库没有被修改。 |
 | `State database migration failed; previous state was preserved` | 升级已被撤销。请保留状态文件夹以及其中的 `state.sqlite3.pre-v*.bak` 备份，并报告这个问题。 |
-| `Another task is active in this project` | 另一个任务仍占用着这个文件夹。错误信息在 `Blocking workspace claims:` 之后指出是哪个任务以及原因，例如 `[goal=active]` 或 `[background=active]`。请暂停或清除目标、清空队列或停止后台终端，然后对该任务调用 `codex_resume`。一旦 Codex 确认项目里没有东西会再运行，项目会自动释放，见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。 |
+| `Another task is active in this project` | 同一文件夹中同一时间只能有一个独立任务。请等待、中断活动任务，或改用其他文件夹或工作树。错误信息会在 `Blocking workspace claims:` 之后指出阻塞任务和原因，例如 `[goal=active]` 或 `[background=active]`。请暂停或清除目标（仅限用户明确要求时）、清空队列或停止后台终端，然后对该任务调用 `codex_resume`。一旦 Codex 确认项目里没有东西会再运行，项目会自动释放。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。 |
 | `Commands started before the restart may still be running in this project` | 后台服务停止或崩溃时仍有工作在运行，而 Codex 已经看不到这些命令。请按[仍在运行的命令](#仍在运行的命令)处理，然后对提示中的任务调用 `codex_resume`。 |
 | `N Codex sandbox processes are still running in this project (PID ...)` | 仅 Linux。Codex 已不再列出的命令仍在这个文件夹中运行。用 `kill PID` 停止它们，之后项目会自动释放，无需再次调用。如果提示以 "No task accounts for them" 结尾，表示这些进程不属于本服务器的任何任务，可能是通过 Codex CLI 等其他方式启动的。请等待它们结束或停止它们，然后换一个新的 `operation_id` 重试。见 [Linux 上的残留进程](tools.zh-CN.md#linux-上的残留进程)。 |
-| `This conversation is archived. For archived task ...` | 一个已归档的任务仍占用着项目。先用 `codex_organize`（`action: "restore"`，仅限 `full`，需新的 `operation_id`）恢复后再调用 `codex_resume`，或用 `codex_delete` 删除它。在 `core` 上请按显式交接切换至 `full`（旧版 `v0.4-full` 保留 `codex_archive` `action: "unarchive"`）。 |
+| `Task ... is archived.` / `This conversation is archived. For archived task ...` | 已归档的任务仍占用着项目。遇到 `state_conflict` 时，标准 `full` 会报告 `Task <id> is archived. Check for surviving processes before continuing.`。遇到包含已归档阻塞占用的 `workspace_busy` 或 `workspace_read_unavailable` 时，会报告 `Workspace retained. Inspect codex_get workspace_claims and check for surviving processes.`（对于 `workspace_read_unavailable`，还会追加 `Native activity could not be verified. Install a tested Codex version and restart.` 并移除过时的通用 `codex_resume` 重试步骤。若 `uncertain` 为 `true`，还会追加 `Outcome uncertain. Inspect the task and its events before any new action.`）。响应包含 `recovery_profile`（`full` 或 `v0.4-full`）。在 `full` 上，请检查并停止残留进程，用 `codex_organize`（`action: "restore"`，新的 `operation_id`）恢复后再调用 `codex_resume`（新的 `operation_id`）。仅在明确需要永久删除空闲任务组时，才使用 `codex_delete` 并传入 `confirm_thread_id`（错误中未提供时先通过 `codex_get` 核实）。在 `core` 和 `v0.4-core` 上，请保留已归档任务处于待处理状态，并按重启交接指引切至 `--tool-profile full` 或 `--tool-profile v0.4-full`。旧版 `v0.4-full` 保留 `codex_archive`（`action: "unarchive"`）。生成上述指引绝不会修改占用归属。 |
 | `Task-family reconciliation did not settle within 5 seconds` | `codex_delete` 等待服务器对该任务组的自身检查（例如刚启动后），但这些检查没有及时完成。没有删除任何内容。先查看 `codex_get`，再换一个新的 `operation_id` 重试。 |
 | `send and review nodes must name an earlier start node as target` | 在[计划](tools.zh-CN.md#计划)中，`send` 或 `review` 步骤使用前面某个 `start` 步骤的对话：写成 `"target": {"node": "ID"}`，并把那个步骤列在 `after` 中。 |
 | `A plan stores its prompts until they run; remove the value that looks like a password, token or key ...` | 从提示中指出的步骤里删掉这个机密值。计划会把提示保存在状态数据库中，直到该步骤运行。 |
@@ -117,8 +117,8 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `Git changed during version verification; retry after the installation finishes.` | 服务器检查 Git 版本时，Git 程序被替换了，通常是因为 Git 正在更新。等更新完成后再重试。 |
 | `Family budget ... reached: observed ..., limit ...` | 任务组的[预算](tools.zh-CN.md#任务组用量与预算)已用完，或软限制让它停了下来。在根任务上用 `codex_settings`（`scope: "next"`，`budget`）提高或去掉限制，然后换一个新的 `operation_id` 重试。 |
 | `Cooperative budget stop; may overshoot` | 超过了某个软预算限制，服务器向 Codex 发送了中断请求（如果确定未能发出，会在 1、2、4 秒后重试，最多 4 次）。查看 `codex_get` 中的 `budget_stop` 和 `family_usage`。如果未能中断该回合（`budget_stop.interrupt.state` 为 `failed`、`unknown` 或 `skipped`），请按 `budget_stop.interrupt.next_steps` 中的步骤处理（例如调用 `codex_get`，并用新的 `operation_id` 调用 `codex_interrupt`）。已经执行的操作不会被撤销。 |
-| `expected_turn_id requires an active matching turn` | 传给 `codex_delegate` 的回合已经结束。父任务空闲时不要传 `expected_turn_id`。 |
-| `Managed worktree actions require worktrees = true` | 在设置文件中设置 `worktrees = true`，然后重启 broker。 |
+| `expected_turn_id requires an active matching turn; omit it for an idle delegation` | 传给 `codex_send`（`mode: "delegate"`）的回合已经结束（显式 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_delegate`）。父任务空闲时不要传 `expected_turn_id`。 |
+| `Managed worktree actions require worktrees = true in the settings file; inspect remains available` | `worktrees` 关闭时 `inspect` 仍可正常使用。`plan`、`create`、`handoff` 和 `cleanup` 需要在设置文件中配置 `worktrees = true` 并重启 broker。 |
 | `Worktree changes need the main checkout to be idle` | 有任务正在仓库的主检出目录中工作。等它结束后，换一个新的 `operation_id` 重试。见 [Git 工作树](tools.zh-CN.md#git-工作树)。 |
 | `... prepare this worktree manually instead` | 该仓库使用了可能让服务器的 Git 运行程序或从别处读取数据的功能（例如 Git LFS 等过滤器、包含的配置、稀疏检出等）。请自己用 `git worktree add` 创建工作树，再把它选为项目。 |
 | `The worktree has unsaved or ignored files ...; nothing was removed` | 先保存或移走工作树中的改动。可以用 `handoff` 把它们保存为补丁。 |
@@ -127,7 +127,6 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `Workspace changed during the process check` | 服务器查找残留进程期间，项目的占用情况连续三次发生变化。先查看 `codex_get`，再换一个新的 `operation_id` 重试。 |
 | `Stored conversation could not be read` / `Codex could not resume this conversation. Inspect its history before retrying` / `Codex could not read the requested conversation history` | Codex 拒绝读取或恢复对话。服务器会保留已有的工作区占用记录，返回脱敏后的 `native_rejected` 错误，并在可用时附上数字错误码 `native_code`（较早的占用记录可能返回 `state_conflict`）。传输失败或确认消息丢失时，可能返回其他错误码，也可能无法确定请求是否送达。请先检查 `codex_get` 和 `codex_history`，确认仍需恢复后，再用新的 `operation_id` 重试 `codex_resume`。服务器不会自动删除任何内容。切勿因为检查失败就删除对话。`codex_delete` 会永久删除现有对话，必须由所有者明确要求删除并提供 `confirm_thread_id`。如果历史记录缺失或无法读取，要在本地移除相应任务，必须由用户另行确认，且服务器须经两轮检查确认对话不存在。见[对话已不存在的任务](tools.zh-CN.md#对话已不存在的任务)。 |
 | `File approval proposal is stale or unknown` | 补丁在显示之后被 Codex 修改了。请重新审核该请求。 |
-| `Another task is active in this project` | 同一文件夹中同一时间只能有一个独立任务。等待、中断它，或使用其他文件夹或工作树。 |
 | `Concurrent task limit reached` | 结束或中断一个任务，或者调大 `max_tasks`。 |
 | `Configuration must be owned by this user...` | 对配置文件执行 `chmod 600`（macOS/Linux）。在 Windows 上，确认只有你的账户可以修改它。 |
 | `State directory must be owned by this user with mode 0700` | 对状态文件夹执行 `chmod 700`，或选择新的 `state_dir`。 |
@@ -136,10 +135,10 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 | `unelevated restricted-token sandbox cannot enforce split filesystem read restrictions` | 在未设置沙箱选择的 Windows 主机上，原生 Codex 可能会选择旧版非提权模式。在启动会话或加载项目指令时出现此错误，说明 Codex 拒绝了其无法强制执行的权限范围。显式选择旧版模式同样可能被桥接服务拒绝。请按原生 Codex 要求配置受支持且可正常工作的 MXC 或由管理员配置的提权沙箱（见 [Windows 沙箱文档](https://learn.chatgpt.com/docs/windows/windows-sandbox)），保持原有各项限制不变，并使用原来的桥接设置重启 broker。 |
 | Codex 提示找不到某个工具，或 `doctor` 报告 `toolchain_unreadable` | 确认工具存在且可读。只在 [`toolchain_paths`](configuration.zh-CN.md#工具链路径) 中授权读取工具的实际文件或专用目录。修改配置后请停止 broker 并重启客户端。 |
 | `Model is not in the visible Codex catalog` / `Unsupported reasoning effort` | 调用 `codex_options` 并指定 `kind: "models"`，使用其中列出的组合（`v0.4-full` 和 `v0.4-core` 保留 `codex_models`）。 |
-| `Previous operation with this operation_id is uncertain` | 这个键已经用过，且那次操作失败或被打断。请先检查任务和原始操作，确认仍需新工作时再换用新的 `operation_id`。旧名 `request_id` 仅作为未公开的兼容别名保留。 |
+| `Previous operation with this operation_id is uncertain` | 这个键已经用过，且那次操作失败或被打断。请先检查任务和原始操作，确认仍需新工作时再换用新的 `operation_id`。当前的 `full` 和 `core` 工具集拒绝将 `request_id` 作为输入字段。仅显式的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 接受与 `operation_id` 一致的旧名 `request_id`。 |
 | `Resume could not commit a consistent native recovery snapshot` | `codex_resume` 从 Codex 读取任务状态时，任务连续三次发生了变化。没有确认任何内容，也没有释放任何占用。先查看 `codex_get`，再换一个新的 `operation_id` 重新调用 `codex_resume`。 |
-| 原因已经消除，却仍收到同样的拒绝 | 在任何内容到达 Codex 之前就被拒绝的调用，会连同它的 `operation_id` 一起保存，同一个键会返回同样的错误。请换一个新的 `operation_id` 重新调用。 |
-| `operation_id was already used with different arguments` | 每个新的需标识操作都要使用全新且唯一的 `operation_id`。仅在安全且参数未变时复用已有标识。同时传入 `operation_id` 和旧名 `request_id` 时，两者值必须相等。 |
+| 原因已经消除，却仍收到同样的拒绝 | 受理前在参数校验阶段被拒绝的新调用不会记在它的 `operation_id` 下，修正后的调用可以继续复用该标识。受理开始后被拒绝的调用（例如 `workspace_busy`、`budget_exceeded`，或服务内部在写入前发生的错误，如无效的 UTF-8 上下文文件）会连同 `operation_id` 一起保存，重复传入同一标识会返回同样的错误。对于受理开始后已保存的拒绝，请换用新的 `operation_id` 重新发送修正后的调用。 |
+| `operation_id was already used with different arguments` | 每个新的需标识操作都要使用全新且唯一的 `operation_id`。仅在安全且参数未变时复用已有标识。当前的 `full` 和 `core` 工具集拒绝将 `request_id` 作为输入字段。在显式的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上，同时传入 `operation_id` 和旧名 `request_id` 时两者值必须相等。 |
 | `Operation key has expired` | 那次调用保存的结果已被 `prune` 删除。这个键会有意保持保留状态。检查任务后，为新的工作换一个新的 `operation_id`。 |
 | `Event cursor has expired` | 游标所指的事件已被 `prune` 删除。从错误中的 `resume_after` 继续。 |
 | `Pruning requires a stopped broker` | 运行 `python3 server.py stop`（使用相同的 `--config`），然后再次运行 `prune`。 |

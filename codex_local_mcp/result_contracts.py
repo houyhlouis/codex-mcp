@@ -6,6 +6,7 @@ projections without repeating them throughout tools/list. Both forms leave
 room for native payloads and require the same top-level success variants.
 """
 
+from . import plans
 from .results import RESULT_VERSION
 
 
@@ -76,6 +77,28 @@ def _success(required=(), *, variants=(), details=None, **fields):
     return {**compact, "properties": fields}, expanded
 
 
+def _plan_results():
+    # The same node IDs address two different projections. Preview has
+    # dependencies and intended controls. Live nodes retain their receipts.
+    settings = {**plans.START_SETTINGS["properties"], **dict.fromkeys(
+        ("model", "effort", "service_tier"), {**plans.SETTING_VALUE, **NULLABLE_TEXT})}
+    node = {"id": TEXT, "action": TEXT, "after": _array(TEXT), "start_node": TEXT,
+            "scope": object_schema({"project_id": TEXT, "workdir": TEXT}, ("project_id", "workdir")),
+            "settings": object_schema(settings, settings)}
+    conflict = {"code": TEXT, "nodes": _array(TEXT), "message": TEXT}
+    compact, expanded = _success(("action",), action=TEXT, plan_id=TEXT, next_offset=NULLABLE_NUMBER,
+        nodes=ARRAY, conflicts=ARRAY, next_steps=ARRAY, details={"done": FLAG, "operation_id": TEXT,
+            "next_steps": _STEPS, "existing": FLAG, "max_parallel": NUMBER,
+            "conflicts": _array(object_schema(conflict, conflict))})
+    for schema in (compact, expanded):
+        schema["if"] = {"properties": {"action": {"const": "validate"}}}
+        schema["then"] = _variant("plan_id", "nodes", "max_parallel", "conflicts", "existing",
+                                  operation_id=False, spec=False)
+    expanded["then"]["properties"]["nodes"] = _array({**object_schema(node, node), "additionalProperties": False})
+    expanded["else"] = {"properties": {"nodes": _array(_NODE)}}
+    return compact, expanded
+
+
 _CURSOR = {"data": ARRAY, "nextCursor": NULLABLE_TEXT}
 _PAGE_OR_RECEIPT = (_variant("data"), _variant("operation_id"))
 _TASK = _success(("id", "status", "thread_id", "turn_id", "operation_id"), id=TEXT, status=TEXT,
@@ -88,8 +111,7 @@ _TASK = _success(("id", "status", "thread_id", "turn_id", "operation_id"), id=TE
 _OUTPUTS = {
     **{name: _TASK for name in ("codex_start", "codex_send", "codex_resume", "codex_interrupt",
         "codex_delegate", "codex_fork", "codex_rename", "codex_archive", "codex_review", "codex_compact")},
-    "codex_plans": _success(("action",), action=TEXT, plan_id=TEXT, next_offset=NULLABLE_NUMBER,
-        details={"done": FLAG, "nodes": _array(_NODE), "operation_id": TEXT, "next_steps": _STEPS}),
+    "codex_plans": _plan_results(),
     "codex_worktrees": _success(("action",), action=TEXT, plan_id=TEXT, next_offset=NULLABLE_NUMBER,
         details={"operation_id": TEXT}),
     "codex_status": _success(("codex_version", "state_schema_version", "pending_requests", "os_process_check",
