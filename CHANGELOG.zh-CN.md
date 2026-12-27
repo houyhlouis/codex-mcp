@@ -2,7 +2,7 @@
 
 [English](CHANGELOG.md) | 简体中文
 
-## 0.5.0（未发布）
+## 0.5.0 — 2026-12-27
 
 本候选版本尚未发布，将标准工具面重新设计为 `29` 个 `full` 工具和 `16` 个 `core` 工具，在 `0.5.x` 期间保留显式的 `--tool-profile v0.4-full`（`34` 个）和 `--tool-profile v0.4-core`（`17` 个）兼容工具集，并修复会话校验、审批处理和操作回执。
 
@@ -59,7 +59,7 @@
 - 新增第 8 阶段 F30 发布门禁（`scripts/release_ci.py`、`scripts/release_gate.py`、更新后的 `scripts/release_evidence.py` 和 `.github/workflows/publish.yml`）。必需的 `Tests` 矩阵现包含 `16` 项作业（`6` 项离线、`6` 项固定版本 `protocol`、`2` 项 `windows-wire`、`routing` 和 `upgrade`），另含独立的 `protocol-canary`。早先的 `14` 项作业运行不满足此 `16` 项门禁。手动启用的可信发布要求匹配包版本的发布标签、确切提交与确认文本（`publish codex-local-mcp`）、经独立审核的同 SHA 手动金丝雀记录 `RUN_ID/ATTEMPT`、受保护 `pypi` 作业（`contents: read`、`actions: read`、`id-token: write`）在不重新构建的情况下核验确切构建产物 ID 与摘要，并在环境审批后复核运行快照与远程标签。`2026-12-26` 查询 PyPI JSON 时 `codex-local-mcp` 返回 `404`，未发布任何软件包，也不声明第 8 阶段托管 CI 或发布门禁已通过。
 - 新增第 8 阶段 F28 离线重放测试数据与测试（`tests/fixtures/routing-v3/provenance.json`、`tests/test_routing_pilot.py`），记录 `2026-12-26` 的无计量 `24` 包盲测首步操作诊断（四个实验组共 `288` 条决策，每组首次选择和参数决策均为 `72/72` 且 `0` 无效，未执行调用，无逐决策用量，无正式受控研究通过结果，`full` 仍保持默认）。
 
-## 0.4.0
+## 0.4.0 — 2026-12-20
 
 **客户端兼容性。** 本次更新属于 1.0 之前的次版本升级，新增静态工具发现功能，并为审批请求提供可选的审核模式。全部 34 个工具的名称、现有别名和操作回执均予以保留。默认工具集仍为 `full`，可选的 `core` 工具集仍列出 17 项。发起新的代码审查时，请使用与审查目标匹配的选择参数。如需同时接收各级子任务的事件，请沿用默认范围。分批升级期间若有多个版本并存，客户端需同时处理 JSON-RPC 参数错误和带 `isError` 的工具结果。
 

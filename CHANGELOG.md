@@ -2,7 +2,7 @@
 
 English | [简体中文](CHANGELOG.zh-CN.md)
 
-## 0.5.0 (unreleased)
+## 0.5.0 — 2026-12-27
 
 This unreleased candidate redesigns the canonical tool surface into `29` `full` and `16` `core` tools while keeping explicit `--tool-profile v0.4-full` (`34`) and `--tool-profile v0.4-core` (`17`) compatibility profiles for `0.5.x`, and fixes session verification, approval handling, and operation receipts.
 
@@ -59,7 +59,7 @@ Before updating from `v0.4.0`, keep a private backup and stop the old broker wit
 - Add Stage 8 F30 release gating (`scripts/release_ci.py`, `scripts/release_gate.py`, updated `scripts/release_evidence.py`, and `.github/workflows/publish.yml`). The required `Tests` matrix now covers `16` jobs (`6` offline, `6` pinned `protocol`, `2` `windows-wire`, `routing`, and `upgrade`) plus the separate `protocol-canary`. Earlier `14`-job runs do not satisfy the `16`-job gate. Manual opt-in Trusted Publishing requires a version-matching release tag, exact commit confirmation (`publish codex-local-mcp`), separately reviewed exact-SHA manual canary `RUN_ID/ATTEMPT`, exact built artifact ID and digest without rebuilding in the protected `pypi` job (`contents: read`, `actions: read`, `id-token: write`), and post-approval snapshot and remote tag rechecks. PyPI JSON for `codex-local-mcp` returned `404` on `2026-12-26`, no package was published, and no Stage 8 hosted CI or release-gate pass is claimed.
 - Add Stage 8 F28 offline replay fixtures and tests (`tests/fixtures/routing-v3/provenance.json`, `tests/test_routing_pilot.py`) for the `2026-12-26` unmetered `24`-pack blinded first-action diagnostic (`288` decisions across four arms, `72/72` first and argument decisions with `0` invalid per arm, no executed calls, no per-decision usage, no formal controlled pass, and `full` remains default).
 
-## 0.4.0
+## 0.4.0 — 2026-12-20
 
 **Client compatibility.** This pre-1.0 minor update adds static discovery and an optional approval-review mode. It preserves all 34 tool names, existing aliases and operation receipts. The default remains `full` and the optional `core` profile still lists 17. For new code reviews, match the selector to the target. Use the default event scope to include descendants. During a mixed-version rollout, handle both JSON-RPC argument errors and `isError` tool results.
 
