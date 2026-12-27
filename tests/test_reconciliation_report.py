@@ -94,7 +94,7 @@ class ReconciliationReportTest(ServiceHarness):
         task = self.store.all("tasks")[0]
         await self.until(task["id"], ("completed",))
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await starting
         recovered = await self.service.resume(task["id"])
         op = next(o for o in recovered["reconciliation"]["operations"] if o["operation_id"] == "lost-start")

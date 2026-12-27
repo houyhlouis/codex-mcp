@@ -14,6 +14,24 @@ from scripts import check_upgrade as upgrade
 
 
 class UpgradeCheckTest(unittest.TestCase):
+    def test_completed_handle_keeps_the_first_terminal_evidence_after_another_turn(self):
+        binding = {"id": "T", "thread_id": "H", "turn_id": "first", "operation_id": "start"}
+        old = {"structuredContent": {**binding, "status": "running"}}
+        saved = {"result": old, "terminal": "handle", "pin": ("pinned", 2)}
+        task = {"status": "completed", "taskId": "handle"}
+        upgrade.check_terminal({**task, "result": old}, saved, upgraded=False)
+        for difference in ({"turn_id": "latest"}, {"status": "running"}, {"result_id": "later"},
+                           {"result_revision": 3}, {"operation_id": "other"}, {}):
+            with self.subTest(difference=difference):
+                body = {**binding, "status": "completed", "turn_status": "completed", "result_id": "pinned",
+                        "result_revision": 2, "summary": "Fixture summary: echo", **difference}
+                result = {"isError": False, "structuredContent": body, "content": [{"text": json.dumps(body)}]}
+                if difference:
+                    with self.assertRaisesRegex(upgrade.CheckFailed, "terminal"):
+                        upgrade.check_terminal({**task, "result": result}, saved, upgraded=True)
+                else:
+                    upgrade.check_terminal({**task, "result": result}, saved, upgraded=True)
+
     def test_unavailable_local_object_fails_without_fetch_or_environment_leak(self):
         output, errors = io.StringIO(), io.StringIO()
         with (patch.dict(os.environ, GIT_DIR="sentinel", OPENAI_API_KEY="sentinel", PYTHONPATH="sentinel"),
@@ -72,6 +90,15 @@ class UpgradeCheckTest(unittest.TestCase):
 
 
 class UpgradeAsyncTest(unittest.IsolatedAsyncioTestCase):
+    async def test_historical_report_separates_candidate_compatibility_profiles(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (patch.object(upgrade, "snapshot"), patch.object(upgrade, "prepare", return_value={"turns": []}),
+              patch.object(upgrade, "check_reopen"), patch.object(upgrade, "verify_receipts"),
+              patch.object(upgrade, "layout"), patch.object(upgrade, "digest", return_value={})):
+            report = await upgrade.exercise(base)
+        self.assertEqual(report["profiles"], ["full", "core"])
+        self.assertEqual(report["candidate_profiles"], ["v0.4-full", "v0.4-core"])
+
     async def test_history_and_journal_fail_on_skipped_or_repeated_records(self):
         data = {"history_id": "task", "turns": list(range(9)), "cursor": "old-native-cursor",
                 "journal": {"events": [{"seq": 2}], "has_more": True, "cursor": 2}, "events": [2, 4, 7]}

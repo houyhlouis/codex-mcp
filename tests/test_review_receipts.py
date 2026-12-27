@@ -8,6 +8,7 @@ from unittest.mock import patch
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from codex_local_mcp.tools import dispatch
+from tests.test_result_contract import check_result
 from tests.test_service import ServiceHarness
 
 
@@ -37,16 +38,19 @@ class ReviewReceiptTest(ServiceHarness):
         self.assertEqual(self.store.db.total_changes, changes)
 
     async def test_original_results_replay_for_both_aliases_and_changed_arguments_conflict(self):
-        for key in self.cases:
-            self.save(key, "done", {"id": "T1", "status": "running", "turn_id": "original-" + key})
+        saved = {key: {"id": "T1", "status": "running", "thread_id": "H1", "turn_id": "original-" + key}
+                 for key in self.cases}
+        for key, receipt in saved.items():
+            self.save(key, "done", receipt)
         async with self.reopened():
             for key, case in self.cases.items():
                 args = {"task_id": "T1", **case["args"]}
                 for alias in ({"request_id": key}, {"operation_id": key}, {"request_id": key, "operation_id": key}):
                     with self.subTest(key=key, alias=alias):
                         result = await dispatch(self.service, "codex_review", {**args, **alias})
-                        self.assertEqual(result, {"ok": True, "result_version": 1, "operation_id": key,
-                            "request_id_kind": "operation", "id": "T1", "status": "running", "turn_id": "original-" + key})
+                        self.assertEqual(result, {**saved[key], "ok": True, "result_version": 1,
+                            "operation_id": key, "request_id_kind": "operation"})
+                        check_result("codex_review", result)
                         with self.assertRaises(BridgeError) as conflict:
                             await dispatch(self.service, "codex_review", {**args, **alias, "commit": "b" * 40})
                         self.assertEqual(conflict.exception.code, "operation_conflict")

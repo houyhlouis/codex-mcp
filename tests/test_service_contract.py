@@ -1,16 +1,17 @@
 import asyncio
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from codex_local_mcp.backend import OptionalCapabilityUnavailable, RpcError
 from codex_local_mcp.broker import response_error
 from codex_local_mcp.contract import CODEX_MIN_VERSION, CODEX_TESTED_VERSIONS, MCP_VERSIONS, NATIVE_METHODS
 from codex_local_mcp.mcp import VERSIONS
+from codex_local_mcp.operation_contracts import OPERATIONS
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import TOOLS, dispatch, error_envelope
+from codex_local_mcp.tools import dispatch, error_envelope
 from tests.helpers import FaultGate, ReconciliationClock
-from tests.mcp_wire import RecordingMCP
 from tests.native_wire import RecordingAppServer
+from tests.test_mcp_errors import call
 from tests.test_service import ServiceHarness
 
 
@@ -47,7 +48,7 @@ class ServiceContractTest(ServiceHarness):
         await self.settled()
         return self.service.task(task["id"])
 
-    def assert_optional(self, exc, method):
+    def assert_optional(self, exc, method, *, uncertain=False):
         self.assertIsInstance(exc, OptionalCapabilityUnavailable)
         expected = {
             "code": "optional_native_capability_unavailable", "method": method,
@@ -56,7 +57,7 @@ class ServiceContractTest(ServiceHarness):
         data = exc.as_dict()
         self.assertEqual({k: data[k] for k in expected}, expected)
         self.assertFalse(data["retryable"])
-        self.assertFalse(data["uncertain"])
+        self.assertIs(data["uncertain"], uncertain)
         self.assertTrue(data["next_steps"])
         self.assertIsInstance(data["ids"], dict)
         self.assertIn(OptionalCapabilityUnavailable.next_step, str(exc))
@@ -118,8 +119,8 @@ class ServiceContractTest(ServiceHarness):
             ("codex_subagents", "thread/list", {}),
             ("codex_revert", "thread/revert", {"before_turn_id": task["turn_id"], "confirm_history_only": True}),
             ("codex_archive", "thread/archive", {"action": "archive"}),
-            ("codex_archive", "thread/unarchive", {"action": "unarchive"}),
             ("codex_delete", "thread/delete", {"confirm_thread_id": task["thread_id"]}),
+            ("codex_archive", "thread/unarchive", {"action": "unarchive"}),
         ]
         for index, (tool, method, options) in enumerate(cases):
             with self.subTest(tool=tool, method=method, options=options):
@@ -130,14 +131,17 @@ class ServiceContractTest(ServiceHarness):
                     await self.backend.close()
                     await self.backend.start()
                     await self.service.resume(task["id"])
+                if method == "thread/unarchive":
+                    await self.service.archive(task["id"])
+                    self.assertTrue(self.service.task(task["id"])["archived"])
                 gate = self.gates[f"optional-{index}"] = FaultGate(f"optional-{index}")
                 self.rejected[method] = gate
                 key = f"unsupported-{index}"
                 args = {"task_id": task["id"], **options}
-                schema = next(tool_schema["inputSchema"] for tool_schema in TOOLS if tool_schema["name"] == tool)
-                if "request_id" in schema["properties"] and not (options.get("action") in ("get", "list") or
-                        (tool == "codex_terminals" and options.get("action", "list") == "list")):
-                    args["request_id"] = key
+                operation = OPERATIONS[tool]
+                choice = operation.choices[operation.select(args)]
+                if choice.keyed:
+                    args["operation_id"] = key
                 before = self.service.task(task["id"])
                 claims = self.store.claims(task_id=task["id"])
                 pending = asyncio.create_task(dispatch(self.service, tool, args))
@@ -160,13 +164,18 @@ class ServiceContractTest(ServiceHarness):
                 self.assertEqual(len(self.store.all("tasks")), 1)
                 self.assertEqual(self.store.db.execute("SELECT count(*) FROM admissions").fetchone()[0], 0)
                 self.assertFalse(self.service.intent_inflight)
-                # A repeat of a rejected mutation must preserve its stable error.
-                if self.store.db.execute("SELECT 1 FROM operations WHERE id=?", (key,)).fetchone():
+                # Both spellings must recover the same rejection without a second native attempt.
+                receipt = self.store.db.execute("SELECT 1 FROM operations WHERE id=?", (key,)).fetchone()
+                self.assertEqual(bool(receipt), choice.keyed)
+                if choice.keyed:
                     count = self.rejection_count[method]
-                    with self.assertRaises(OptionalCapabilityUnavailable) as repeated:
-                        await dispatch(self.service, tool, args)
-                    self.assertEqual(repeated.exception.as_dict(), caught.exception.as_dict())
-                    self.assertEqual(self.rejection_count[method], count)
+                    legacy = dict(args)
+                    legacy["request_id"] = legacy.pop("operation_id")
+                    for retry in (args, legacy):
+                        with self.assertRaises(OptionalCapabilityUnavailable) as repeated:
+                            await dispatch(self.service, tool, retry)
+                        self.assertEqual(repeated.exception.as_dict(), caught.exception.as_dict())
+                        self.assertEqual(self.rejection_count[method], count)
 
     async def test_unavailable_current_settings_preserves_running_turn(self):
         task = await self.start_task("hold")
@@ -184,10 +193,18 @@ class ServiceContractTest(ServiceHarness):
     async def test_unavailable_name_during_start_leaves_a_verified_idle_thread(self):
         self.rejected["thread/name/set"] = None
         self.service.projects("create", str(self.root / "named"))
-        with self.assertRaises(OptionalCapabilityUnavailable) as caught:
-            await dispatch(self.service, "codex_start", {"request_id": "named", "prompt": "never execute",
-                "workdir": str(self.root / "named"), "name": "unsupported"})
-        self.assert_optional(caught.exception, "thread/name/set")
+        errors = []
+        for _ in range(2):
+            with self.assertRaises(OptionalCapabilityUnavailable) as caught:
+                await dispatch(self.service, "codex_start", {"request_id": "named", "prompt": "never execute",
+                    "workdir": str(self.root / "named"), "name": "unsupported"})
+            # The name was refused, but creating the thread already succeeded.
+            self.assert_optional(caught.exception, "thread/name/set", uncertain=True)
+            errors.append(caught.exception.as_dict())
+        self.assertEqual(errors[0], errors[1])
+        self.assertEqual(self.rejection_count["thread/name/set"], 1)
+        self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id='named'").fetchone()[0], "uncertain")
+        self.assertEqual(len(self.store.all("tasks")), 1)
         task = self.store.all("tasks")[0]
         self.assertEqual(task["status"], "idle")
         self.assertTrue(task["thread_id"])
@@ -250,16 +267,15 @@ class ServiceContractTest(ServiceHarness):
         self.assertEqual(restored.as_dict(), error.as_dict())
         self.assertIs(type(response_error({"error": "ordinary failure"})), BridgeError)
         for version in MCP_VERSIONS:
-            adapter = RecordingMCP()
-            adapter.version, adapter.ready = version, True
-            with patch("codex_local_mcp.mcp.ensure_broker", AsyncMock()), \
-                    patch("codex_local_mcp.mcp.rpc", AsyncMock(side_effect=restored)):
-                await asyncio.wait_for(adapter.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                    "params": {"name": "codex_usage", "arguments": {}}}), 5)
-            result = adapter.frames[-1]["message"]["result"]
-            self.assertTrue(result["isError"])
-            self.assertEqual(json.loads(result["content"][0]["text"]), error_envelope(error))
-            self.assertEqual("structuredContent" in result, version >= "2025-06-18")
+            for profile, name, arguments in (("full", "codex_status", {"view": "limits"}),
+                                             ("v0.4-full", "codex_usage", {})):
+                frame, starts, calls = await asyncio.wait_for(call(version, {"name": name, "arguments": arguments},
+                    profile=profile, exchange=restored), 5)
+                self.assertEqual((starts, calls), (1, 1))
+                result = frame["result"]
+                self.assertTrue(result["isError"])
+                self.assertEqual(json.loads(result["content"][0]["text"]), error_envelope(error))
+                self.assertEqual("structuredContent" in result, version >= "2025-06-18")
 
     async def test_malformed_notification_is_quarantined_to_one_task_until_verified_resume(self):
         task = await self.start_task("approval")

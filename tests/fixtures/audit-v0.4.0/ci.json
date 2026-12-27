@@ -1,0 +1,57 @@
+{
+  "source_sha256": {
+    "codex-mcp-audit-and-roadmap-v0.5.0.md": "b55229d1faffcf78d5fcfdfa9e1a78ac1d57281caa18c82bcf339cd3bd7a4ca1"
+  },
+  "provenance": "Hosted results recorded by the audit at the release SHA. No local run can resolve the hosted timeout.",
+  "revision": "55498873463dc6eb97123da183c8c443ac9b612a",
+  "main": {
+    "ref": "refs/heads/main",
+    "url": "https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083",
+    "conclusion": "failure",
+    "job": {
+      "url": "https://github.com/houyhlouis/codex-mcp/actions/runs/50599563083/job/156131150761",
+      "os": "Windows",
+      "python": "3.11",
+      "tests": 1681,
+      "errors": 1,
+      "skipped": 56,
+      "test": "tests.test_native_wire.CaptureStdioTest.test_independent_captures_and_bridge_version_changes_are_byte_stable",
+      "capture": 2,
+      "location": "tests/native_wire.py:332",
+      "wait_seconds": 5,
+      "waiting_for": "native review completion",
+      "root_cause": null
+    }
+  },
+  "tag": {
+    "ref": "refs/tags/v0.4.0",
+    "url": "https://github.com/houyhlouis/codex-mcp/actions/runs/50599654452",
+    "conclusion": "success",
+    "offline_jobs_passed": 6,
+    "pinned_protocol": "success"
+  },
+  "canary": {
+    "date": "2026-12-21",
+    "url": "https://github.com/houyhlouis/codex-mcp/actions/runs/50795734604/job/156757048899",
+    "cli": "0.179.0",
+    "conclusion": "success"
+  },
+  "latest_stable_at_audit": {
+    "cli": "0.180.0",
+    "release_date": "2026-12-23",
+    "canary_verified": false
+  },
+  "account_free_checks": {
+    "0.167.0": {
+      "classification": "pinned",
+      "experimental_bundle_sha256": "332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe"
+    },
+    "0.180.0": {
+      "classification": "compatible",
+      "experimental_bundle_sha256": "0491367215c04b3428a46dcba4361cc4b46d55157c9fcfeb911d0e3e7dd7a5b9",
+      "representative_shapes_accepted": 42,
+      "representative_shapes_total": 42
+    }
+  },
+  "corroboration": "All three runs and the failing job log were independently checked with the authenticated GitHub CLI."
+}

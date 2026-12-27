@@ -17,6 +17,7 @@ from tests.helpers import ControlledService
 from tests.test_backend_backpressure import MemoryProcess, encoded
 from tests.test_native_deadlines import rpc_clock
 from tests.test_service import ServiceHarness
+from tests.test_task_dependencies import InputHarness
 
 
 class ActiveTurnServer(AppServer):
@@ -49,11 +50,14 @@ class ActiveTurnServer(AppServer):
             result = {"config": {}}
         elif method in ("thread/start", "thread/read", "thread/resume"):
             result = {"thread": {"id": "thread", "cwd": str(self.project), "canAcceptDirectInput": True,
+                "source": "appServer", "sessionId": "thread", "ephemeral": False,
+                "environments": [{"environmentId": "local", "cwd": str(self.project), "runtimeWorkspaceRoots": [str(self.project)]}],
                 "status": {"type": "idle" if method == "thread/start" else "active"}}}
             if method != "thread/read":
                 result.update(cwd=params["cwd"], runtimeWorkspaceRoots=params["runtimeWorkspaceRoots"],
                     activePermissionProfile={"id": params["permissions"]}, approvalPolicy=params["approvalPolicy"],
-                    approvalsReviewer="user")
+                    approvalsReviewer="user", sandbox={"type": "readOnly", "networkAccess": False},
+                    model="fixture", modelProvider="offline")
         elif method == "turn/start":
             result = {"turn": turn}
         elif method == "thread/turns/list":
@@ -296,13 +300,21 @@ class ProtocolCancelRetryTest(ServiceHarness):
 
     async def test_native_rejection_is_not_a_pre_write_refusal(self):
         self.service.backend.reject = True
+        errors = []
         for _ in range(2):
             with self.assertRaises(BridgeError) as error:
                 await self.cancel()
+            errors.append(error.exception.as_dict())
             self.assertEqual(error.exception.code, "native_rejected")
             self.assertFalse(error.exception.uncertain)
-            self.assertEqual(self.receipt(self.key)["state"], "uncertain")
+            receipt = self.receipt(self.key)
+            self.assertEqual(receipt["state"], "done")
+            result = json.loads(receipt["result"])
+            self.assertIs(result["operation_refused"], True)
+            self.assertNotIn("operation_rejected", result)
+            self.assertNotIn("cancel_attempt", self.details()["operation_outcome"])
             await self.reopen()
+        self.assertEqual(errors[0], errors[1])
         self.assertEqual(self.interrupts, [self.target])
 
     async def test_state_conflict_after_the_write_never_advances(self):
@@ -315,6 +327,24 @@ class ProtocolCancelRetryTest(ServiceHarness):
             await self.cancel()
         self.assertEqual(error.exception.code, "state_conflict")
         self.assertEqual(self.interrupts, [self.target])
+
+    async def test_account_change_after_interrupt_write_stays_uncertain_after_recovery(self):
+        backend = self.service.backend
+        backend.hold_ack = True
+        caller = asyncio.create_task(self.cancel())
+        await asyncio.wait_for(backend.sent.wait(), 5)
+        await self.service.on_message({"method": "account/updated", "params": {}})
+        backend.reply(backend.frame, result={})
+        with self.assertRaises(BridgeError) as changed:
+            await caller
+        self.assertTrue(changed.exception.uncertain)
+        self.assertEqual(self.receipt(self.key)["state"], "uncertain")
+        await self.reopen()
+        with self.assertRaises(BridgeError) as replay:
+            await self.cancel()
+        self.assertTrue(replay.exception.uncertain)
+        self.assertEqual(self.interrupts, [self.target])
+        self.assertIsNone(self.receipt(self.key + "-1"))
 
     async def test_disconnected_turn_is_retryable_only_after_same_turn_recovery(self):
         self.service.backend.process.terminate()
@@ -463,6 +493,96 @@ class ProtocolCancelRetryTest(ServiceHarness):
         self.assertEqual(await self.tasks.get(self.handle), final)
         self.assertEqual(self.service.get(self.task_id)["turn_id"], "new")
         self.assertEqual(self.interrupts, [])
+
+
+class AccountCancelRetryTest(InputHarness):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.service.backend.reported_version = "codex-cli 0.180.0"
+        record = await self.start()
+        self.handle, self.task_id = record["id"], record["bridge_task_id"]
+        self.key = "mcp-cancel-" + self.handle
+        self.target = {"threadId": record["thread_id"], "turnId": record["turn_id"]}
+        gate = self.gate_call("pre-write", "turn/interrupt", before=True)
+        pending = asyncio.create_task(self.tasks.cancel(self.handle))
+        await gate.wait()
+        await self.service.on_message({"method": "account/updated", "params": {}})
+        gate.release.set()
+        with self.assertRaises(BridgeError) as denied:
+            await pending
+        self.assertEqual((denied.exception.code, denied.exception.uncertain), ("scope_unverified", False))
+        self.assertTrue(json.loads(self.original())["operation_rejected"])
+        self.assertEqual(self.frames("turn/interrupt"), [])
+
+    def original(self):
+        return self.store.db.execute("SELECT result FROM operations WHERE id=?", (self.key,)).fetchone()[0]
+
+    def attempts(self):
+        return self.store.db.execute("""SELECT json_extract(data,'$.operation_outcome.cancel_attempt')
+            FROM operation_details WHERE id=?""", (self.key,)).fetchone()[0]
+
+    async def recover(self):
+        task = await self.service.resume(self.task_id)
+        self.assertEqual((task["thread_id"], task["turn_id"]), tuple(self.target.values()))
+        self.assertTrue(self.service.trust.verified(self.service.task(self.task_id)))
+        self.assertEqual((await self.tasks.get(self.handle))["status"], "working")
+        self.assertEqual(self.frames("turn/interrupt"), [])
+
+    async def test_only_explicit_same_turn_cancels_after_verified_resume_share_one_write(self):
+        original = self.original()
+        with self.assertRaises(BridgeError) as stale:
+            await self.tasks.cancel(self.handle)
+        self.assertEqual(stale.exception.ids["operation_id"], self.key)
+        self.assertIsNone(self.attempts())
+        await self.recover()
+        replies = await asyncio.gather(self.tasks.cancel(self.handle), self.tasks.cancel(self.handle))
+        self.assertEqual(replies, [{"resultType": "complete"}] * 2)
+        await self.tasks.cancel(self.handle)
+        self.assertEqual(self.attempts(), 1)
+        self.assertEqual(self.original(), original)
+        self.assertEqual([f["params"] for f in self.frames("turn/interrupt")], [self.target])
+
+    async def test_same_thread_and_turn_without_live_grant_cannot_retry_even_at_writer(self):
+        await self.recover()
+        self.service.loaded.discard(self.task_id)
+        with self.assertRaises(BridgeError):
+            await self.tasks.cancel(self.handle)
+        self.assertIsNone(self.attempts())
+        await self.recover()
+        gate = self.gate_call("retry", "turn/interrupt", before=True)
+        pending = asyncio.create_task(self.tasks.cancel(self.handle))
+        await gate.wait()
+        self.service.loaded.discard(self.task_id)
+        gate.release.set()
+        with self.assertRaises(BridgeError) as stale:
+            await pending
+        self.assertEqual((stale.exception.code, stale.exception.uncertain), ("scope_unverified", False))
+        await self.recover()
+        await self.tasks.cancel(self.handle)
+        self.assertEqual(self.attempts(), 2)
+        self.assertEqual([f["params"] for f in self.frames("turn/interrupt")], [self.target])
+
+    async def test_changed_pre_write_receipt_cannot_authorize_an_already_queued_retry(self):
+        await self.recover()
+        gate = self.gate_call("proof", "turn/interrupt", before=True)
+        pending = asyncio.create_task(self.tasks.cancel(self.handle))
+        await gate.wait()
+        self.store.db.execute("UPDATE operations SET state='uncertain' WHERE id=?", (self.key,))
+        gate.release.set()
+        with self.assertRaises(BridgeError) as changed:
+            await pending
+        self.assertEqual(changed.exception.code, "state_invalid")
+        self.assertEqual(self.frames("turn/interrupt"), [])
+
+    async def test_account_rejection_cannot_cancel_a_replacement_turn(self):
+        await self.recover()
+        await self.service.on_message({"method": "turn/started", "params": {"threadId": self.target["threadId"],
+            "turn": {"id": "later", "status": "inProgress", "items": []}}})
+        with self.assertRaises(BridgeError) as stale:
+            await self.tasks.cancel(self.handle)
+        self.assertEqual(stale.exception.ids["operation_id"], self.key)
+        self.assertIsNone(self.attempts())
+        self.assertEqual(self.frames("turn/interrupt"), [])
 
 
 class ProtocolCancelToolsTest(ServiceHarness):

@@ -5,6 +5,7 @@ import time
 import uuid
 from functools import wraps
 
+from .catalog_routes import recovery_guidance, step, tool_name
 from .lifecycle import TERMINAL
 from .security import BridgeError
 from .supervision import touch, STREAM_ONLY
@@ -175,13 +176,23 @@ class Resources:
 
     def usage(self, task_id, *, compact=False):
         family, now = self.family(task_id), self.clock()
-        heads = self.db.execute("SELECT id,thread_id,json_extract(projection,'$.evidence_complete') evidence_complete FROM tasks WHERE root_task_id=?", (family,)).fetchall()
-        gaps, totals, journals, artifacts, historical = set(), [], 0, 0, False
+        # Read the registered family's accounting projections together. Only
+        # legacy or uninitialized members need the lazy repair paths below.
+        heads = self.db.execute("""SELECT t.id,t.thread_id,json_extract(t.projection,'$.evidence_complete') evidence_complete,
+            r.thread_id registered,r.historical,r.gaps,r.tokens,r.token_baseline,
+            s.initialized,s.journal_bytes,s.artifact_bytes FROM tasks t
+            LEFT JOIN resource_threads r ON r.task_id=t.id LEFT JOIN resource_storage s ON s.task_id=t.id
+            WHERE t.root_task_id=?""", (family,))
+        gaps, totals = set(), dict.fromkeys(("input", "output", "total"), 0)
+        members, journals, artifacts, historical = 0, 0, 0, False
         for head in heads:
+            members += 1
             if head["evidence_complete"] == 0:
                 gaps.add("native_evidence_gap")
-            self.register({"id": head["id"], "thread_id": head["thread_id"], "root_task_id": family})
-            row = self.db.execute("SELECT * FROM resource_threads WHERE task_id=?", (head["id"],)).fetchone()
+            row = head
+            if head["historical"] is None or (head["thread_id"] and head["thread_id"] != head["registered"]):
+                self.register({"id": head["id"], "thread_id": head["thread_id"], "root_task_id": family})
+                row = self.db.execute("SELECT * FROM resource_threads WHERE task_id=?", (head["id"],)).fetchone()
             if row["historical"] & 1:
                 historical = True
                 gaps.add("not_counted_before_upgrade")
@@ -198,10 +209,12 @@ class Resources:
                     if any(values.get(k) is not None and base.get(k) is not None and values[k] < base[k] for k in values):
                         gaps.add("usage_below_baseline")
                     values = {k: max(0, v - base[k]) if v is not None and base.get(k) is not None else None for k, v in values.items()}
-                totals.append(values)
+                for key, prior in totals.items():
+                    totals[key] = prior + values[key] if prior is not None and values.get(key) is not None else None
             else:
                 gaps.add("tokens_not_reported")
-            stored = self.storage(head["id"])
+                totals["total"] = None
+            stored = (head["journal_bytes"], head["artifact_bytes"]) if head["initialized"] else self.storage(head["id"])
             journals += stored[0]
             artifacts += stored[1]
         measured = self.timing(family, now)
@@ -213,15 +226,13 @@ class Resources:
             WHERE t.root_task_id=? AND r.turns>0 AND r.native_key IS NOT NULL
             AND (r.after_turn_id IS NULL OR r.after_turn_id!=u.turn_id) LIMIT 1""", (family,)).fetchone():
             gaps.add("queued_turn_unconfirmed")
-        tokens = None
-        if len(totals) == len(heads) and totals and all(t.get("total") is not None for t in totals):
-            tokens = {key: sum(t[key] for t in totals) if all(t.get(key) is not None for t in totals) else None for key in ("input", "output", "total")}
-            if any(value is None for value in tokens.values()):
-                gaps.add("token_fields_missing")
+        tokens = totals if members and totals["total"] is not None else None
+        if tokens and any(value is None for value in tokens.values()):
+            gaps.add("token_fields_missing")
         reserved = self.db.execute("SELECT COALESCE(SUM(turns),0),COALESCE(SUM(children),0) FROM resource_reservations WHERE family_id=?", (family,)).fetchone()
         value = {"active_seconds": None if unknown else round(active, 3), "turns": server, "native_turns": native,
             "tokens": tokens, "output_bytes": {"journal": journals, "artifacts": artifacts, "total": journals + artifacts},
-            "complete": not gaps, "gaps": sorted(gaps), "reserved_turns": reserved[0], "children": max(0, len(heads) - 1), "reserved_children": reserved[1]}
+            "complete": not gaps, "gaps": sorted(gaps), "reserved_turns": reserved[0], "children": max(0, members - 1), "reserved_children": reserved[1]}
         budget, _ = self.policy(family)
         value["native_limit_violations"] = ([{"what": "max_children", "observed": value["children"], "limit": budget["max_children"], "not_preventable": True}]
             if "max_children" in budget and value["children"] > budget["max_children"] else [])
@@ -263,8 +274,10 @@ class Resources:
         return now + max(0, (limit - measured["active"]) / measured["running"])
 
     def error(self, family, what, observed, limit):
-        return BridgeError(f"Family budget {what} reached: observed {observed}, limit {limit}. Use codex_settings on the root task to raise the limit or set budget={{}} to clear it", code="budget_exceeded",
-            ids={"task_id": family}, details={"what": what, "observed": observed, "limit": limit})
+        summary = f"Family budget {what} reached: observed {observed}, limit {limit}."
+        return BridgeError(f"{summary} Use {tool_name('codex_settings')} on the root task to raise the limit or set budget={{}} to clear it",
+            code="budget_exceeded", ids={"task_id": family}, details={"what": what, "observed": observed, "limit": limit,
+                **recovery_guidance("codex_settings", f"{summary} Review the root budget before more work.")})
 
     def breach(self, usage, budget):
         values = {"max_active_seconds": usage["active_seconds"], "max_tokens": (usage["tokens"] or {}).get("total"), "max_output_bytes": usage["output_bytes"]["total"]}
@@ -364,6 +377,9 @@ class Resources:
     @atomic
     def finish(self, key, *, rejected=False, queued=False, uncertain=False):
         if not uncertain:
+            if rejected:
+                self.db.execute("""UPDATE resource_reservations SET token=NULL
+                    WHERE queue_owner=? AND token=(SELECT token FROM resource_reservations WHERE id=?)""", (key, key))
             self.db.execute("UPDATE resource_reservations SET queue_owner=NULL WHERE queue_owner=?", (key,))
         row = self.db.execute("SELECT * FROM resource_reservations WHERE id=?", (key,)).fetchone()
         if not row:
@@ -426,9 +442,11 @@ class Resources:
         if queue or goal_active:
             self.freeze_baseline(task_id)
         queued = {q["clientUserMessageId"]: q.get("id") for q in queue if isinstance(q.get("clientUserMessageId"), str)}
-        for row in self.db.execute("""SELECT r.*,o.state operation_state FROM resource_reservations r LEFT JOIN operations o ON o.id=r.id
+        for row in self.db.execute("""SELECT r.*,o.state operation_state,owner.state owner_state
+            FROM resource_reservations r LEFT JOIN operations o ON o.id=r.id
+            LEFT JOIN operations owner ON owner.id=r.queue_owner
             WHERE r.task_id=? ORDER BY (r.state LIKE 'goal_%'),r.rowid""", (task_id,)).fetchall():
-            if row["operation_state"] == "running":
+            if row["operation_state"] == "running" or row["owner_state"] == "running" and row["turns"]:
                 continue
             goal = row["state"].startswith("goal_")
             if row["state"] == "goal_admitted":
@@ -609,8 +627,8 @@ class Resources:
     def interrupt_detail(task_id, turn_id, state, attempts):
         detail = {"task_id": task_id, "turn_id": turn_id, "state": state, "attempts": attempts}
         if state in INTERRUPT_ALERTS:
-            detail["next_steps"] = [f"codex_get task_id={task_id}",
-                f"codex_interrupt task_id={task_id} expected_turn_id={turn_id}"]
+            detail["next_steps"] = [f"{tool_name('codex_get')} task_id={task_id}",
+                f"{tool_name('codex_interrupt')} task_id={task_id} expected_turn_id={turn_id} with a fresh operation_id"]
         return detail
 
     def last_interrupt_event(self, task_id, turn_id):
@@ -682,7 +700,7 @@ class Resources:
                 interrupt = self.interrupt_detail(*row, self.last_interrupt_event(row[0], row[1]).get("attempts", 1))
         stopped = {"reason": "budget", "what": what, "observed": observed, "limit": limit, "may_overshoot": True,
             "message": "Cooperative budget stop; may overshoot. Commands already executed are not rolled back", "at": time.time(), "active": True,
-            "evidence_ref": {"tool": "codex_get", "arguments": {"task_id": family, "view": "result"}},
+            "evidence_ref": step("codex_get", {"task_id": family, "view": "result"}),
             "stop_id": str(uuid.uuid4()), "interrupt": interrupt}
         self.db.execute("UPDATE resource_families SET stop=?,revision=revision+1 WHERE family_id=?", (json.dumps(stopped), family))
         self.store.event(family, "bridge/budget_stop", stopped)

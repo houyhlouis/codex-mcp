@@ -50,7 +50,7 @@ class WorkspaceClaimsTest(ServiceHarness):
         with self.assertRaises(BridgeError):
             await self.start_task("hold", key="overlap")
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await enabling
         self.assertIn("goal", self.kinds(task))
         await self.service.resume(task["id"])

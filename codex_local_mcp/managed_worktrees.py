@@ -7,6 +7,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from .catalog_routes import step
 from . import worktrees as git, workspace_processes, procscan
 from .config import checked_worktree_root
 from .evidence import artifact, file_bytes, put
@@ -391,7 +392,7 @@ class ManagedWorktrees:
             self.service.schedule_budget_check(task_id)
             await self.service.wake()
             return {**details, **ref, "turn_id": task["turn_id"], "result_id": result["result_id"], "truncated": False,
-                "artifact_ref": {"tool": "codex_get", "arguments": {"task_id": task_id, "view": "artifact", "artifact_id": ref["artifact_id"]}}}
+                "artifact_ref": step("codex_get", {"task_id": task_id, "view": "artifact", "artifact_id": ref["artifact_id"]})}
         finally:
             await self.release(key)
 

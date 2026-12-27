@@ -1,0 +1,24 @@
+Use codex_status for bridge health. Choose a project via codex_projects without a key.
+Check options via codex_models before codex_start. Save the task id
+and event cursor. Find tasks with codex_list and inspect one with codex_get.
+Poll codex_events (wait_seconds up to 25) until the turn finishes. Use codex_diff
+for the current turn's file changes. On reconnect, replay from the saved cursor.
+After a backend restart, use codex_resume and inspect codex_history before sending more work.
+Use codex_send for follow-up or steering and codex_interrupt to interrupt an
+active turn. Use a fresh operation_id (alias request_id) per keyed operation.
+Reuse request_id only for identical retries with the same arguments.
+For pending requests, request_id means pending_request_id. If you give both names, they must match.
+List pending requests with codex_requests. Answer ask_parent with codex_respond. For codex_review_request use
+mode=details to read or mode=prompt without offset to ask a human. Local review is also available.
+Never infer approval from silence or timeout.
+Relay a human approval with codex_respond only when approval_relay is configured.
+With approval_mode=approve_for_me, Codex uses its native reviewer.
+Use codex_delegate on a parent and codex_subagents to discover its children.
+Respect can_accept_direct_input. Check family_status and child statuses before
+treating delegated work as done.
+For codex_capabilities, codex_skills, codex_usage, codex_settings, codex_queue,
+codex_review, codex_terminals, codex_goal, codex_sessions, codex_plans,
+codex_worktrees, codex_fork, codex_rename, codex_archive, codex_delete,
+codex_compact or codex_revert, restart the MCP server with --tool-profile full
+(or without --tool-profile), reconnect the client and refresh its cached tools.
+Leave the requested operation pending until the full profile is available.

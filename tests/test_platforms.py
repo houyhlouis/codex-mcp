@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import io
 import json
 import os
@@ -7,8 +8,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
+from codex_local_mcp import diagnostics, platforms
 from codex_local_mcp.config import Config, load_config
 from codex_local_mcp.platforms import (IS_WINDOWS, canonical_system_path, executable_argv,
     find_on_path, lock_file, process_running, resolve_codex, stdio_lines, unix_peer_uid)
@@ -65,6 +68,74 @@ class ProjectSelectionTest(ServiceHarness):
         self.assertEqual(recovered.task("legacy")["project_id"], selected["project_id"])
         self.assertNotIn("root", recovered.task("legacy"))
         await recovered.close()
+
+
+class BrokerLockTest(unittest.TestCase):
+    def test_contending_windows_opener_never_writes_the_locked_byte(self):
+        # Both openers can observe an empty startup.lock. The winner writes
+        # and locks byte zero before the second opener has a chance to write.
+        busy = PermissionError(errno.EACCES, "locked byte")
+        crt = SimpleNamespace(LK_NBLCK=1, locking=Mock(side_effect=busy))
+        stale = SimpleNamespace(fstat=Mock(return_value=SimpleNamespace(st_size=0)),
+            write=Mock(side_effect=busy), lseek=Mock(), SEEK_SET=os.SEEK_SET)
+        with (patch.object(platforms, "IS_WINDOWS", True), patch.object(platforms, "os", stale),
+              patch.dict("sys.modules", {"msvcrt": crt})):
+            with self.assertRaises(BlockingIOError):
+                lock_file(7)
+        crt.locking.assert_called_once_with(7, crt.LK_NBLCK, 1)
+        stale.write.assert_not_called()
+
+    def test_windows_lock_io_error_is_not_contention(self):
+        failure = OSError(errno.EIO, "lock I/O error")
+        crt = SimpleNamespace(LK_NBLCK=1, locking=Mock(side_effect=failure))
+        with (patch.object(platforms, "IS_WINDOWS", True), patch.dict("sys.modules", {"msvcrt": crt}),
+              tempfile.TemporaryFile() as handle, self.assertRaises(OSError) as caught):
+            lock_file(handle.fileno())
+        self.assertIs(caught.exception, failure)
+
+    def test_windows_diagnostic_probes_an_empty_file_during_initialization(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir=temp_root())))
+        path = state / "broker.lock"
+        path.touch()
+        crt = SimpleNamespace(LK_NBLCK=1, locking=Mock(side_effect=PermissionError(errno.EACCES, "locked byte")))
+        with (patch.object(diagnostics, "IS_WINDOWS", True), patch.dict("sys.modules", {"msvcrt": crt}),
+              patch("codex_local_mcp.windows.open_fd", side_effect=lambda p, flags, private: os.open(p, flags))):
+            self.assertEqual(diagnostics.lock_status(path), "held")
+        crt.locking.assert_called_once()
+        self.assertEqual(path.stat().st_size, 0)
+
+    def test_windows_initialization_error_releases_lock_and_propagates(self):
+        denied = PermissionError(errno.EACCES, "write denied")
+        crt = SimpleNamespace(LK_NBLCK=1, LK_UNLCK=0, locking=Mock())
+        failed = SimpleNamespace(fstat=Mock(return_value=SimpleNamespace(st_size=0)),
+            write=Mock(side_effect=denied), lseek=Mock(), SEEK_SET=os.SEEK_SET)
+        with (patch.object(platforms, "IS_WINDOWS", True), patch.object(platforms, "os", failed),
+              patch.dict("sys.modules", {"msvcrt": crt})):
+            with self.assertRaises(PermissionError) as caught:
+                lock_file(7)
+        self.assertIs(caught.exception, denied)
+        self.assertEqual([call.args for call in crt.locking.call_args_list],
+                         [(7, crt.LK_NBLCK, 1), (7, crt.LK_UNLCK, 1)])
+
+    def test_two_real_openers_serialize_on_an_initially_empty_file(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir=temp_root()))).resolve()
+        private_dir(state)
+        path = state / "startup.lock"
+        first = private_file(path, os.O_CREAT | os.O_RDWR)
+        self.addCleanup(os.close, first)
+        second = private_file(path, os.O_CREAT | os.O_RDWR)
+        self.addCleanup(os.close, second)
+        self.assertEqual(os.fstat(second).st_size, 0)
+        lock_file(first)
+        try:
+            with self.assertRaises(BlockingIOError):
+                lock_file(second)
+            if IS_WINDOWS:
+                self.assertEqual(os.fstat(second).st_size, 1)
+        finally:
+            platforms.unlock_file(first)
+        lock_file(second)
+        platforms.unlock_file(second)
 
 
 class PlatformTest(unittest.IsolatedAsyncioTestCase):

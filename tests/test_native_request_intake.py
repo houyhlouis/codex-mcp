@@ -61,7 +61,8 @@ class NativeRequestIntakeTest(ServiceHarness):
         self.assertEqual(row, {
             "id": request_id, "task_id": task["id"], "root_task_id": task["id"], "parent_task_id": None,
             "method": self.native_request["method"], "kind": kind, "params": params, "rpc_id": self.native_request["id"],
-            "generation": self.service.backend.generation, "status": "pending", "created_at": ANY, "revision": 1,
+            "generation": self.service.backend.generation, "session_revision": 0,
+            "status": "pending", "created_at": ANY, "revision": 1,
             "blocking": True, "requires_human": kind == "file_approval", "proposal_revision": 1, "proposal_hash": proposal_hash,
             "content_redacted": False, "redaction_count": 0, "person_review_required": False, "review_warning": None, **extra,
         })

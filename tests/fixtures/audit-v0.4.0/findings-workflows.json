@@ -1,0 +1,249 @@
+{
+  "F09": {
+    "disposition": "Reproduced with a synthetic external form and the fake backend",
+    "input": "Compare a marked-secret native question, an external password field, a nested object and an ordinary string. Attempt acceptance with relay disabled and explicitly enabled. Deny a fresh sensitive form.",
+    "expected": "Refuse sensitive or unsupported forms before display and before a positive write. Preserve legitimate answers and denial.",
+    "observed": {
+      "native_secret": "invalid_response",
+      "relay_off": "human_review_required",
+      "password": {"form": "invalid_response", "relay": "accept"},
+      "nested": {"form": "offered", "relay": "accept"},
+      "ordinary": {"form": "offered", "relay": "accept"},
+      "denial": {"action": "decline", "content": null}
+    },
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f09_form_authority"]
+  },
+  "F10": {
+    "disposition": "Compatibility recommendation. The managed checkpoint is disabled in this release.",
+    "input": "Inspect the native initialization capability declaration and the ordinary command approval handler.",
+    "expected": "Keep mandatory human approval disabled until individual approvals can be bound to fresh human decisions.",
+    "observed": {"capabilities": {"experimentalApi": true}, "requiredHumanApproval_advertised": false},
+    "sources": ["codex_local_mcp/backend.py:248-261", "codex_local_mcp/service.py:2608-2668"],
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f10_managed_checkpoint_disabled"]
+  },
+  "F11": {
+    "disposition": "Reproduced the side effect behind a read-only hint",
+    "input": "Restart the fake backend after completing a parent, child and grandchild. Follow codex_subagents discovery with limit 1.",
+    "expected": "A passive descriptor should identify a passive operation. Disclose any action that resumes or adopts children.",
+    "observed": {"readOnlyHint": true, "loaded_before": 0, "thread_resume_calls": 2, "loaded_after": 2},
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f11_f19_f22_child_discovery"]
+  },
+  "F12": {
+    "disposition": "Published assessment and design recommendation",
+    "input": "Compare related routes for task and session discovery, current state and history, and review versus approval.",
+    "expected": "Evaluate which operation, arguments and effects an independent agent selects for each intention.",
+    "observed": {"Glama_Disambiguation": 3, "maximum": 5, "model_routing_evidence": false},
+    "sources": ["panels.json", "tools-list-full.json", "instructions-full.txt"]
+  },
+  "F13": {
+    "disposition": "Reproduced all eleven schema and runtime mismatches",
+    "input": "Validate each case against the published input schema on each revision and profile exposing the tool. Invoke the bridge with no prior receipts.",
+    "expected": "Reject each invalid combination in the public contract and before starting work.",
+    "observed": {
+      "validator": "jsonschema.Draft202012Validator",
+      "cases_per_revision": {"full": 11, "core": 7},
+      "schema_acceptances": 90,
+      "bridge_rejections": 90,
+      "matrix_sha256": "0a50d7ef9d17db007f67f07f6ba51196295e4d40ecfcb0dbb0f6a201f48378ae",
+      "cases": [
+        {"tool": "codex_start", "arguments": {"operation_id": "K", "prompt": "Inspect"},
+         "code": "invalid_arguments", "message": "Supply exactly one existing workdir or selected project_id"},
+        {"tool": "codex_review", "arguments": {"task_id": "T", "operation_id": "K", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+         "code": "invalid_arguments", "message": "codex_review target=uncommittedChanges: argument commit does not apply"},
+        {"tool": "codex_events", "arguments": {"view": "outcome", "task_id": "T", "task_ids": ["U"]},
+         "code": "invalid_arguments", "message": "Use task_id or between 1 and 50 task_ids for outcome observation"},
+        {"tool": "codex_get", "arguments": {"task_id": "T", "view": "artifact"},
+         "code": "invalid_arguments", "message": "codex_get view=artifact: argument artifact_id is required"},
+        {"tool": "codex_get", "arguments": {"task_id": "T", "view": "result", "limit": 201},
+         "code": "invalid_arguments", "message": "codex_get view=result limit must be between 1 and 200"},
+        {"tool": "codex_queue", "arguments": {"task_id": "T", "operation_id": "K", "action": "reorder", "ordered_ids": []},
+         "code": "invalid_arguments", "message": "Provide a nonempty list of unique ordered_ids"},
+        {"tool": "codex_send", "arguments": {"task_id": "T", "operation_id": "K", "mode": "steer", "prompt": "Inspect"},
+         "code": "stale_turn", "message": "Steering requires the current active expected_turn_id"},
+        {"tool": "codex_plans", "arguments": {"action": "submit"},
+         "code": "invalid_arguments", "message": "codex_plans action=submit: argument spec is required"},
+        {"tool": "codex_review_request", "arguments": {"pending_request_id": "R", "mode": "prompt", "offset": 0},
+         "code": "invalid_arguments", "message": "codex_review_request mode=prompt: argument offset does not apply"},
+        {"tool": "codex_sessions", "arguments": {"action": "import", "project_id": "P", "thread_id": "H", "operation_id": "K", "confirm_stopped": false},
+         "code": "invalid_arguments", "message": "Confirm that this conversation is stopped in other Codex clients before importing it"},
+        {"tool": "codex_projects", "arguments": {"action": "create"},
+         "code": "invalid_arguments", "message": "codex_projects action=create: argument path is required"}
+      ]
+    },
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f13_schema_runtime_matrix"]
+  },
+  "F14": {
+    "disposition": "Measured catalog coverage. Meaningfulness needs human review.",
+    "input": "Count top-level input fields and repeated descriptions in the normalized full catalog.",
+    "expected": "Give callers enough information to choose fields, identify IDs and understand consequences.",
+    "observed": {
+      "fields": 206, "described": 124, "missing": 82,
+      "repeated": {"Task ID": 24, "Or request_id": 21, "Retry key": 19, "nextCursor": 5}
+    },
+    "tests": ["tests.test_audit_v040_workflows.AuditCorpusTest.test_f14_f17_frozen_descriptors"]
+  },
+  "F15": {
+    "disposition": "Reproduced ignored turn selector. The other four low-scoring workflows have design recommendations.",
+    "input": "Complete one fake turn. Call codex_history with kind turns and a different turn_id. Compare the outgoing native request, its result and an items read.",
+    "expected": "Reject the inapplicable turn selector. Preserve targeted native item reads.",
+    "observed": {
+      "turns": {"native_method": "thread/turns/list", "native_turnId_present": false, "returned": 1, "matched": 0},
+      "items": {"native_method": "thread/items/list", "native_turnId_matched": true},
+      "other_workflows": ["codex_skills", "codex_get", "codex_plans", "codex_revert"]
+    },
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f15_ignored_history_turn"]
+  },
+  "F16": {
+    "disposition": "Measured catalog budget. Smaller targets are optimization goals.",
+    "input": "Measure the complete modern tools/list results with production separators and metadata.",
+    "expected": "Retain the 54000-byte ceiling and reserve while recovering room for validation and routing guidance.",
+    "observed": {"result_bytes": {"full": 53579, "core": 27777}, "full_headroom": 421, "reserve": 400},
+    "sources": ["measurements.json", "tests/test_catalog_delivery.py:32-79"],
+    "tests": ["tests.test_catalog_delivery.CatalogDeliveryTest.test_one_complete_frame_preserves_frozen_shapes_except_optional_review_mode"]
+  },
+  "F17": {
+    "disposition": "Measured schema coverage and design recommendation",
+    "input": "Inspect top-level success and error branches in the full 2025-11-25 output schemas.",
+    "expected": "Describe stable result, identity, error and continuation fields needed by clients.",
+    "observed": {
+      "id_status_only_required": 11,
+      "open_success": ["codex_goal", "codex_queue", "codex_terminals", "codex_usage"],
+      "generic_error_objects": 34
+    },
+    "tests": ["tests.test_audit_v040_workflows.AuditCorpusTest.test_f14_f17_frozen_descriptors"]
+  },
+  "F18": {
+    "disposition": "Reproduced on ordinary listings and global outcome windows",
+    "input": "Seed completed tasks 1, 2 and 3. Read two, then insert 4 or mark 3 deleted between pages. Follow the returned offset. Also supply the per-task change cursors as a control.",
+    "expected": "Enumerate every continuously visible pre-existing task exactly once.",
+    "observed": {
+      "first": ["3", "2"], "offset": 2, "unchanged_second": ["1"],
+      "insert": {"list": ["2", "1"], "outcome": ["2", "1"], "outcome_with_cursors": ["1"]},
+      "delete": {"list": [], "outcome": [], "outcome_with_cursors": []}
+    },
+    "tests": [
+      "tests.test_audit_v040_workflows.AuditWorkflowTest.test_f18_insert_between_pages",
+      "tests.test_audit_v040_workflows.AuditWorkflowTest.test_f18_delete_between_pages"
+    ]
+  },
+  "F19": {
+    "disposition": "Reproduced both reported byte counts with a calibrated synthetic reconstruction. The original one-off input was unavailable.",
+    "input": "Capture one completed turn using 1000 ordered item/completed events. Dispatch codex_get view=result against its pinned result_id at offset 0 and limit 1. Measure only reads inside the call.",
+    "expected": "Preserve the revision, digest, order, page and continuation while reducing the largest decoded JSON document by at least 90 percent.",
+    "fixture": {
+      "task_id": "T", "thread_id": "audit-thread", "turn_id": "turn-001", "commands": 1000,
+      "item_id": "cmd-{zero-based ordinal}", "command": "offline", "exitCode": 0,
+      "output": "ASCII x repeated 292 times at ordinal 0, 225 times at other multiples of 100, 175 times elsewhere.",
+      "clock": 12345.0, "encoding": "UTF-8, json.dumps with default separators",
+      "read": {"task_id": "T", "view": "result", "offset": 0, "limit": 1},
+      "largest_decode_target_bytes": 51768
+    },
+    "observed": {
+      "result_sha256": "2a7fd6a6abb57502aa951e08d5aa5c2b970b2deddebdf6fe12625607d72292f4",
+      "stored_bytes": 517681, "largest_decode_bytes": 517681, "response_bytes": 1766,
+      "full_gets_for_four_child_pages": 4
+    },
+    "tests": [
+      "tests.test_audit_v040_workflows.AuditWorkflowTest.test_f19_pinned_evidence_decode",
+      "tests.test_audit_v040_workflows.AuditWorkflowTest.test_f11_f19_f22_child_discovery"
+    ]
+  },
+  "F20": {
+    "disposition": "Reproduced lock retention after rejections",
+    "input": "Submit a version 1 plan with an empty nodes array under 40 distinct operation IDs on one service. Check all rejection receipts and drain operation callbacks.",
+    "expected": "Retire unused registry entries after all holders and waiters have left.",
+    "observed": {"rejections": 40, "locks": 40, "locked": 0, "operation_tasks": 0, "plans": 0},
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f20_idle_family_locks"]
+  },
+  "F21": {
+    "disposition": "Source finding with a synthetic in-flight request count. Blocking output cost was not measured.",
+    "input": "Feed 64 distinct requests to the stdio router. Hold every handler until EOF while observing the active request registry.",
+    "expected": "Bound active requests and response buffering while preserving control capacity.",
+    "observed": {"active": 64, "after_eof": 0, "input_queue_limit": 32, "synchronous_write_and_flush": true},
+    "sources": ["codex_local_mcp/mcp.py:65-145", "codex_local_mcp/platforms.py:224-269"],
+    "tests": ["tests.test_audit_v040_workflows.AuditFrontendTest.test_f21_inflight_requests"]
+  },
+  "F22": {
+    "disposition": "Reproduced repeated child delivery across discovery and local pages",
+    "input": "Follow each returned codex_subagents next_steps call with limit 1 across two distinct native descendants. Label the descendants by sorted local ID.",
+    "expected": "Supply one continuation that delivers each verified descendant once.",
+    "observed": {"native_cursors": [null, "1"], "local_ordinals": [0, 0, 0, 1], "refresh": [true, true, false, false]},
+    "tests": ["tests.test_audit_v040_workflows.AuditWorkflowTest.test_f11_f19_f22_child_discovery"]
+  },
+  "F23": {
+    "disposition": "Source and documentation review. Plan preflight and handoff design recommendation.",
+    "input": "Inspect plan actions, allowed node fields, scheduling, default dynamic tools and handoff guidance.",
+    "expected": "Allow validation without launch and define a scoped route to authorized dependency context.",
+    "observed": {
+      "actions": ["submit", "inspect", "list", "cancel"], "submit_schedules": true,
+      "start_node_settings_absent": ["access", "approval_mode", "model"],
+      "default_dynamic_tools": ["ask_parent"], "handoff_guide_names": "codex_get"
+    },
+    "sources": ["codex_local_mcp/plans.py:104-187", "codex_local_mcp/execution_plans.py:103-152", "codex_local_mcp/service.py:1876", "docs/tools.md:714"]
+  },
+  "F24": {
+    "disposition": "Source inventory and incremental refactoring recommendation",
+    "input": "Count release source lines in the two service modules and inspect their responsibilities.",
+    "expected": "Separate coordination responsibilities while preserving lifecycle, locking and receipt behavior.",
+    "observed": {"service.py": 3043, "extensions.py": 1375, "combined_lines": 4418},
+    "sources": ["codex_local_mcp/service.py", "codex_local_mcp/extensions.py"]
+  },
+  "F25": {
+    "disposition": "Reproduced in the experimental merged routing arm",
+    "input": "Compare the subagents descriptor with the tool names available in arm D.",
+    "expected": "Resolve all executable references within each profile or provide an explicit handoff.",
+    "observed": {"arm": "D", "tool": "codex_subagents", "missing_reference": "codex_delegate"},
+    "sources": ["scripts/routing/protocol.py", "codex_local_mcp/profiles.py"],
+    "tests": ["tests.test_audit_v040_baseline.ReleaseAuditTest.test_merged_arm_dangling_reference"]
+  },
+  "F26": {
+    "disposition": "Compatibility maintenance recommendation",
+    "input": "Inspect the old fingerprint fallback, tombstones, supported handshakes, migrations and service lock references.",
+    "expected": "Preserve replay and migration guarantees and require downstream evidence before retiring compatibility paths.",
+    "observed": {"legacy_fingerprint_fallback": true, "tombstones": true, "revisions": 5, "mutation_lock_internal_uses_beyond_assignment": 0},
+    "sources": ["codex_local_mcp/service.py:111", "codex_local_mcp/service.py:1687-1711", "codex_local_mcp/tools.py:649-686", "codex_local_mcp/store.py"]
+  },
+  "F27": {
+    "disposition": "Historical hosted evidence. Cause unresolved and no Windows rerun claimed.",
+    "input": "Compare the release commit's Windows Python 3.11 main run to the successful tag run.",
+    "expected": "Instrument the timeout and demonstrate repeated clean captures on supported Windows versions.",
+    "observed": {"main": "failure", "tag": "success", "capture": 2, "review_wait_seconds": 5, "root_cause": null},
+    "sources": ["ci.json", "tests/native_wire.py:332"],
+    "tests": [
+      "tests.test_audit_v040_baseline.ReleaseAuditTest.test_same_revision_ci_evidence",
+      "tests.test_native_wire.CaptureStdioTest.test_independent_captures_and_bridge_version_changes_are_byte_stable"
+    ]
+  },
+  "F28": {
+    "disposition": "Measured scripted coverage and evaluation recommendation. No model performance inference.",
+    "input": "Compare the expected first choices in the 29 scripted workflows with all 34 release tools.",
+    "expected": "Cover every canonical tool and measure independent model decisions before claiming improved usability.",
+    "observed": {
+      "cases": 29, "primary_tools": 20, "model_trials": 0,
+      "missing_primary": ["codex_archive", "codex_capabilities", "codex_compact", "codex_delete", "codex_diff", "codex_fork", "codex_goal", "codex_models", "codex_projects", "codex_revert", "codex_settings", "codex_skills", "codex_terminals", "codex_usage"]
+    },
+    "sources": ["scripts/routing/cases-v1.json", "scripts/routing/protocol-v2.json", "tools-list-full.json"],
+    "tests": [
+      "tests.test_audit_v040_baseline.ReleaseAuditTest.test_scripted_coverage_and_reconnect_costs",
+      "tests.test_routing_eval.RoutingIntegrityTest.test_working_catalogs_are_independent_candidates"
+    ]
+  },
+  "F29": {
+    "disposition": "Confirmed documentation drift by release source review",
+    "input": "Compare the released metadata, installation and validation text, client example and broker inventory.",
+    "expected": "Synchronize release references, project registration, ID extraction and supported broker routes.",
+    "observed": {
+      "package": "0.4.0", "readme_candidate": "0.4.0", "readme_latest": "v0.3.0",
+      "validation_glama_unverified": true, "example_retry_key": "request_id", "example_save": "task_id",
+      "start_result_id": "id", "security_inventory_omits": "mcp_tasks"
+    },
+    "sources": ["README.md:75-82", "docs/development.md:355-360", "examples/CLAUDE.md:7-12", "docs/security.md:13", "codex_local_mcp/broker.py:125"]
+  },
+  "F30": {
+    "disposition": "Confirmed workflow limitation by source review. Publication was not attempted.",
+    "input": "Compare manual publisher conditions to the reusable test workflow and offline evidence helper.",
+    "expected": "Verify the release tag, tested commit and authenticated job outcomes before publication.",
+    "observed": {"manual_confirmation": true, "pinned_only": true, "publisher_requires_matching_tag": false, "publisher_authenticates_offline_matrix": false},
+    "sources": [".github/workflows/publish.yml", ".github/workflows/tests.yml", "scripts/release_evidence.py:66-106", "docs/development.md:298-306"]
+  }
+}

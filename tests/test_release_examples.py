@@ -1,0 +1,231 @@
+"""Exercise the guides' examples on disposable projects with the fake app-server."""
+
+import asyncio
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from codex_local_mcp import __version__
+from codex_local_mcp.config import load_config
+from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
+from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
+from codex_local_mcp.profiles import ToolProfile
+from scripts.release_metadata import EDITIONS, RELEASE
+from tests import test_decisions
+from tests.contract_clients import Client, ProfileHarness
+from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
+from tests.test_documentation_contract import ROOT, markdown
+from tests.test_mcp_modern import TASK_CAPS
+
+
+def guide(page, suffix):
+    return (ROOT / "docs" / (page + suffix)).read_text(encoding="utf-8")
+
+
+def examples(suffix):
+    _, blocks, _ = markdown(guide("usage", suffix))
+    return [json.loads(body) for _, body in blocks]
+
+
+def start_arguments(start, profile, project_id, key):
+    if start["project_id"] != "PROJECT_ID":
+        raise ValueError("Expected the project placeholder in the start example")
+    args = dict(start, project_id=project_id, operation_id=start["operation_id"] + key)
+    if profile.legacy:
+        args["request_id"] = args.pop("operation_id")
+    return args
+
+
+def command_examples(text):
+    """Recognize only documented invocations. Preserve literal JSON and stdin."""
+    syntax = {
+        "bash": r"python3 server\.py call (?P<name>codex_\w+) --args '(?P<body>[^'\n]+)'",
+        "powershell": r"'(?P<body>[^'\n]+)' \| py -3 server\.py call (?P<name>codex_\w+) --args -",
+    }
+    for block in re.finditer(r"(?ms)^```(bash|powershell)\n(.*?)^```$", text):
+        language, source = block.groups()
+        if "server.py call" not in source:
+            continue
+        call = re.fullmatch(syntax[language], source.strip())
+        if not call or call["name"] not in ("codex_models", "codex_options", "codex_events"):
+            raise ValueError(f"Unexpected {language} call syntax: {source}")
+        heading = text[:block.start()].rstrip().splitlines()[-1]
+        yield language, heading, call["name"], call["body"]
+
+
+class ReleaseExamplesTest(ProfileHarness):
+    native_question = test_decisions.DecisionTest.native_question
+    envelope = test_decisions.DecisionTest.envelope
+
+    async def invoke(self, profile, version, name, values, *, failed=False):
+        frame = await self.request(profile, version, name, values)
+        return self.response(frame, profile, version, name, failed=failed)
+
+    async def test_basic_loop_against_both_catalogs_and_every_revision(self):
+        for suffix in EDITIONS:
+            create, start, events = examples(suffix)[:3]
+            self.assertEqual(create["action"], "create")
+            self.assertEqual(events["task_id"], "TASK")
+            for profile in ToolProfile:
+                path = str(self.root / (profile + suffix))
+                args = dict(create, path=path)
+                operation = start["operation_id"] + profile + suffix
+                invalid = dict(args, operation_id=operation)
+                denied = await self.invoke(profile, MCP_MODERN_VERSION, "codex_projects", invalid, failed=True)
+                self.assertEqual(denied["error"]["code"], "invalid_arguments")
+                self.assertFalse(Path(path).exists())
+                for version in MCP_VERSIONS:
+                    with self.subTest(guide=suffix, profile=profile, revision=version):
+                        project = await self.invoke(profile, version, "codex_projects", args)
+                        selected = await self.invoke(profile, version, "codex_projects", dict(args, action="select"))
+                        self.assertEqual((selected["id"], project["id"]), (project["project_id"],) * 2)
+                        self.assertNotIn("operation_id", selected)
+                        values = start_arguments(start, profile, selected["project_id"], profile + suffix)
+                        frame = await self.request(profile, version, "codex_start", values)
+                        result = frame["result"]
+                        self.assertFalse(result["isError"], frame)
+                        self.assertNotIn("id", result)
+                        if version >= "2025-06-18":
+                            record = result["structuredContent"]
+                        else:
+                            self.assertNotIn("structuredContent", result)
+                            record = json.loads(result["content"][0]["text"])
+                        task = record["id"]
+                        self.assertNotIn(task, (frame["id"], operation, selected["id"], record["thread_id"]))
+                        self.assertEqual(record["operation_id"], operation)
+                        page = await self.invoke(profile, version, "codex_events", dict(events, task_id=task))
+                        self.assertTrue(page["events"])
+                        listed = await self.invoke(profile, version, "codex_list", {} if profile.legacy else {"source": "bridge"})
+                        self.assertIn(task, {row["id"] for row in listed["tasks"]})
+                        if version == MCP_MODERN_VERSION:
+                            await self.check_task_handle(profile, values, task)
+        # Reusing the exact operation across revisions must not start more work.
+        self.assertEqual(len(self.store.all("tasks")), len(EDITIONS) * len(ToolProfile))
+
+    async def check_task_handle(self, profile, values, task):
+        adapted = Client()
+        adapted.profile, adapted.config = profile, self.cfg
+
+        async def request(method, **params):
+            params["_meta"] = {META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: TASK_CAPS}
+            await adapted.handle({"jsonrpc": "2.0", "id": method, "method": method, "params": params})
+            return adapted.frames[-1]["message"]["result"]
+
+        augmented = await request("tools/call", name="codex_start", arguments=values)
+        self.assertEqual(augmented["resultType"], "task")
+        self.assertNotEqual(augmented["taskId"], task)
+        await self.until(task, ("completed",))
+        completed = await request("tasks/get", taskId=augmented["taskId"])
+        self.assertEqual(completed["result"]["structuredContent"]["id"], task)
+
+    async def test_typed_parent_reply_uses_the_offered_option_and_request_binding(self):
+        profile, version = ToolProfile.FULL, MCP_MODERN_VERSION
+        for suffix in EDITIONS:
+            _, blocks, _ = markdown(guide("tools", suffix))
+            sample, = (item for _, raw in blocks if isinstance(item := json.loads(raw), dict)
+                       and isinstance(item.get("response", {}).get("decision"), dict))
+            task = await self.start_task("hold", path="typed" + suffix, key="typed" + suffix)
+            await self.native_question(task, self.envelope())
+            inbox = await self.invoke(profile, version, "codex_requests", {"task_id": task["id"]})
+            request, = inbox["requests"]
+            summary = request["decision_summary"]
+            self.assertTrue(summary["typed_response_allowed"])
+            self.assertFalse(summary["expired"])
+            self.assertNotIn("options", summary)
+            decision = sample["response"]["decision"]
+            self.assertIn(decision["option_id"], {option["id"] for option in request["decision_envelope"]["options"]})
+            sample["pending_request_id"] = request["id"]
+            decision.update(id=summary["id"], context_hash=summary["context_hash"])
+            sent = await self.invoke(profile, version, "codex_respond", sample)
+            self.assertEqual(sent["receipt"]["decision_id"], summary["id"])
+
+    async def test_pending_id_and_operation_key_have_distinct_roles(self):
+        for suffix in EDITIONS:
+            answer = examples(suffix)[3]
+            self.assertEqual(answer["pending_request_id"], "PENDING_ID")
+            task = await self.start_task("parent", path="question" + suffix, key="start" + suffix)
+            await self.until(task["id"], ("waiting",))
+            for profile in ToolProfile:
+                for version in MCP_VERSIONS:
+                    with self.subTest(guide=suffix, profile=profile, revision=version):
+                        inbox = await self.invoke(profile, version, "codex_requests", {})
+                        pending, = inbox["requests"]
+                        identity = pending["id"]
+                        self.assertEqual(identity, pending["pending_request_id"])
+                        self.assertNotIn(identity, (task["id"], task["operation_id"]))
+                        name, args = ("codex_review_request", {"mode": "details", "request_id": identity}) if profile.legacy else (
+                            "codex_requests", {"view": "details", "pending_request_id": identity})
+                        detail = await self.invoke(profile, version, name, args)
+                        self.assertEqual(detail["pending_request_id"], identity)
+                        self.assertNotIn("operation_id", detail)
+                        invalid = {"operation_id": identity, "response": answer["response"]}
+                        rejected = await self.invoke(profile, version, "codex_respond", invalid, failed=True)
+                        self.assertEqual(rejected["error"]["code"], "invalid_arguments")
+                        if not profile.legacy:
+                            invalid = {"request_id": identity, "response": answer["response"]}
+                            rejected = await self.invoke(profile, version, "codex_respond", invalid, failed=True)
+                            self.assertEqual(rejected["error"]["code"], "invalid_arguments")
+            values = dict(answer, pending_request_id=identity)
+            sent = await self.invoke(ToolProfile.FULL, MCP_MODERN_VERSION, "codex_respond", values)
+            self.assertEqual(sent["pending_request_id"], identity)
+            await self.until(task["id"], ("completed",))
+
+
+class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(dir=temp_root()))).resolve()
+        self.enterContext(patch.dict(os.environ, {"CODEX_HOME": str(self.base / "codex-home")}))
+        self.path = self.base / "config.toml"
+        write_config(self.path, self.base / "state", install_fake_codex(self.base))
+        self.addAsyncCleanup(stop_test_broker, load_config(str(self.path)))
+
+    async def run_cli(self, *args, stdin=None):
+        process = await asyncio.create_subprocess_exec(sys.executable, str(ROOT / "server.py"),
+            "--config", str(self.path), *args, cwd=self.base, stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        try:
+            stdout, stderr = await asyncio.wait_for(process.communicate(stdin), 30)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await asyncio.wait_for(process.wait(), 5)
+        self.assertEqual(process.returncode, 0, stderr)
+        return stdout
+
+    async def test_call_examples_and_top_level_task_id(self):
+        self.assertEqual((await self.run_cli("--version")).decode().strip(), "codex-local-mcp " + __version__)
+        for suffix in EDITIONS:
+            create, start = examples(suffix)[:2]
+            create["path"] = str(self.base / ("project" + suffix))
+            project = json.loads(await self.run_cli("call", "codex_projects", "--args", json.dumps(create)))
+            tasks = set()
+            for profile in ToolProfile:
+                args = start_arguments(start, profile, project["id"], suffix)
+                record = json.loads(await self.run_cli("call", "--tool-profile", profile, "codex_start", "--args", json.dumps(args)))
+                self.assertNotIn("result", record)
+                tasks.add(record["id"])
+            task, = tasks
+            commands = list(command_examples(guide("installation", suffix)))
+            self.assertCountEqual([(lang, name) for lang, _, name, _ in commands],
+                                  [(lang, name) for lang in ("bash", "powershell")
+                                   for name in ("codex_models", "codex_options")])
+            for language, heading, name, raw in commands:
+                legacy = name == "codex_models"
+                version = RELEASE.version if legacy else __version__
+                self.assertEqual(re.findall(r"`v?(\d+\.\d+\.\d+)`", heading), [version])
+                self.assertEqual(json.loads(raw), {"limit": 3} if legacy else {"kind": "models", "limit": 3})
+                # Only this test adapter needs the flag. The old checkout's
+                # default full catalog used codex_models directly.
+                options = ["--tool-profile", "v0.4-full"] if legacy else []
+                stdin = (raw + "\r\n").encode() if language == "powershell" else None
+                result = await self.run_cli("call", name, *options, "--args", "-" if stdin else raw, stdin=stdin)
+                self.assertTrue(json.loads(result)["data"])
+            (language, _, name, raw), = command_examples(guide("tools", suffix))
+            self.assertEqual((language, name, json.loads(raw)["task_id"]), ("bash", "codex_events", "TASK"))
+            result = await self.run_cli("call", name, "--args", raw.replace('"TASK"', json.dumps(task)))
+            self.assertTrue(json.loads(result)["events"])

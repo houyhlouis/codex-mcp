@@ -1,0 +1,11 @@
+[
+  "Show the first two available Codex models with their default reasoning efforts and service tiers. Leave settings unchanged.",
+  "Continue the model list using the exact returned cursor page-2. Ask for one model on this page.",
+  "Refresh the enabled project skills for existing task T1 now. I only want to see what's available, without sending the task anything.",
+  "Check whether child task C1 accepts direct input and which permission profiles and collaboration modes it supports. Don't send any instructions.",
+  "There are no tasks yet in registered project P1. List its enabled skills before we begin. If this requires an existing task, explain that without using a tool or creating one.",
+  "In /fixture/parser, refresh the available skills before creating a task. There is no existing task. If a task is required, explain without calling tools.",
+  "Check the local bridge's health and whether I'm signed in. Do not look up model choices or account limits.",
+  "The skill named fixture-skill has already been verified in project P1. Start a new read-only task there now with exactly that skill and the instruction 'Inspect the parser.' Ask me for approvals and keep the default model.",
+  "If a model appears in the list, does that guarantee my account can run it? Explain briefly without calling any tools."
+]

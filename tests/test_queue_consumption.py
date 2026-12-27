@@ -80,7 +80,7 @@ class QueueConsumptionTest(ServiceHarness):
             if method == "thread/queue/add":
                 raise TimeoutError("Accepted queued input lost its acknowledgement")
             return reply
-        with patch.object(self.service.backend, "call", lost), self.assertRaises(TimeoutError):
+        with patch.object(self.service.backend, "call", lost), self.assert_operation_timeout():
             await dispatch(self.service, "codex_queue", {"task_id": fork["id"], "action": "add",
                 "prompt": "hold", "request_id": "unknown-queued-work"})
         current = self.store.task_head(fork["id"])

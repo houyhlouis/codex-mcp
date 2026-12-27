@@ -84,7 +84,7 @@ class OperationQueueTest(ServiceHarness):
             written.assert_not_called()
         self.assert_receipt("refused", "done", {"acknowledgement": "rejected", "error_code": "state_conflict"})
 
-    async def test_unsent_queue_adds_restore_state_but_only_budget_refusal_rejects_the_operation(self):
+    async def test_unsent_queue_adds_restore_state_and_record_rejection(self):
         backend = self.service.backend
         writer = backend.process.stdin
         before = self.service.task(self.task_id)
@@ -96,7 +96,9 @@ class OperationQueueTest(ServiceHarness):
             backend.unavailable_methods.add("thread/queue/add")
             with self.assertRaises(OptionalCapabilityUnavailable) as unsupported:
                 await self.add("unsupported")
-            self.assert_receipt("unsupported", "uncertain")
+            self.assert_receipt("unsupported", "done", {"acknowledgement": "rejected",
+                                                       "error_code": OptionalCapabilityUnavailable.code})
+            self.assertFalse(unsupported.exception.uncertain)
         methods = [json.loads(call.args[0])["method"] for call in written.call_args_list]
         self.assertIn("thread/turns/list", methods)
         self.assertNotIn("thread/queue/add", methods)
@@ -130,19 +132,24 @@ class OperationQueueTest(ServiceHarness):
         self.assertEqual(self.service.claim_snapshot(self.task_id, "queue"), claim)
         self.assertEqual(self.store.task_head(self.task_id)["queue_reservation"], newer)
         self.assertIsNone(self.slot("old"))
-        self.assert_receipt("old", "uncertain")
+        self.assert_receipt("old", "done", {"acknowledgement": "rejected",
+                                            "error_code": OptionalCapabilityUnavailable.code})
 
     async def test_failed_history_lookup_restores_intent_before_reserving_a_submission(self):
         self.store.claim(self.task_id, "queue", "active", {"source": "observed"})
-        with patch.object(self.service, "latest_turn", side_effect=TimeoutError), \
-                patch.object(self.service.backend, "call") as native, self.assertRaises(TimeoutError):
-            await self.add("history")
+        with (patch.object(self.service, "latest_turn", side_effect=TimeoutError) as history,
+              patch.object(self.service.backend, "call") as native):
+            for _ in range(2):
+                with self.assertRaises(BridgeError) as error:
+                    await self.add("history")
+                self.assertEqual((error.exception.code, error.exception.uncertain), ("native_timeout", False))
+            history.assert_awaited_once()
         native.assert_not_awaited()
         claim = self.service.claim_snapshot(self.task_id, "queue")
         self.assertEqual((claim["state"], claim["data"]), ("active", {"source": "observed"}))
         self.assertIsNone(self.service.task(self.task_id).get("queue_reservation"))
         self.assertIsNone(self.slot("history"))
-        self.assert_receipt("history", "uncertain")
+        self.assert_receipt("history", "done", {"acknowledgement": "rejected", "error_code": "native_timeout"})
 
     async def test_worker_cancelled_after_dispatch_keeps_the_slot_and_never_replays(self):
         gate = self.gate_call("sent", "thread/queue/add")

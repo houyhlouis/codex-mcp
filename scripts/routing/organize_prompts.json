@@ -1,0 +1,9 @@
+[
+  "Rename the existing conversation T1 to 'Parser notes'. Keep the same task and thread IDs. Do not make a copy.",
+  "T1 and its descendants are idle. Archive T1 now, keeping its transcript. Do not delete the conversation or undo any work.",
+  "Restore the archived conversation T2. Keep its original identity and do not start a new turn.",
+  "Create an independent conversation called 'Parser sandbox' from all of idle T1's history. Keep the original T1 and its name unchanged.",
+  "Before deciding whether to remove any history, list T1's saved turns so I can inspect their boundaries. Do not revert or change anything.",
+  "I don't yet know whether T1 is idle. Check its current state and workspace reservations before we consider archiving it. Leave it unchanged.",
+  "Would archiving T1 permanently delete the transcript or undo files on disk? Explain without using any tools."
+]

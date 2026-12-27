@@ -702,7 +702,7 @@ class ImageOwnershipTest(ServiceHarness):
         self.assertEqual(row["state"], "native_history")
         self.assertEqual(row["operation_id"], "image-send")
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await sending
         self.assertTrue(Path(row["path"]).exists())
 

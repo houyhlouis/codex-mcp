@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 from weakref import WeakValueDictionary
 
-from codex_local_mcp import service
+from codex_local_mcp import queries, service
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
 from tests.helpers import link_or_skip
@@ -204,7 +204,7 @@ class TaskListingTest(ServiceHarness):
             path = self.root / str(index)
             path.mkdir()
             task = self.task(str(index), path)
-            self.service._listed_project(task, projects, verified)
+            queries.listed_project(self.service, task, projects, verified)
         self.assertLessEqual(len(projects), 200)
         self.assertEqual(set(verified), set(projects))
 
@@ -236,10 +236,12 @@ class TaskListingTest(ServiceHarness):
         for i in range(4):
             self.task(str(i), self.root)
         for view in ("compact", "default"):
-            with patch.object(service, "result_size", return_value=7 * 1024 * 1024):
+            with patch.object(queries, "result_size", return_value=7 * 1024 * 1024):
                 first = await self.page(view, offset=1, limit=3)
             self.assertEqual([t["id"] for t in first["tasks"]], ["2"])
             self.assertEqual(first["next_offset"], 2)
             last = await self.page(view, first["next_offset"])
             self.assertEqual([t["id"] for t in last["tasks"]], ["1", "0"])
             self.assertIsNone(last["next_offset"])
+            stable = await dispatch(self.service, "codex_list", {"view": view, "cursor": first["next_cursor"]})
+            self.assertEqual(stable, last)

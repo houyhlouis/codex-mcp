@@ -1,0 +1,434 @@
+{
+  "source": "v0.4.0 synthetic task creation and structured tool results from the persisted samples. The human form was cancelled and no answer sent.",
+  "examples": {
+    "codex_review_request": {
+      "status": "pending",
+      "request_id": "RQ1",
+      "next_step": "Review was declined, dismissed, or unavailable; no Codex decision was sent",
+      "pending_request_id": "RQ1",
+      "request_id_kind": "pending_request",
+      "result_version": 1,
+      "ok": true
+    },
+    "codex_send": {
+      "id": "T1",
+      "thread_id": "native-T1",
+      "project_id": "fixture-project",
+      "project": "/fixture/parser",
+      "status": "waiting",
+      "model": "test-model",
+      "effort": "medium",
+      "access": "write",
+      "turn_id": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+      "verified_generation": 1,
+      "approval_mode": "ask",
+      "approvals_reviewer": "user",
+      "can_accept_direct_input": true,
+      "created_at": 1763942400.0,
+      "updated_at": 1764028800.0,
+      "projection_turn_id": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+      "turn_status": "inProgress",
+      "evidence_complete": true,
+      "evidence_gaps": [],
+      "summary": "",
+      "files": [],
+      "commands": [],
+      "plan": [
+        {
+          "step": "Run fixture",
+          "status": "inProgress"
+        }
+      ],
+      "diff": "",
+      "error": null,
+      "active_settings": {},
+      "last_automatic_review": null,
+      "recovered_turn_status": null,
+      "projection_sources": {},
+      "diff_turn_id": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+      "archived": false,
+      "turn_start": null,
+      "queue_reservation": null,
+      "queue_uncertain": false,
+      "usage_scope": "cumulative",
+      "workspace_execution_project": "/fixture/parser",
+      "revision": 8,
+      "process_state": {
+        "os_process_check": {
+          "available": false,
+          "reason": "disabled",
+          "processes_total": null,
+          "pids": [],
+          "truncated": false,
+          "checked_at": 1764028800.0
+        }
+      },
+      "family_usage": {
+        "active_seconds": 0.0,
+        "turns": 1,
+        "native_turns": 1,
+        "tokens": null,
+        "output_bytes": {
+          "journal": 1119,
+          "artifacts": 0,
+          "total": 1119
+        },
+        "complete": false,
+        "gaps": [
+          "tokens_not_reported"
+        ],
+        "reserved_turns": 0,
+        "children": 0,
+        "reserved_children": 0,
+        "native_limit_violations": [],
+        "native_goal_budgets": [],
+        "native_goal_budgets_truncated": false,
+        "token_budget_preference": "family_soft_limit"
+      },
+      "budget": {},
+      "budget_stop": null,
+      "pending_requests": [
+        {
+          "id": "RQ1",
+          "task_id": "T1",
+          "method": "item/tool/requestUserInput",
+          "kind": "user_input",
+          "params": {
+            "threadId": "native-T1",
+            "turnId": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+            "itemId": "q1",
+            "isBlocking": true,
+            "questions": [
+              {
+                "id": "choice",
+                "header": "Choose",
+                "question": "Which option?",
+                "options": null
+              }
+            ]
+          },
+          "content_redacted": false,
+          "redaction_count": 0,
+          "status": "pending",
+          "created_at": 1764028800.0,
+          "parent_task_id": null,
+          "root_task_id": "T1",
+          "requires_human": true,
+          "blocking": true,
+          "proposal_hash": "b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938",
+          "proposal_revision": 1,
+          "person_review_required": false,
+          "review_warning": null,
+          "revision": 1,
+          "content_bytes": 630,
+          "proposal_bytes": 2,
+          "preview": "{\"isBlocking\":true,\"itemId\":\"q1\",\"questions\":[{\"header\":\"Choose\",\"id\":\"choice\",\"options\":null,\"question\":\"Which option?\"}],\"threadId\":\"native-T1\",\"turnId\":\"e87878e3-6999-463a-8d4a-3b430fa4b5d2\"}",
+          "preview_truncated": false,
+          "details_truncated": false,
+          "detail_tool": "codex_review_request",
+          "pending_request_id": "RQ1",
+          "request_id_kind": "pending_request"
+        }
+      ],
+      "pending_requests_next_cursor": null,
+      "pending_requests_has_more": false,
+      "pending_requests_total": 1,
+      "view": "default",
+      "family_status": "active",
+      "subagents": [],
+      "subagents_next_offset": null,
+      "workspace_claims": [
+        {
+          "task_id": "T1",
+          "kind": "turn",
+          "family_id": "T1",
+          "project": "/fixture/parser",
+          "state": "active",
+          "data": {
+            "turn_id": "e87878e3-6999-463a-8d4a-3b430fa4b5d2"
+          },
+          "revision": 5
+        }
+      ],
+      "workspace_claims_next_offset": null,
+      "workspace_claims_total": 1,
+      "workspace_reserved": true,
+      "event_cursor": 5,
+      "operation_id": "op-send",
+      "request_id_kind": "operation",
+      "result_version": 1,
+      "ok": true
+    },
+    "codex_get": {
+      "id": "T1",
+      "status": "waiting",
+      "view": "result",
+      "family_usage": {
+        "active_seconds": 0.0,
+        "turns": 1,
+        "native_turns": 1,
+        "tokens": null,
+        "output_bytes": {
+          "journal": 1119,
+          "artifacts": 0,
+          "total": 1119
+        },
+        "complete": false,
+        "gaps": [
+          "tokens_not_reported"
+        ],
+        "reserved_turns": 0,
+        "children": 0,
+        "reserved_children": 0,
+        "native_limit_violations": [],
+        "native_goal_budgets": [],
+        "native_goal_budgets_truncated": false,
+        "token_budget_preference": "family_soft_limit"
+      },
+      "budget_stop": null,
+      "result": {
+        "format_version": 1,
+        "task_id": "T1",
+        "thread_id": "native-T1",
+        "turn_id": "U0",
+        "status": "completed",
+        "evidence_completeness": {
+          "complete": true,
+          "gaps": [],
+          "events_complete": true,
+          "artifacts_complete": true
+        },
+        "agent_claims": [],
+        "observed_commands": [],
+        "reported_changes": [],
+        "artifacts": [],
+        "limitations": [
+          {
+            "reason": "Agent claims, native file reports and command exit codes are evidence, not verification of correctness"
+          }
+        ],
+        "result_id": "dd7fcb35-484d-4687-bfb3-5a0b74510d5a",
+        "revision": 1,
+        "sha256": "cbbde91ba1e692f6d89367c904502709ae7d9b490dc11c42efb08189ddfbbb3d",
+        "counts": {
+          "agent_claims": 0,
+          "observed_commands": 0,
+          "reported_changes": 0,
+          "artifacts": 0,
+          "limitations": 1
+        },
+        "next_offset": null
+      },
+      "result_version": 1,
+      "ok": true
+    },
+    "codex_requests": {
+      "requests": [
+        {
+          "id": "RQ1",
+          "task_id": "T1",
+          "method": "item/tool/requestUserInput",
+          "kind": "user_input",
+          "params": {
+            "threadId": "native-T1",
+            "turnId": "e87878e3-6999-463a-8d4a-3b430fa4b5d2",
+            "itemId": "q1",
+            "isBlocking": true,
+            "questions": [
+              {
+                "id": "choice",
+                "header": "Choose",
+                "question": "Which option?",
+                "options": null
+              }
+            ]
+          },
+          "content_redacted": false,
+          "redaction_count": 0,
+          "status": "pending",
+          "created_at": 1764028800.0,
+          "parent_task_id": null,
+          "root_task_id": "T1",
+          "requires_human": true,
+          "blocking": true,
+          "proposal_hash": "b014ad9639405ef9655a8a558b5fdc5425e0b1c22fcba298bbcb562de1f1d938",
+          "proposal_revision": 1,
+          "person_review_required": false,
+          "review_warning": null,
+          "revision": 1,
+          "content_bytes": 630,
+          "proposal_bytes": 2,
+          "preview": "{\"isBlocking\":true,\"itemId\":\"q1\",\"questions\":[{\"header\":\"Choose\",\"id\":\"choice\",\"options\":null,\"question\":\"Which option?\"}],\"threadId\":\"native-T1\",\"turnId\":\"e87878e3-6999-463a-8d4a-3b430fa4b5d2\"}",
+          "preview_truncated": false,
+          "details_truncated": false,
+          "detail_tool": "codex_review_request",
+          "pending_request_id": "RQ1",
+          "request_id_kind": "pending_request"
+        }
+      ],
+      "next_cursor": null,
+      "has_more": false,
+      "total": 1,
+      "result_version": 1,
+      "ok": true
+    },
+    "conflict": {
+      "result_version": 1,
+      "ok": false,
+      "error": {
+        "code": "operation_conflict",
+        "message": "request_id was already used with different arguments",
+        "retryable": false,
+        "uncertain": false,
+        "next_steps": [
+          "Inspect the original operation; choose a new operation_id for different work"
+        ],
+        "ids": {
+          "task_id": "T1",
+          "operation_id": "op-send"
+        }
+      }
+    },
+    "codex_delegate": {
+      "id": "P1",
+      "thread_id": "native-P1",
+      "project_id": "fixture-project",
+      "project": "/fixture/parser",
+      "status": "running",
+      "model": "test-model",
+      "effort": "medium",
+      "access": "write",
+      "turn_id": "U2",
+      "verified_generation": 1,
+      "approval_mode": "ask",
+      "approvals_reviewer": "user",
+      "can_accept_direct_input": true,
+      "created_at": 1763942400.0,
+      "updated_at": 1764028800.0,
+      "projection_turn_id": "U2",
+      "turn_status": "inProgress",
+      "evidence_complete": true,
+      "evidence_gaps": [],
+      "summary": "",
+      "files": [],
+      "commands": [],
+      "plan": [
+        {
+          "step": "Run fixture",
+          "status": "inProgress"
+        }
+      ],
+      "diff": "",
+      "error": null,
+      "active_settings": {},
+      "last_automatic_review": null,
+      "recovered_turn_status": null,
+      "projection_sources": {},
+      "diff_turn_id": "U2",
+      "archived": false,
+      "turn_start": null,
+      "queue_reservation": null,
+      "queue_uncertain": false,
+      "usage_scope": "cumulative",
+      "revision": 3,
+      "process_state": {
+        "os_process_check": {
+          "available": false,
+          "reason": "disabled",
+          "processes_total": null,
+          "pids": [],
+          "truncated": false,
+          "checked_at": 1764028800.0
+        }
+      },
+      "family_usage": {
+        "active_seconds": 0.0,
+        "turns": 0,
+        "native_turns": 1,
+        "tokens": null,
+        "output_bytes": {
+          "journal": 587,
+          "artifacts": 0,
+          "total": 587
+        },
+        "complete": false,
+        "gaps": [
+          "tokens_not_reported"
+        ],
+        "reserved_turns": 0,
+        "children": 1,
+        "reserved_children": 1,
+        "native_limit_violations": [],
+        "native_goal_budgets": [],
+        "native_goal_budgets_truncated": false,
+        "token_budget_preference": "family_soft_limit"
+      },
+      "budget": {},
+      "budget_stop": null,
+      "pending_requests": [],
+      "pending_requests_next_cursor": null,
+      "pending_requests_has_more": false,
+      "pending_requests_total": 0,
+      "view": "default",
+      "family_status": "active",
+      "subagents": [
+        {
+          "id": "C1",
+          "thread_id": "native-C1",
+          "parent_task_id": "P1",
+          "nickname": null,
+          "status": "idle",
+          "can_accept_direct_input": false
+        }
+      ],
+      "subagents_next_offset": null,
+      "workspace_claims": [
+        {
+          "task_id": "P1",
+          "kind": "turn",
+          "family_id": "P1",
+          "project": "/fixture/parser",
+          "state": "active",
+          "data": {
+            "turn_id": "U2"
+          },
+          "revision": 1
+        }
+      ],
+      "workspace_claims_next_offset": null,
+      "workspace_claims_total": 1,
+      "workspace_reserved": true,
+      "event_cursor": 4,
+      "operation_id": "op-delegate",
+      "request_id_kind": "operation",
+      "result_version": 1,
+      "ok": true
+    },
+    "codex_queue": {
+      "queuedSubmission": {
+        "id": "3685f483-9706-478b-b687-c12d2cd102c2",
+        "input": [
+          {
+            "type": "text",
+            "text": "Run tests",
+            "text_elements": []
+          }
+        ],
+        "clientUserMessageId": "op-queue"
+      },
+      "operation_id": "op-queue",
+      "request_id_kind": "operation",
+      "result_version": 1,
+      "ok": true
+    },
+    "task_handle": {
+      "resultType": "task",
+      "taskId": "00000000000000000000000000000001",
+      "status": "working",
+      "createdAt": "2025-11-25T00:00:00.000Z",
+      "lastUpdatedAt": "2025-11-25T00:00:00.000Z",
+      "ttlMs": null,
+      "pollIntervalMs": 1000
+    }
+  }
+}

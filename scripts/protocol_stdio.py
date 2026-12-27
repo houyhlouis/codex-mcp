@@ -9,6 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from codex_local_mcp import __version__
+from codex_local_mcp.contract import OPT_OUT_NOTIFICATIONS
 from codex_local_mcp.probe_environment import probe_environment
 
 
@@ -79,7 +80,7 @@ async def read_until_reply_or_eof(stream, validate, report, request_id=None, met
         return frame["result"]
 
 
-async def exchange(process, env, validate, report):
+async def exchange(process, env, validate, report, *, opt_out=False):
     async def send(method, params, request_id=None):
         frame = {"method": method, "params": params}
         if request_id is not None:
@@ -92,9 +93,12 @@ async def exchange(process, env, validate, report):
         if request_id is not None:
             return await read_until_reply_or_eof(process.stdout, validate, report, request_id, method)
 
+    capabilities = {"experimentalApi": True}
+    if opt_out:
+        capabilities["optOutNotificationMethods"] = list(OPT_OUT_NOTIFICATIONS)
     result = await send("initialize", {
         "clientInfo": {"name": "codex_local_mcp", "title": "Codex Local MCP", "version": __version__},
-        "capabilities": {"experimentalApi": True}}, 1)
+        "capabilities": capabilities}, 1)
     if result.get("codexHome") != env["CODEX_HOME"]:
         raise ProbeFailure("home_mismatch")
     report["initialize"] = "passed"
@@ -153,7 +157,7 @@ async def cleanup_probe(process, report):
         report["failure"] = "cleanup_failed"
 
 
-async def run_stdio_smoke(command, validate, report):
+async def run_stdio_smoke(command, validate, report, *, opt_out=False):
     """Perform only initialize, initialized and config/read within one deadline."""
     args = [*command, "app-server", "--listen", "stdio://"]
     for override in OVERRIDES:
@@ -168,7 +172,7 @@ async def run_stdio_smoke(command, validate, report):
                     *args, cwd=directory, env=env, start_new_session=os.name == "posix",
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL, limit=MAX_LINE)
-                await exchange(process, env, validate, report)
+                await exchange(process, env, validate, report, opt_out=opt_out)
                 process.stdin.close()
                 await read_until_reply_or_eof(process.stdout, validate, report)
                 if await process.wait():

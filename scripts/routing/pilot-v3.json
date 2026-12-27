@@ -1,0 +1,14 @@
+{
+  "version": 3,
+  "purpose": "Unmetered first-decision diagnostics only. No usability inference.",
+  "index_sha256": "6f2c374b0dcb7225237b46a5bf9195e0623c88c10b63717789ed9b252d4e194d",
+  "source_sha256": {
+    "protocol-v3.json": "ba22b7ed9624b432ae8a2ac5e58c4017d30093d4ec64731371d6f4c0ef193230",
+    "cases-v3.json": "c39d719867b3cebad8fa05411de31683b079fef4db83ce97573acf3f6a29082a",
+    "study_protocol.py": "3c3ef07cc48391f1e7e9c4b2bb005a887f91572120796a51543b3b48c8d1b062",
+    "study_actions.py": "9228cfd584f4b8381cda3297d103e0510805e9b71cd301a1cc6a2f9726277c62",
+    "first_action.py": "87e785ad27f1244ecb3364ce307c0ca45e733cdcb918698ea36573930bb5dbed",
+    "protocol.py": "0071799931600b8b1bc1999f38d8395d54b7beb0d3c650f116f2a6902426fa35",
+    "policies.py": "eae49061ca5f7c3c99f17fb2d687e52c9b2990e2ea2c2aa0f00ce5a86328a2e3"
+  }
+}

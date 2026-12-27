@@ -1,0 +1,617 @@
+{
+  "source": "v0.3.0 to v0.4.0 full from the release's shared MCP wire fixture, then v0.4.0 full to core from its profile adapter. Only added or replaced fields occur.",
+  "wire_fixture_sha256": "7e3ca3dcc107e470921218551425558f5a24c52affeb79fd0d6fef462a036f32",
+  "full": {
+    "codex_plans": {
+      "description": "Submit (spec/key) can start work on admission. Cancel (plan_id/key) stops new steps and asks running steps to interrupt. Inspect by plan_id, list by offset/limit. Resume uncertain tasks.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "spec": {
+            "description": "{\"version\":1,\"name\":\"p\",\"nodes\":[{\"id\":\"a\",\"action\":\"start\",\"target\":{\"project_id\":\"P\"},\"prompt\":\"Go\"}]}. 1-16 nodes. max_parallel 1-4 (default 2). after lists dependency IDs. start takes project_id or absolute workdir. send/review target {\"node\":\"a\"} for start ancestor a. Only review may omit prompt."
+          }
+        }
+      }
+    },
+    "codex_status": {
+      "inputSchema": {
+        "properties": {
+          "requests_cursor": {
+            "description": "Inbox cursor"
+          }
+        }
+      }
+    },
+    "codex_projects": {
+      "description": "List projects by offset/limit. select registers an existing directory. create also makes it on disk. Stable ID. No key.",
+      "inputSchema": {
+        "properties": {
+          "path": {
+            "description": "Required absolute path for select/create."
+          }
+        }
+      }
+    },
+    "codex_worktrees": {
+      "description": "Plan a Git checkout (repo, name). Repeat with plan_id and key to create. Inspect by path. Handoff by finished task_id returns a patch artifact. Cleanup by project_id and key removes checkout. All but inspect need worktrees=true. Never merges/pushes.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "plan_id": {
+            "description": "Plan receipt for create."
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_models": {
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "nextCursor"
+          }
+        }
+      }
+    },
+    "codex_start": {
+      "description": "Start a new persistent conversation (default write) and return its task ID for codex_send. Retry with identical arguments and key.",
+      "inputSchema": {
+        "properties": {
+          "approval_mode": {
+            "description": "approve_for_me uses native auto_review in sandbox."
+          },
+          "context_files": {
+            "description": "Project-relative UTF-8 context files"
+          },
+          "images": {
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths"
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "project_id": {
+            "description": "Instead of workdir"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "skills": {
+            "description": "Enabled codex_skills names"
+          },
+          "workdir": {
+            "description": "Absolute project path"
+          }
+        }
+      }
+    },
+    "codex_list": {
+      "description": "Find bridge task ids newest first (offset/limit). Inspect via codex_get. See truncated_fields.",
+      "inputSchema": {
+        "properties": {
+          "view": {
+            "description": "Details or summary."
+          }
+        }
+      }
+    },
+    "codex_get": {
+      "description": "Read task state, usage and workspace claims (view=compact) or turn evidence (view=result). See truncated_fields. Poll codex_events.",
+      "inputSchema": {
+        "properties": {
+          "requests_cursor": {
+            "description": "Inbox cursor"
+          },
+          "result_id": {
+            "description": "Reuse to pin revision across pages."
+          },
+          "task_id": {
+            "description": "Task ID"
+          },
+          "turn_id": {
+            "description": "Result evidence by turn (default current)."
+          },
+          "view": {
+            "description": "default details or compact summary. Page via requests_cursor, subagents_offset/subagents_limit, claims_offset/claims_limit. reconciliation for recovery report. permissions for receipts and scope. offset/limit in artifact bytes or result/permissions records."
+          }
+        }
+      }
+    },
+    "codex_events": {
+      "description": "Wait up to 25 seconds for bridge changes. Includes descendants by default. Replay journal from after. Finish fragments then use cursor as after. Drain has_more.",
+      "inputSchema": {
+        "properties": {
+          "cursors": {
+            "description": "Reuse opaque outcome tokens unchanged per task and scope."
+          },
+          "event_offset": {
+            "description": "Use next_event_offset until fragment_complete."
+          },
+          "event_seq": {
+            "description": "Keep after and this sequence for fragments."
+          },
+          "requests_cursor": {
+            "description": "Inbox cursor"
+          },
+          "task_id": {
+            "description": "Task ID"
+          },
+          "task_ids": {
+            "items": {
+              "description": "Task ID"
+            }
+          },
+          "view": {
+            "description": "Journal, compact headers or coalesced state for task_ids (view=outcome)."
+          }
+        }
+      }
+    },
+    "codex_send": {
+      "description": "follow_up starts an idle task's turn. Only follow_up takes model/effort/output_schema. steer adds input to the active turn. Answer requests via codex_respond. Queue later work via codex_queue.",
+      "inputSchema": {
+        "properties": {
+          "context_files": {
+            "description": "Project-relative UTF-8 context files"
+          },
+          "expected_turn_id": {
+            "description": "Required for steer. Ignored on follow_up."
+          },
+          "images": {
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths"
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "skills": {
+            "description": "Enabled codex_skills names"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_resume": {
+      "description": "On reconnect after restart, reconcile local task state, execution intent and workspace claims. No prompt or command replay. Check codex_history before idle follow-up.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_interrupt": {
+      "description": "Request interruption of the active turn. Poll for interrupted/completed after acknowledgement.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_history": {
+      "description": "Page native history across outages (owned turns/items). See truncated_fields. Journal via codex_events. Proposals via codex_review_request.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "Native nextCursor"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_requests": {
+      "description": "List pending IDs and kinds. Read proposals via codex_review_request before approval. Silence never grants consent.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "Next inbox page."
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_respond": {
+      "description": "Answer one pending ID from codex_requests. Use response.text for ask_parent. Approvals need human/relay, as does user_input. Denials need no human.",
+      "inputSchema": {
+        "properties": {
+          "pending_request_id": {
+            "description": "Or request_id"
+          },
+          "proposal_hash": {
+            "description": "Accept file_approval with reviewed hash. If redacted, human only."
+          },
+          "request_id": {
+            "description": "Pending ID only."
+          }
+        }
+      }
+    },
+    "codex_review_request": {
+      "description": "Read a pending proposal or relay a human decision. Without mode, pass offset to read or omit it for a form. Without forms it stays pending. Run server.py review REQUEST_ID. Follow next_offset to null. Verify complete assembled text with detail_total_chars and detail_sha256 before accepting. Start code reviews via codex_review.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "description": "Characters per page."
+          },
+          "mode": {
+            "description": "details never prompts. prompt asks a human and forbids offset.",
+            "enum": [
+              "details",
+              "prompt"
+            ],
+            "type": "string"
+          },
+          "offset": {
+            "description": "Character index, default 0 for details."
+          },
+          "pending_request_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Pending ID from codex_requests/codex_events/codex_status."
+          }
+        }
+      }
+    },
+    "codex_capabilities": {
+      "description": "Check task support for direct input, collaboration and permissions. For models, health or children see codex_models, codex_status or codex_subagents.",
+      "inputSchema": {
+        "properties": {
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_settings": {
+      "description": "get reads settings. Set current (running turn only, expected_turn_id) or next (future turns) with a key. Both take approval_mode and model/effort/service_tier from codex_models. next adds access/collaboration_mode/budget. Pending approvals keep their reviewer.",
+      "inputSchema": {
+        "properties": {
+          "budget": {
+            "description": "Root-only family lifetime caps apply now. Native children and continuations may exceed admission caps. Seconds/tokens/bytes may overshoot. {} clears."
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_subagents": {
+      "description": "Discover native descendants (refresh=true, cursor=nextCursor until null). Page locally (refresh=false, offset=0 then next_offset until null). For can_accept_direct_input=false use codex_delegate on parent.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "nextCursor"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_delegate": {
+      "description": "Prompt an existing parent to delegate. Starts a turn if idle or steers with expected_turn_id if active. May use quota. No child guaranteed. Check codex_subagents.",
+      "inputSchema": {
+        "properties": {
+          "contract": {
+            "description": "Guidance, no authority. Needs version=1,id. Optional goal,constraints,deliverables,verification,options,evidence,ttl_seconds (60..604800)."
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_fork": {
+      "description": "Fork an idle conversation through an optional turn. Same project. Starts no work or goal.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_rename": {
+      "description": "Rename an owned native conversation. Updates local metadata, keeps IDs. Reuse key on exact retry. Copy via codex_fork.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "description": "Display name (1-200 characters)."
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_archive": {
+      "description": "Archive or restore an idle native family. Keeps transcripts.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_delete": {
+      "description": "Permanently delete an idle owned conversation and descendants. Local audit remains.",
+      "inputSchema": {
+        "properties": {
+          "confirm_thread_id": {
+            "description": "Exact native thread_id."
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_compact": {
+      "description": "Compact idle native history. May use quota. Poll for completion.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_revert": {
+      "description": "Trim native history. Files and local audit stay.",
+      "inputSchema": {
+        "properties": {
+          "before_turn_id": {
+            "description": "codex_history logical_turn_id to remove with all later turns."
+          },
+          "confirm_history_only": {
+            "description": "Set true for history only."
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_queue": {
+      "description": "Queue prompts. Use codex_send to steer or follow up now. list(cursor,limit). add(prompt) may run immediately. update needs prompt. Only add/update take images/context_files/skills. start uses conversation settings. Changes need a key.",
+      "inputSchema": {
+        "properties": {
+          "context_files": {
+            "description": "Project-relative UTF-8 context files"
+          },
+          "cursor": {
+            "description": "nextCursor"
+          },
+          "images": {
+            "description": "Project-relative PNG/JPEG/WebP/GIF paths"
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "ordered_ids": {
+            "description": "Reorder by distinct IDs, at least one."
+          },
+          "queued_id": {
+            "description": "Listed ID for update/delete, optional for start."
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "skills": {
+            "description": "Enabled codex_skills names"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_review": {
+      "description": "Start a native code review turn on an idle task. May use quota. Poll codex_events. Read findings via codex_get. For approvals use codex_review_request.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "target": {
+            "description": "Only branch for baseBranch, commit SHA for commit or instructions for custom."
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_terminals": {
+      "description": "List this task's native background processes. terminate(process_id,key) stops one. clean(key) stops all. No shell or stdin.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "nextCursor"
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_goal": {
+      "description": "get reads a goal. clear removes it. set takes objective, status or native token_budget separate from codex_settings family budget. Active goals can continue work and consume usage. set/clear need explicit human instruction, user_requested=true and an operation key.",
+      "inputSchema": {
+        "properties": {
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_skills": {
+      "description": "List native project skills for start/send. No global changes.",
+      "inputSchema": {
+        "properties": {
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_diff": {
+      "description": "Read current native turn diff and reported file changes. Old diffs via codex_get. Runs no Git hooks or shell.",
+      "inputSchema": {
+        "properties": {
+          "task_id": {
+            "description": "Task ID"
+          }
+        }
+      }
+    },
+    "codex_usage": {
+      "description": "Read account rate limits and allowance. No billing changes."
+    },
+    "codex_sessions": {
+      "description": "List native project sessions beyond codex_list, including Codex CLI. Import a stopped root thread_id with a key to register or reuse a task. Native scope checked before work.",
+      "inputSchema": {
+        "properties": {
+          "cursor": {
+            "description": "nextCursor"
+          },
+          "operation_id": {
+            "description": "Or request_id"
+          },
+          "project_id": {
+            "description": "Instead of workdir"
+          },
+          "request_id": {
+            "description": "Retry key"
+          },
+          "workdir": {
+            "description": "Absolute project path"
+          }
+        }
+      }
+    }
+  },
+  "core": {
+    "codex_start": {
+      "inputSchema": {
+        "properties": {
+          "skills": {
+            "description": "Enabled project skill names. Discovery requires the full profile."
+          }
+        }
+      }
+    },
+    "codex_send": {
+      "description": "follow_up starts an idle task's turn. Only follow_up takes model/effort/output_schema. steer adds input to the active turn. Answer requests via codex_respond. Queueing later work requires the full profile.",
+      "inputSchema": {
+        "properties": {
+          "skills": {
+            "description": "Enabled project skill names. Discovery requires the full profile."
+          }
+        }
+      }
+    },
+    "codex_review_request": {
+      "description": "Read a pending proposal or relay a human decision. Without mode, pass offset to read or omit it for a form. Without forms it stays pending. Run server.py review REQUEST_ID. Follow next_offset to null. Verify complete assembled text with detail_total_chars and detail_sha256 before accepting. Starting code reviews requires the full profile."
+    }
+  }
+}

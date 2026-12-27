@@ -13,7 +13,6 @@ import email.parser
 import importlib.util
 import json
 import os
-import re
 import subprocess
 import sys
 import tarfile
@@ -26,19 +25,24 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from codex_local_mcp import __version__
 from codex_local_mcp.diagnostics import validate_report
+from scripts import release_metadata
 
 
 def expected_modules(root=REPO):
     return {path.relative_to(root).as_posix() for path in (root / "codex_local_mcp").rglob("*.py")}
 
 
-def release_version(root=REPO):
+def release_version(root=REPO, *, guides=False):
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    match = re.search(r"^##\s+\[?(\d+\.\d+\.\d+)", (root / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
-    if project["name"] != "codex-local-mcp" or project["version"] != __version__ or not match or match[1] != __version__:
+    source = root / "codex_local_mcp/__init__.py"
+    if (project.get("name") != "codex-local-mcp" or project.get("version") != __version__
+            or ((guides or source.exists()) and module_version(source.read_bytes()) != __version__)):
         raise ValueError("Project, package and newest changelog versions must agree")
     if project.get("dependencies"):
         raise ValueError("Runtime dependencies must remain empty")
+    status = release_metadata.check_changelogs(root, __version__, history=guides)
+    if guides:
+        release_metadata.check_guides(root, __version__, status)
     return __version__
 
 
@@ -64,7 +68,7 @@ def secret_member(member):
             or member.suffix.lower() in {".pem", ".key", ".db", ".sqlite", ".sqlite3", ".bak", ".pyc"})
 
 
-def inspect_wheel(path, version, modules=None):
+def inspect_wheel(path, version, modules=None, *, readme=None):
     modules = expected_modules() if modules is None else modules
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
@@ -87,6 +91,8 @@ def inspect_wheel(path, version, modules=None):
         info = email.parser.BytesParser().parsebytes(archive.read(metadata[0]))
         if info["Name"] != "codex-local-mcp" or info["Version"] != version or info.get_all("Requires-Dist"):
             raise ValueError("Wheel name/version/runtime dependency metadata is incorrect")
+        if readme is not None and info.get_payload(decode=True).splitlines() != readme.splitlines():
+            raise ValueError("Wheel description differs from README.md")
         if not any(PurePosixPath(name).name == "LICENSE" for name in names):
             raise ValueError("Wheel LICENSE is missing")
         parser = configparser.ConfigParser()
@@ -96,7 +102,7 @@ def inspect_wheel(path, version, modules=None):
     print(f"OK wheel {path.name}: version {version}, LICENSE, entry point, {len(modules)} modules, no excluded content")
 
 
-def inspect_sdist(path, version, modules=None):
+def inspect_sdist(path, version, modules=None, *, readme=None):
     modules = expected_modules() if modules is None else modules
     with tarfile.open(path, "r:gz") as archive:
         members = archive.getmembers()
@@ -118,6 +124,9 @@ def inspect_sdist(path, version, modules=None):
         info = email.parser.BytesParser().parsebytes(archive.extractfile(prefix + "PKG-INFO").read())
         if info["Name"] != "codex-local-mcp" or info["Version"] != version:
             raise ValueError("Sdist metadata version/name is incorrect")
+        if readme is not None and (archive.extractfile(prefix + "README.md").read().splitlines() != readme.splitlines()
+                                   or info.get_payload(decode=True).splitlines() != readme.splitlines()):
+            raise ValueError("Sdist description or README differs from README.md")
         project = tomllib.loads(archive.extractfile(prefix + "pyproject.toml").read().decode())["project"]
         if project["version"] != version or project.get("dependencies"):
             raise ValueError("Sdist project metadata is incorrect")
@@ -157,7 +166,8 @@ def install_check(artifact, directory, version):
 
 
 def check(root=REPO, *, dist_dir=None, require_build=False, require_install=False):
-    version = release_version(root)
+    version = release_version(root, guides=True)
+    readme = (root / "README.md").read_bytes()
     if importlib.util.find_spec("build") is None:
         print("SKIP build: optional development module 'build' is not installed")
         return 1 if require_build else 0
@@ -173,8 +183,8 @@ def check(root=REPO, *, dist_dir=None, require_build=False, require_install=Fals
         wheels, sdists = list(output.glob("*.whl")), list(output.glob("*.tar.gz"))
         if len(wheels) != 1 or len(sdists) != 1 or len(list(output.iterdir())) != 2:
             raise ValueError("Expected exactly one wheel and one sdist")
-        inspect_wheel(wheels[0], version, expected_modules(root))
-        inspect_sdist(sdists[0], version, expected_modules(root))
+        inspect_wheel(wheels[0], version, expected_modules(root), readme=readme)
+        inspect_sdist(sdists[0], version, expected_modules(root), readme=readme)
         if importlib.util.find_spec("pip") is None:
             print("SKIP install: optional development module 'pip' is not installed")
             return 1 if require_install else 0

@@ -272,11 +272,21 @@ class ControlConcurrencyTest(ServiceHarness):
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM admissions").fetchone()[0], 0)
 
     async def test_session_import_admission_uses_the_owned_family(self):
-        task = await self.start_task("hold")
-        result = await dispatch(self.service, "codex_sessions", {"workdir": task["project"], "action": "import",
-            "thread_id": task["thread_id"], "confirm_stopped": True, "request_id": "owned-import"})
+        task = await self.start_task()
+        await self.until(task["id"], ("completed",))
+        await self.reconciliation_idle()
+        lock = ObservedLock(self.service.admission_lock)
+        self.service.family_locks[task["id"]] = lock
+        async with lock:
+            importing = asyncio.create_task(dispatch(self.service, "codex_sessions", {
+                "workdir": task["project"], "action": "import", "thread_id": task["thread_id"],
+                "confirm_stopped": True, "request_id": "owned-import"}))
+            await asyncio.wait_for(lock.waiting.wait(), 2)
+            self.assertFalse(importing.done())
+        result = await importing
         self.assertEqual(result["id"], task["id"])
-        self.assertEqual(result["status"], "running")
+        self.assertTrue(result["already_registered"])
+        self.assertEqual(result["status"], "completed")
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM admissions").fetchone()[0], 0)
 
     async def test_operation_task_factory_runs_after_admission_is_released(self):

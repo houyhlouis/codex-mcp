@@ -1,50 +1,62 @@
 """Static frontend tool profiles. Broker dispatch always uses the full catalog."""
 
-from copy import deepcopy
 from enum import StrEnum
 
-from . import tools
+from .operation_contracts import CORE_OPERATIONS, LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS
 from .security import BridgeError, FULL_PROFILE_RESTART
 
 
-CORE_TOOLS = (
-    "codex_status", "codex_projects", "codex_models", "codex_start",
-    "codex_list", "codex_get", "codex_events", "codex_send", "codex_resume",
-    "codex_interrupt", "codex_history", "codex_requests", "codex_respond",
-    "codex_review_request", "codex_subagents", "codex_delegate", "codex_diff",
-)
+CORE_TOOLS = tuple(name for name, op in PUBLIC_OPERATIONS.items() if "core" in op.profiles)
+_LEGACY_OPERATIONS = {**OPERATIONS, "codex_plans": LEGACY_PLANS}
 
 
 class ToolProfile(StrEnum):
     FULL = "full"
     CORE = "core"
+    V04_FULL = "v0.4-full"
+    V04_CORE = "v0.4-core"
 
-    def check_tool(self, name):
-        if self is ToolProfile.CORE and name in tools.BY_NAME and name not in CORE_TOOLS:
-            raise BridgeError(f"Tool {name} is not available in the core tool profile. {FULL_PROFILE_RESTART}",
-                              code="tool_not_in_profile")
+    @property
+    def legacy(self):
+        return self in (ToolProfile.V04_FULL, ToolProfile.V04_CORE)
 
+    @property
+    def base(self):
+        return self.value.removeprefix("v0.4-")
 
-def _core_tool(descriptor):
-    """Keep inputs and dispatch identical, but route unavailable work to a full connection."""
-    name = descriptor["name"]
-    if name not in ("codex_start", "codex_send", "codex_review_request"):
-        return descriptor
-    tool = deepcopy(descriptor)
-    if name in ("codex_start", "codex_send"):
-        tool["inputSchema"]["properties"]["skills"]["description"] = (
-            "Enabled project skill names. Discovery requires the full profile.")
-    if name == "codex_send":
-        tool["description"] = tool["description"].replace(
-            "Queue later work via codex_queue.", "Queueing later work requires the full profile.")
-    if name == "codex_review_request":
-        tool["description"] = tool["description"].replace(
-            "Start code reviews via codex_review.", "Starting code reviews requires the full profile.")
-    return tool
+    @property
+    def operations(self):
+        if self.legacy:
+            return _LEGACY_OPERATIONS
+        return CORE_OPERATIONS if self is ToolProfile.CORE else PUBLIC_OPERATIONS
+
+    @property
+    def restart(self):
+        if self.legacy:
+            return "Restart the MCP server with --tool-profile v0.4-full and reconnect the client."
+        return FULL_PROFILE_RESTART
+
+    def check_tool(self, name, values=None):
+        if not isinstance(name, str) or name not in self.operations:
+            raise BridgeError("Unknown tool", code="invalid_arguments")
+        if self.base not in self.operations[name].profiles:
+            raise BridgeError(f"Tool {name} is not available in the {self} tool profile. {self.restart}",
+                              code="tool_not_in_profile", next_steps=[self.restart])
+        if self is ToolProfile.CORE and name == "codex_list" and isinstance(values, dict) and values.get("source") == "native":
+            raise BridgeError(f"Native discovery needs the full tool profile. {self.restart}",
+                              code="tool_not_in_profile", next_steps=[self.restart])
+
+    def broker_method(self, name, args=None):
+        if self is ToolProfile.FULL and name == "codex_sessions" and args and args.get("action") == "list":
+            return "native_discovery"
+        if self is ToolProfile.V04_FULL and name == "codex_plans" and args and args.get("action") == "submit":
+            return "v04_plans"
+        # A v0.4 child page needs a local snapshot in the same scope as
+        # discovery. Keep this choice outside public tool arguments.
+        return "v04_subagents" if self.legacy and name == "codex_subagents" else "tool"
 
 
 def catalog_for(version, profile):
-    catalog = tools.tool_catalog(version)
-    if ToolProfile(profile) is ToolProfile.FULL:
-        return catalog
-    return [_core_tool(tool) for tool in catalog if tool["name"] in CORE_TOOLS]
+    from . import tools
+
+    return tools.tool_catalog(version, ToolProfile(profile))

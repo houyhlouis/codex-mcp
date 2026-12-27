@@ -54,7 +54,7 @@ class PhaseOneReviewTest(ServiceHarness):
         task = await self.start_task("hold")
         # Keep the host filesystem while exercising the Windows syntax branch.
         # PureWindowsPath joining can make C:relative look project-relative.
-        with patch("codex_local_mcp.service.os", SimpleNamespace(name="nt")):
+        with patch("codex_local_mcp.approvals.os", SimpleNamespace(name="nt")):
             for value in ("C:relative", "C:..\\outside", "D:relative"):
                 with self.subTest(path=value, kind="file"):
                     req = {"kind": "file_approval", "task_id": task["id"]}

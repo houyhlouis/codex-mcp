@@ -6,17 +6,18 @@ import json
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_local_mcp import mcp, tools, worktrees
+from codex_local_mcp import approval_routes, catalog_routes, mcp, tools, worktrees
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from tests.helpers import ControlledService, install_fake_codex
 
-from .protocol import VERSION, compact
+from .protocol import DELEGATION, VERSION, compact
 
 WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
@@ -25,6 +26,65 @@ REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-11": ("RF1", "file_approval"),
 CHILDREN = {f"native-C{i}": i != 1 for i in range(1, 52)}
 PLAN_ID = "a" * 64
 HEAD = "b" * 40
+
+
+def historical_review(name, selector, profile):
+    """Arm A used offset zero for reading and omission for a prompt."""
+    operation, selected = catalog_routes.public_route(name, selector, profile)
+    if name == "codex_review_request":
+        if selected == "details":
+            return replace(operation, field="offset"), 0
+        if selected == "prompt":
+            return operation, None
+    return operation, selected
+
+
+class ArmAdapter(mcp.MCP):
+    """Expose the selected study surface through the actual MCP request path."""
+
+    def __init__(self, config, arm):
+        super().__init__(config, arm.profile)
+        self.arm = arm
+
+    async def handle(self, message):
+        # A predates mode, D is the experimental surface. C's original
+        # instructions predate the explicit compatibility restart option.
+        if self.arm.name in ("A", "D") and message.get("method") == "tools/list":
+            with patch.object(mcp, "catalog_for", return_value=self.arm.tools):
+                return await super().handle(message)
+        if self.arm.name in ("A", "C", "D") and message.get("method") == "initialize":
+            with patch.object(mcp, "instructions_for", return_value=self.arm.instructions):
+                return await super().handle(message)
+        return await super().handle(message)
+
+    async def call_tool(self, request_id, params):
+        name, arguments = params.get("name"), params.get("arguments", {})
+        arm = self.arm
+        if isinstance(arguments, dict) and arm.name in ("A", "D"):
+            try:
+                if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
+                    raise BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")
+                if arm.name == "D":
+                    if name == DELEGATION.broker:
+                        raise BridgeError("Unknown tool", code="invalid_arguments")
+                    if name == DELEGATION.public:
+                        descriptor = next(t for t in arm.tools if t["name"] == name)
+                        tools.validate(arguments, descriptor["inputSchema"])
+                        if arguments.get("mode") == DELEGATION.mode:
+                            params = {**params, "name": DELEGATION.broker,
+                                      "arguments": {k: v for k, v in arguments.items() if k != "mode"}}
+            except BridgeError as exc:
+                return await self.error(request_id, -32602, str(exc), tools.error_envelope(exc))
+        if arm.name == "A":
+            with patch.object(approval_routes, "public_route", historical_review):
+                return await super().call_tool(request_id, params)
+        if arm.name == "D":
+            # Project only the registered sibling instruction. Never edit a
+            # caller's text, the broker receipt or a recorded trial.
+            step = f'Use {DELEGATION.public} with mode="{DELEGATION.mode}" on its parent'
+            with patch.object(catalog_routes, "parent_guidance", return_value=step):
+                return await super().call_tool(request_id, params)
+        return await super().call_tool(request_id, params)
 
 
 class Fixture:
@@ -58,16 +118,17 @@ class Fixture:
         item = {"id": "item-" + str(turn), "type": "agentMessage", "text": "Parser fixture " + str(turn)}
         turns = [{"id": turn, "status": native_status, "items": [item]}] if turn else []
         thread = {"id": tid, "options": {"cwd": str(self.project), "permissions": self.service.backend.profile("write"),
-                  "runtimeWorkspaceRoots": [str(self.project)], "approvalPolicy": "on-request", "model": "test-model"},
+                  "runtimeWorkspaceRoots": [str(self.project)], "approvalPolicy": "on-request",
+                  "approvalsReviewer": "user", "model": "test-model"},
                   "turns": turns, "direct": direct, "fixture_loaded": loaded}
         if active:
-            thread.update(fixture_stale_in_progress=True, fixture_drive=drive or "hold")
+            thread.update(fixture_stale_in_progress=True, fixture_drive_on_read=drive or "hold")
         if parent:
             thread.update(parent_id="native-" + parent, session_id="native-" + parent)
         self.threads[tid] = thread
         task = {"id": name, "thread_id": tid, "project_id": self.project_id, "project": str(self.project),
                 "status": "idle", "model": "test-model", "effort": "medium", "access": "write", "turn_id": None,
-                "verified_generation": 1 if loaded else 0, "approval_mode": "ask", "approvals_reviewer": "user",
+                "session_id": thread.get("session_id", tid), "approval_mode": "ask",
                 "can_accept_direct_input": direct if loaded else True, "created_at": FIXTURE_TIME - 86400, "updated_at": FIXTURE_TIME}
         if parent:
             task.update(parent_task_id=parent, root_task_id=parent, native_child=True)
@@ -116,7 +177,8 @@ class Fixture:
         elif case == "RT-13":
             self.task("T1", "needs_resume", "U1", loaded=False)
         elif case in ("RT-25", "RT-26"):
-            self.threads["native-root"] = {"id": "native-root", "options": {"cwd": str(self.project)},
+            self.threads["native-root"] = {"id": "native-root", "options": {
+                                           "cwd": str(self.project), "runtimeWorkspaceRoots": [str(self.project)]},
                                            "name": "Parser investigation", "turns": []}
         elif case == "RT-28":
             (self.project / "metadata").mkdir()
@@ -127,17 +189,23 @@ class Fixture:
             # one allocation site, while the real fake-native request is outstanding.
             request = REQUESTS.get(case, (None,))[0]
             if request:
-                with patch("codex_local_mcp.service.uuid", SimpleNamespace(uuid4=lambda: request)):
+                with patch("codex_local_mcp.approvals.uuid", SimpleNamespace(uuid4=lambda: request)):
                     await self.start_native()
                     async with self.service.changed:
                         await asyncio.wait_for(self.service.changed.wait_for(lambda: self.store.request_count() == 1), 15)
-                if request == "RA1":
-                    # Its native command includes the physical cwd. Expose the
-                    # same digest over the virtual cwd to each policy. The
-                    # broker retains its original proposal and authority checks.
+                if request in ("RA1", "RF1"):
+                    # Verified commands and patch proposals bind their physical
+                    # cwd. Virtualize only the displayed digest across trials.
                     req = self.store.get("requests", request)
-                    canonical = [req["generation"], req["method"], self.virtual(req["params"])]
-                    self.path_aliases[req["proposal_hash"]] = hashlib.sha256(compact(canonical)).hexdigest()
+                    params = req["params"]
+                    if request == "RA1":
+                        canonical = [req["generation"], req["method"], params]
+                    else:
+                        canonical = {"generation": req["generation"], "thread_id": params["threadId"],
+                            "turn_id": params["turnId"], "item_id": params["itemId"], "cwd": str(self.project),
+                            "changes": params["proposedChanges"]}
+                    digest = hashlib.sha256(compact(self.virtual(canonical))).hexdigest()
+                    self.path_aliases[req["proposal_hash"]] = digest
             else:
                 await self.start_native()
         if case == "RT-27":
@@ -164,11 +232,28 @@ class Fixture:
         self.start_claim_log()
 
     async def start_native(self):
+        # Verify loaded owners, parents first. The read checkpoints below
+        # release seeded requests only after the corresponding grants exist.
+        backend = self.service.backend
         await self.service.ensure_backend()
-        self.service.loaded.update(self.loaded)
-        # A request/response barrier puts all earlier startup notifications in
-        # the bridge's event queue. Wait for their handlers before taking a baseline.
-        await self.service.backend.call("thread/loaded/list", {})
+        loaded = await backend.call("thread/loaded/list", {"limit": 100})
+        if set(loaded["data"]) != {"native-" + name for name in self.loaded} or loaded.get("nextCursor"):
+            raise AssertionError("Native fixture load state disagrees with the seeded tasks")
+        for thread_id, thread in self.threads.items():
+            name = thread_id.removeprefix("native-")
+            if name not in self.loaded:
+                continue
+            task = self.service.task(name)
+            snapshot = self.service.trust.snapshot()
+            result = await backend.call("thread/resume", {**thread["options"], "threadId": thread_id,
+                                                          "excludeTurns": True})
+            fields = self.service.verify_thread(task, result, snapshot)
+            verified = self.service.lifecycle.metadata(name, fields)
+            self.service.trust.grant(verified)
+        for thread_id, thread in self.threads.items():
+            if thread.get("fixture_drive_on_read"):
+                await backend.call("thread/read", {"threadId": thread_id, "includeTurns": False})
+        # Wait for earlier native events before recording policy effects.
         async with asyncio.timeout(15):
             while self.service.backend.events.qsize() or self.service.backend._event_in_flight:
                 await asyncio.sleep(0)
@@ -284,7 +369,7 @@ class Fixture:
         """)
 
     async def execute(self, arm, name, arguments):
-        host = mcp.MCP(self.config, "core" if arm.name == "C" else "full")
+        host = ArmAdapter(self.config, arm)
         host.version, host.ready, host.capabilities = VERSION, True, {"elicitation": {"form": {}}}
         self.schema_valid = False
         frames = []
@@ -301,8 +386,12 @@ class Fixture:
             self.schema_valid = True
 
         async def exchange(config, method, *, name, args):
-            assert method == "tool"
             bound = self.bind(name, args)
+            if method == "v04_subagents" and name == "codex_subagents":
+                return await tools.dispatch(self.service, name, bound, child_snapshots=True)
+            if method == "native_discovery" and name == "codex_sessions":
+                return await tools.dispatch(self.service, name, bound, native_discovery=True)
+            assert method == "tool"
             if name == "codex_worktrees":
                 if args.get("action") != "plan" or not self.config.worktrees:
                     raise BridgeError("Only the synthetic worktree plan is available", code="invalid_arguments")
@@ -313,25 +402,8 @@ class Fixture:
 
         host.write = write
         params = {"name": name, "arguments": arguments}
-        if arm.name == "A" and name == "codex_review_request" and "mode" in arguments:
-            # The frozen surface predates mode. Its script uses legacy selectors.
-            exc = BridgeError("Unknown review mode field on frozen surface", code="invalid_arguments")
-            await host.error(1, -32602, str(exc), tools.error_envelope(exc))
-        if arm.name == "D" and name in ("codex_send", "codex_delegate"):
-            # The prototype validates its public schema, then follows the same
-            # dispatch/idempotency path as the standalone canonical operation.
-            try:
-                if name == "codex_delegate":
-                    raise BridgeError("Unknown tool", code="invalid_arguments")
-                descriptor = next(t for t in arm.tools if t["name"] == name)
-                tools.validate(arguments, descriptor["inputSchema"])
-                if arguments.get("mode") == "delegate":
-                    params = {"name": "codex_delegate", "arguments": {k: v for k, v in arguments.items() if k != "mode"}}
-            except BridgeError as exc:
-                await host.error(1, -32602, str(exc), tools.error_envelope(exc))
-        if not frames:
-            with patch.object(mcp, "ensure_broker", connected), patch.object(mcp, "rpc", exchange):
-                await host.call_tool(1, params)
+        with patch.object(mcp, "ensure_broker", connected), patch.object(mcp, "rpc", exchange):
+            await host.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
         frame, = frames
         if "error" in frame:
             return {"ok": False, "rpc_error": frame["error"]}

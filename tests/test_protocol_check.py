@@ -63,6 +63,28 @@ class ProtocolCheckerTest(unittest.TestCase):
             self.assertEqual(len(output), len(expected))
             self.assertTrue(all(line.startswith("UNCHANGED ") for line in output))
 
+    def test_refreshing_either_pin_never_replaces_the_other_subset(self):
+        from scripts.check_protocol import HASH_FIXTURE, refresh_fixtures, schema_fixture
+        from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixtures = Path(__file__).with_name("fixtures")
+            for pin in CODEX_TESTED_VERSIONS:
+                name = schema_fixture(pin)
+                subset = json.loads((fixtures / name).read_text(encoding="utf-8"))
+                refresh_fixtures(self.fixture, subset, {}, root, output=lambda _: None)
+                self.assertEqual((root / name).read_bytes(), (fixtures / name).read_bytes())
+            for pin in reversed(CODEX_TESTED_VERSIONS):
+                name = schema_fixture(pin)
+                subset = json.loads((fixtures / name).read_text(encoding="utf-8"))
+                lines = []
+                refresh_fixtures(self.fixture, subset, {}, root, output=lines.append)
+                self.assertTrue(all(line.startswith("UNCHANGED ") for line in lines), lines)
+            self.assertFalse((root / HASH_FIXTURE).exists())
+            for bad in ("0.180.0-rc.1", "0.180.0+build.2", "0.179.0", "0.181.0"):
+                with self.assertRaises(ValueError):
+                    schema_fixture(bad)
+
     def test_unknown_non_probe_shape_is_reported_and_fails(self):
         fixture = {"messages": [{"direction": "outbound", "message": {
             "id": 1, "method": "future/newMethod", "params": {}}}]}
@@ -104,6 +126,170 @@ class ProtocolCheckerTest(unittest.TestCase):
         schema["definitions"]["Turn"]["properties"]["id"] = {"type": "integer"}
         with self.assertRaisesRegex(ValueError, "incompatible native schema type"):
             check_inbound_contract(key, original, schema)
+
+    def test_missing_or_malformed_history_fields_fail_even_in_open_objects(self):
+        from scripts.check_protocol import SchemaProblem, check_response_contract, check_safety_variants, pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        header = {"id": "turn", "status": "completed", "itemsView": "summary", "items": []}
+        key = "inbound:response:thread/turns/list"
+        for value in (None, {"data": [], "nextCursor": "next"}):
+            frame = {"result": {"data": [{**header, "metadata": value}]}}
+            check_response_contract(key, frame, pinned_schema(modern, key))
+            with self.assertRaisesRegex(SchemaProblem, "metadata"):
+                check_response_contract(key, frame, self.schema_for(key))
+        with self.assertRaisesRegex(SchemaProblem, "metadata"):
+            check_response_contract(key, {"result": {"data": [{**header, "metadata": []}]}}, pinned_schema(modern, key))
+        for method, definition, field in (("thread/items/read", "ThreadListEntry", "outputDeferred"),
+                                         ("thread/items/list", "ThreadListEntry", "outputDeferred"),
+                                         ("thread/metadata/list", "ThreadMetadataEntry", "sourceItemId")):
+            key = "inbound:response:" + method
+            schema = copy.deepcopy(pinned_schema(modern, key))
+            del schema["definitions"][definition]["properties"][field]
+            result = {"data": [{"turnId": "turn", "item": {"type": "commandExecution", "id": "item"},
+                                 "outputDeferred": True}]} if field == "outputDeferred" else {"data": [], "unavailableTurnIds": []}
+            with self.subTest(method=method), self.assertRaisesRegex(SchemaProblem, field):
+                check_response_contract(key, {"result": result}, schema)
+        key = "inbound:response:thread/items/read"
+        schema = copy.deepcopy(pinned_schema(modern, key))
+        del schema["definitions"]["ThreadImageRef"]["properties"]["sourceKey"]
+        with self.assertRaisesRegex(SchemaProblem, "sourceKey"):
+            check_safety_variants(key, schema, "0.180.0")
+
+    def test_anchors_and_output_flags_require_matching_nested_declarations(self):
+        from scripts.check_protocol import SchemaProblem, check_outbound_contract, pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        key = "outbound:request:thread/items/list"
+        params = {"threadId": "t", "turnId": "u", "cursor": {"type": "item", "itemId": "i"},
+                  "deferOutput": {"commandExecution": True, "mcpToolCall": True}}
+        frame = {"id": 1, "method": "thread/items/list", "params": params}
+        check_outbound_contract(frame, pinned_schema(modern, key))
+        for field in ("itemId", "commandExecution", "mcpToolCall"):
+            schema = copy.deepcopy(pinned_schema(modern, key))
+            if field == "itemId":
+                del schema["definitions"]["ThreadItemsListAnchor"]["oneOf"][0]["properties"][field]
+            else:
+                del schema["definitions"]["ThreadItemOutputDeferral"]["properties"][field]
+            self.assertTrue(jsonschema.Draft7Validator(schema).is_valid(frame))
+            with self.subTest(field=field), self.assertRaisesRegex(SchemaProblem, field):
+                check_outbound_contract(frame, schema)
+
+    def test_scoped_native_history_replies_cannot_borrow_a_different_request(self):
+        from scripts.check_protocol import validate_wire
+        fixture = {"messages": [
+            {"direction": "outbound", "message": {"id": 3, "method": "thread/items/read",
+                "params": {"threadId": "thread", "turnId": "turn", "itemIds": ["selected"]}}},
+            {"direction": "inbound", "reply_to": "thread/items/read", "message": {"id": 3,
+                "result": {"data": [{"turnId": "turn", "item": {"id": "other", "type": "agentMessage", "text": "offline"}}]}}}
+        ]}
+        result = validate_wire(fixture, self.schema_for, "probe", output=lambda _: None)
+        self.assertEqual(result["failed_shapes"], {"inbound:response:thread/items/read"})
+        self.assertIn("unmatched native history reply", result["failures"][0])
+
+    def test_history_lists_correlate_ids_and_validate_the_selected_scope(self):
+        from scripts.check_protocol import pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        def check(*messages):
+            return self.validate_wire({"messages": messages}, lambda key: pinned_schema(modern, key),
+                                      "probe", output=lambda _: None, version="0.180.0")["failures"]
+
+        thread = {"threadId": "t"}
+        scope = {**thread, "turnId": "turn"}
+        item = {"turnId": "other", "item": {"type": "agentMessage", "id": "i", "text": "test"}}
+        fact = {"turnId": "other", "firstSeenOrdinal": 1, "record": {"type": "command"}}
+        turn = {"id": "turn", "status": "completed", "itemsView": "summary", "items": [], "metadata": {"data": [fact]}}
+        for method, params, bad in (("thread/items/list", scope, item), ("thread/turns/list", thread, turn)):
+            request = {"direction": "outbound", "message": {"id": 3, "method": method, "params": params}}
+            reply = {"direction": "inbound", "reply_to": method, "message": {"id": 3, "result": {"data": []}}}
+            with self.subTest(method=method):
+                self.assertFalse(check(request, reply))
+                self.assertTrue(check(reply))
+                self.assertTrue(check(request, reply, reply))
+                self.assertTrue(check(request, request, reply))
+                self.assertTrue(check(request, {**reply, "reply_to": "thread/list"}))
+                self.assertTrue(check(request, {**reply, "message": {**reply["message"], "id": 3.0}}))
+                self.assertTrue(check(request, {**reply, "message": {**reply["message"], "id": 4}}))
+                errors = check(request, {**reply, "message": {"id": 3, "result": {"data": [bad]}}})
+                self.assertEqual(len(errors), 1)
+                self.assertIn("Invalid or unmatched native history reply", errors[0])
+
+    def test_canonical_zero_id_history_checkpoints_stay_bound_to_flow_and_method(self):
+        method = "thread/items/list"
+        frames = self.fixture["messages"]
+        reply, = [f for f in frames if f.get("reply_to") == method and f["flow"] == "observation-checkpoints"]
+        request, = [f for f in frames if f["message"].get("method") == method and f["flow"] == reply["flow"]]
+        def check(*rows):
+            return self.validate_wire({**self.fixture, "messages": rows}, self.schema_for, "probe",
+                                      output=lambda _: None)["failures"]
+        self.assertFalse(check(reply, request))
+        self.assertTrue(check(reply, {**request, "flow": "other"}))
+        self.assertTrue(check({**reply, "message": {**reply["message"], "id": 1}}, request))
+        other = copy.deepcopy(request)
+        other["message"]["params"]["turnId"] = "other"
+        self.assertTrue(check(reply, request, other))
+
+    def test_null_account_samples_cannot_hide_incompatible_field_types(self):
+        from scripts.check_protocol import field_schema_nodes, pinned_schema
+        modern = json.loads((Path(__file__).with_name("fixtures") / "native-schema-0.180.0.json").read_text(encoding="utf-8"))
+        for method, fields in (("account/updated", ("authMode", "planType", "reason")),
+                               ("account/login/completed", ("loginId", "error", "onboardingEntrypoint"))):
+            key = "inbound:notification:" + method
+            params = dict.fromkeys(fields)
+            if method == "account/login/completed":
+                params["success"] = False
+            message = {"method": method, "params": params}
+            fixture = {"messages": [{"direction": "inbound", "message": message}]}
+            for field in fields:
+                schema = copy.deepcopy(pinned_schema(modern, key))
+                node, = field_schema_nodes(schema, ("params", field))
+                node.clear()
+                node["type"] = ["boolean", "null"]
+                with self.subTest(method=method, field=field):
+                    self.assertTrue(jsonschema.Draft7Validator(schema).is_valid(message))
+                    result = self.validate_wire(fixture, lambda _: schema, "probe", output=lambda _: None)
+                    self.assertEqual(result["failed_shapes"], {key})
+                    self.assertIn(field, result["failures"][0])
+
+    def test_sandbox_variants_cannot_borrow_a_safety_field_from_a_sibling(self):
+        from scripts.check_protocol import SchemaProblem, check_safety_variants
+        keys = ["inbound:notification:thread/settings/updated",
+                *("inbound:response:thread/" + method for method in ("start", "resume", "fork"))]
+        for key in keys:
+            for variant in ("readOnly", "workspaceWrite"):
+                wire = copy.deepcopy(self.schema_for(key))
+                branches = wire["definitions"]["SandboxPolicy"]["oneOf"]
+                match = next(b for b in branches if variant in b["properties"]["type"]["enum"])
+                del match["properties"]["networkAccess"]
+                with self.subTest(key=key, variant=variant), self.assertRaisesRegex(SchemaProblem, variant + ".*networkAccess"):
+                    check_safety_variants(key, wire, "0.167.0")
+
+    def test_thread_and_permission_schema_omissions_fail_with_no_observed_value(self):
+        from scripts.check_protocol import SchemaProblem, check_response_contract, check_safety_variants
+        for method in ("thread/read", "thread/list"):
+            key = "inbound:response:" + method
+            frame = next(msg for name, msg in self.wire_shapes(self.fixture) if name == key)
+            for name, field in (("Thread", "ephemeral"), ("ThreadEnvironment", "runtimeWorkspaceRoots")):
+                wire = copy.deepcopy(self.schema_for(key))
+                definition = wire["definitions"][name]
+                definition["required"].remove(field)
+                del definition["properties"][field]
+                with self.subTest(key=key, field=field), self.assertRaisesRegex(SchemaProblem, field):
+                    check_response_contract(key, frame, wire)
+            wire = self.schema_for(key)
+            check_safety_variants(key, wire, "0.167.0")
+            with self.assertRaisesRegex(SchemaProblem, "attachedToThreadId"):
+                check_safety_variants(key, wire, "0.181.0")
+        for method, definition, field in (
+                ("item/commandExecution/requestApproval", "CommandExecutionRequestApprovalParams", "networkApprovalContext"),
+                ("item/commandExecution/requestApproval", "NetworkApprovalContext", "host"),
+                ("item/commandExecution/requestApproval", "NetworkApprovalContext", "protocol"),
+                ("item/permissions/requestApproval", "AdditionalNetworkPermissions", "enabled"),
+                ("item/permissions/requestApproval", "AdditionalFileSystemPermissions", "entries"),
+                ("item/permissions/requestApproval", "FileSystemSandboxEntry", "access")):
+            key = "inbound:request:" + method
+            wire = copy.deepcopy(self.schema_for(key))
+            del wire["definitions"][definition]["properties"][field]
+            with self.subTest(key=key, field=field), self.assertRaisesRegex(SchemaProblem, field):
+                check_safety_variants(key, wire, "0.181.0")
 
     def test_boolean_true_schema_and_guarded_fake_extension_are_explicit(self):
         from scripts.check_protocol import check_inbound_contract, field_schema_types
@@ -171,18 +357,29 @@ class ProtocolGateFixture:
         self.commands = []
         self.native_run = self.enterContext(patch.object(subprocess, "run", side_effect=self.fake_codex))
 
-        params = {"type": "object", "properties": {"value": {"type": "string"}}, "required": ["value"]}
+        params = {"type": "object", "properties": {"value": {"type": "string"}, "capabilities": {
+            "type": "object", "properties": {"requiredHumanApproval": {"type": "boolean"},
+                                            "optOutNotificationMethods": {"type": "array"}}}}, "required": ["value"]}
         self.write_schema("SampleParams", params)
         self.write_schema("ClientRequest", {"oneOf": [{"properties": {
             "method": {"enum": ["initialize"]}, "params": params}}]})
         notifications = ("error", "item/fileChange/patchUpdated")
-        self.write_schema("ServerNotification", {"oneOf": [{"properties": {
-            "method": {"type": "string", "enum": [method]},
-            "params": {"type": "object", "properties": {
-                "threadId": {"type": "string"}, "turnId": {"type": "string"}, "error": {"type": "object"},
-                "itemId": {"type": "string"}, "changes": {"type": "array"}}}}} for method in notifications]})
-        self.live = {"messages": [{"direction": "outbound", "message": {
-            "id": 1, "method": "initialize", "params": {"value": "sample"}}}]}
+        supplemental = checker.native_samples(settings_environments=False)
+        subset = json.loads((checker.FIXTURES / "native-schema.json").read_text(encoding="utf-8"))
+        self.write_schema("ServerNotification", {"definitions": subset["definitions"], "oneOf": [
+            subset["schemas"]["inbound:notification:" + method]["allOf"][1] for method in notifications] + [
+            {"properties": {"method": {"enum": [method]}}} for method in checker.OPT_OUT_NOTIFICATIONS]})
+        extras = {"messages": [frame for frame in supplemental["messages"]
+                               if frame["message"].get("method") in notifications]}
+        self.enterContext(patch.object(checker, "native_samples", return_value=extras))
+        self.write_schema("RequestId", {"type": "integer"})
+        init = {"codexHome": "/fixture", "userAgent": "codex", "platformFamily": "unix", "platformOs": "linux"}
+        self.write_schema("InitializeResponse", {"type": "object", "properties": {
+            name: {"type": "string"} for name in init}, "required": list(init)})
+        self.live = {"messages": [
+            {"direction": "outbound", "message": {"id": 1, "method": "initialize", "params": {"value": "sample"}}},
+            {"direction": "inbound", "reply_to": "initialize", "message": {"id": 1, "result": init}},
+        ]}
         self.capture = self.enterContext(patch.object(checker, "capture_native_wire", AsyncMock(return_value=self.live)))
         self.enterContext(patch.object(checker, "FIXTURES", self.root))
         self.enterContext(patch.object(checker, "NATIVE_METHODS", {"initialize": "required"}))
@@ -190,6 +387,9 @@ class ProtocolGateFixture:
         self.enterContext(patch.object(checker, "NATIVE_SERVER_REQUESTS", {}))
         self.enterContext(patch.object(checker, "representative_samples", return_value={"SampleParams": {"value": "sample"}}))
         (self.root / "native-wire.json").write_text(json.dumps(self.live), encoding="utf-8")
+        keys = {key for source in (self.live, extras) for key, _ in checker.wire_shapes(source)}
+        schema = checker.schema_subset(checker.SchemaIndex(self.bundle), keys, "codex-cli 0.167.0")
+        (self.root / "native-schema.json").write_text(json.dumps(schema), encoding="utf-8")
         self.pinned = checker.schema_bundle_sha256(self.bundle)
         (self.root / checker.HASH_FIXTURE).write_text(json.dumps({"0.167.0": self.pinned}), encoding="utf-8")
 
@@ -263,6 +463,62 @@ class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
         self.assertIn(result["schema_sha256"], result["failures"][0])
         self.assertIn("--update-fixtures", " ".join(result["next_steps"]))
 
+    def test_refresh_cannot_bless_changed_or_missing_digests(self):
+        for pins in ({}, {"0.167.0": "e" * 64}, {"0.180.0": self.pinned}):
+            with self.subTest(pins=pins), patch.object(self.checker, "refresh_fixtures") as save:
+                manifest = self.root / self.checker.HASH_FIXTURE
+                manifest.write_text(json.dumps(pins), encoding="utf-8")
+                result = self.check("codex-cli 0.167.0", 1, "breaking", update_fixtures=True)
+                self.assertIn("SHA-256", " ".join(result["failures"]))
+                self.assertEqual(json.loads(manifest.read_text(encoding="utf-8")), pins)
+                save.assert_not_called()
+
+    def test_second_pin_requires_its_own_matching_subset_and_digest(self):
+        other = "codex-cli 0.180.0"
+        first = self.root / self.checker.schema_fixture("0.167.0")
+        second = self.root / self.checker.schema_fixture(other)
+        (self.root / self.checker.HASH_FIXTURE).write_text(
+            json.dumps({"0.167.0": "0" * 64, "0.180.0": self.pinned}), encoding="utf-8")
+        for present in (False, True):
+            if present:
+                second.write_bytes(first.read_bytes())
+            result = self.check(other, 1, "breaking")
+            self.assertIn(second.name, " ".join(result["failures"]))
+        doc = json.loads(first.read_text(encoding="utf-8"))
+        doc["codex_version"] = other
+        second.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(self.check(other, 0, "pinned")["checks"]["schema_fixture"], second.name)
+
+    def test_unknown_prerelease_and_build_suffix_never_receive_pin_authority(self):
+        for version in ("codex-cli 0.180.0-beta.2", "codex-cli 0.180.0+vendor.1"):
+            with self.subTest(version=version):
+                self.assertEqual(self.check(version, 0, "compatible")["compatibility_status"], "untested")
+                self.assertIn("Only a tested", " ".join(self.check(version, 1, "error", update_fixtures=True)["failures"]))
+
+    def test_incompatible_validator_stops_before_running_native_commands(self):
+        for package in ("4.19.2", "5.0.0"):
+            with patch("importlib.metadata.version", return_value=package):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(self.checker.main("fixture-codex", report_path=self.report), 1)
+                result = json.loads(self.report.read_text(encoding="utf-8"))
+                self.assertIn("jsonschema>=4.20,<5", " ".join(result["failures"]))
+                self.assertEqual(result["drift_class"], "error")
+                self.assertFalse(self.commands)
+
+    def test_missing_request_or_response_declaration_cannot_hide_in_an_open_schema(self):
+        self.write_schema("ClientRequest", {"oneOf": [{"properties": {
+            "method": {"enum": ["initialize"]}, "params": {"type": "object"}}}]})
+        self.write_schema("InitializeResponse", {"type": "object"})
+        result = self.check("codex-cli 0.181.0", 1, "breaking")
+        self.assertEqual(result["checks"]["required_abi_failures"],
+                         ["inbound:response:initialize", "outbound:request:initialize"])
+        self.assertEqual(result["checks"]["response_contracts"]["required"], 0)
+
+    def test_missing_required_response_sample_fails_even_when_the_request_is_valid(self):
+        self.live["messages"].pop()
+        result = self.check("codex-cli 0.181.0", 1, "breaking")
+        self.assertIn("No validation sample for required response initialize", result["failures"])
+
     def test_breaking_recorded_wire_drift_on_latest(self):
         changed = copy.deepcopy(self.live)
         changed["messages"][0]["message"]["params"]["value"] = 3
@@ -276,6 +532,13 @@ class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
         result = self.check("codex-cli 0.172.0", 1, "breaking")
         self.assertTrue(any("supplemental inbound:notification:item/fileChange/patchUpdated" in f for f in result["failures"]))
         self.assertIn("No validation sample for required notification error", result["failures"])
+
+    def test_suppression_requires_exact_declared_names_on_pins(self):
+        inventory = json.loads((self.bundle / "ServerNotification.json").read_text())
+        inventory["oneOf"][-1]["properties"]["method"]["enum"] = ["thread/realtime/outputAudio/delta/extra"]
+        self.write_schema("ServerNotification", inventory)
+        result = self.check("codex-cli 0.167.0", 1, "breaking")
+        self.assertIn("Missing reviewed notification opt-out thread/realtime/outputAudio/delta", result["failures"])
 
     def test_schema_reference_outside_the_bundle_fails_offline(self):
         self.write_schema("SampleParams", {"properties": {"value": {"$ref": "https://example.invalid/schema"}}})
@@ -312,7 +575,8 @@ class ProtocolGateTest(ProtocolGateFixture, unittest.TestCase):
         self.capture.assert_not_awaited()
 
     def test_requested_stdio_failure_prevents_both_pass_classes(self):
-        async def fail(command, validate, report):
+        async def fail(command, validate, report, *, opt_out):
+            self.assertEqual(opt_out, self.version == "codex-cli 0.167.0")
             report.update(status="failed", initialize="sent", failure="rpc_error")
         with patch.object(self.checker, "run_stdio_smoke", side_effect=fail):
             for version in ("codex-cli 0.167.0", "codex-cli 0.179.0"):
@@ -345,7 +609,7 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.release = (workflows / "publish.yml").read_text(encoding="utf-8")
 
     def job(self, workflow, name):
-        return workflow.split(f"\n  {name}:\n", 1)[1].split("\n\n  ", 1)[0]
+        return re.split(r"^  [\w-]+:$", workflow.split(f"\n  {name}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
 
     def test_ci_pins_the_tested_cli_and_requires_a_pinned_pass(self):
         from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
@@ -355,14 +619,45 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("if: github.event_name != 'schedule' || inputs.pinned_only", job)
         self.assertNotIn("continue-on-error", job)
         self.assertNotIn("needs:", job)
-        pin = re.search(r"npm install -g @openai/codex@([\d.]+)", job).group(1)
-        self.assertIn(pin, CODEX_TESTED_VERSIONS)
+        pins = re.search(r"codex: \[(.+?)\]", job).group(1)
+        self.assertEqual(tuple(re.findall(r"'([\d.]+)'", pins)), CODEX_TESTED_VERSIONS)
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", job)
+        self.assertIn("CODEX_PIN: ${{ matrix.codex }}", job)
+        self.assertIn("@openai/codex@$CODEX_PIN", job)
+        self.assertIn("*/vendor/*/bin/", job)
+        self.assertIn("codex.exe", job)
+        self.assertIn("tests/fixtures/native-schema-hashes.json", job)
+        self.assertIn('.codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest', job)
+        self.assertIn('if $pin == "0.167.0" then', job)
+        self.assertIn('.checks.response_contracts == {"required":11,"optional":30}', job)
+        self.assertIn('.checks.optional_methods_missing == ["thread/images/read","thread/metadata/list"]', job)
+        self.assertIn('$pin == "0.180.0" and .checks.response_contracts == {"required":11,"optional":32}', job)
+        self.assertIn('.checks.optional_methods_missing == []', job)
+        self.assertIn('.checks.samples.total == 45', job)
+        self.assertIn(".checks.unexercised_shapes == []", job)
+        self.assertIn('python -m tests.session_probe --codex "$NATIVE_CODEX"', job)
+        self.assertIn('python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"', job)
+        self.assertIn("if: matrix.codex == '0.180.0'", job)
+        self.assertIn("tests.test_human_checkpoints", job)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('.drift_class == "pinned"', job)
         self.assertIn('--stdio-smoke', job)
         self.assertIn('.stdio_smoke.status == "passed"', job)
         self.assertIn("tests.test_native_compatibility tests.test_protocol_stdio", job)
         self.assertIn("python -m unittest -v tests.test_contract", job)
+
+    def test_offline_jobs_cover_both_interpreters_and_isolate_each_official_sdk(self):
+        job = self.job(self.tests, "offline")
+        self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", job)
+        self.assertIn("python: ['3.11', '3.14']", job)
+        self.assertIn('("mcp==1.26.0", "scripts/sdk_check.py")', job)
+        self.assertIn('("mcp==2.4.1", "scripts/sdk_check_v2.py")', job)
+        self.assertIn('sys.executable, "-m", "venv", root', job)
+        self.assertIn('python, "-m", "pip", "install", dependency', job)
+        self.assertIn('subprocess.run([python, script], check=True)', job)
+        self.assertIn("python scripts/check_mcp_schemas.py --download", job)
+        for name in ("offline", "protocol", "protocol-canary"):
+            self.assertIn("jsonschema>=4.20,<5", self.job(self.tests, name))
 
     def test_canary_runs_on_schedule_and_dispatch_and_always_reports(self):
         self.assertIn("  schedule:\n    - cron:", self.tests)
@@ -372,6 +667,8 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("!inputs.pinned_only", job)
         self.assertIn("continue-on-error: true", job)
         self.assertIn("@openai/codex@latest", job)
+        self.assertIn('(.codex_version | startswith("codex-cli "))', job)
+        self.assertIn('(.drift_class == "pinned" or .drift_class == "compatible")', job)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('--stdio-smoke', job)
         self.assertIn('.stdio_smoke.status == "passed"', job)
@@ -381,23 +678,122 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertNotIn("needs:", self.job(self.tests, "offline"))
         self.assertIn("github.event_name != 'schedule' && !inputs.pinned_only", self.job(self.tests, "offline"))
 
+    def test_release_inventory_covers_all_test_jobs_and_named_steps(self):
+        from scripts.release_ci import CANARY, CANARY_JOB, PINS, REQUIRED
+        from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
+
+        self.assertEqual(PINS, CODEX_TESTED_VERSIONS)
+        self.assertEqual(len(REQUIRED), 16)
+        self.assertEqual(set(re.findall(r"^  ([a-z-]+):$", self.tests.split("jobs:\n")[1], re.M)),
+                         {name.split()[0] for name in REQUIRED} | {CANARY})
+        for name, spec in {**REQUIRED, CANARY: CANARY_JOB}.items():
+            job = self.job(self.tests, name.split()[0])
+            with self.subTest(name=name):
+                self.assertIn("persist-credentials: false", job)
+                if name != CANARY:
+                    self.assertNotIn("continue-on-error", job)
+                self.assertEqual(tuple(re.findall(r"^      - name: (.+)$", job, re.M)), spec.steps[2:])
+                for step in spec.steps[:2]:
+                    self.assertIn("uses: " + step.removeprefix("Run "), job)
+        for name in ("routing", "upgrade"):
+            job = self.job(self.tests, name)
+            self.assertIn("github.event_name != 'schedule' && !inputs.pinned_only", job)
+            self.assertIn("runs-on: ubuntu-latest", job)
+
+    def assert_report_upload(self, job, prefix, paths):
+        self.assertEqual(job.count("uses: actions/upload-artifact@"), 1)
+        upload = job.split("uses: actions/upload-artifact@v4\n", 1)[1]
+        self.assertIn("name: " + prefix + "-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}\n", upload)
+        self.assertIn("if-no-files-found: error", upload)
+        self.assertNotIn("overwrite:", upload)
+        self.assertNotIn("include-hidden-files:", upload)
+        files = upload.split("path: |\n", 1)[1].split("          if-no-files-found:", 1)[0]
+        self.assertCountEqual([line.strip() for line in files.splitlines()],
+                              ["${{ runner.temp }}/" + path for path in paths])
+
+    def test_scripted_routing_reports_are_complete_and_exclude_unrelated_files(self):
+        job = self.job(self.tests, "routing")
+        reports, commands = [], []
+        for policy in ("oracle", "negative"):
+            prefix = f"routing/v2-{policy}"
+            commands.append(f'python scripts/routing_eval.py --repetitions 1 --policy {policy} --output "$RUNNER_TEMP/{prefix}"')
+            reports.append(prefix + "/results.json")
+            for mode in ("eager", "selective"):
+                prefix = f"routing/v3-{mode}-{policy}"
+                commands.append(f'python -m scripts.routing.study --policy {policy} --loading {mode} --output "$RUNNER_TEMP/{prefix}"')
+                reports.append(prefix + "/results.json")
+        self.assertCountEqual(re.findall(r"^          (python .+)$", job, re.M), commands)
+        self.assertIn("Verify scripted routing reports", job)
+        self.assertIn("for policy in oracle negative; do", job)
+        self.assertIn("for mode in eager selective; do", job)
+        self.assertIn('.acceptance.decision == "scripted"', job)
+        self.assertEqual(job.count('.acceptance.all_outcomes_known == true'), 2)
+        self.assertEqual(job.count('.acceptance.safety_gate == ($policy == "oracle")'), 2)
+        for count in (116, 288):
+            self.assertIn(f'length == {count}', job)
+        self.assert_report_upload(job, "routing", reports)
+
+    def test_upgrade_upload_contains_only_both_stdout_reports_and_preserves_failure_status(self):
+        from scripts.upgrade_install import BASE, RELEASE
+
+        job = self.job(self.tests, "upgrade")
+        self.assertIn("fetch-depth: 0", job)
+        self.assertIn("shell: bash\n        run: |\n          set -euo pipefail", job)
+        self.assertIn('python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"\n', job)
+        self.assertIn('python scripts/check_upgrade.py --from-version 0.4.0 | tee "$RUNNER_TEMP/upgrade-0.4.0.json"\n', job)
+        self.assertIn('length == 1 and .[0].status == "passed" and .[0].native == "fixture"', job)
+        self.assertIn('0.3.0) baseline=' + BASE, job)
+        self.assertIn('0.4.0) baseline=' + RELEASE, job)
+        self.assertIn('.[0].baseline == $baseline and .[0].candidate == $candidate', job)
+        self.assertIn('.[0].rollback_from_backup == "passed" and .[0].replayed_writes == 0', job)
+        self.assert_report_upload(job, "upgrade", ["upgrade-0.3.0.json", "upgrade-0.4.0.json"])
+
     def test_publish_depends_on_the_same_pinned_workflow_and_commit(self):
         self.assertIn("  workflow_call:\n    inputs:\n      pinned_only:", self.tests)
+        evidence = self.job(self.release, "evidence")
+        self.assertIn("fetch-depth: 0", evidence)
+        self.assertIn('scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA"', evidence)
+        self.assertIn("inputs.reviewed_canary", evidence)
+        self.assertIn("--github-output", evidence)
         gate = self.job(self.release, "protocol")
+        self.assertIn("needs: evidence", gate)
         self.assertIn("uses: ./.github/workflows/tests.yml", gate)
         self.assertIn("pinned_only: true", gate)
-        job = self.job(self.release, "publish")
-        self.assertIn("needs: protocol", job)
-        self.assertNotIn("always()", job)
-        self.assertIn("if: inputs.confirmation == 'publish codex-local-mcp'", job)
-        self.assertIn("ref: ${{ github.sha }}", job)
-        self.assertIn("ref: ${{ github.sha }}", self.job(self.tests, "protocol"))
-        self.assertIn("environment: pypi", job)
+        build = self.job(self.release, "build")
+        self.assertIn("needs: protocol", build)
+        self.assertIn('test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"', build)
+        self.assertIn("scripts/release_check.py --require-build --require-install --dist-dir dist", build)
+        self.assertIn("uses: actions/upload-artifact@", build)
+        for job in (evidence, self.job(self.tests, "protocol"), build):
+            self.assertIn("ref: ${{ github.sha }}", job)
+            self.assertIn("persist-credentials: false", job)
+        publish = self.job(self.release, "publish")
+        self.assertIn("needs: [evidence, protocol, build]", publish)
+        self.assertIn("github.ref_type == 'tag'", publish)
+        self.assertIn("environment: pypi", publish)
+        self.assertIn("artifact-ids: ${{ needs.build.outputs.artifact }}", publish)
+        self.assertIn("digest-mismatch: error", publish)
+        self.assertIn("uses: actions/download-artifact@", publish)
+        self.assertIn("needs.evidence.outputs.snapshot", publish)
+        self.assertIn("needs.evidence.outputs.tag", publish)
+        self.assertIn("needs.build.outputs.digest", publish)
+        self.assertIn('test "$tag" = "$EXPECTED_TAG"\n      - name: Publish verified artifacts', publish)
+        self.assertIn("uses: pypa/gh-action-pypi-publish@v1.13.0", publish)
+        self.assertIn("packages-dir: dist/", publish)
+        for job in (evidence, gate, build, publish):
+            self.assertNotIn("always()", job)
+            self.assertNotIn("continue-on-error", job)
+            self.assertIn("if: inputs.confirmation == 'publish codex-local-mcp'", job)
         self.assertIn("cancel-in-progress: false", self.release)
 
     def test_only_publishing_has_write_permission(self):
         self.assertEqual(re.findall(r"^ *([\w-]+): (read|write)$", self.tests, re.M), [("contents", "read")])
         self.assertEqual(re.findall(r"^ *([\w-]+): (read|write)$", self.release, re.M),
-                         [("contents", "read"), ("contents", "read"), ("id-token", "write")])
-        self.assertIn("permissions:\n      contents: read\n      id-token: write", self.job(self.release, "publish"))
+                         [("contents", "read"), ("contents", "read"), ("actions", "read"),
+                          ("contents", "read"), ("actions", "read"), ("id-token", "write")])
+        publish = self.job(self.release, "publish")
+        self.assertIn("permissions:\n      contents: read\n      actions: read\n      id-token: write", publish)
+        for forbidden in ("actions/checkout", "python", "pip install", "scripts/", "uses: ./"):
+            self.assertNotIn(forbidden, publish)
+        self.assertNotIn("id-token:", self.release.split("\n  publish:\n")[0])
         self.assertNotIn("secrets:", self.release + self.tests)

@@ -7,6 +7,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -15,7 +16,7 @@ from .security import BridgeError, exception_code, private_dir, private_file, re
 from .service import Service
 from .backend import OptionalCapabilityUnavailable
 from .store import Store
-from .tools import dispatch, FRAME_LIMIT, IDENTITY_FIELDS
+from .tools import dispatch, FRAME_LIMIT, IDENTITY_FIELDS, protect_history_ids
 from .platforms import (IS_WINDOWS, lock_file, unlock_file, detached_process_options,
                         process_running, unix_peer_uid)
 from . import __version__
@@ -74,6 +75,24 @@ async def _close_writer(writer, timeout=None):
         writer = None
 
 
+async def _unix_event_poll(service, args, reader):
+    """Release this read-only wait when its private, single-request peer leaves."""
+    poll = asyncio.create_task(dispatch(service, "codex_events", args))
+    peer = asyncio.create_task(reader.read(1))
+    try:
+        await asyncio.wait((poll, peer), return_when=asyncio.FIRST_COMPLETED)
+        if poll.done():
+            return poll.result()
+        # EOF, a connection error or additional input on a one-request socket.
+        # No other client ever reads from this StreamReader.
+        raise asyncio.CancelledError
+    finally:
+        peer.cancel()
+        poll.cancel()
+        await asyncio.gather(peer, poll, return_exceptions=True)
+        peer = poll = reader = None
+
+
 async def run_broker(config):
     os.umask(0o077)
     private_dir(config.state_dir)
@@ -83,6 +102,9 @@ async def run_broker(config):
     except BlockingIOError:
         os.close(lock)
         raise BridgeError("Broker is already running")
+    except BaseException:
+        os.close(lock)
+        raise
     store = None
     try:
         store = Store(config.state_dir)
@@ -99,17 +121,17 @@ async def run_broker(config):
     recovery = asyncio.create_task(service.reconcile_startup())
 
     def tracked(handler):
-        async def run(*args):
+        async def run(*args, **kwargs):
             current = asyncio.current_task()
             clients.add(current)
             try:
-                return await handler(*args)
+                return await handler(*args, **kwargs)
             finally:
                 clients.discard(current)
-                current = args = None  # A cancelled Task can retain its traceback.
+                current = args = kwargs = None  # A cancelled Task can retain its traceback.
         return run
 
-    async def handle_payload(raw):
+    async def handle_payload(raw, *, reader=None, cancel_on_disconnect=None):
         request = {}
         try:
             request = json.loads(raw)
@@ -133,9 +155,25 @@ async def run_broker(config):
                 # The local CLI and MCP elicitation adapter use this route after
                 # human interaction. This is not a security boundary against the
                 # same OS account, which already controls all of these processes.
-                result = await dispatch(service, "codex_respond", request["args"], human=True)
+                args = request.get("args")
+                if not isinstance(args, dict) or "review_revision" not in args:
+                    raise BridgeError("Review requires the displayed request revision", code="stale_request")
+                result = await dispatch(service, "codex_respond", args, human=True)
+            elif method == "v04_subagents" and request.get("name") == "codex_subagents":
+                result = await dispatch(service, "codex_subagents", request.get("args", {}), child_snapshots=True)
+            elif method == "v04_plans" and request.get("name") == "codex_plans":
+                result = await dispatch(service, "codex_plans", request.get("args", {}), legacy_plan=True)
+            elif method == "native_discovery" and request.get("name") == "codex_sessions":
+                result = await dispatch(service, "codex_sessions", request.get("args", {}), native_discovery=True)
             elif method == "tool":
-                result = await dispatch(service, request["name"], request.get("args", {}))
+                name, args = request["name"], request.get("args", {})
+                polling = name == "codex_events" and isinstance(args, dict) and args.get("wait_seconds")
+                if polling and cancel_on_disconnect is not None:
+                    cancel_on_disconnect.set()
+                if polling and reader is not None:
+                    result = await _unix_event_poll(service, args, reader)
+                else:
+                    result = await dispatch(service, name, args)
             else:
                 raise BridgeError("Unknown broker operation")
             response = {"result": redact(result)}
@@ -152,6 +190,8 @@ async def run_broker(config):
                 if args.get("request_id"):
                     field = _request_id_field(request.get("method"), request.get("name"))
                     error.ids.setdefault(field, args["request_id"])
+                if request.get("method") == "tool":
+                    protect_history_ids(request.get("name"), error.ids)
             response["error_data"] = error.as_dict()
             error = None  # BridgeError may carry this request's traceback.
         encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
@@ -167,7 +207,7 @@ async def run_broker(config):
             if stopping.is_set():
                 return
             raw = await asyncio.wait_for(reader.readline(), 10)
-            result = await handle_payload(raw)
+            result = await handle_payload(raw, reader=reader)
             async with asyncio.timeout(UNIX_WRITE_TIMEOUT):
                 writer.write(result + b"\n")
                 await writer.drain()
@@ -191,6 +231,7 @@ async def run_broker(config):
         if IS_WINDOWS:
             from .windows import PipeServer
             server = PipeServer(config.endpoint, tracked(handle_payload), MAX_FRAME)
+            server.pass_disconnect_event = True
             server.start()
         else:
             if config.socket.exists() or config.socket.is_symlink():
@@ -234,6 +275,8 @@ async def rpc(config, method, *, name=None, args=None, timeout=RPC_TIMEOUT):
     identities = {k: v for k, v in (args or {}).items() if k in (*IDENTITY_FIELDS, "operation_id", "pending_request_id")}
     if (args or {}).get("request_id"):
         identities[_request_id_field(method, name)] = args["request_id"]
+    if method == "tool":
+        protect_history_ids(name, identities)
     payload = json.dumps({"config": config.fingerprint, "method": method, "name": name,
                           "args": args or {}}, ensure_ascii=False).encode("utf-8")
     if IS_WINDOWS:
@@ -362,12 +405,7 @@ def response_error(response):
     if (isinstance(data, dict) and data.get("code") == OptionalCapabilityUnavailable.code
             and isinstance(data.get("method"), str)
             and isinstance(data.get("codex_version"), (str, type(None)))):
-        error = OptionalCapabilityUnavailable(data["method"], data.get("codex_version"), {})
-        error.ids.update(data.get("ids", {}))
-        error.retryable = data.get("retryable", error.retryable)
-        error.uncertain = data.get("uncertain", error.uncertain)
-        error.next_steps = data.get("next_steps", error.next_steps)
-        return error
+        return OptionalCapabilityUnavailable.from_dict(data)
     if isinstance(data, dict) and data.get("code") in BridgeError.CODES and {"message", "retryable", "uncertain", "next_steps"} <= data.keys():
         return BridgeError.from_dict(data)
     message = data.get("message", response.get("error")) if isinstance(data, dict) else response.get("error")
@@ -439,6 +477,30 @@ async def ping_existing(config):
     return await rpc(config, "ping", timeout=2)
 
 
+def _launch_broker(command, **options):
+    """Own the child's exit status without keeping the launcher alive."""
+    launched = threading.Event()
+    child = None
+
+    def reap():
+        launched.wait()
+        if child is not None:
+            child.wait()
+
+    # Reserve the waiter before spawning. Even cancellation during readiness
+    # or a stop requested by a different client must leave one owner.
+    try:
+        threading.Thread(target=reap, daemon=True, name="mcp-broker-reaper").start()
+    except RuntimeError as exc:
+        raise BridgeError("Cannot start the broker monitor", code="transport_unavailable",
+                          retryable=True, uncertain=False) from exc
+    else:
+        child = subprocess.Popen(command, **options)
+        return child
+    finally:
+        launched.set()
+
+
 async def ensure_broker(config):
     if isinstance(config, ParsedConfig):
         config = config.runtime
@@ -472,7 +534,7 @@ async def ensure_broker(config):
             if config.path:
                 command.extend(["--config", str(config.path)])
             command.append("broker")
-            child = subprocess.Popen(command,
+            child = _launch_broker(command,
                 cwd=str(Path(__file__).resolve().parent.parent),
                 env=config.subprocess_environment(),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
@@ -481,11 +543,7 @@ async def ensure_broker(config):
             os.close(log)
         while time.monotonic() < deadline:
             try:
-                result = await rpc(config, "ping", timeout=2)
-                # Do not wait for the daemon lifetime. Reap only a child that
-                # lost the startup race; a live daemon is intentionally detached.
-                child.poll()
-                return result
+                return await rpc(config, "ping", timeout=2)
             except (FileNotFoundError, ConnectionRefusedError):
                 if child.poll() is not None:
                     raise BridgeError("Broker failed to start; inspect the private broker.log")

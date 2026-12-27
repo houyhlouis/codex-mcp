@@ -17,6 +17,59 @@ def catalog():
 
 
 class ModelSelectionTest(ServiceHarness):
+    async def test_model_page_rejects_invalid_rows_and_unusable_continuations_before_presentation(self):
+        await self.service.ensure_backend(passive=True)
+        row, = catalog()[None]["data"]
+        cases = [None, {}, {"data": None}, {"data": [None]}, {"data": ["PRIVATE"]},
+                 {"data": [{**row, "id": 1}]}, {"data": [{**row, "model": None}]},
+                 {"data": [{**row, "supportedReasoningEfforts": [{"reasoningEffort": False}]}]}]
+        cases.extend({"data": [row], "nextCursor": value} for value in
+                     ("", 0, False, [], {}, "x" * 100001, "password=PRIVATE", "previous", "\ud800"))
+        changes = self.store.db.total_changes
+        for i, page in enumerate(cases):
+            with (self.subTest(case=i), patch.object(self.service.backend, "call", return_value=page) as read,
+                  self.assertRaises(BridgeError) as caught):
+                await dispatch(self.service, "codex_models", {"cursor": "previous", "limit": 1})
+            self.assertEqual(caught.exception.code, "native_protocol_incompatible")
+            self.assertIn("without a cursor", str(caught.exception))
+            self.assertNotIn("PRIVATE", str(caught.exception.as_dict()))
+            read.assert_awaited_once_with("model/list", {"cursor": "previous", "limit": 1})
+        self.assertEqual(self.store.db.total_changes, changes)
+
+    async def test_terminal_absence_and_null_and_exact_cursor_limit_are_preserved(self):
+        await self.service.ensure_backend(passive=True)
+        after = "雪" * 100000
+        for terminal in ({}, {"nextCursor": None}):
+            first = {"data": [], "nextCursor": after}
+            final = {"data": catalog()["second"]["data"], **terminal}
+            with patch.object(self.service.backend, "call", side_effect=[first, final, first, final]) as read:
+                result = await dispatch(self.service, "codex_models", {})
+                self.assertEqual(result["nextCursor"], after)
+                last = await dispatch(self.service, "codex_models", {"cursor": result["nextCursor"]})
+                self.assertEqual("nextCursor" in last, "nextCursor" in terminal)
+                self.assertIsNone(last.get("nextCursor"))
+                self.assertEqual(await self.service.choose_model(), ("model2", "low"))
+                self.assertEqual([r.args[1]["cursor"] for r in read.await_args_list], [None, after] * 2)
+
+    async def test_even_a_matching_model_on_a_bad_or_cyclic_page_cannot_start_work(self):
+        project = self.service.projects("select", str(self.root))
+        await self.service.ensure_backend(passive=True)
+        row, = catalog()["second"]["data"]
+        for i, tokens in enumerate((("",), ("password=PRIVATE",), ("0", "0"), ("a", "b", "a"))):
+            pages = [{"data": [], "nextCursor": token} for token in tokens]
+            pages[-1]["data"] = [row]
+            with self.subTest(case=i), patch.object(self.service.backend, "call", side_effect=pages) as read:
+                args = {"operation_id": f"bad-cursor-{i}", "prompt": "Do not start", "project_id": project["id"]}
+                for _ in range(2):
+                    with self.assertRaises(BridgeError) as rejected:
+                        await dispatch(self.service, "codex_start", args)
+                    expected = "invalid_arguments" if len(tokens) == 3 else "native_protocol_incompatible"
+                    self.assertEqual(rejected.exception.code, expected)
+                    self.assertNotIn("PRIVATE", str(rejected.exception.as_dict()))
+                self.assertEqual(read.await_args_list,
+                                 [call("model/list", {"cursor": c, "limit": 100}) for c in (None, *tokens[:-1])])
+                self.assertFalse(self.store.all("tasks"))
+
     async def test_selection_stops_at_first_matching_page_by_id_name_or_default(self):
         pages = catalog()
         pages["third"]["data"][0]["isDefault"] = True

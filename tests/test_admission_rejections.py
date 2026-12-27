@@ -103,13 +103,22 @@ class AdmissionRejectionTest(ServiceHarness):
 
     async def test_attempted_write_in_child_task_and_local_change_keep_uncertainty(self):
         task = await self.start_task("hold")
-        async def write_then_refuse():
+        async def read_then_refuse():
             await asyncio.create_task(self.service.backend.call("model/list", {}))
-            raise BridgeError("Rejected after a native request", code="state_conflict")
+            raise BridgeError("Rejected after a native observation", code="state_conflict")
+        with self.assertRaises(BridgeError) as observation:
+            await self.service.operation("child-read", "codex_rename", {"task_id": task["id"]}, read_then_refuse)
+        self.assertFalse(observation.exception.uncertain)
+        self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id='child-read'").fetchone()[0], "done")
+        async def write_then_refuse():
+            await asyncio.create_task(self.service.backend.call("thread/name/set",
+                {"threadId": task["thread_id"], "name": "Committed native name"}))
+            raise BridgeError("Rejected after a native mutation", code="state_conflict")
         async def change_then_refuse():
             self.service.lifecycle.metadata(task["id"], {"name": "Committed metadata"})
             raise BridgeError("Rejected after a local change", code="state_conflict")
         for key, function in (("child-write", write_then_refuse), ("local-write", change_then_refuse)):
-            with self.subTest(key=key), self.assertRaises(BridgeError):
+            with self.subTest(key=key), self.assertRaises(BridgeError) as caught:
                 await self.service.operation(key, "codex_rename", {"task_id": task["id"]}, function)
+            self.assertTrue(caught.exception.uncertain)
             self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id=?", (key,)).fetchone()[0], "uncertain")

@@ -5,10 +5,37 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 
+from . import forms
 from .security import BridgeError, redact, within
 from .supervision import save_receipt
 
 HUMAN_SOURCES = frozenset({"host_elicitation", "local_terminal"})
+COMMAND_REVIEW_STEP = "Use an interactive Codex client that supports this approval"
+
+
+def command_approval_limitation(params, recorded=None):
+    """Only ordinary command and stdin callbacks may enter bridge review."""
+    # Both native pins default an omitted kind to command. Retries and
+    # subcommands can have their own approvalId without being checkpoints.
+    for proposal in (params,) if recorded is None else (params, recorded):
+        kind, callback = proposal.get("kind", "command"), proposal.get("approvalId")
+        if kind == "humanCommand" or "requiredHumanApproval" in proposal:
+            return f"Mandatory human command checkpoints (requiredHumanApproval) are disabled. {COMMAND_REVIEW_STEP}"
+        if (kind not in ("command", "writeStdin") or (kind == "writeStdin" and callback is None)
+                or (callback is not None and (not isinstance(callback, str) or not callback.strip()))):
+            return f"Unsupported command approval kind or callback identifier. {COMMAND_REVIEW_STEP}"
+    if recorded is not None and (params.get("kind", "command") != recorded.get("kind", "command")
+                                 or params.get("approvalId") != recorded.get("approvalId")):
+        return f"The native command approval callback changed. {COMMAND_REVIEW_STEP}"
+    return None
+
+
+def require_ordinary_command(request, params):
+    # Recheck both the recorded proposal and the live callback. A trusted
+    # review source or an enabled relay cannot satisfy a managed checkpoint.
+    reason = command_approval_limitation(params, request.get("params"))
+    if reason:
+        raise BridgeError(reason, code="invalid_response", next_steps=[COMMAND_REVIEW_STEP])
 
 
 def validate_settings_reviewer(mode):
@@ -19,36 +46,47 @@ def validate_settings_reviewer(mode):
 def review_markers(request):
     required = request.get("kind") == "file_approval" and bool(request.get("content_redacted"))
     count = request.get("redaction_count", 0)
-    return {"person_review_required": required, "review_warning":
-        f"Values were hidden in this file-change proposal ({count} redacted fields). A person must review it before acceptance." if required else None}
+    warning = request.get("review_warning") if request.get("kind") in (*forms.KINDS, "command_approval") else None
+    if required:
+        warning = f"Values were hidden in this file-change proposal ({count} redacted fields). A person must review it before acceptance."
+    return {"person_review_required": required, "review_warning": warning}
 
 
 def decision_source(service, request, result, *, human, review_source):
     if review_source is not None and (not human or not isinstance(review_source, str) or review_source not in HUMAN_SOURCES):
         raise BridgeError("review_source is private to a trusted human review route", code="invalid_arguments")
     denial = service.is_denial(request["kind"], result)
+    if not denial and request["kind"] == "command_approval":
+        require_ordinary_command(request, service.raw_requests[request["id"]])
+    if not denial and request["kind"] in forms.KINDS:
+        # The UI, a human source and an enabled relay cannot establish that
+        # the live proposal or answer is safe. Recheck under the write lock.
+        forms.validate_response(request, service.raw_requests[request["id"]], result)
     if (request["kind"] == "file_approval" and result.get("decision") == "accept"
             and request.get("content_redacted") and not human):
         raise BridgeError("A person must review this redacted file-change proposal through the client prompt or local terminal review; approval_relay cannot accept it",
                           code="person_review_required")
     if request["requires_human"] and not human and not service.config.approval_relay and not denial:
-        raise BridgeError("Human review required. Use codex_review_request or the local review command; approval_relay is disabled", code="human_review_required")
+        raise BridgeError("Human review required. Run the local review command or ask through a client form. "
+                          "approval_relay is disabled.", code="human_review_required")
     return (review_source or "human") if human else "main_agent_denial" if denial else "operator_relay" if request["requires_human"] else "main_agent"
 
 
 def settings_view(service, task):
-    from .extensions import REVIEWERS
+    from .sessions import REVIEWERS, reviewer_mode
     from .managed_worktrees import shared_resources
     project = service.store.get("projects", task["project_id"]) if hasattr(service, "store") and task.get("project_id") else {}
     requested = task.get("requested_settings") or {k: task.get(k) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
-    active = task.get("active_settings") or {}
-    if active.get("turn_id") != task.get("turn_id"):
-        active = {}
+    active = service.trust.current_settings(task)
     effective = {k: active.get(k, task.get(k)) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
-    effective.update(approvals_reviewer=REVIEWERS.get(active.get("approval_mode"), task.get("approvals_reviewer")), permission_profile=task.get("native_permission_profile"),
+    mode = reviewer_mode(task.get("approvals_reviewer"))
+    effective["approval_mode"] = active.get("approval_mode", mode)
+    effective.update(approvals_reviewer=REVIEWERS.get(effective["approval_mode"]), permission_profile=task.get("native_permission_profile"),
         approval_policy=task.get("native_approval_policy"), cwd=task.get("native_cwd"),
-        verified=not project.get("removed") and task.get("verified_generation") == service.backend.generation and service.backend.alive and task["id"] in service.loaded)
+        verified=not project.get("removed") and service.trust.verified(task))
     inherited = {k: effective.get(k) for k, v in requested.items() if v is None or (k == "approval_mode" and v == "inherit")}
+    if requested.get("approval_mode") == "inherit":
+        inherited["approval_mode"] = mode
     return redact({"format_version": 1, "requested": requested, "current_turn_overrides": active,
         "effective": effective, "inherited": inherited,
         "requested_source": "recorded_input" if task.get("requested_settings") else "stored_projection",

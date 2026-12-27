@@ -281,7 +281,7 @@ class ClaimReconciliationTest(ServiceHarness):
                 error = self.service.workspace_busy(leading, [claim], [])
                 self.assertEqual(str(error), leading + f". Blocking workspace claims: task {task['id']} [{kind}=active]. "
                     + f"Inspect codex_get for workspace_claims. For task {task['id']}, {instruction} "
-                    + "Use codex_resume with a new request_id to re-check native state.")
+                    + "Use codex_resume with a new operation_id to re-check native state.")
                 self.assertEqual(error.blocking_claims, (claim,))
                 self.assertFalse(error.pending_admissions)
 
@@ -625,7 +625,7 @@ class ClaimReconciliationTest(ServiceHarness):
         starting = asyncio.create_task(self.start_task())
         await gate.wait()
         gate.release.set()
-        with self.assertRaises(TimeoutError):
+        with self.assert_operation_timeout():
             await starting
         await self.settled()
         self.assertFalse(self.store.claims())

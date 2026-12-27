@@ -10,19 +10,40 @@ import hashlib
 import sys
 import uuid
 
-from . import __version__
+from . import __version__, forms
 from .broker import ensure_broker, rpc
-from .mcp_call import has_form, invoke_tool
+from .catalog_routes import present_failure, present_result
+from .mcp_call import PROMPTS, has_form, invoke_tool, prompts
+from .mcp_output import CONTROL_REQUESTS, ORDINARY_REQUESTS, StdioOutput
 from .mcp_presentation import INSTRUCTIONS, instructions_for, review_notice, review_form, review_schema
 from .profiles import ToolProfile, catalog_for
+from .results import CatalogResult
 from .security import BridgeError, redact
-from .tools import (pending_review, tool_result, result_size, RESULT_BUDGET, FRAME_LIMIT, encoded_size,
+from .tools import (pending_review, tool_result, result_size, RESULT_BUDGET,
                     result_envelope, error_envelope, tool_failure)
 from .platforms import stdio_lines
-from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS
-from .backend import OptionalCapabilityUnavailable
+from .contract import MCP_VERSIONS, MCP_LEGACY_VERSIONS, MCP_LEGACY_CATALOG_BUDGET, MCP_MODERN_CATALOG_BUDGET
 
 VERSIONS = MCP_VERSIONS
+PROMPT_TIMEOUT = 300
+OVERLOAD = -32050
+URGENT_RESERVE = 2
+
+
+def _priority(method, params):
+    if method in ("tasks/update", "tasks/cancel"):
+        return "urgent"
+    if method != "tools/call" or not isinstance(params, dict):
+        return "ordinary"
+    name = params.get("name")
+    args = params.get("arguments")
+    if (name in ("codex_respond", "codex_interrupt", "codex_resume")
+            or name in PROMPTS and "inputResponses" in params
+            or name == "codex_plans" and isinstance(args, dict) and args.get("action") == "cancel"):
+        return "urgent"
+    if name in PROMPTS or name == "codex_requests":
+        return "review"
+    return "ordinary"
 
 
 def reject_constant(value):
@@ -30,12 +51,18 @@ def reject_constant(value):
 
 
 async def fetch_review_request(config, request_id, exchange=None):
+    def shown(request):
+        if (not isinstance(request, dict) or request.get("id") != request_id
+                or type(request.get("revision")) is not int or request["revision"] < 1):
+            raise BridgeError("Review requires the exact pending request and revision", code="stale_request")
+        return request
+
     exchange = exchange or rpc
     page = await exchange(config, "tool", name="codex_review_request", args={"request_id": request_id})
     if "detail" not in page:
         if page.get("details_truncated") or not page.get("detail_complete", True):
             raise BridgeError("Complete request content is unavailable; acceptance is disabled", code='invalid_response')
-        return page
+        return shown(page)
     digest, total = page["detail_sha256"], page["detail_total_chars"]
     chunks, offset = [], 0
     while True:
@@ -53,7 +80,7 @@ async def fetch_review_request(config, request_id, exchange=None):
     text = "".join(chunks)
     if len(text) != total or hashlib.sha256(text.encode("utf-8")).hexdigest() != digest:
         raise BridgeError("Request detail integrity check failed; acceptance is disabled", code='invalid_response')
-    return json.loads(text)
+    return shown(json.loads(text))
 
 
 class MCP:
@@ -64,16 +91,30 @@ class MCP:
         self.ready = False
         self.capabilities = {}
         self.requests = {}
+        self.controls = {}
+        self._receipts = {}
         self.pending_ui = {}
         self.write_lock = asyncio.Lock()
+        self.output = self.reader = None
         self.modern = None
 
     async def write(self, message):
-        if encoded_size(message) + 1 > FRAME_LIMIT:
-            raise BridgeError("MCP response exceeds the transport frame limit", code='result_too_large')
+        if self.output is not None:
+            if asyncio.current_task() is self.reader:
+                self.output.reject(message)
+            elif "method" in message:
+                # Progress and elicitation must be delivered before continuing.
+                await self.output.send(message)
+            else:
+                self._receipts[message["id"]] = await self.output.enqueue(message)
+            return
+        # Direct adapter calls outside a stdio session also serialize writes.
         async with self.write_lock:
-            sys.stdout.buffer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
-            sys.stdout.buffer.flush()
+            output = StdioOutput(sys.stdout.buffer)
+            try:
+                await output.send(message)
+            finally:
+                await output.close()
 
     async def result(self, request_id, value):
         await self.write({"jsonrpc": "2.0", "id": request_id, "result": value})
@@ -87,9 +128,54 @@ class MCP:
     async def run(self):
         # Handshake and tools/list work without starting Codex or making network
         # requests. Broker startup is lazy on the first actual tool call.
+        self.output = StdioOutput(sys.stdout.buffer)
+        self.reader = asyncio.create_task(self._receive())
+        try:
+            await asyncio.wait((self.reader, self.output.disconnected), return_when=asyncio.FIRST_COMPLETED)
+            if self.reader.done():
+                await self.reader
+        finally:
+            active = [self.reader, *self.requests.values()]
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
+            await self.output.close()
+            self.output = self.reader = None
+
+    async def _request(self, message):
+        request_id = message["id"]
+        await self.handle(message)
+        # Release decoded results, tool text and adapter frames while the
+        # serialized reply drains. Retain the request slot and id until flush.
+        message = None
+        receipt = self._receipts.get(request_id)
+        if receipt is not None:
+            await receipt
+
+    def _finished(self, request_id, task):
+        self.requests.pop(request_id, None)
+        self.controls.pop(request_id, None)
+        self._receipts.pop(request_id, None)
+        if not task.cancelled() and task.exception() is not None:
+            # If even the error frame failed there is no safe second reply.
+            self.output.abort()
+
+    def _saturated(self, priority):
+        maximum = ORDINARY_REQUESTS + CONTROL_REQUESTS
+        if len(self.requests) >= maximum:
+            return True
+        # A prompt can wait for a human. Keep room for an actual answer,
+        # cancellation or recovery even when the client has many forms open.
+        ordinary = len(self.requests) - len(self.controls)
+        reviews = sum(kind == "review" for kind in self.controls.values())
+        if priority != "urgent" and ordinary + reviews >= maximum - URGENT_RESERVE:
+            return True
+        return priority == "ordinary" and (ordinary >= ORDINARY_REQUESTS or self.output.full)
+
+    async def _receive(self):
         lines = stdio_lines(sys.stdin.buffer)
         try:
-            while True:
+            while not self.output.disconnected.done():
                 try:
                     line = await anext(lines)
                 except StopAsyncIteration:
@@ -97,7 +183,7 @@ class MCP:
                 except ValueError:
                     await self.error(None, -32700, "MCP frame exceeds the 1 MiB input limit")
                     break
-                if not line:
+                if not line or self.output.disconnected.done():
                     break
                 try:
                     message = json.loads(line, parse_constant=reject_constant)
@@ -128,24 +214,27 @@ class MCP:
                         cancel_params = message.get("params") or {}
                         cancel_id = cancel_params.get("requestId") if isinstance(cancel_params, dict) else None
                         target = self.requests.get(cancel_id) if type(cancel_id) in (str, int) else None
-                        if target:
+                        # A terminal reply already committed to the FIFO must
+                        # retain its id until flush, even on a late cancellation.
+                        if target and cancel_id not in self._receipts:
                             target.cancel()
-                    continue
-                if type(request_id) not in (str, int):
-                    await self.error(None, -32600, "Request id must be a string or integer")
                     continue
                 if request_id in self.requests:
                     await self.error(request_id, -32600, "Duplicate active request id")
                     continue
-                task = asyncio.create_task(self.handle(message))
+                priority = _priority(method, message.get("params"))
+                if self._saturated(priority):
+                    error = BridgeError("MCP frontend is busy. This request was not dispatched.",
+                                        code="frontend_overloaded")
+                    await self.error(request_id, OVERLOAD, error, error_envelope(error))
+                    continue
+                task = asyncio.create_task(self._request(message))
                 self.requests[request_id] = task
-                task.add_done_callback(lambda _, key=request_id: self.requests.pop(key, None))
+                if priority != "ordinary":
+                    self.controls[request_id] = priority
+                task.add_done_callback(lambda done, key=request_id: self._finished(key, done))
         finally:
             await lines.aclose()
-            active = list(self.requests.values())
-            for task in active:
-                task.cancel()
-            await asyncio.gather(*active, return_exceptions=True)
 
     async def handle(self, message):
         request_id, method, params = message["id"], message["method"], message.get("params", {})
@@ -185,7 +274,8 @@ class MCP:
                 if params.get("cursor"):
                     await self.error(request_id, -32602, "No tools/list cursor is available")
                     return
-                await self.result(request_id, {"tools": catalog_for(self.version, self.profile)})
+                budget = MCP_MODERN_CATALOG_BUDGET if self.version >= "2025-06-18" else MCP_LEGACY_CATALOG_BUDGET
+                await self.result(request_id, CatalogResult({"tools": catalog_for(self.version, self.profile)}, budget))
             elif method == "tools/call":
                 await self.call_tool(request_id, params)
             else:
@@ -199,7 +289,7 @@ class MCP:
 
     async def call_tool(self, request_id, params):
         async def execute(name, args):
-            if name == "codex_review_request" and "offset" not in args:
+            if prompts(name, args):
                 result = await self.review(args["request_id"])
             else:
                 token = params.get("_meta", {}).get("progressToken")
@@ -207,12 +297,21 @@ class MCP:
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
                         "params": {"progressToken": token, "progress": 0, "total": 1,
                                    "message": "Waiting for Codex events"}})
-                result = await rpc(self.config, "tool", name=name, args=args)
+                result = await rpc(self.config, self.profile.broker_method(name, args), name=name, args=args)
                 if name == "codex_events" and type(token) in (str, int, float):
+                    # The token measures this poll, never the native execution.
+                    # Only one explicitly selected task can describe the poll.
+                    notice = {"progressToken": token, "progress": 1, "total": 1}
+                    selected = args.get("task_ids") or [args.get("task_id")]
+                    if len(selected) == 1 and selected[0] and not result.get("pending_requests_total"):
+                        rows = result.get("outcomes")
+                        source = result if rows is None else next((row for row in rows if row["id"] == selected[0]), {})
+                        if source.get("progress_message"):
+                            notice["message"] = source["progress_message"]
                     await self.write({"jsonrpc": "2.0", "method": "notifications/progress",
-                        "params": {"progressToken": token, "progress": 1, "total": 1}})
+                        "params": notice})
             identity = {"pending_request_id": args["request_id"], "request_id_kind": "pending_request"} if name == "codex_review_request" else {}
-            result = redact(result_envelope(result, **identity))
+            result = redact(result_envelope(present_result(name, result, self.profile, args), **identity))
             if result_size(result) > RESULT_BUDGET:
                 raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
             return tool_result(result, structured=self.version >= "2025-06-18")
@@ -220,7 +319,8 @@ class MCP:
         try:
             response = await invoke_tool(self.config, self.profile, self.version, params, ensure_broker, execute)
         except BridgeError as exc:
-            await self.error(request_id, -32602, str(exc), error_envelope(exc))
+            failure = present_failure(error_envelope(exc), self.profile)
+            await self.error(request_id, -32602, failure["error"]["message"], failure)
             return
         await self.result(request_id, response)
 
@@ -238,21 +338,24 @@ class MCP:
             elicitation_params = dict(form)
             if self.version < "2025-11-25":
                 elicitation_params.pop("mode")
-            await self.write({"jsonrpc": "2.0", "id": ui_id, "method": "elicitation/create", "params": elicitation_params})
             try:
-                answer = await asyncio.wait_for(future, 300)
+                async with asyncio.timeout(PROMPT_TIMEOUT):
+                    await self.write({"jsonrpc": "2.0", "id": ui_id, "method": "elicitation/create", "params": elicitation_params})
+                    answer = await future
             except TimeoutError:
                 return {"status": "pending", "request_id": request_id, "next_step": "Review timed out; no approval was sent"}
             if "error" in answer or answer.get("result", {}).get("action") != "accept":
                 return {"status": "pending", "request_id": request_id,
                         "next_step": "Review was declined, dismissed, or unavailable; no Codex decision was sent"}
-            from .tools import validate
             content = answer["result"].get("content")
-            validate(content, form["requestedSchema"])
+            forms.validate_content(content, form["requestedSchema"])
             response = convert(content)
-            args = {"request_id": request_id, "response": response, "review_source": "host_elicitation"}
+            args = {"request_id": request_id, "response": response, "review_source": "host_elicitation",
+                    "review_revision": req["revision"]}
             if req["kind"] == "file_approval" and response.get("decision") == "accept":
                 args["proposal_hash"] = req.get("proposal_hash")
+            if self.output is not None and (self.output.disconnected.done() or self.reader.done()):
+                raise asyncio.CancelledError
             return await rpc(self.config, "review", args=args)
         finally:
             self.pending_ui.pop(ui_id, None)

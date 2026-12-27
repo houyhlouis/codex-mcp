@@ -66,7 +66,8 @@ class PresentationTest(unittest.IsolatedAsyncioTestCase):
             exchange.assert_awaited_once()
             self.assertEqual(result["status"], "pending")
             return None, result["next_step"]
-        sent = {"request_id": request["id"], "response": response, "review_source": "host_elicitation"}
+        sent = {"request_id": request["id"], "response": response, "review_source": "host_elicitation",
+                "review_revision": request["revision"]}
         if request["kind"] == "file_approval":
             sent["proposal_hash"] = request["proposal_hash"]
         exchange.assert_awaited_with(None, "review", args=sent)
@@ -87,7 +88,7 @@ class PresentationTest(unittest.IsolatedAsyncioTestCase):
             return await tasks.handle(name, args)
 
         adapter = mcp_modern.ModernMCP(mcp.MCP(None))
-        params = {"name": "codex_review_request", "arguments": {"request_id": request["id"]}}
+        params = {"name": "codex_prompt_human", "arguments": {"pending_request_id": request["id"]}}
         caps = {"elicitation": {"form": {}}}
         with (patch.object(mcp_modern, "ensure_broker", AsyncMock()), patch.object(mcp_modern, "rpc", exchange),
               patch.object(store, "get", return_value=raw)):

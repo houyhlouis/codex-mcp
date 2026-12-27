@@ -47,6 +47,7 @@ class Lifecycle:
     def __init__(self, store):
         self.store = store
         self.expired_requests = set()
+        self.tool_progress = {}
 
     @staticmethod
     def active_turn(task):
@@ -65,6 +66,25 @@ class Lifecycle:
             if self.request_turn(request) != active:
                 self.store.update("requests", request["id"], {"status": "expired"})
                 self.expired_requests.add(request["id"])
+
+    def expire_requests(self, task_id):
+        """Retire live requests and the form bindings that depend on their revisions."""
+        expired = False
+        with self.store.transaction():
+            for _, request in self.store.records("requests", task_id=task_id, statuses=("pending", "answering"), light=True):
+                self.store.update("requests", request["id"], {"status": "expired"})
+                self.expired_requests.add(request["id"])
+                expired = True
+        return expired
+
+    def invalidate_session(self, task, reason, *, quarantine):
+        task_id = task["id"]
+        with self.store.transaction():
+            self.expire_requests(task_id)
+            if quarantine or task["status"] in ACTIVE:
+                self.gap(task_id, reason, disconnected=True)
+            if quarantine or task["status"] in ACTIVE or self.store.claims(task_id=task_id):
+                self.store.claim(task_id, "uncertain", "uncertain", {"reason": reason})
 
     @staticmethod
     def view(task: dict) -> dict:
@@ -105,6 +125,9 @@ class Lifecycle:
             # invalidate requests on the current turn.
             if task and ("turn_id" in fields or fields.get("turn_status") in TERMINAL):
                 self._expire_stale_requests(task)
+            if task and ("turn_id" in fields or task["status"] not in ("running", "waiting")
+                         or task.get("turn_status") != "inProgress"):
+                self.tool_progress.pop(task_id, None)
             return task
 
     def metadata(self, task_id: str, fields: dict, *, expected: dict | None = None) -> dict | None:
@@ -128,6 +151,21 @@ class Lifecycle:
 
     def turn(self, task_id, turn_id):
         return self.store.db.execute("SELECT * FROM turns WHERE task_id=? AND turn_id=?", (task_id, turn_id)).fetchone()
+
+    def turn_boundary(self, previous):
+        # Events regularly overtake their start reply. Only identities known
+        # before the call are stale, even if a new turn has already finished.
+        ordinal = self.store.db.execute("SELECT COALESCE(MAX(ordinal),0) FROM turns").fetchone()[0]
+        return previous["id"], previous.get("turn_id"), ordinal
+
+    def predates_start(self, boundary, turn):
+        task_id, previous, ordinal = boundary
+        logical = native_turns.logical_id(turn, native_turns.for_task(self.store, task_id))
+        for identity in {logical, turn["id"]}:
+            known = self.turn(task_id, identity)
+            if identity == previous or (known and known["ordinal"] <= ordinal):
+                return True
+        return False
 
     def observe_turn(self, task, method, params, review) -> ObservedTurn:
         """Resolve ownership against this thread, including starts that precede their ACK."""
@@ -237,7 +275,13 @@ class Lifecycle:
                 self.store.resources.complete(task_id, turn_id, native)
             self.store.db.execute("UPDATE turns SET status=?,error=?,revision=revision+1 WHERE task_id=? AND turn_id=?",
                                   (status, json.dumps(error), task_id, turn_id))
+            message = native_turns.final_message(native, turn["thread_id"])
             if task.get("turn_id") != turn_id:
+                # A completion can arrive after the next turn has begun. Its
+                # evidence is still owned by the old turn, never the new head.
+                if not self.store.db.execute("SELECT 1 FROM result_expirations WHERE task_id=? AND turn_id=?",
+                                             (task_id, turn_id)).fetchone():
+                    self.store.evidence.capture(task_id, turn_id, terminal_message=message)
                 return task
             for claim in self.store.claims(task_id=task_id):
                 if claim["kind"] == "turn" and claim["data"].get("turn_id") == turn_id:
@@ -246,7 +290,9 @@ class Lifecycle:
             if not task.get("archived") and not task.get("deleted"):
                 fields["status"] = "queued" if (task.get("queue_reservation") or {}).get("after_turn_id") == turn_id else status
             task = self._write(task_id, fields)
-            self.store.evidence.capture(task_id, turn_id)
+            if not message and task.get("projection_turn_id") == turn_id and task.get("summary"):
+                message = {"type": "agentMessage", "text": task["summary"]}
+            self.store.evidence.capture(task_id, turn_id, terminal_message=message)
             return task
 
     def project(self, task_id: str, turn_id: str | None, fields: dict) -> dict:
@@ -310,8 +356,16 @@ class Lifecycle:
             return self._write(task_id, {"status": "uncertain"})
         return task
 
-    def gap(self, task_id, reason, *, disconnected=False):
+    def retire_tool_progress(self, task, turn_id):
+        # An error or gap can interrupt an item while its turn stays live.
+        # Keep the bounded set of seen ids so delayed starts cannot reopen it.
+        state = self.tool_progress.get(task["id"])
+        if state and turn_id in (None, task.get("turn_id")):
+            state.active.clear()
+
+    def gap(self, task_id, reason, *, disconnected=False, progress_turn_id=None):
         task = self.store.get("tasks", task_id)
+        self.retire_tool_progress(task, progress_turn_id)
         fields = {"evidence_complete": False, "evidence_gaps": list(dict.fromkeys([*task.get("evidence_gaps", []), reason]))}
         if disconnected and task["status"] in ACTIVE:
             fields["status"] = "needs_resume"
@@ -346,6 +400,8 @@ class Lifecycle:
                 if task.get("turn_status") in TERMINAL and turn.get("status") == "inProgress":
                     return self.gap(task_id, "history_mismatch")
                 if turn.get("status") in TERMINAL:
+                    if task.get("turn_status") not in TERMINAL:
+                        self.gap(task_id, "recovery")
                     task = self.complete(task_id, turn["id"], turn["status"], turn.get("error"), native=turn)
             # History was read after the resume ACK; its turn facts take
             # precedence over that older thread-activity snapshot.
@@ -385,10 +441,14 @@ class Lifecycle:
             return self._write(task_id, {"archived": True, "status": "archived"})
         return self._write(task_id, {"archived": False, **({"status": "idle"} if task["status"] == "archived" else {})})
 
-    def rollback(self, task_id, token, previous, *, known_rejected=False):
+    def rollback(self, task_id, token, previous, *, known_rejected=False, settings=None):
         with self.store.transaction():
-            result = self._write(task_id, {"status": previous["status"], "turn_start": None},
-                               {"status": "starting", "turn_start": token, "turn_id": previous.get("turn_id")})
+            # Model and effort are tentative until the same start is accepted.
+            # A newer turn or a replacement setting must win the comparison.
+            restored = {key: previous[key] for key in settings or ()}
+            result = self._write(task_id, {"status": previous["status"], "turn_start": None, **restored},
+                               {"status": "starting", "turn_start": token, "turn_id": previous.get("turn_id"),
+                                "thread_id": previous.get("thread_id"), **(settings or {})})
             if result is not None and known_rejected and self.store.resources:
                 rows = self.store.db.execute("SELECT id FROM resource_reservations WHERE task_id=? AND token=? AND turns>0 AND native_key IS NULL", (task_id, token)).fetchall()
                 for row in rows:

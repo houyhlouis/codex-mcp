@@ -1,0 +1,556 @@
+{
+  "source": "v0.4.0 tools.arguments, legacy_operation_arguments and Service.operation_fingerprint. Synthetic inputs only.",
+  "selectors": {
+    "codex_plans": {
+      "field": "action",
+      "values": [
+        "submit",
+        "inspect",
+        "list",
+        "cancel"
+      ],
+      "required": true
+    },
+    "codex_projects": {
+      "field": "action",
+      "values": [
+        "list",
+        "select",
+        "create"
+      ],
+      "required": false,
+      "default": "list"
+    },
+    "codex_worktrees": {
+      "field": "action",
+      "values": [
+        "plan",
+        "create",
+        "inspect",
+        "handoff",
+        "cleanup"
+      ],
+      "required": true
+    },
+    "codex_list": {
+      "field": "view",
+      "values": [
+        "default",
+        "compact"
+      ],
+      "required": false,
+      "default": "default"
+    },
+    "codex_get": {
+      "field": "view",
+      "values": [
+        "default",
+        "compact",
+        "result",
+        "artifact",
+        "reconciliation",
+        "permissions"
+      ],
+      "required": false,
+      "default": "default"
+    },
+    "codex_events": {
+      "field": "view",
+      "values": [
+        "default",
+        "compact",
+        "outcome"
+      ],
+      "required": false,
+      "default": "default"
+    },
+    "codex_send": {
+      "field": "mode",
+      "values": [
+        "follow_up",
+        "steer"
+      ],
+      "required": false,
+      "default": "follow_up"
+    },
+    "codex_history": {
+      "field": "kind",
+      "values": [
+        "turns",
+        "items"
+      ],
+      "required": false,
+      "default": "turns"
+    },
+    "codex_review_request": {
+      "field": "mode",
+      "values": [
+        "details",
+        "prompt"
+      ],
+      "required": false
+    },
+    "codex_settings": {
+      "field": "scope",
+      "values": [
+        "get",
+        "next",
+        "current"
+      ],
+      "required": false,
+      "default": "get"
+    },
+    "codex_subagents": {
+      "field": "refresh",
+      "values": [
+        true,
+        false
+      ],
+      "required": false,
+      "default": true
+    },
+    "codex_archive": {
+      "field": "action",
+      "values": [
+        "archive",
+        "unarchive"
+      ],
+      "required": false,
+      "default": "archive"
+    },
+    "codex_queue": {
+      "field": "action",
+      "values": [
+        "list",
+        "add",
+        "update",
+        "delete",
+        "reorder",
+        "start"
+      ],
+      "required": false,
+      "default": "list"
+    },
+    "codex_review": {
+      "field": "target",
+      "values": [
+        "uncommittedChanges",
+        "baseBranch",
+        "commit",
+        "custom"
+      ],
+      "required": false,
+      "default": "uncommittedChanges"
+    },
+    "codex_terminals": {
+      "field": "action",
+      "values": [
+        "list",
+        "terminate",
+        "clean"
+      ],
+      "required": false,
+      "default": "list"
+    },
+    "codex_goal": {
+      "field": "action",
+      "values": [
+        "get",
+        "set",
+        "clear"
+      ],
+      "required": false,
+      "default": "get"
+    },
+    "codex_sessions": {
+      "field": "action",
+      "values": [
+        "list",
+        "import"
+      ],
+      "required": false,
+      "default": "list"
+    }
+  },
+  "request_id_aliases": {
+    "operation_id": [
+      "codex_plans",
+      "codex_worktrees",
+      "codex_start",
+      "codex_send",
+      "codex_resume",
+      "codex_interrupt",
+      "codex_settings",
+      "codex_delegate",
+      "codex_fork",
+      "codex_rename",
+      "codex_archive",
+      "codex_delete",
+      "codex_compact",
+      "codex_revert",
+      "codex_queue",
+      "codex_review",
+      "codex_terminals",
+      "codex_goal",
+      "codex_sessions"
+    ],
+    "pending_request_id": [
+      "codex_respond",
+      "codex_review_request"
+    ]
+  },
+  "review_request": [
+    {
+      "arguments": {},
+      "intent": "prompt"
+    },
+    {
+      "arguments": {
+        "offset": 0
+      },
+      "intent": "details"
+    },
+    {
+      "arguments": {
+        "offset": 10
+      },
+      "intent": "details"
+    },
+    {
+      "arguments": {
+        "mode": "details"
+      },
+      "intent": "details"
+    },
+    {
+      "arguments": {
+        "mode": "details",
+        "offset": 10
+      },
+      "intent": "details"
+    },
+    {
+      "arguments": {
+        "mode": "prompt"
+      },
+      "intent": "prompt"
+    },
+    {
+      "arguments": {
+        "mode": "prompt",
+        "offset": 0
+      },
+      "intent": "invalid_arguments"
+    }
+  ],
+  "operations": {
+    "codex_plans": {
+      "arguments": {
+        "action": "cancel",
+        "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "operation_id": "op-plans"
+      },
+      "normalized": {
+        "action": "cancel",
+        "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_id": "op-plans"
+      },
+      "fingerprint": "78e1ce4ff8c200ab539da895bf8694fc8ebad33b861d5b30717aa6367c7e966d",
+      "legacy_defaults": {
+        "action": "cancel",
+        "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_id": "op-plans",
+        "offset": 0,
+        "limit": 20
+      },
+      "legacy_fingerprint": "290b8fdfca959359d2fab85c7e47ce44923e66603eb060222b5e4ec81ae948d9"
+    },
+    "codex_worktrees": {
+      "arguments": {
+        "action": "cleanup",
+        "project_id": "P1",
+        "operation_id": "op-worktrees"
+      },
+      "normalized": {
+        "action": "cleanup",
+        "project_id": "P1",
+        "request_id": "op-worktrees",
+        "keep_branch": false
+      },
+      "fingerprint": "fcd19791c66dc6661e0bc544d642153d0d9b2468e91d560d27bc72cf87ebc947",
+      "legacy_defaults": {
+        "action": "cleanup",
+        "project_id": "P1",
+        "request_id": "op-worktrees",
+        "keep_branch": false,
+        "base": "HEAD",
+        "offset": 0,
+        "limit": 50
+      },
+      "legacy_fingerprint": "272c24c0ee73ddad148d79c2640058052c02f64d0ba626b5fbf13706312759f5"
+    },
+    "codex_start": {
+      "arguments": {
+        "project_id": "P1",
+        "prompt": "Inspect parser",
+        "operation_id": "op-start"
+      },
+      "normalized": {
+        "project_id": "P1",
+        "prompt": "Inspect parser",
+        "request_id": "op-start",
+        "access": "write",
+        "approval_mode": "inherit",
+        "collaboration_mode": "default"
+      },
+      "fingerprint": "91c88bde53b8b587e69023e1b2c4f4882e1abafc9f1247af2070626762ad1f64"
+    },
+    "codex_send": {
+      "arguments": {
+        "task_id": "T1",
+        "prompt": "question",
+        "operation_id": "op-send"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "prompt": "question",
+        "request_id": "op-send",
+        "mode": "follow_up"
+      },
+      "fingerprint": "20a11c1233e09debc86334db26e077b061e7d963bd1521361ebae7feb18783e3"
+    },
+    "codex_resume": {
+      "arguments": {
+        "task_id": "T1",
+        "operation_id": "op-resume"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "request_id": "op-resume"
+      },
+      "fingerprint": "fcc935a6dd9e24a26b35e1e2efc238c4ea5adf86652d050ef22711807151edb7"
+    },
+    "codex_interrupt": {
+      "arguments": {
+        "task_id": "T1",
+        "expected_turn_id": "U1",
+        "operation_id": "op-interrupt"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "expected_turn_id": "U1",
+        "request_id": "op-interrupt"
+      },
+      "fingerprint": "22079d58abf90e534c446fe8e0139ccf298800813eb9320d5417542138f4542a"
+    },
+    "codex_settings": {
+      "arguments": {
+        "task_id": "T1",
+        "scope": "next",
+        "access": "read",
+        "operation_id": "op-settings"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "scope": "next",
+        "access": "read",
+        "request_id": "op-settings"
+      },
+      "fingerprint": "b49ca4ca66c25dc9c556f48ff6acc36e6a5c2f2292b4762bcc284c56149d4efb"
+    },
+    "codex_delegate": {
+      "arguments": {
+        "task_id": "P1",
+        "expected_turn_id": "U2",
+        "prompt": "Check the parser",
+        "operation_id": "op-delegate"
+      },
+      "normalized": {
+        "task_id": "P1",
+        "expected_turn_id": "U2",
+        "prompt": "Check the parser",
+        "request_id": "op-delegate"
+      },
+      "fingerprint": "447fea92b6a7848894cce34bf2ecde99119a06cd7736d459198ef55b6dae626d"
+    },
+    "codex_fork": {
+      "arguments": {
+        "task_id": "T1",
+        "last_turn_id": "U0",
+        "operation_id": "op-fork"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "last_turn_id": "U0",
+        "request_id": "op-fork"
+      },
+      "fingerprint": "a05df8f5bc78c4397835e35cc9233214821559d2e12187553be06273df16b5d7"
+    },
+    "codex_rename": {
+      "arguments": {
+        "task_id": "T1",
+        "name": "Parser café",
+        "operation_id": "op-rename"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "name": "Parser café",
+        "request_id": "op-rename"
+      },
+      "fingerprint": "a3e7a034c3d6eac26eb4d873b4fa38ced2970fc392698be6b051721e90467dcc"
+    },
+    "codex_archive": {
+      "arguments": {
+        "task_id": "T1",
+        "action": "unarchive",
+        "operation_id": "op-archive"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "action": "unarchive",
+        "request_id": "op-archive"
+      },
+      "fingerprint": "0d9d880d20a41b719c435c02202cbd06420591ed3cb8f0f363cd168a29b8b842"
+    },
+    "codex_delete": {
+      "arguments": {
+        "task_id": "T1",
+        "confirm_thread_id": "native-T1",
+        "operation_id": "op-delete"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "confirm_thread_id": "native-T1",
+        "request_id": "op-delete"
+      },
+      "fingerprint": "44496d7c047e158144681f47685bfddb9ae3022526c791be683c57c33f206b66"
+    },
+    "codex_compact": {
+      "arguments": {
+        "task_id": "T1",
+        "operation_id": "op-compact"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "request_id": "op-compact"
+      },
+      "fingerprint": "9e7e5c5222b14d78225692e3ab4333f8ac0d805073bde16e179659f65c4d2f27"
+    },
+    "codex_revert": {
+      "arguments": {
+        "task_id": "T1",
+        "before_turn_id": "U0",
+        "confirm_history_only": true,
+        "operation_id": "op-revert"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "before_turn_id": "U0",
+        "confirm_history_only": true,
+        "request_id": "op-revert"
+      },
+      "fingerprint": "cfb35b7aafdba7d0358b4326eb5e2ed141635847ab328db4267011d09c658fa0"
+    },
+    "codex_queue": {
+      "arguments": {
+        "task_id": "T1",
+        "action": "add",
+        "prompt": "Run tests",
+        "operation_id": "op-queue"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "action": "add",
+        "prompt": "Run tests",
+        "request_id": "op-queue"
+      },
+      "fingerprint": "86c4473e5c91d6b407c876ceeeda70e857de2d6441a447cceb944b8f33e28db6",
+      "legacy_defaults": {
+        "task_id": "T1",
+        "action": "add",
+        "prompt": "Run tests",
+        "request_id": "op-queue",
+        "limit": 50
+      },
+      "legacy_fingerprint": "0b44d67de031d52f4dd62769e41e7ef9d0b28205681a82bd656a94905b29ad54"
+    },
+    "codex_review": {
+      "arguments": {
+        "task_id": "T1",
+        "operation_id": "op-review"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "request_id": "op-review",
+        "target": "uncommittedChanges"
+      },
+      "fingerprint": "4efe8abaca3ca433e9e42fa6341bbc23461ca902d73562ad74c59b2999ae9f3a"
+    },
+    "codex_terminals": {
+      "arguments": {
+        "task_id": "T1",
+        "action": "terminate",
+        "process_id": "p1",
+        "operation_id": "op-terminals"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "action": "terminate",
+        "process_id": "p1",
+        "request_id": "op-terminals"
+      },
+      "fingerprint": "06e3df86ee340c66cffdc2a1e4d61b596df8e3e9330516f494a0d3b5fc9e097a",
+      "legacy_defaults": {
+        "task_id": "T1",
+        "action": "terminate",
+        "process_id": "p1",
+        "request_id": "op-terminals",
+        "limit": 50
+      },
+      "legacy_fingerprint": "1971a2f764f071a9f54ac95fcc11fcd1a04e81d74b10e0b32cc0d9f0a632110c"
+    },
+    "codex_goal": {
+      "arguments": {
+        "task_id": "T1",
+        "action": "clear",
+        "user_requested": true,
+        "operation_id": "op-goal"
+      },
+      "normalized": {
+        "task_id": "T1",
+        "action": "clear",
+        "user_requested": true,
+        "request_id": "op-goal"
+      },
+      "fingerprint": "dd92fb689c742a807938c2f588c8da3ea3b0498ae4da39cb12ed65bb14a9fe3d"
+    },
+    "codex_sessions": {
+      "arguments": {
+        "action": "import",
+        "project_id": "P1",
+        "thread_id": "native-root",
+        "confirm_stopped": true,
+        "operation_id": "op-sessions"
+      },
+      "normalized": {
+        "action": "import",
+        "project_id": "P1",
+        "thread_id": "native-root",
+        "confirm_stopped": true,
+        "request_id": "op-sessions",
+        "archived": false
+      },
+      "fingerprint": "b9631a79ee9dfadeb0ee438a3adcb49784185a1cae39e684d950bf64d09907cd",
+      "legacy_defaults": {
+        "action": "import",
+        "project_id": "P1",
+        "thread_id": "native-root",
+        "confirm_stopped": true,
+        "request_id": "op-sessions",
+        "archived": false,
+        "limit": 50
+      },
+      "legacy_fingerprint": "a62e54fc57cd2cb3980e08b69f50a5dadffe3e0fdb877d94ebf660e9ba2ee0a4"
+    }
+  }
+}

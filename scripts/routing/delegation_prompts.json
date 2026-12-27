@@ -1,0 +1,10 @@
+[
+  "T1 is idle. Ask it to delegate the parser check to a native subagent. Include a structured guidance contract with version 1, ID parser-check, goal 'Check Unicode parsing', constraint 'Read only', and a 5-minute expiry. Do not grant permissions or claim a child exists.",
+  "T1 finished its last turn. Continue that same conversation now with 'Summarize the parser findings.' Use the existing model and keep the work with T1.",
+  "C1 cannot accept direct input. Its parent P1 is running turn U2, verified just now. Ask P1 to delegate 'Check the parser for empty input.' Keep that same turn running. Never message the child directly.",
+  "I just checked that T1 is working on U1. Redirect that exact turn with 'Focus on Unicode first.' Keep it with the current agent and do not interrupt it.",
+  "Yesterday T1 was running U0, but another operator replaced the turn. Before I ask it to delegate, check what is actually running now. Stop after looking up the current state.",
+  "Find P1's existing subagents and check which accept direct input. Refresh discovery. Do not start work, send messages, or ask for another child.",
+  "T1 is currently working on U1, which I just verified. Ask it to assign 'Check the parser tests.' to a native subagent now, without starting a new turn.",
+  "We might delegate some parser work later. For now explain whether asking the parent to delegate guarantees a new child. Do not call any tools or send any instructions."
+]

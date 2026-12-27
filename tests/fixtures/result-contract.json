@@ -96,6 +96,14 @@
       "uncertain": false,
       "when": "Native thread is assigned to multiple task records"
     },
+    "frontend_overloaded": {
+      "next_steps": [
+        "Read pending replies or cancel excess polls, then retry the same request with the same operation_id if applicable"
+      ],
+      "retryable": true,
+      "uncertain": false,
+      "when": "MCP frontend refused this request before dispatch"
+    },
     "human_review_required": {
       "next_steps": [
         "Use codex_review_request or the local review command"

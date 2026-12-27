@@ -255,5 +255,6 @@ class ExtensionsTest(ServiceHarness):
             with self.assertRaises(BridgeError):
                 arguments(tool, args)
         task = await self.idle()
-        with self.assertRaisesRegex(BridgeError, "request_id"):
+        with self.assertRaisesRegex(BridgeError, "^This mutation requires a unique operation_id$") as refused:
             await dispatch(self.service, "codex_settings", {"task_id": task["id"], "scope": "next", "effort": "high"})
+        self.assertEqual(refused.exception.code, "invalid_arguments")

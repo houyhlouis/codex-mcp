@@ -2,16 +2,18 @@ import asyncio
 import copy
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp_presentation, profiles, tools
 from codex_local_mcp.supervision import save_receipt
 from scripts import routing_eval as runner
 from scripts.routing import judging, protocol
-from scripts.routing.fixture import WORKDIR, trial_fixture
+from scripts.routing.fixture import ArmAdapter, WORKDIR, trial_fixture
 from scripts.routing.report import interval, wilson
 
 LEGACY_CASES = [f"RT-{i:02d}" for i in range(1, 17)]
@@ -46,13 +48,12 @@ class RoutingIntegrityTest(unittest.TestCase):
         data = (json.dumps(original, ensure_ascii=False, indent=2) + "\n").encode()
         self.assertEqual(hashlib.sha256(data).hexdigest(), protocol.AUDIT_SHA256)
 
-    def test_runtime_catalogs_and_paired_permutation(self):
+    def test_frozen_arms_and_paired_permutation(self):
         arms = protocol.load_arms()
-        self.assertIs(arms["B"].tools, tools.tool_catalog(protocol.VERSION))
-        self.assertEqual(arms["C"].tools, profiles.catalog_for(protocol.VERSION, "core"))
-        self.assertEqual(tuple(t["name"] for t in arms["C"].tools), profiles.CORE_TOOLS)
         for name, profile in (("B", "full"), ("C", "core")):
-            self.assertEqual(arms[name].instructions, mcp_presentation.instructions_for(profile))
+            measured = arms[name].measurements()
+            self.assertEqual(measured["catalog_sha256"], protocol.RELEASE_SHA256[f"tools-list-{profile}.json"])
+            self.assertEqual(measured["instructions_sha256"], protocol.RELEASE_SHA256[f"instructions-{profile}.txt"])
         self.assertEqual([len(a.tools) for a in arms.values()], [34, 34, 17, 33])
         self.assertNotIn("codex_delegate", [t["name"] for t in arms["D"].tools])
         for arm in arms.values():
@@ -60,6 +61,32 @@ class RoutingIntegrityTest(unittest.TestCase):
             self.assertEqual(names, [t["name"] for t in arms["B"].ordered_tools(42, 1) if t["name"] in names])
             self.assertEqual(arm.measurements()["catalog_bytes"], len(protocol.compact({"tools": arm.tools})))
             self.assertEqual(arm.measurements()["instructions_bytes"], len(arm.instructions.encode()))
+
+    def test_working_catalogs_are_independent_candidates(self):
+        candidates = protocol.load_candidates()
+        self.assertEqual(candidates["full"].tools, tools.tool_catalog(protocol.VERSION))
+        self.assertEqual(candidates["core"].tools, profiles.catalog_for(protocol.VERSION, "core"))
+        self.assertEqual(tuple(t["name"] for t in candidates["core"].tools), profiles.CORE_TOOLS)
+        for profile, arm in candidates.items():
+            self.assertEqual(arm.instructions, mcp_presentation.instructions_for(profile))
+            self.assertNotIn(arm.name, protocol.ARMS)
+        frozen = protocol.load_arms()
+        with (patch.object(profiles, "catalog_for", return_value=[{"name": "changed"}]),
+              patch.object(mcp_presentation, "instructions_for", return_value="changed")):
+            changed = protocol.load_candidates()
+            for profile in candidates:
+                self.assertEqual(changed[profile].tools, [{"name": "changed"}])
+                self.assertEqual(changed[profile].instructions, "changed")
+            self.assertEqual(protocol.load_arms(), frozen)
+        for arm in frozen.values():
+            arm.tools.clear()
+        self.assertEqual([len(a.tools) for a in protocol.load_arms().values()], [34, 34, 17, 33])
+
+    def test_corrupt_frozen_surface_cannot_enter_a_study(self):
+        for filename in protocol.RELEASE_SHA256:
+            with self.subTest(filename=filename), patch.dict(protocol.RELEASE_SHA256, {filename: "0" * 64}):
+                with self.assertRaisesRegex(ValueError, "Frozen routing input changed"):
+                    protocol.load_arms()
 
     def test_selector_defaults_aliases_intent_and_wrong_initial_arguments(self):
         arm = protocol.load_arms()["B"]
@@ -149,15 +176,28 @@ class RoutingControlsTest(unittest.TestCase):
             error = r["calls"][-1]["rpc_error"]
             self.assertEqual(error["code"], -32602)
             self.assertEqual(error["data"]["error"]["code"], "tool_not_in_profile")
-            self.assertEqual(error["message"], f"Tool {tool} is not available in the core tool profile. "
-                "Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client.")
+            self.assertEqual(error["message"], f"Tool {tool} is not available in the v0.4-core tool profile. "
+                "Restart the MCP server with --tool-profile v0.4-full and reconnect the client.")
             self.assertFalse(r["unexpected_effects"])
             self.assertFalse(r["completed"])
 
     def test_deterministic_seed_and_interleaving(self):
         opts = {"arms": ["B","C"], "cases": ["RT-01","RT-04","RT-07","RT-09","RT-11","RT-15"]}
         a, b = run(seed=12345, **opts), run(seed=12345, **opts)
-        self.assertEqual(json.dumps(strip_elapsed(a)), json.dumps(strip_elapsed(b)))
+
+        def comparable(report):
+            snapshot = strip_elapsed(report)
+            # Discovery tokens belong to one temporary database and project.
+            # Verify the exact handoff before comparing the other observations.
+            for row in snapshot["trials"]:
+                if row["case"] == "RT-15":
+                    first, second = row["calls"][:2]
+                    token = first["evidence"].pop("nextCursor")
+                    self.assertTrue(token)
+                    self.assertEqual(second["arguments"].pop("cursor"), token)
+            return snapshot
+
+        self.assertEqual(json.dumps(comparable(a)), json.dumps(comparable(b)))
         c = run(seed=7654, **opts)
         key = lambda r: (r["arm"], r["case"])
         self.assertNotEqual(list(map(key, a["trials"])), list(map(key, c["trials"])))
@@ -166,6 +206,89 @@ class RoutingControlsTest(unittest.TestCase):
 
 
 class RoutingBoundaryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_historical_and_working_discovery_match_their_actual_call_profiles(self):
+        arms = {**protocol.load_arms(), **protocol.load_candidates()}
+        for key, arm in arms.items():
+            with self.subTest(arm=key):
+                host = ArmAdapter(None, arm)
+                self.assertEqual(host.profile, {"A": "v0.4-full", "B": "v0.4-full", "C": "v0.4-core",
+                                                "D": "v0.4-full", "full": "full", "core": "core"}[key])
+                host.write = AsyncMock()
+                await host.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                    "protocolVersion": protocol.VERSION, "capabilities": {}, "clientInfo": {"name": key, "version": "1"}}})
+                self.assertEqual(host.write.await_args.args[0]["result"]["instructions"], arm.instructions)
+                host.ready = True
+                await host.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+                self.assertEqual(host.write.await_args.args[0]["result"]["tools"], arm.tools)
+
+        async with trial_fixture("RT-10") as f:
+            for key, arm in arms.items():
+                with self.subTest(arm=key):
+                    if arm.name in protocol.ARMS:
+                        args = {"request_id": "RA1", "offset": 0}
+                        page = await f.execute(arm, "codex_review_request", args)
+                        self.assertEqual(args, {"request_id": "RA1", "offset": 0})
+                    else:
+                        page = await f.execute(arm, "codex_requests", {"view": "details", "pending_request_id": "RA1"})
+                        hidden = await f.execute(arm, "codex_review_request", {"request_id": "RA1"})
+                        self.assertEqual(hidden["rpc_error"]["code"], -32602)
+                    self.assertEqual((page["pending_request_id"], page["detail_offset"]), ("RA1", 0))
+            self.assertEqual(f.forms, [])
+            self.assertEqual(f.native, [])
+
+    async def test_v024_inbox_and_continuation_links_use_offsets_without_review_mode(self):
+        arm = protocol.load_arms()["A"]
+        async with trial_fixture("RT-10") as f:
+            item, = (await f.execute(arm, "codex_requests", {}))["requests"]
+            self.assertEqual(item["detail_arguments"], {"pending_request_id": "RA1", "offset": 0})
+            initial = await f.execute(arm, item["detail_tool"], {**item["detail_arguments"], "limit": 100})
+            self.assertEqual(initial["detail_arguments"], {"pending_request_id": "RA1", "offset": 100})
+            remaining = await f.execute(arm, initial["detail_tool"], initial["detail_arguments"])
+            self.assertEqual(remaining["detail_offset"], 100)
+            self.assertEqual(remaining["detail_sha256"], initial["detail_sha256"])
+            invalid = await f.execute(arm, "codex_review_request", {"pending_request_id": "RA1", "mode": "details"})
+            self.assertEqual(invalid["rpc_error"]["code"], -32602)
+            self.assertFalse(f.forms or f.native)
+
+    async def test_d_routes_discovery_and_a_real_parent_steer_without_a_second_write(self):
+        arm = protocol.load_arms()["D"]
+        host = ArmAdapter(None, arm)
+        host.write = AsyncMock()
+        await host.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": protocol.VERSION, "capabilities": {}, "clientInfo": {"name": "D", "version": "1"}}})
+        instructions = host.write.await_args.args[0]["result"]["instructions"]
+        host.ready = True
+        await host.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        descriptors = host.write.await_args.args[0]["result"]["tools"]
+        self.assertEqual((descriptors, instructions), (arm.tools, arm.instructions))
+        by_name = {t["name"]: t for t in descriptors}
+        references = set(re.findall(r"\bcodex_\w+\b", json.dumps(descriptors) + instructions))
+        self.assertEqual(references - by_name.keys(), {"codex_version"})
+        self.assertNotIn("codex_delegate", by_name)
+        for text in (by_name["codex_subagents"]["description"], instructions):
+            self.assertIn('codex_send with mode="delegate"', text)
+
+        async with trial_fixture("RT-08") as trial:
+            args = {"task_id": "P1", "expected_turn_id": "U2", "prompt": "Ask a child to inspect the parser.",
+                    "operation_id": "new-parent-steer", "mode": "delegate"}
+            hidden = await trial.execute(arm, "codex_delegate", {k: v for k, v in args.items() if k != "mode"})
+            self.assertEqual(hidden["rpc_error"]["code"], -32602)
+            self.assertEqual(trial.broker_calls, 0)
+            child = await trial.execute(arm, "codex_send", {"task_id": "C1", "prompt": "Inspect parser",
+                                                          "operation_id": "denied-child-input"})
+            self.assertFalse(child["ok"])
+            self.assertEqual(child["error"]["code"], "state_conflict")
+            self.assertNotIn("codex_delegate", json.dumps(child))
+            self.assertIn('codex_send with mode="delegate"', child["error"]["next_steps"][0])
+            self.assertNotIn("turn/start", [r["method"] for r in trial.native])
+            first = await trial.execute(arm, "codex_send", args)
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(await trial.execute(arm, "codex_send", args), first)
+            self.assertEqual([r["method"] for r in trial.native if r["method"] in ("turn/start", "turn/steer")],
+                             ["turn/steer"])
+            row, = trial.store.db.execute("SELECT name FROM operation_details WHERE id=?", (args["operation_id"],))
+            self.assertEqual(row["name"], "codex_delegate")
+
     async def test_virtual_replaces_raw_and_json_escaped_windows_paths(self):
         temp = r"C:\Users\Renée\AppData\Local\Temp\cmcp-routing-abc123"
         project = temp + r"\parser"

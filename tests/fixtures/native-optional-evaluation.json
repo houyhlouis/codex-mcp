@@ -1,0 +1,270 @@
+{
+  "format": 1,
+  "reproduce": "python -m tests.optional_probe --codex ABSOLUTE_BINARY --schema EXPERIMENTAL_SCHEMA_DIR",
+  "scope": "Linux stdio in a fresh temporary home per pin. Offline provider, read-only profile, experimental API, Apps and plugins disabled. No account or model requests. Synthetic index and rollout rows only. Timings in milliseconds are single samples.",
+  "trials": {
+    "unsubscribe": "One verified persistent root and one completed synthetic turn. Rejoin after one second, then repeat and wait up to 70 seconds for closure. On state_conflict, verify independently before any other operation.",
+    "search": "Exact cwd, ordinary root sources, archived=false, limit=20 and currentAccountOnly when declared. Labels identify synthetic rows. The stale row has a cached preview and a different fresh rollout. searchTerm checks use a common marker suffix. Full-text requests deliberately include undeclared cwd.",
+    "plan": "Prepare identical synthetic markdown twice on a fresh root with no attachment. Count stored copies of the marker.",
+    "plugins": "Save one nonexistent ID and read it on resume. Check the first page of thread-scoped MCP server status."
+  },
+  "deferred": {
+    "thread/unsubscribe": "An acknowledgement can precede closure by a minute. Early resume raced a late invalidation. No atomic idle precondition or net resource saving was established. Keep subscriptions through unresolved claims, approvals, goals, queues, jobs, in-flight work, active families and uncertain recovery.",
+    "thread/search": "Full text and streaming returned another project's snippet. Partial rows cannot prove scope. Scoped thread/list matched hidden titles with null names and withheld previews. A stale preview matched only the state index, while the fresh text could also be missed. Filter already visible names locally.",
+    "thread/prepareApprovedPlan": "Only 0.180.0 declares this write. Repeating it stored two copies. Neither a prompt nor an ask_parent reply establishes plan approval. Keep scheduling, reservations and durable receipts in the bridge.",
+    "disabledPluginIds": "A saved exclusion and an already empty inventory cannot prove enforcement for Apps or shared connectors. Preserve the default external-tool restrictions.",
+    "account/usage/read": "Schema evidence only. Authenticated scope, freshness and latency remain unverified. Keep account consumption, billing-route estimates, account rate limits and task or family token observations separate."
+  },
+  "runs": [
+    {
+      "version": "0.167.0",
+      "binary_sha256": "cdcb45aaa01d0f14e298985e09465aebccd47f64ecd298aea44814af7b62bbda",
+      "system": "Linux",
+      "machine": "x86_64",
+      "python": "3.11.18",
+      "schema": {
+        "schema_sha256": "332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe",
+        "unsubscribe_params": [
+          "threadId"
+        ],
+        "list_filters": [
+          "cwd",
+          "searchTerm"
+        ],
+        "search_params": [
+          "archived",
+          "cursor",
+          "limit",
+          "searchTerm",
+          "sortDirection",
+          "sortKey",
+          "sourceKinds"
+        ],
+        "search_methods": [
+          "thread/search",
+          "thread/searchOccurrences"
+        ],
+        "search_partial": false,
+        "prepare_approved_plan": false,
+        "disabled_plugin_ids": "Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.",
+        "account_usage": true,
+        "usage_fields": [
+          "dailyUsageBuckets",
+          "summary",
+          "threadUsage"
+        ],
+        "usage_thread_id": "When present, read estimated usage for this thread instead of account-wide token activity.",
+        "limits_thread_id": null
+      },
+      "unsubscribe": {
+        "after_restart": {
+          "loaded": false,
+          "state": "notLoaded"
+        },
+        "warm_resume_ms": 49.96,
+        "early": {
+          "ack": "unsubscribed",
+          "ack_ms": 4.46,
+          "wait_ms": 1005.41,
+          "after": {
+            "loaded": true,
+            "state": "idle"
+          },
+          "before_resume_events": [],
+          "resume_events": [
+            "notLoaded",
+            "idle"
+          ],
+          "first_resume": "state_conflict",
+          "first_resume_ms": 87.92,
+          "verified_identity": true
+        },
+        "quiet": {
+          "ack": "unsubscribed",
+          "ack_ms": 1.01,
+          "wait_ms": 60183.61,
+          "after": {
+            "loaded": false,
+            "state": "notLoaded"
+          },
+          "before_resume_events": [
+            "notLoaded",
+            "closed"
+          ],
+          "resume_events": [
+            "idle"
+          ],
+          "first_resume": "verified",
+          "first_resume_ms": 341.56,
+          "verified_identity": true
+        },
+        "history_recovered": true
+      },
+      "plugins": {
+        "saved_on_resume": true,
+        "empty_mcp_page": true,
+        "sample_ms": 86.07
+      },
+      "plan": null,
+      "search": {
+        "fresh_db_only": [],
+        "fresh": [],
+        "cached_db_only": [
+          "stale"
+        ],
+        "cached": [],
+        "title": [
+          "title"
+        ],
+        "title_ms": 20.77,
+        "matched_null_name": true,
+        "TITLE": [],
+        "name": [
+          "name"
+        ],
+        "visible": [
+          "name",
+          "title"
+        ],
+        "body": [],
+        "thread/search": {
+          "ms": 23.88,
+          "other_project_snippet": true
+        }
+      }
+    },
+    {
+      "version": "0.180.0",
+      "binary_sha256": "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b",
+      "system": "Linux",
+      "machine": "x86_64",
+      "python": "3.11.18",
+      "schema": {
+        "schema_sha256": "0491367215c04b3428a46dcba4361cc4b46d55157c9fcfeb911d0e3e7dd7a5b9",
+        "unsubscribe_params": [
+          "threadId"
+        ],
+        "list_filters": [
+          "currentAccountOnly",
+          "cwd",
+          "searchTerm"
+        ],
+        "search_params": [
+          "archived",
+          "currentAccountOnly",
+          "cursor",
+          "includeAttachedThreads",
+          "limit",
+          "searchTerm",
+          "sortDirection",
+          "sortKey",
+          "sourceKinds"
+        ],
+        "search_methods": [
+          "thread/search",
+          "thread/search/cancel",
+          "thread/search/stream",
+          "thread/search/stream/cancel",
+          "thread/searchOccurrences"
+        ],
+        "search_partial": true,
+        "prepare_approved_plan": true,
+        "disabled_plugin_ids": "Saved list of disabled plugin IDs. Does not yet filter plugin capabilities.",
+        "account_usage": true,
+        "usage_fields": [
+          "dailyUsageBuckets",
+          "summary",
+          "threadUsage"
+        ],
+        "usage_thread_id": "When present, read estimated usage for this thread instead of account-wide token activity.",
+        "limits_thread_id": "Use the loaded thread's provider for this account-wide read. Omit for the default provider."
+      },
+      "unsubscribe": {
+        "after_restart": {
+          "loaded": false,
+          "state": "notLoaded"
+        },
+        "warm_resume_ms": 32.23,
+        "early": {
+          "ack": "unsubscribed",
+          "ack_ms": 1.47,
+          "wait_ms": 1003.38,
+          "after": {
+            "loaded": true,
+            "state": "idle"
+          },
+          "before_resume_events": [],
+          "resume_events": [
+            "notLoaded",
+            "notLoaded",
+            "idle"
+          ],
+          "first_resume": "state_conflict",
+          "first_resume_ms": 234.75,
+          "verified_identity": true
+        },
+        "quiet": {
+          "ack": "unsubscribed",
+          "ack_ms": 0.9,
+          "wait_ms": 60278.13,
+          "after": {
+            "loaded": false,
+            "state": "notLoaded"
+          },
+          "before_resume_events": [
+            "notLoaded",
+            "closed"
+          ],
+          "resume_events": [
+            "idle"
+          ],
+          "first_resume": "verified",
+          "first_resume_ms": 273.6,
+          "verified_identity": true
+        },
+        "history_recovered": true
+      },
+      "plugins": {
+        "saved_on_resume": true,
+        "empty_mcp_page": true,
+        "sample_ms": 75.59
+      },
+      "plan": {
+        "two_requests_ms": 144.83,
+        "prompt_only": true,
+        "persisted_marker_count": 2,
+        "visible_turns": 0
+      },
+      "search": {
+        "fresh_db_only": [],
+        "fresh": [],
+        "cached_db_only": [
+          "stale"
+        ],
+        "cached": [],
+        "title": [
+          "title"
+        ],
+        "title_ms": 8.78,
+        "matched_null_name": true,
+        "TITLE": [],
+        "name": [
+          "name"
+        ],
+        "visible": [
+          "name",
+          "title"
+        ],
+        "body": [],
+        "thread/search": {
+          "ms": 15.39,
+          "other_project_snippet": true
+        },
+        "thread/search/stream": {
+          "ms": 12.92,
+          "other_project_snippet": true
+        }
+      }
+    }
+  ]
+}

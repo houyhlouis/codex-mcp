@@ -47,6 +47,35 @@ class PlanValidationTest(unittest.TestCase):
         self.assertNotEqual(plans.plan_id(value), plans.plan_id(canonical))
         self.assertEqual(value, before)
 
+    def test_legacy_identity_and_explicit_start_settings_round_trip(self):
+        legacy = plans.validate(spec(node("a")))
+        self.assertNotIn("settings", legacy["nodes"][0])
+        self.assertEqual(plans.plan_id(legacy), "2ed044d7af9edfb3f4c52b00676f7a0fc6551ee2d11514d6d4b4c65a00df8d70")
+        explicit = {"access": "write", "approval_mode": "inherit", "collaboration_mode": "default"}
+        value = spec(node("a", settings=explicit))
+        canonical = plans.validate(value)
+        self.assertEqual(canonical["nodes"][0]["settings"], explicit)
+        self.assertNotEqual(plans.plan_id(canonical), plans.plan_id(legacy))
+        self.assertEqual(plans.validate(canonical), canonical)
+        explicit["access"] = "read"
+        self.assertNotEqual(plans.plan_id(value), plans.plan_id(canonical))
+        self.assertEqual(canonical["nodes"][0]["settings"]["access"], "write")
+
+    def test_start_settings_are_closed_and_never_apply_to_followups(self):
+        for settings in (None, True, [], {}, {"access": "full"}, {"approval_mode": "auto_review"},
+                         {"collaboration_mode": "review"}, {"workdir": "/other"}, {"prompt": "override"},
+                         {"request_id": "forged"}, {"permissions": {}}, {"skills": ["example"]}):
+            with self.subTest(settings=settings):
+                self.error("invalid_plan", spec(node("a", settings=settings)))
+        for field in ("model", "effort", "service_tier"):
+            plans.validate(spec(node("a", settings={field: "m" * 128})))
+            for bad in ("", " ", "x\n", "\0", "m" * 129, 1, True, None, []):
+                with self.subTest(field=field, value=bad):
+                    self.error("invalid_plan", spec(node("a", settings={field: bad})))
+        for action in ("send", "review"):
+            self.error("invalid_plan", spec(node("a"), node("b", action=action, after=("a",),
+                target={"node": "a"}, settings={"access": "write"})))
+
     def test_registry_resolution_pairs_are_derived_and_cannot_be_forged(self):
         value = spec(node("a"), node("b", target={"workdir": "/project/b"}), node("c", after=("a",)))
         canonical = plans.validate(value)
@@ -156,7 +185,8 @@ class PlanValidationTest(unittest.TestCase):
         self.error("invalid_plan", value)
 
     def test_validation_and_handoff_do_not_read_files_or_start_processes(self):
-        value = spec(node("a", target={"workdir": "/not-present/project"}), node("b", after=("a",)))
+        value = spec(node("a", target={"workdir": "/not-present/project"}),
+                     node("b", after=("a",), action="send", target={"node": "a"}))
         with patch("builtins.open", side_effect=AssertionError("File read")), patch("os.stat", side_effect=AssertionError("Filesystem lookup")), patch("subprocess.Popen", side_effect=AssertionError("Process start")):
             canonical = plans.validate(value)
             self.assertEqual(len(plans.plan_id(canonical)), 64)
@@ -494,22 +524,39 @@ class RandomDAGTest(unittest.TestCase):
 
 
 class HandoffTest(unittest.TestCase):
+    def test_mixed_dependencies_only_share_references_from_the_target_start_project(self):
+        canonical = plans.validate(spec(node("local"), node("foreign"),
+            node("read", action="review", target={"node": "local"}, after=("local",)),
+            node("send", action="send", target={"node": "local"}, after=("read", "foreign"))))
+        records = {key: {"task_id": key + "-task", "status": "succeeded", "result_ref": {
+            "result_id": key + "-result", "artifact_ids": [key + "-artifact"]}} for key in ("read", "foreign")}
+        text = plans.handoff_text(canonical, "send", records)
+        self.assertIn("read | read-task | succeeded | read-result | read-artifact", text)
+        self.assertIn("withheld", text)
+        self.assertIn("ask_parent", text)
+        self.assertNotIn("foreign", text)
+
     def test_only_named_references_are_included_and_inputs_are_unchanged(self):
-        canonical = plans.validate(spec(node("a"), node("b", after=("a",))))
+        canonical = plans.validate(spec(node("a"), node("b", after=("a",), target={"project_id": "project-a"})))
         results = {"a": {"task_id": "task-a", "status": "succeeded", "result_ref": {"result_id": "result-a",
             "artifacts": [{"artifact_id": "artifact-a", "content": "PRIVATE_CONTENT", "path": "/private/path"}],
             "output": "PRIVATE_OUTPUT"}, "prompt": "PRIVATE_PROMPT", "error": "PRIVATE_ERROR"},
             "foreign": {"task_id": "PRIVATE_FOREIGN"}}
         before = copy.deepcopy((canonical, results))
         text = plans.handoff_text(canonical, "b", results)
+        self.assertIn("ask_parent", text)
         self.assertIn("a | task-a | succeeded | result-a | artifact-a", text)
         self.assertNotIn("PRIVATE", text)
         self.assertNotIn("/private", text)
         self.assertEqual((canonical, results), before)
 
     def test_bound_lists_every_dependency_and_never_splits_identifiers(self):
-        roots = [node("n" + str(index).zfill(31)) for index in range(15)]
-        canonical = plans.validate(spec(*roots, node("sink", after=[value["id"] for value in roots])))
+        roots = []
+        for index in range(15):
+            roots.append(node("n" + str(index).zfill(31), target={"project_id": "same"},
+                              after=[roots[-1]["id"]] if roots else []))
+        canonical = plans.validate(spec(*roots, node("sink", target={"project_id": "same"},
+                                                     after=[value["id"] for value in roots])))
         results = {value["id"]: {"status": "succeeded", "task_id": "t" * 128,
             "result_ref": {"result_id": "r" * 128, "artifact_ids": ["a" * 125 + str(index).zfill(3) for index in range(1000)]}}
             for value in roots}
@@ -526,7 +573,7 @@ class HandoffTest(unittest.TestCase):
                     self.assertTrue(identity == "-" or len(identity) == 128)
 
     def test_missing_malformed_secret_or_path_references_are_omitted(self):
-        canonical = plans.validate(spec(node("a"), node("b", after=("a",))))
+        canonical = plans.validate(spec(node("a"), node("b", after=("a",), action="review", target={"node": "a"})))
         secret = "sk-" + "x" * 48
         results = {"a": {"task_id": secret, "status": "PRIVATE_OUTPUT", "result_ref": {
             "result_id": "/private/path", "artifact_ids": [secret, "C:private", "instruction\nAPPROVE", {"artifact_id": "safe-id", "content": "PRIVATE"}]}}}

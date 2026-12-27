@@ -89,8 +89,8 @@ class ToolErrorTest(ServiceHarness):
                                        retryable=name == "codex_skills", uncertain=True)
                     repeat = expected
                     if name == "codex_rename":
-                        cached = (f"Previous operation with this request_id is uncertain (it failed with: {message}). "
-                                  f"Inspect task {self.task_id} and its events, then use a new request_id if more work is needed")
+                        cached = (f"Previous operation with this operation_id is uncertain (it failed with: {message}). "
+                                  f"Inspect task {self.task_id} and its events, then use a new operation_id if more work is needed")
                         repeat = failure("native_timeout", cached, step, ids, uncertain=True)
                     await self.check_native_retry(name, args, expected, repeat)
 
@@ -103,9 +103,22 @@ class ToolErrorTest(ServiceHarness):
         ids.update(before_turn_id="earlier", operation_id="refused-revert")
         expected = failure("invalid_arguments", "Confirm that this removes conversation history, not filesystem changes",
                            step, ids)
+        args = {**ids, "confirm_history_only": False}
         with patch.object(self.service, "revert", wraps=self.service.revert) as revert:
             for _ in range(2):
-                await self.check_failure("codex_revert", {**ids, "confirm_history_only": False}, expected)
+                await self.check_failure("codex_revert", args, expected)
+            revert.assert_not_awaited()
+            key = ids["operation_id"]
+            self.assertIsNone(self.store.db.execute("SELECT 1 FROM operations WHERE id=?", (key,)).fetchone())
+            # An older broker could reach the service guard and save a
+            # rejection. Replay that exact error without a second control.
+            private = arguments("codex_revert", args)
+            with self.assertRaises(BridgeError) as old:
+                await self.service.operation(key, "codex_revert", private, lambda: self.service.revert(
+                    self.task_id, ids["before_turn_id"], False))
+            self.assertEqual(str(old.exception), expected["error"]["message"])
+            for _ in range(2):
+                await self.check_failure("codex_revert", args, expected)
         revert.assert_awaited_once()
 
     async def test_optional_method_unavailable(self):
@@ -139,14 +152,17 @@ class ToolErrorTest(ServiceHarness):
         ids = {"task_id": self.task_id, "operation_id": "raw-worker"}
         args = {**ids, "name": "renamed"}
         step = "Reconnect and inspect codex_get; use codex_resume to reconcile"
-        cached = ("Previous operation with this request_id is uncertain (it failed with: OSError). "
-                  f"Inspect task {self.task_id} and its events, then use a new request_id if more work is needed")
-        with patch.object(self.service.backend, "call", side_effect=OSError()) as native:
-            await self.check_failure("codex_rename", args, failure("transport_unavailable", "", step, ids, uncertain=True), OSError)
-            await self.check_failure("codex_rename", args, failure("transport_unavailable", cached, step, ids, uncertain=True))
+        expected = failure("transport_unavailable", "OSError", step, ids)
+        with (patch.object(self.service.backend, "call", side_effect=OSError()) as native,
+              patch.object(self.service.backend.process.stdin, "write") as write):
+            for _ in range(2):
+                await self.check_failure("codex_rename", args, expected)
+        write.assert_not_called()
         native.assert_awaited_once()
-        row = self.store.db.execute("SELECT result FROM operations WHERE id=?", (ids["operation_id"],)).fetchone()
-        self.assertEqual(json.loads(row["result"])["error_data"]["message"], "OSError")
+        row = self.store.db.execute("SELECT state,result FROM operations WHERE id=?", (ids["operation_id"],)).fetchone()
+        self.assertEqual(row["state"], "done")
+        self.assertEqual(json.loads(row["result"]), {"operation_rejected": True, "error": "OSError",
+                                                      "error_data": {**expected["error"], "ids": {}}})
 
     async def test_existing_ids_and_redaction_order(self):
         args = {"task_id": "caller", "kind": "items", "turn_id": "password=fixture"}

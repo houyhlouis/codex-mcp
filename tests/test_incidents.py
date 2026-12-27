@@ -101,7 +101,7 @@ class IncidentTest(ServiceHarness):
             task = self.store.all("tasks")[0]
             await self.until(task["id"], ("completed",))
             gate.release.set()
-            with self.assertRaises(TimeoutError):
+            with self.assert_operation_timeout():
                 await asyncio.wait_for(starting, 5)
             fixture = self.fixture(task)
             fixture["replay"]["injections"] = [{"action": "drop_ack", "at": 0}]

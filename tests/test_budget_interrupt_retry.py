@@ -8,7 +8,7 @@ from unittest.mock import PropertyMock, patch
 from codex_local_mcp.backend import RpcError
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
-from codex_local_mcp.tools import dispatch
+from codex_local_mcp.tools import BY_NAME, dispatch, validate
 from tests import test_resources
 from tests.helpers import FaultGate
 from tests.test_service import ServiceHarness
@@ -72,7 +72,15 @@ class BudgetInterruptRetryTest(ServiceHarness):
             (task["id"], task["turn_id"], state, attempts))
         if state in ("unknown", "failed", "skipped"):
             self.assertIn("budget_interrupt_unverified", report["unknown"])
-            self.assertIn(f"codex_interrupt task_id={task['id']} expected_turn_id={task['turn_id']}", detail["next_steps"])
+            self.assertEqual(detail["next_steps"], [
+                f"codex_get task_id={task['id']}",
+                f"codex_interrupt task_id={task['id']} expected_turn_id={task['turn_id']} with a fresh operation_id",
+            ])
+            schema = BY_NAME["codex_interrupt"]["inputSchema"]
+            args = {"task_id": task["id"], "expected_turn_id": task["turn_id"]}
+            with self.assertRaises(BridgeError):
+                validate(args, schema)
+            validate({**args, "operation_id": "explicit-interrupt"}, schema)
 
     def transitions(self, task):
         rows = self.store.db.execute("""SELECT json_extract(data,'$.state'),json_extract(data,'$.attempts')

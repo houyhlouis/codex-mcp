@@ -630,6 +630,10 @@ async def exchange(address, payload, maximum, timeout):
 
 
 class PipeServer:
+    # An opt-in handler can mark a read-only wait as cancellable if the
+    # corresponding client leaves. All other requests keep their owner.
+    pass_disconnect_event = False
+
     def __init__(self, address, handler, maximum, *, worker_limit=PIPE_WORKERS, write_timeout=WRITE_TIMEOUT):
         self.address, self.handler, self.maximum = address, handler, maximum
         self.write_timeout = write_timeout
@@ -728,7 +732,9 @@ class PipeServer:
             if rejected:
                 result = json.dumps({"error": {"code": "pipe_budget_exhausted", "message": self.budget.message}}).encode()
             else:
-                future = asyncio.run_coroutine_threadsafe(self.handler(request), self.loop)
+                watch = threading.Event() if self.pass_disconnect_event else None
+                kwargs = {"cancel_on_disconnect": watch} if watch is not None else {}
+                future = asyncio.run_coroutine_threadsafe(self.handler(request, **kwargs), self.loop)
                 deadline = time.monotonic() + 120
                 while True:
                     if self.cancelled.is_set():
@@ -739,6 +745,11 @@ class PipeServer:
                     except TimeoutError:
                         if future.done():
                             raise
+                        if watch is not None and watch.is_set():
+                            # Peek only this connected instance. Never consume
+                            # an ACK or read from the listener's next instance.
+                            if not api().kernel.PeekNamedPipe(handle.raw, None, 0, None, None, None):
+                                raise BrokenPipeError("Local named-pipe reader disconnected")
                         if time.monotonic() >= deadline:
                             raise TimeoutError("Local named-pipe handler deadline exceeded")
             write_line(handle, result, self.write_timeout, self.cancelled)

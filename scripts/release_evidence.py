@@ -3,9 +3,9 @@
 
 Run with --template and save the JSON outside the checkout. Fill every reference
 with a job, log or decision record and use passed, pending, skipped or waived.
-CI passes require distinct GitHub Actions job URLs. Run with the completed JSON
+CI and canary passes require distinct GitHub Actions job URLs. Run with the completed JSON
 path to print Markdown. --check-tag refs/tags/vX.Y.Z also checks a local tag and
-requires passing CI records. Review job contents and provenance independently.
+requires passing CI records. Use scripts/release_gate.py for authenticated checks.
 """
 
 import argparse
@@ -20,19 +20,16 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.release_check import REPO, release_version
+from scripts.release_ci import CANARY_JOB, REQUIRED
 
-CI = {
-    f"ci-{runner}-{python}": f"CI offline / {runner} / Python {python}"
-    for runner in ("ubuntu", "windows", "macos") for python in ("3.11", "3.14")
-}
-CI["ci-protocol"] = "CI pinned protocol and contracts"
+CI = {job.key: job.label for job in REQUIRED.values()}
 GATES = {
     **CI,
     "offline": "Local offline tests",
     "packaging": "Local packaging and installation",
     "sdk": "Local MCP SDK",
     "pinned": "Local pinned CLI",
-    "latest": "Latest CLI canary",
+    CANARY_JOB.key: CANARY_JOB.label,
     "upgrade": "Upgrade and rollback",
     "live": "Live account tests",
     "glama": "Official Glama inspection",
@@ -96,13 +93,13 @@ def report(data, sha, version, tag=None):
             raise ValueError(f"{name} has an invalid status")
         if not isinstance(reference, str) or not reference.strip() or not reference.isprintable() or "`" in reference:
             raise ValueError(f"{name} needs a single-line reference without backticks")
-        if name in CI:
+        if name in CI or name == CANARY_JOB.key:
             if status == "passed":
                 job = JOB.fullmatch(reference)
                 if not job or job[1] in jobs:
                     raise ValueError(f"{name} needs a distinct GitHub Actions job URL for this repository")
                 jobs.add(job[1])
-            elif tag is not None:
+            elif name in CI and tag is not None:
                 raise ValueError(f"{name} requires passing CI evidence for the tag dry run")
         status = "explicitly waived" if status == "waived" else status
         reference = reference.replace("|", r"\|")

@@ -97,9 +97,10 @@ class ScanReviewTest(ServiceHarness):
         async def lost(method, params, **kwargs):
             if method == "turn/start":
                 kwargs["before_send"]()
+                self.service.native_write(method)
                 raise TimeoutError("Unknown start outcome")
             return await original(method, params, **kwargs)
-        with patch.object(self.service.backend, "call", lost), self.assertRaises(TimeoutError):
+        with patch.object(self.service.backend, "call", lost), self.assert_operation_timeout():
             await dispatch(self.service, "codex_send", {"task_id": fork["id"], "prompt": "hold", "request_id": "lost-first-start"})
         self.assertFalse(self.service.family_executed(fork["id"], fork["project"]))
         self.assertIsNone(self.store.task_head(fork["id"]).get("workspace_execution_project"))
@@ -152,9 +153,11 @@ class ScanReviewTest(ServiceHarness):
             async def reject(method, params, **kwargs):
                 if method == "thread/queue/reorder":
                     kwargs["before_send"]()
+                    self.service.native_write(method)
                     raise error
                 return await original(method, params, **kwargs)
-            with patch.object(self.service.backend, "call", reject), self.assertRaises(type(error)):
+            expected = self.assert_operation_timeout() if isinstance(error, TimeoutError) else self.assertRaises(RpcError)
+            with patch.object(self.service.backend, "call", reject), expected:
                 await dispatch(self.service, "codex_queue", {"task_id": fork["id"], "action": "reorder",
                     "ordered_ids": ["missing"], "request_id": f"queue-no-work-{number}"})
             self.assertIsNone(self.store.task_head(fork["id"]).get("workspace_execution_project"))

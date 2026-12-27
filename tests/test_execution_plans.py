@@ -4,9 +4,11 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from codex_local_mcp import plans
+from codex_local_mcp.backend import RpcError
+from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import arguments, dispatch, encoded_size, tool_catalog, validate, BY_NAME
+from codex_local_mcp.tools import arguments, dispatch, tool_catalog, validate, BY_NAME
 from tests.helpers import thread_wakeups
 from tests.test_service import ServiceHarness
 
@@ -47,7 +49,7 @@ class ExecutionPlanTest(ServiceHarness):
             return await original(method, params, **kwargs)
         self.service.backend.call = record
 
-    async def test_diamond_success_waits_for_native_results_and_passes_only_references(self):
+    async def test_diamond_success_waits_for_native_results_and_withholds_foreign_references(self):
         sent, original = [], self.service.backend.call
         async def record(method, params, **kwargs):
             if method == "turn/start":
@@ -63,6 +65,8 @@ class ExecutionPlanTest(ServiceHarness):
         self.assertNotIn("Dependency references", sent[0])
         for node, prompt in zip(final["nodes"][1:], sent[1:]):
             self.assertIn("Dependency references only", prompt)
+            self.assertIn("References from other projects are withheld", prompt)
+            self.assertIn("ask_parent", prompt)
             self.assertNotIn("Fixture summary", prompt)
         for node in final["nodes"]:
             ref = node["result_ref"]
@@ -71,7 +75,9 @@ class ExecutionPlanTest(ServiceHarness):
             self.assertIsNotNone(ref["result_id"])
             task = self.service.get(node["task_id"])
             self.assertEqual((task["plan_id"], task["plan_node_id"]), (result["plan_id"], node["id"]))
-        self.assertIn(final["nodes"][0]["result_ref"]["result_id"], sent[1])
+            for prompt in sent:
+                self.assertNotIn(node["task_id"], prompt)
+                self.assertNotIn(node["result_ref"]["result_id"], prompt)
 
     async def test_acknowledgement_done_is_not_a_completed_node(self):
         result = await self.submit(self.spec(self.node("root", prompt="hold"), self.node("child", after=("root",))))
@@ -150,11 +156,11 @@ class ExecutionPlanTest(ServiceHarness):
         path.mkdir()
         value = self.spec(self.node("large", target={"workdir": str(path)}))
         original, calls = execution_plans.plans.validate, []
-        def validating(spec):
+        def validating(spec, **options):
             calls.append(spec)
             if len(calls) == 3:  # Input validation, identity lookup, then resolved scope.
                 raise plans.PlanError("too_large", "Plan exceeds 65536 UTF-8 bytes.")
-            return original(spec)
+            return original(spec, **options)
         with patch.object(execution_plans.plans, "validate", validating), self.assertRaises(BridgeError) as error:
             await self.submit(value, "resolved-invalid")
         self.assertEqual(error.exception.code, "invalid_arguments")
@@ -524,24 +530,58 @@ class ExecutionPlanTest(ServiceHarness):
     async def test_unknown_interrupt_ack_blocks_cancel_and_is_not_retried(self):
         result = await self.submit(self.spec(self.node("interrupt-unknown", prompt="hold")))
         running = await self.wait_plan(result["plan_id"], lambda p: p["nodes"][0]["status"] == "running")
-        gate = self.gate_call("unknown-interrupt", "turn/interrupt", before=True, error=TimeoutError("Interrupt outcome unknown"))
-        await self.cancel(result["plan_id"])
-        await gate.wait()
-        job = self.service.scheduler.jobs[("cancel", result["plan_id"], "interrupt-unknown")]
-        gate.release.set()
-        await asyncio.gather(job, return_exceptions=True)
-        await self.settled()
-        blocked = self.view(result["plan_id"])
-        self.assertEqual(blocked["nodes"][0]["status"], "uncertain")
-        self.assertEqual(blocked["outcome"], "blocked")
-        await self.cancel(result["plan_id"], "unknown-cancel-again")
-        await self.settled()
+        # Lose the reply after dispatch. A pre-write failure now proves refusal.
+        backend = self.service.backend
+        write, sent = backend.process.stdin.write, []
+        def lose(frame):
+            request = json.loads(frame)
+            if request.get("method") != "turn/interrupt":
+                return write(frame)
+            sent.append(request)
+            backend.pending[request["id"]].set_exception(TimeoutError("Interrupt outcome unknown"))
+        with patch.object(backend.process.stdin, "write", lose):
+            await self.cancel(result["plan_id"])
+            await self.settled()
+            blocked = self.view(result["plan_id"])
+            self.assertEqual(blocked["nodes"][0]["status"], "uncertain")
+            self.assertEqual(blocked["outcome"], "blocked")
+            await self.cancel(result["plan_id"], "unknown-cancel-again")
+            await self.settled()
+        self.assertEqual(len(sent), 1)
         task_id, turn_id = running["nodes"][0]["task_id"], running["nodes"][0]["turn_id"]
         await dispatch(self.service, "codex_resume", {"task_id": task_id, "request_id": "unknown-cancel-resume"})
         await self.settled()
         self.assertFalse(self.view(result["plan_id"])["done"])
         await dispatch(self.service, "codex_interrupt", {"task_id": task_id, "expected_turn_id": turn_id, "request_id": "explicit-new-interrupt"})
         self.assertEqual((await self.wait_plan(result["plan_id"], lambda p: p["done"]))["outcome"], "cancelled")
+
+    async def test_explicit_native_refusal_never_advances_a_plan_attempt(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                async def refuse(**kwargs):
+                    self.service.native_write("thread/start")
+                    if restart:
+                        self.service.scheduler.enabled = False
+                    raise RpcError({"code": -32602, "message": "Native refusal"})
+
+                with patch.object(self.service, "start", side_effect=refuse) as sent:
+                    result = await self.submit(self.spec(self.node(f"refused-{restart}")), key=f"submit-{restart}")
+                    await self.settled()
+                    sent.assert_awaited_once()
+                if restart:
+                    await self.service.close()
+                    self.service = self.new_service()
+                with patch.object(self.service.backend, "call") as native:
+                    for _ in range(2):
+                        self.service.scheduler.schedule()
+                        await self.settled()
+                    native.assert_not_called()
+                node, = self.view(result["plan_id"])["nodes"]
+                self.assertEqual((node["status"], node["reason"], node["attempts"]), ("failed", "native_rejected", 1))
+                self.assertFalse(node["error"]["uncertain"])
+                row = self.store.db.execute("SELECT state,result FROM operations WHERE id=?", (node["operation_id"],)).fetchone()
+                self.assertEqual(row["state"], "done")
+                self.assertIs(json.loads(row["result"])["operation_refused"], True)
 
     async def test_finished_plan_references_are_retained_until_the_plan_expires(self):
         result = await self.submit(self.spec(self.node("retained")))
@@ -634,8 +674,8 @@ class ExecutionPlanTest(ServiceHarness):
             {"action": "inspect", "plan_id": result["plan_id"]})
 
     async def test_catalog_stays_inside_the_existing_limits(self):
-        self.assertLessEqual(encoded_size({"tools": tool_catalog("2024-11-05")}), 40000)
-        self.assertLessEqual(encoded_size({"tools": tool_catalog("2025-06-18")}), 54000)
+        self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog("2024-11-05")})), 40000)
+        self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog("2025-06-18")})), 54000)
 
 
 class ManagedPlanTest(ServiceHarness):

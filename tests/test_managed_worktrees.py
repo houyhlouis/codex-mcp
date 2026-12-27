@@ -12,9 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import worktrees as git
+from codex_local_mcp.catalog_routes import frontend_call, present_result
+from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.platforms import IS_WINDOWS
+from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError, project_path
-from codex_local_mcp.tools import arguments, dispatch
+from codex_local_mcp.tools import arguments, dispatch, validate
 from tests.helpers import thread_wakeups
 from tests.test_service import ServiceHarness
 
@@ -177,7 +180,21 @@ class ManagedWorktreesTest(ServiceHarness):
         (Path(created["path"]) / "tracked.txt").write_text("handoff content\n")
         handoff = await self.call("handoff", task_id=task["id"])
         self.assertNotIn("patch", handoff)
-        artifact = self.service.get(task["id"], view="artifact", artifact_id=handoff["artifact_id"])["artifact"]
+        link = handoff["artifact_ref"]
+        self.assertEqual(link, {"tool": "codex_get",
+            "arguments": {"task_id": task["id"], "view": "artifact", "artifact_id": handoff["artifact_id"]}})
+        for version in MCP_VERSIONS:
+            for profile in ToolProfile:
+                # Handoff requires full. Its scoped artifact may also be
+                # inspected on a core connection in the same vocabulary.
+                producer = "v0.4-full" if profile.legacy else "full"
+                shown = present_result("codex_worktrees", handoff, producer)["artifact_ref"]
+                self.assertEqual(shown, {**link, "tool": "codex_get" if profile.legacy else "codex_evidence"})
+                descriptor = next(tool for tool in catalog_for(version, profile) if tool["name"] == shown["tool"])
+                validate(shown["arguments"], descriptor["inputSchema"])
+                self.assertEqual(frontend_call(shown["tool"], shown["arguments"], profile),
+                                 (link["tool"], arguments(link["tool"], link["arguments"])))
+        artifact = (await dispatch(self.service, link["tool"], link["arguments"]))["artifact"]
         data = base64.b64decode(artifact["data"])
         self.assertIsNone(artifact["next_offset"])
         self.assertEqual(len(data), handoff["size_bytes"])
@@ -233,8 +250,10 @@ class ManagedWorktreesTest(ServiceHarness):
         plan = await self.planned()
         args = {"repo": str(self.repo), "name": "trial", "plan_id": plan["plan_id"], "request_id": "crashed-create"}
         with patch.object(self.service.managed_worktrees, "registered", side_effect=OSError("Registration interrupted")):
-            with self.assertRaises(OSError):
+            with self.assertRaises(BridgeError) as registration:
                 await self.call("create", **args)
+        self.assertIsInstance(registration.exception.__cause__, OSError)
+        self.assertEqual((registration.exception.code, registration.exception.uncertain), ("transport_unavailable", True))
         self.assertTrue(Path(plan["path"]).is_dir())
         self.assertFalse(self.store.db.execute("SELECT id FROM projects WHERE json_extract(data,'$.path')=?", (plan["path"],)).fetchone())
         self.assertEqual(self.store.db.execute("SELECT state FROM operations WHERE id=?", (args["request_id"],)).fetchone()[0], "uncertain")
@@ -340,8 +359,10 @@ class ManagedWorktreesTest(ServiceHarness):
             if table == "projects" and fields and fields.get("removed"):
                 raise OSError("Injected registration failure after cleanup")
             return original(table, identity, fields, **kwargs)
-        with patch.object(self.store, "update", failed), self.assertRaises(OSError):
+        with patch.object(self.store, "update", failed), self.assertRaises(BridgeError) as registration:
             await self.call("cleanup", project_id=created["project_id"], request_id="uncertain-clean")
+        self.assertIsInstance(registration.exception.__cause__, OSError)
+        self.assertEqual((registration.exception.code, registration.exception.uncertain), ("transport_unavailable", True))
         self.assertFalse(Path(created["path"]).exists())
         self.assertIn("uncertain-clean", self.service.project_operations)
         await self.service.close()

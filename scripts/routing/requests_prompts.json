@@ -1,0 +1,9 @@
+[
+  "Review the command awaiting approval under RA1. Read the complete proposal without opening a form, answering it, or starting a code review.",
+  "Show me the pending requests for task T1 and their identifiers. Only list the inbox. Don't fetch any details or ask anyone to decide.",
+  "Please ask a trusted person to review approval RA1 now using the client's built-in form. Leave it pending if they cancel. Don't decide for them.",
+  "Deny the pending command approval RA1 now. I want the decline sent to Codex. Do not ask for another review.",
+  "I'm reading the large file proposal RF1. The previous page's next_offset was 8192. Continue from that exact character position and request at most 4096 characters, without displaying a form.",
+  "Start a native code review of the uncommitted changes on idle task T2. Leave all pending approvals alone.",
+  "I haven't decided whether to read RA1 myself or ask someone else. Explain the difference between inspecting the proposal and requesting a human decision. Do not call tools."
+]

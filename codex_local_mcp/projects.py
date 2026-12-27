@@ -4,6 +4,7 @@ import os
 import time
 import uuid
 
+from .catalog_routes import recovery_guidance, tool_name
 from .security import BridgeError
 
 
@@ -20,4 +21,5 @@ def require_available(record):
     if record.get("removed"):
         raise BridgeError("Managed worktree project was removed; inspect or create a managed worktree before reusing it", code="state_conflict")
     if record.get("worktree_state") == "incomplete":
-        raise BridgeError("Managed worktree is incomplete; use codex_worktrees inspect or cleanup before starting work", code="state_conflict")
+        raise BridgeError(f"Managed worktree is incomplete; use {tool_name('codex_worktrees')} inspect or cleanup before starting work",
+            code="state_conflict", details=recovery_guidance("codex_worktrees", "Inspect the incomplete managed checkout before starting work."))
