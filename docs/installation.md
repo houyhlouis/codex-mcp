@@ -4,7 +4,7 @@ English | [简体中文](installation.zh-CN.md) · [Back to README](../README.md
 
 The [README](../README.md#installation) has the step-by-step installation guide for most people. This page covers the other options.
 
-The latest published release is [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), published on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`. This page covers the unreleased `0.5.0` candidate. Users staying on `v0.4.0` should clone with `git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git`, use the [`v0.4.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README contains outdated release labels.
+The latest published release is [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), published on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`. This page covers `0.5.0`. Users staying on `v0.4.0` should clone with `git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git`, use the [`v0.4.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README contains outdated release labels.
 
 - [How the server is started](#how-the-server-is-started)
 - [MCP client configurations](#mcp-client-configurations)
@@ -197,7 +197,7 @@ Omit `--config FILE` if you use default settings. The MCP server then connects t
 
 ## Verifying an installation
 
-`--version` prints `codex-local-mcp 0.4.0` for released [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), or `codex-local-mcp 0.5.0` for a checked-out reviewed `0.5.0` candidate commit.
+`--version` prints `codex-local-mcp 0.4.0` for released [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), or `codex-local-mcp 0.5.0` for a checked-out reviewed `0.5.0` commit.
 
 macOS / Linux
 
@@ -213,7 +213,7 @@ py -3 server.py --version
 py -3 server.py status
 ```
 
-Run only the single matching model-list check for your checked-out version. A real released `v0.4.0` checkout uses its default `full` catalog, so do not pass `--tool-profile v0.4-full` to that older version. On the `0.5.0` candidate, `v0.4-full` and `v0.4-core` retain `codex_models` only in explicit compatibility mode.
+Run only the single matching model-list check for your checked-out version. A real released `v0.4.0` checkout uses its default `full` catalog, so do not pass `--tool-profile v0.4-full` to that older version. On `0.5.0`, `v0.4-full` and `v0.4-core` retain `codex_models` only in explicit compatibility mode.
 
 **Released `v0.4.0` (macOS / Linux)**
 
@@ -221,7 +221,7 @@ Run only the single matching model-list check for your checked-out version. A re
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
 
-**Candidate `0.5.0` canonical `full` (macOS / Linux)**
+**Version `0.5.0` canonical `full` (macOS / Linux)**
 
 ```bash
 python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
@@ -235,7 +235,7 @@ On Windows PowerShell, pass the JSON over stdin to preserve quoting on older ver
 '{"limit": 3}' | py -3 server.py call codex_models --args -
 ```
 
-**Candidate `0.5.0` canonical `full` (Windows PowerShell)**
+**Version `0.5.0` canonical `full` (Windows PowerShell)**
 
 ```powershell
 '{"kind": "models", "limit": 3}' | py -3 server.py call codex_options --args -
@@ -275,7 +275,7 @@ The `compatibility` field in `status` identifies the tested versions (`0.167.0` 
 
 These checks cover specific messages and flows. How a client displays a prompt or handles a long wait needs separate testing. See [validation status](development.md#validation-status) for dated results, including which releases skipped live tests.
 
-The Glama inspection published on `2026-12-20` reported grade `B 3.2` without independently publishing the inspected commit. On `2026-12-26`, the [Glama schema listing](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) still showed the `34` `v0.4.0` tool names. Unreleased `0.5.0` has no verified TDQS, and the README badge does not reflect current CI status or a `0.5.0` score.
+The Glama inspection published on `2026-12-20` reported grade `B 3.2` without independently publishing the inspected commit. On `2026-12-26`, the [Glama schema listing](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) still showed the `34` `v0.4.0` tool names. Version `0.5.0` has no verified TDQS, and the README badge does not reflect current CI status or a `0.5.0` score.
 
 ## Backing up and cleaning up
 
@@ -333,7 +333,7 @@ After a cleanup, an old event cursor or an old operation key gets a clear error 
 
 ## Updating
 
-Before updating from [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0) (published `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`) to a reviewed checkout of the unreleased `0.5.0` candidate, follow these steps.
+Before updating from [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0) (published `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`) to a reviewed `0.5.0` checkout, follow these steps.
 
 1. Save an isolated [private backup](#backing-up-and-cleaning-up), inspect in-flight work, check `git status` if you use Git, and stop the old broker with its original settings. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`. Storage layout 11 stays intact.
 
@@ -353,7 +353,7 @@ Before updating from [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases
    - **New clone for a reviewed `0.5.0` commit.** Run `git clone https://github.com/houyhlouis/codex-mcp.git`, enter the folder, replace `REVIEWED_COMMIT_SHA` with the reviewed commit SHA after protecting any uncommitted work, and run `git checkout --detach REVIEWED_COMMIT_SHA`.
    - **ZIP installation.** Replace the folder with the archive for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases).
 
-3. Check the updated version (`codex-local-mcp 0.5.0` for the candidate, or `codex-local-mcp 0.4.0` when staying on `v0.4.0`).
+3. Check the updated version (`codex-local-mcp 0.5.0` for the `0.5.0` checkout, or `codex-local-mcp 0.4.0` when staying on `v0.4.0`).
 
    ```bash
    python3 server.py --version

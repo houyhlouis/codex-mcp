@@ -4,7 +4,7 @@
 
 大多数人只需按 [README](../README.zh-CN.md#安装) 中的分步指南安装。本页介绍其他选项。
 
-最新正式发布版本为 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)，发布于 `2026-12-20`，提交为 `55498873463dc6eb97123da183c8c443ac9b612a`。本页适用于尚未发布的 `0.5.0` 候选版本。停留在 `v0.4.0` 的用户请使用 `git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git` 获取代码，[`v0.4.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 包含过时的发布标签。
+最新正式发布版本为 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)，发布于 `2026-12-20`，提交为 `55498873463dc6eb97123da183c8c443ac9b612a`。本页适用于 `0.5.0`。停留在 `v0.4.0` 的用户请使用 `git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git` 获取代码，[`v0.4.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 包含过时的发布标签。
 
 - [服务器如何启动](#服务器如何启动)
 - [MCP 客户端配置](#mcp-客户端配置)
@@ -197,7 +197,7 @@ python server.py --config FILE start
 
 ## 验证安装
 
-`--version` 对已发布的 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0) 输出 `codex-local-mcp 0.4.0`，对已检出的 `0.5.0` 候选提交输出 `codex-local-mcp 0.5.0`。
+`--version` 对已发布的 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0) 输出 `codex-local-mcp 0.4.0`，对已检出的 `0.5.0` 提交输出 `codex-local-mcp 0.5.0`。
 
 macOS / Linux
 
@@ -213,7 +213,7 @@ py -3 server.py --version
 py -3 server.py status
 ```
 
-请只运行与你检出版本匹配的那一条模型列表检查。真实的已发布 `v0.4.0` 检出直接使用其默认 `full` 工具目录，不要向该旧版本传入 `--tool-profile v0.4-full`。在 `0.5.0` 候选版本上，显式的兼容工具集 `v0.4-full` 和 `v0.4-core` 保留 `codex_models`。
+请只运行与你检出版本匹配的那一条模型列表检查。真实的已发布 `v0.4.0` 检出直接使用其默认 `full` 工具目录，不要向该旧版本传入 `--tool-profile v0.4-full`。在 `0.5.0` 上，显式的兼容工具集 `v0.4-full` 和 `v0.4-core` 保留 `codex_models`。
 
 **已发布的 `v0.4.0`（macOS / Linux）**
 
@@ -221,7 +221,7 @@ py -3 server.py status
 python3 server.py call codex_models --args '{"limit": 3}'
 ```
 
-**候选 `0.5.0` 标准 `full`（macOS / Linux）**
+**版本 `0.5.0` 标准 `full`（macOS / Linux）**
 
 ```bash
 python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
@@ -235,7 +235,7 @@ python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 '{"limit": 3}' | py -3 server.py call codex_models --args -
 ```
 
-**候选 `0.5.0` 标准 `full`（Windows PowerShell）**
+**版本 `0.5.0` 标准 `full`（Windows PowerShell）**
 
 ```powershell
 '{"kind": "models", "limit": 3}' | py -3 server.py call codex_options --args -
@@ -275,7 +275,7 @@ python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 
 这些检查覆盖特定的消息和流程。客户端如何显示提示框或处理长时间的等待，需要另行测试。带日期的测试结果和跳过真实环境测试的版本见[验证状态](development.zh-CN.md#验证状态)。
 
-发布于 `2026-12-20` 的 Glama 检查报告评级为 `B 3.2`，未独立公布所检查的提交。截至 `2026-12-26`，[Glama schema 列表](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)仍显示 `34` 个 `v0.4.0` 工具名称。尚未发布的 `0.5.0` 没有经过验证的 TDQS，README 徽章也不代表当前 CI 状态或 `0.5.0` 评分。
+发布于 `2026-12-20` 的 Glama 检查报告评级为 `B 3.2`，未独立公布所检查的提交。截至 `2026-12-26`，[Glama schema 列表](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)仍显示 `34` 个 `v0.4.0` 工具名称。版本 `0.5.0` 没有经过验证的 TDQS，README 徽章也不代表当前 CI 状态或 `0.5.0` 评分。
 
 ## 备份与清理
 
@@ -333,7 +333,7 @@ broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker
 
 ## 更新
 
-从 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)（发布于 `2026-12-20`，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）升级到尚未发布的 `0.5.0` 候选已审核检出时，请按以下步骤操作。
+从 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)（发布于 `2026-12-20`，提交 `55498873463dc6eb97123da183c8c443ac9b612a`）升级到已审核的 `0.5.0` 检出时，请按以下步骤操作。
 
 1. 先保存一份独立的[私有备份](#备份与清理)，检查在途工作，使用 Git 时先运行 `git status`，再用原有配置停止旧版 broker。如果客户端使用了配置文件，请为 `backup` 和 `stop` 传入同一份 `--config FILE`。继续保持存储结构版本 11。
 
@@ -353,7 +353,7 @@ broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker
    - **新建克隆以试用已审核的 `0.5.0` 提交。** 运行 `git clone https://github.com/houyhlouis/codex-mcp.git`，进入文件夹并在保护好任何未提交改动后将 `REVIEWED_COMMIT_SHA` 替换为已审核的提交 SHA，再运行 `git checkout --detach REVIEWED_COMMIT_SHA`。
    - **ZIP 安装。** 用所选[发布](https://github.com/houyhlouis/codex-mcp/releases)的压缩包替换原文件夹。
 
-3. 确认更新后的版本（候选版本为 `codex-local-mcp 0.5.0`，停留在 `v0.4.0` 时为 `codex-local-mcp 0.4.0`）。
+3. 确认更新后的版本（`0.5.0` 检出为 `codex-local-mcp 0.5.0`，停留在 `v0.4.0` 时为 `codex-local-mcp 0.4.0`）。
 
    ```bash
    python3 server.py --version

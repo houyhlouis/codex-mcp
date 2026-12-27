@@ -76,7 +76,7 @@ codex login status
 
 ### 第 3 步：下载 Codex MCP
 
-本指南适用于[尚未发布的 `0.5.0` 候选版本](CHANGELOG.zh-CN.md)。最新正式发布版本为 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)，发布于 `2026-12-20`，提交为 `55498873463dc6eb97123da183c8c443ac9b612a`。
+本指南适用于 [`0.5.0`](CHANGELOG.zh-CN.md)。最新正式发布版本为 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)，发布于 `2026-12-20`，提交为 `55498873463dc6eb97123da183c8c443ac9b612a`。
 
 请把文件夹放在固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
 
@@ -96,7 +96,7 @@ codex login status
    git checkout --detach v0.4.0
    ```
 
-2. **试用尚未发布的 `0.5.0` 候选版本。** 克隆仓库，在保护好任何未提交改动后将 `REVIEWED_COMMIT_SHA` 替换为已审核的提交 SHA，然后在第 4 步核验版本号。
+2. **从已审核提交测试 `0.5.0`。** 克隆仓库，在保护好任何未提交改动后将 `REVIEWED_COMMIT_SHA` 替换为已审核的提交 SHA，然后在第 4 步核验版本号。
 
    ```bash
    git clone https://github.com/houyhlouis/codex-mcp.git
@@ -108,7 +108,7 @@ codex login status
 
 ### 第 4 步：确认可以运行
 
-在 `codex-mcp` 文件夹中执行。`--version` 对已发布的 `v0.4.0` 输出 `codex-local-mcp 0.4.0`，对已检出的 `0.5.0` 候选提交输出 `codex-local-mcp 0.5.0`。
+在 `codex-mcp` 文件夹中执行。`--version` 对已发布的 `v0.4.0` 输出 `codex-local-mcp 0.4.0`，对已检出的 `0.5.0` 提交输出 `codex-local-mcp 0.5.0`。
 
 macOS / Linux：
 
@@ -248,10 +248,10 @@ git status
 - **分离的发布标签克隆（例如 `--branch v0.4.0`）。** 简单的 `git pull` 无法推进分离的标签。请先运行 `git fetch --tags`，在保护好任何未提交改动后将 `TAG_OR_REVIEWED_SHA` 替换为目标标签或已审核提交 SHA，再运行 `git checkout --detach TAG_OR_REVIEWED_SHA`。如有本地改动，请在独立目录中重新克隆，避免丢失工作。
 - **ZIP 安装。** 先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)** 并替换原文件夹。
 
-从 `v0.4.0` 升级到尚未发布的 `0.5.0` 候选版本时，请按以下步骤操作。
+从 `v0.4.0` 升级到 `0.5.0` 时，请按以下步骤操作。
 
-1. 替换文件前先保存一份独立的[私有备份](docs/installation.zh-CN.md#备份与清理)，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。当前的 `0.5.0` 候选版本沿用存储结构版本 11 和可丢弃的证据索引。
-2. 用已审核的 `0.5.0` 候选检出或压缩包替换文件夹，然后**重启 MCP 客户端**，重新连接并刷新 `tools/list`。
+1. 替换文件前先保存一份独立的[私有备份](docs/installation.zh-CN.md#备份与清理)，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。版本 `0.5.0` 沿用存储结构版本 11 和可丢弃的证据索引。
+2. 用已审核的 `0.5.0` 检出或压缩包替换文件夹，然后**重启 MCP 客户端**，重新连接并刷新 `tools/list`。
 3. 继续操作前先用 `codex_get` 和 `codex_history` 检查在途或结果不确定的工作。变更操作绝不会自动重放，活动句柄可能过期。
 4. 标准的 `full`（`29` 个工具）和 `core`（`16` 个工具）客户端使用 `operation_id` 和 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，可在 `0.5.x` 期间为 `serve` 或 `call` 传入 `--tool-profile v0.4-full`（`34` 个工具）或 `--tool-profile v0.4-core`（`17` 个工具）。不要把工具集配置写入共享 broker 的配置文件。详见[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
 
@@ -319,7 +319,7 @@ python3 scripts/run_tests.py
 
 离线测试使用模拟的 Codex 进程，不消耗模型额度。`python3 -m unittest discover -v` 仍可作为可选的手动单元测试命令。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行 `python3 scripts/run_tests.py`，并对照固定的 Codex 版本（`0.167.0` 和 `0.180.0`）检查原生协议。详见 [docs/development.zh-CN.md](docs/development.zh-CN.md) 和 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
 
-发布于 `2026-12-20` 的 Glama 检查报告评级为 `B 3.2`，未独立公布所检查的提交。截至 `2026-12-26`，[Glama schema 列表](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)仍显示 `34` 个 `v0.4.0` 工具名称。尚未发布的 `0.5.0` 没有经过验证的 TDQS，页面顶部的徽章也不代表当前 CI 状态或 `0.5.0` 评分。
+发布于 `2026-12-20` 的 Glama 检查报告评级为 `B 3.2`，未独立公布所检查的提交。截至 `2026-12-26`，[Glama schema 列表](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)仍显示 `34` 个 `v0.4.0` 工具名称。版本 `0.5.0` 没有经过验证的 TDQS，页面顶部的徽章也不代表当前 CI 状态或 `0.5.0` 评分。
 
 ## 许可证
 

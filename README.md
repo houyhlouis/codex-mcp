@@ -76,7 +76,7 @@ The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older
 
 ### Step 3: Download Codex MCP
 
-This guide covers the [unreleased `0.5.0` candidate](CHANGELOG.md). The latest published release is [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), published on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`.
+This guide covers [`0.5.0`](CHANGELOG.md). The latest published release is [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), published on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`.
 
 Keep the folder in a permanent location (such as `~/tools/codex-mcp` or `C:\Tools\codex-mcp`), because your MCP client runs the server from there. The repository is public, so no GitHub account is needed.
 
@@ -96,7 +96,7 @@ Keep the folder in a permanent location (such as `~/tools/codex-mcp` or `C:\Tool
    git checkout --detach v0.4.0
    ```
 
-2. **Testing the unreleased `0.5.0` candidate.** Clone the repository, replace `REVIEWED_COMMIT_SHA` with the reviewed commit SHA after protecting any uncommitted work, and verify the reported version in Step 4.
+2. **Testing `0.5.0` from a reviewed commit.** Clone the repository, replace `REVIEWED_COMMIT_SHA` with the reviewed commit SHA after protecting any uncommitted work, and verify the reported version in Step 4.
 
    ```bash
    git clone https://github.com/houyhlouis/codex-mcp.git
@@ -108,7 +108,7 @@ Nothing needs to be installed after downloading. The server runs straight from t
 
 ### Step 4: Check that it works
 
-Run these commands inside the `codex-mcp` folder. `--version` prints `codex-local-mcp 0.4.0` for released `v0.4.0`, or `codex-local-mcp 0.5.0` for a checked-out `0.5.0` candidate commit.
+Run these commands inside the `codex-mcp` folder. `--version` prints `codex-local-mcp 0.4.0` for released `v0.4.0`, or `codex-local-mcp 0.5.0` for a checked-out `0.5.0` commit.
 
 macOS / Linux:
 
@@ -248,10 +248,10 @@ git status
 - **Detached release-tag clone (such as `--branch v0.4.0`).** A simple `git pull` does not advance a detached tag. Run `git fetch --tags`, then replace `TAG_OR_REVIEWED_SHA` with the target tag or reviewed commit SHA and run `git checkout --detach TAG_OR_REVIEWED_SHA` only after protecting any uncommitted work. If you have local changes, clone into a separate folder instead of discarding them.
 - **ZIP installation.** Stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases).
 
-When moving from `v0.4.0` to the unreleased `0.5.0` candidate, follow these steps.
+When moving from `v0.4.0` to `0.5.0`, follow these steps.
 
-1. Save an isolated [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. This `0.5.0` candidate keeps storage layout 11 with a disposable evidence index.
-2. Replace the folder with your reviewed `0.5.0` candidate checkout or archive, then **restart your MCP client**, reconnect, and refresh `tools/list`.
+1. Save an isolated [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. Version `0.5.0` keeps storage layout 11 with a disposable evidence index.
+2. Replace the folder with your reviewed `0.5.0` checkout or archive, then **restart your MCP client**, reconnect, and refresh `tools/list`.
 3. Inspect any in-flight or uncertain work with `codex_get` and `codex_history` before proceeding. Mutations are never replayed automatically, and active handles can expire.
 4. Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` and `pending_request_id`. Clients that still need `v0.4.0` names, allowlists, or `request_id` inputs can pass `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) to `serve` or `call` through `0.5.x`. Keep profiles out of shared broker settings. See the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
 
@@ -319,7 +319,7 @@ python3 scripts/run_tests.py
 
 The offline suite uses a simulated Codex process and uses no model quota. `python3 -m unittest discover -v` remains available as an optional manual unit run. [CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) runs `python3 scripts/run_tests.py` on Windows, macOS and Linux with Python 3.11 and 3.14 after every push, and also checks the native protocol against the pinned Codex versions (`0.167.0` and `0.180.0`). See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The Glama inspection published on `2026-12-20` reported grade `B 3.2` without independently publishing the inspected commit. On `2026-12-26`, the [Glama schema listing](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) still showed the `34` `v0.4.0` tool names. Unreleased `0.5.0` has no verified TDQS, and the badge at the top of this page does not reflect current CI status or a `0.5.0` score.
+The Glama inspection published on `2026-12-20` reported grade `B 3.2` without independently publishing the inspected commit. On `2026-12-26`, the [Glama schema listing](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) still showed the `34` `v0.4.0` tool names. Version `0.5.0` has no verified TDQS, and the badge at the top of this page does not reflect current CI status or a `0.5.0` score.
 
 ## License
 

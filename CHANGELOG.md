@@ -4,7 +4,7 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 ## 0.5.0 — 2026-12-27
 
-This unreleased candidate redesigns the canonical tool surface into `29` `full` and `16` `core` tools while keeping explicit `--tool-profile v0.4-full` (`34`) and `--tool-profile v0.4-core` (`17`) compatibility profiles for `0.5.x`, and fixes session verification, approval handling, and operation receipts.
+Version 0.5.0 redesigns the canonical tool surface into `29` `full` and `16` `core` tools while keeping explicit `--tool-profile v0.4-full` (`34`) and `--tool-profile v0.4-core` (`17`) compatibility profiles for `0.5.x`, and fixes session verification, approval handling, and operation receipts.
 
 `approval_mode` set to `"inherit"` leaves reviewer choice to native Codex, including automatic review where eligible. Do not treat `inherit` as a guaranteed human reviewer. For sensitive inspection, set `approval_mode` to `"ask"` explicitly and `access` to `"read"`.
 

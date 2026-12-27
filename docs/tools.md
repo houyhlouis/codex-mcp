@@ -318,7 +318,7 @@ The server never substitutes another tool. A tool name that is unknown in `full`
 
 The `2026-07-28` result columns include response metadata. `full` retains `437` bytes below the `54,000`-byte hard limit (`400`-byte reserve required), and neither profile claims the `48,000` / `27,000` soft targets. Compact `core` lists `44.7%` fewer normalized catalog bytes than `full` at `2025-11-25`. Server instructions are measured separately across the supported revisions at `6,093` UTF-8 bytes for `full` and `4,446` UTF-8 bytes for `core`. Both released legacy profile descriptors (`v0.4-full` and `v0.4-core`) remain byte-identical to `v0.4.0`.
 
-Top-level input descriptions cover `187/187` fields in `full` and `100/100` in `core` (compared with `124/206` and `60/102` in released `v0.4.0`, which included aliases). Released `v0.4.0` has a historical published Glama TDQS inspection recorded in [development](development.md#frozen-v040-audit-baseline). A comparable published inspection of this unreleased `0.5.0` candidate remains unverified. Byte counts stay separate from model measurements, and only a paired evaluation with a real model can measure tool-selection quality.
+Top-level input descriptions cover `187/187` fields in `full` and `100/100` in `core` (compared with `124/206` and `60/102` in released `v0.4.0`, which included aliases). Released `v0.4.0` has a historical published Glama TDQS inspection recorded in [development](development.md#frozen-v040-audit-baseline). A comparable published inspection of `0.5.0` remains unverified. Byte counts stay separate from model measurements, and only a paired evaluation with a real model can measure tool-selection quality.
 
 ## Projects, status and models
 
