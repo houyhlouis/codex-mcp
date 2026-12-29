@@ -140,7 +140,8 @@ class ModernMCPTest(ServiceHarness):
     async def test_no_form_capability_means_no_accept_but_denials_remain_possible(self):
         created, record, pending = await self.input_task(caps=TASK_CAPS)
         self.service.config = replace(self.service.config, approval_relay=True)
-        self.assertEqual(pending["inputRequests"], {})
+        self.assertEqual(pending["status"], "working")
+        self.assertNotIn("inputRequests", pending)
         key = pending["_meta"]["codex-local-mcp/pendingRequests"][0]["input_key"]
         positive = {"taskId": created["taskId"], "inputResponses": {key: {"action": "accept", "content": {"decision": "accept"}}}}
         response = await self.request("tasks/update", positive, TASK_CAPS)
@@ -151,12 +152,27 @@ class ModernMCPTest(ServiceHarness):
 
     async def test_parent_question_uses_ordinary_tool_and_never_a_person_form(self):
         created, record, pending = await self.input_task("parent")
-        self.assertEqual(pending["inputRequests"], {})
+        self.assertEqual(pending["status"], "working")
+        self.assertNotIn("inputRequests", pending)
         request_id = self.service.requests(record["bridge_task_id"])[0]["id"]
         response = await self.request("tools/call", {"name": "codex_respond", "arguments": {"pending_request_id": request_id,
             "response": {"text": "Run offline checks"}}})
         self.assertFalse(response["result"]["isError"])
         await self.until(record["bridge_task_id"], ("completed",))
+
+    async def test_oversize_inline_question_without_denial_form_keeps_the_original_request(self):
+        task = await self.start_task("question")
+        request, = (await self.until(task["id"], ("waiting",)))["pending_requests"]
+        params = {"name": "codex_prompt_human", "arguments": {"pending_request_id": request["id"]}}
+        with patch("codex_local_mcp.protocol_tasks.RESULT_BUDGET", 2048):
+            pending = (await self.request("tools/call", params))["result"]
+        self.assertEqual(pending["resultType"], "complete")
+        self.assertNotIn("inputRequests", pending)
+        self.assertNotIn("requestState", pending)
+        self.assertEqual(pending["structuredContent"]["status"], "pending")
+        self.assertEqual(pending["structuredContent"]["pending_request_id"], request["id"])
+        self.assertEqual(self.store.get("requests", request["id"])["status"], "pending")
+        self.assertIsNone(self.store.db.execute("SELECT key FROM metadata WHERE key GLOB 'mcp_execution:*'").fetchone())
 
     async def test_mrtr_review_requires_server_state_and_binds_the_pending_request(self):
         task = await self.start_task("approval")

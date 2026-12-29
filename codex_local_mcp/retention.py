@@ -19,7 +19,7 @@ from .security import BridgeError, checked_directory, private_dir, private_file,
 from .store import Store
 from .supervision import touch
 from .protocol_tasks import expired_execution_keys, delete_expired_execution_keys
-from . import guidance_retention
+from . import guidance_retention, processes
 from .resources import TABLES as RESOURCE_TABLES
 from .execution_plans import TABLES as EXECUTION_PLAN_TABLES, EXPIRED_PREFIX
 
@@ -135,6 +135,34 @@ class Retention:
                 digest.update(canonical(values))
         return digest.hexdigest()
 
+    def _settled_idle(self):
+        # A resumed conversation is idle even when its exact turn has
+        # finished. Require the same fact from the task, ledger and latest
+        # verified recovery. Other family blockers are evaluated separately.
+        rows = self.db.execute("""SELECT t.id,t.projection FROM tasks t
+            JOIN turns u ON u.task_id=t.id AND u.thread_id=t.thread_id
+                AND u.turn_id=json_extract(t.projection,'$.turn_id')
+            JOIN reconciliation_reports r ON r.task_id=t.id AND r.task_revision=t.revision
+            WHERE t.status='idle' AND u.status IN ('completed','failed','interrupted')
+              AND u.status=json_extract(t.projection,'$.turn_status')
+              AND u.turn_id=json_extract(t.projection,'$.projection_turn_id')
+              AND u.status=json_extract(t.data,'$.recovered_turn_status')
+              AND u.turn_id=json_extract(r.data,'$.native.latest_turn.id')
+              AND u.status=json_extract(r.data,'$.native.latest_turn.status')
+              AND json_extract(t.projection,'$.verified_generation')=json_extract(r.data,'$.native.generation')
+              AND json_extract(r.data,'$.rebuilt')=1
+              AND COALESCE(json_extract(r.data,'$.execution_recovery.unresolved'),0)=0
+              AND json_extract(r.data,'$.native.thread_status')='idle'
+              AND json_extract(r.data,'$.native.queue_total')=0
+              AND json_type(r.data,'$.native.goal_status') IS NOT NULL
+              AND COALESCE(json_extract(r.data,'$.native.goal_status'),'') IN ('','paused','blocked','complete')
+              AND json_extract(t.data,'$.queue_reservation') IS NULL
+              AND COALESCE(json_extract(t.data,'$.queue_uncertain'),0)=0
+              AND json_extract(t.data,'$.turn_start') IS NULL
+              AND NOT EXISTS (SELECT 1 FROM turns x WHERE x.task_id=t.id AND x.status NOT IN ('completed','failed','interrupted'))
+              AND NOT EXISTS (SELECT 1 FROM resource_reservations x WHERE x.task_id=t.id)""")
+        return {row["id"] for row in rows if not processes.pending(json.loads(row["projection"]))}
+
     def _selection(self, cutoff, max_bytes, *, expired_executions=()):
         protected, meta_refs = set(), set()
         expired_bytes = 0
@@ -168,8 +196,9 @@ class Retention:
         protected_operations = {r["task_id"] for r in unresolved_rows if r["state"] == "running"
             or r["task_id"] not in tasks or (tasks[r["task_id"]]["root_task_id"] or r["task_id"]) in live_families}
         terminal_statuses = TERMINAL | {"archived", "deleted"}
+        settled_idle = self._settled_idle()
         seeds = {
-            "nonterminal_task_families": {t["id"] for t in tasks.values() if t["status"] not in terminal_statuses},
+            "nonterminal_task_families": {t["id"] for t in tasks.values() if t["status"] not in terminal_statuses} - settled_idle,
             "pending_requests": {r[0] for r in self.db.execute("SELECT task_id FROM requests WHERE status IN ('pending','answering')")},
             "unresolved_operations": protected_operations,
             "workspace_claims": {r[0] for r in self.db.execute("SELECT task_id FROM workspace_claims WHERE state!='inactive'")},

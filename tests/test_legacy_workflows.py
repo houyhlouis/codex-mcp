@@ -85,7 +85,8 @@ class LegacyWorkflowTest(unittest.IsolatedAsyncioTestCase):
                         if name == "codex_send":
                             replay = (await self.invoke(profile, name, args, caps=TASK_CAPS))["result"]
                             self.assertEqual(replay["taskId"], examples["task_handle"]["taskId"])
-                            self.assertEqual(replay["status"], "input_required")
+                            self.assertEqual(replay["status"], "working")
+                            self.assertNotIn("inputRequests", replay)
                             binding, = read_execution(self.store, replay["taskId"])["inputs"].values()
                             self.assertFalse(binding["consumed"])
                 consumed = json.loads(self.samples["pending"]["metadata"][1]["value"])

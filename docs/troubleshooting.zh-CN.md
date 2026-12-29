@@ -170,6 +170,8 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 - `uncertain` 状态表示某个操作的确认丢失了。重复任何操作之前，先查看 `codex_get` 和 `codex_history`。
 - 如果排队的消息提示 "is no longer pending"（已不再等待处理），说明 Codex 很可能已经开始执行它。请检查任务，不要重复添加。
 - 重启前已经结束的任务不需要任何操作，它的项目会在几秒内重新可用。重启时仍在工作的任务会一直占用项目，直到你对它调用 `codex_resume`。请先阅读下一节。
+- 当回合 B 已开始或完成后遗漏了已绑定回合 A 时，绝不能从 B 推断 A。请查看 `codex_resume` 或 `codex_get`（`view: "reconciliation"`）中的 `reconciliation.execution_recovery`，并在未解决 A 的非终态 `tasks/get` 上查看 `_meta["codex-local-mcp/recovery"]` 和 `statusMessage`。随后用 `codex_history`（`kind: "turns"`，跟随 `nextCursor`）查看该回合的 `items_read`，并使用新的 `operation_id` 再次调用 `codex_resume` 推进有界恢复，不会自动重新提交。当 A 已结算但更新的活跃回合 B 在已保存历史中不可见时，`codex_resume` 仍可能返回 `state_conflict` 并保留工作区占用，直至 B 得到核验。若没有经核验的最终文本，恢复后的终态 Tasks 结果会返回空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和绑定范围的 `codex_history` 条目下一步建议，而不可变结果在重启后仍保持固定。
+- 目标或队列操作丢失回复后，请先检查状态和回执，切勿盲目重放，也不要假定所有未知写入都会释放预留。目标写入器就绪前的崩溃会释放遗留的孤立目标槽位。不带 `queued_id` 的队列 `start` 会核验并固定原生队首，即使重排后仍匹配同一预算预留。队首变更、存在歧义或为空时会安全失败并返回 `state_conflict`，此时请刷新队列 `list`，在仍需执行时携带新 `operation_id` 显式传入仍待处理的 `queued_id`。
 
 ## 仍在运行的命令
 

@@ -84,9 +84,12 @@ async def fetch_review_request(config, request_id, exchange=None):
 
 
 class MCP:
-    def __init__(self, config, profile=ToolProfile.FULL):
+    def __init__(self, config, profile=ToolProfile.FULL, *, task_mode="auto"):
         self.config = config
         self.profile = ToolProfile(profile)
+        if task_mode not in ("auto", "acknowledgment"):
+            raise ValueError("Unknown task mode")
+        self.task_mode = task_mode
         self.version = None
         self.ready = False
         self.capabilities = {}

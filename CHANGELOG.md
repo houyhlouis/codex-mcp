@@ -2,9 +2,27 @@
 
 English | [简体中文](CHANGELOG.zh-CN.md)
 
+## 0.6.0 (unreleased)
+
+Unreleased `0.6.0` keeps the current `29` `full` and `16` `core` tool catalogs while raising the package version so running `0.5.x` brokers must be stopped and restarted. Transitional `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) profiles remain available from `0.5.x` for now, without promising legacy support in completed `0.6.0`. Save a private backup, stop the old broker with its original settings (`--config FILE` when configured), replace the files, restart your MCP client, and inspect uncertain work with `codex_get` and `codex_history` before continuing.
+
+### Added
+
+- Added `--task-mode {auto,acknowledgment}` (default `auto`) to `server.py serve`. Use `python3 server.py serve --task-mode acknowledgment` when the calling agent must receive the bridge task `id` immediately and answer `ask_parent` itself instead of waiting behind an automatic MCP Tasks handle. The option affects new admissions only, and existing Tasks handles keep working.
+
+### Fixed
+
+- Passive MCP Tasks blockers (such as `parent_question`, turnless `elicitation`, in-progress answers, unverified live scopes, or clients without form support) now stay `working` with `statusMessage` and `_meta["codex-local-mcp/pendingRequests"]` and omit `inputRequests` instead of returning an empty `inputRequests` map. `input_required` now appears only when one or more actionable form keys are issued, and mixed child blockers retain each child's own scope and owner.
+- Starting a reordered queue now charges exactly the item that actually starts and leaves other pending entries and reservations intact. The previous defect charged A's reservation for native B and left B's slot reserved, rather than charging the displaced item twice. Queue `start` without `queued_id` checks and pins the native head, and a changed, ambiguous, or empty head fails safely with `state_conflict` so callers can refresh `list` and pass an explicit still-pending `queued_id` with a fresh `operation_id` if still intended. Exact bridge-initiated starts match a verified pending submission and charge its own reservation once, whereas missing bridge acknowledgments or disappeared queued entries persist `family_usage.gaps` (`queued_turn_attribution_inferred` for conservative cap accounting with uncertain `turns` versus `native_turns` split even after restart, or `queued_turn_unconfirmed` for an unresolved slot) with no automatic replay.
+- A crash before the goal writer is armed now releases the orphaned goal budget slot instead of stranding it. Never assume it is safe to replay a goal or queue action after a lost reply without checking state and receipts first.
+- Exact-turn recovery now exposes `reconciliation.execution_recovery` (with `checked`, `unresolved`, per-turn outcomes, `source`, and `next_steps`) and `_meta["codex-local-mcp/recovery"]` on nonterminal `tasks/get` calls without inferring an earlier missed turn from a later turn. When A settles but a newer active B is not visible in saved history, `codex_resume` may still return `state_conflict` and keep the workspace reserved until B is verified. Without verified final text, recovered terminal Tasks results return an empty `summary`, `summary_status: "unavailable"`, `evidence_complete: false`, the `summary_may_be_stale` gap, and a scoped `codex_history` items next step, while immutable results stay pinned across restarts. Idle recovered tasks become eligible for operator `prune` only once the terminal turn ledger matches and all other retention protections clear.
+- A confirmed sent review near the 5-minute form expiry now returns its stored receipt instead of appearing failed when the form expires, while uncertain deliveries stay `uncertain: true` and must never be retried blindly.
+
 ## 0.5.0 — 2026-12-27
 
 Version 0.5.0 redesigns the canonical tool surface into `29` `full` and `16` `core` tools while keeping explicit `--tool-profile v0.4-full` (`34`) and `--tool-profile v0.4-core` (`17`) compatibility profiles for `0.5.x`, and fixes session verification, approval handling, and operation receipts.
+
+**Release status.** GitHub release `v0.5.0` was published on `2026-12-27` at commit `b8c5ae97be146649605d107f898bb7dc01de24ae`.
 
 `approval_mode` set to `"inherit"` leaves reviewer choice to native Codex, including automatic review where eligible. Do not treat `inherit` as a guaranteed human reviewer. For sensitive inspection, set `approval_mode` to `"ask"` explicitly and `access` to `"read"`.
 

@@ -1,15 +1,16 @@
-"""Stage 0 reproductions for v0.5.0. Reverse the defect assertions with the Stage 1 fixes."""
+"""Regression tests for the execution defects reproduced against v0.5.0."""
 
 import json
 
 from codex_local_mcp.protocol_tasks import read_execution
 from codex_local_mcp.retention import Retention
+from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
 from tests.test_execution_results import ExecutionResultHarness
 
 
 class AuditExecutionTest(ExecutionResultHarness):
-    async def test_r1_parent_question_advertises_an_empty_input_round(self):
+    async def test_r1_parent_question_stays_visible_without_an_input_round(self):
         record = await self.create("parent")
         task = record["bridge_task_id"]
         await self.until(task, ("waiting",))
@@ -21,15 +22,17 @@ class AuditExecutionTest(ExecutionResultHarness):
         self.assertIn("codex_respond", detail["next_step"])
         self.assertNotIn("input_key", detail)
         # Codex 0.180.0 requires a nonempty inputRequests map for this status.
-        self.assertEqual((poll["status"], poll["inputRequests"]), ("input_required", {}))
+        self.assertEqual(poll["status"], "working")
+        self.assertNotIn("inputRequests", poll)
 
-    async def test_r1_formless_poll_advertises_an_empty_input_round(self):
+    async def test_r1_formless_poll_stays_working_until_an_actionable_round(self):
         record = await self.create("approval")
         await self.until(record["bridge_task_id"], ("waiting",))
         passive = await self.tasks.get(record["id"], form=False)
         detail, = passive["_meta"]["codex-local-mcp/pendingRequests"]
         self.assertEqual(detail["kind"], "command_approval")
-        self.assertEqual((passive["status"], passive["inputRequests"]), ("input_required", {}))
+        self.assertEqual(passive["status"], "working")
+        self.assertNotIn("inputRequests", passive)
 
         # The same request is actionable when the client supports forms.
         active = await self.tasks.get(record["id"], form=True)
@@ -62,7 +65,7 @@ class AuditExecutionTest(ExecutionResultHarness):
         return await dispatch(self.service, "codex_resume",
                               {"task_id": record["bridge_task_id"], "operation_id": key})
 
-    async def test_r2_missed_completion_stays_working_after_a_later_turn_and_two_resumes(self):
+    async def test_r2_missed_completion_settles_after_a_later_turn_and_two_resumes(self):
         record = await self.create("hold")
         task, turn = record["bridge_task_id"], record["turn_id"]
         first = {"type": "agentMessage", "id": "answer-a", "phase": "final_answer", "text": "Answer A"}
@@ -76,21 +79,32 @@ class AuditExecutionTest(ExecutionResultHarness):
             history = await dispatch(self.service, "codex_history", {"task_id": task})
             self.assertEqual([(row["id"], row["status"], row["items"][-1]["text"]) for row in history["data"]],
                              [(turn, "completed", first["text"]), (later["id"], "completed", second["text"])])
-            self.assertEqual(self.service.lifecycle.turn(task, turn)["status"], "inProgress")
+            self.assertEqual(self.service.lifecycle.turn(task, turn)["status"], "completed")
+            settled = read_execution(self.store, record["id"])
+            self.assertEqual(settled["state"], "completed")
             poll = await self.tasks.get(record["id"])
-            self.assertEqual((poll["taskId"], poll["status"], poll["ttlMs"]), (record["id"], "working", None))
-            self.assertNotIn("statusMessage", poll)
-            self.assertNotIn("result", poll)
+            self.assertEqual(self.content(record, poll)["summary"], first["text"])
+            self.assertNotIn(second["text"], json.dumps(poll))
+            if key == "resume":
+                pinned = poll
+                self.assertEqual(resumed["reconciliation"]["execution_recovery"]["unresolved"], 0)
+            else:
+                self.assertEqual(poll, pinned)
 
-        future = record["created_at"] + 10 * 365 * 86400
-        self.assertEqual(read_execution(self.store, record["id"], now=future)["state"], "working")
+        expiry = settled["terminal_at"] + 86400
+        self.assertEqual(read_execution(self.store, record["id"], now=expiry - .001), settled)
+        with self.assertRaises(BridgeError) as expired:
+            read_execution(self.store, record["id"], now=expiry)
+        self.assertEqual(expired.exception.code, "not_found")
         self.assertFalse(self.store.claims(task_id=task))
         self.assertIsNotNone(self.store.db.execute("SELECT 1 FROM turn_results WHERE task_id=? AND turn_id=?",
                                                    (task, later["id"])).fetchone())
-        counts = Retention(self.store, clock=lambda: future).plan(1)["counts"]
+        counts = Retention(self.store, clock=lambda: expiry - .001).plan(1)["counts"]
         self.assertEqual((counts["execution_metadata"], counts["turn_results"]), (0, 0))
+        counts = Retention(self.store, clock=lambda: expiry).plan(1)["counts"]
+        self.assertEqual((counts["execution_metadata"], counts["turn_results"]), (1, 2))
 
-    async def test_r5_final_answer_recovered_but_execution_pins_progress_across_restart(self):
+    async def test_r5_execution_pins_recovered_final_answer_across_restart(self):
         record = await self.create("hold")
         interim = {"type": "agentMessage", "id": "message", "phase": "commentary", "text": "Working on checks"}
         final = {**interim, "id": "final", "phase": "final_answer", "text": "All checks passed"}
@@ -107,7 +121,8 @@ class AuditExecutionTest(ExecutionResultHarness):
 
         poll = await self.tasks.get(record["id"])
         result = self.content(record, poll)
-        self.assertEqual(result["summary"], interim["text"])
+        self.assertEqual(result["summary"], final["text"])
+        self.assertEqual(result["summary_status"], "final")
         self.assertFalse(result["summary_truncated"])
         self.assertFalse(result["evidence_complete"])
         later = await self.create("hold", task_id=record["bridge_task_id"])

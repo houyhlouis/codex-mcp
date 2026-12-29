@@ -25,6 +25,7 @@ class ModernMCP:
     def __init__(self, host):
         self.host, self.config = host, host.config
         self.profile = ToolProfile(getattr(host, "profile", ToolProfile.FULL))
+        self.auto_tasks = getattr(host, "task_mode", "auto") == "auto"
 
     async def result(self, request_id, value, *, catalog=False):
         value = {**value, "_meta": {**value.get("_meta", {}), META_SERVER: {"name": "codex-local-mcp", "version": __version__}}}
@@ -114,7 +115,9 @@ class ModernMCP:
                 if responding:
                     values.update(requestState=params["requestState"], inputResponses=params["inputResponses"])
                 return await self.tasks(action, values)
-            if has_tasks(capabilities) and ProtocolTasks.eligible(name, args):
+            # A parent waiting for a terminal reply cannot answer ask_parent.
+            # This setting affects admission only. Existing handles still work.
+            if self.auto_tasks and has_tasks(capabilities) and ProtocolTasks.eligible(name, args):
                 return await self.tasks("create", {"name": name, "arguments": args})
             result = await rpc(self.config, self.profile.broker_method(name, args), name=name, args=args)
             result = present_result(name, result, self.profile, args)

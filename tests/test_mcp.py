@@ -29,9 +29,11 @@ class Client:
         self.server_requests = asyncio.Queue()
         self.notifications = []
 
-    async def start(self, capabilities=None, version="2025-11-25", *, tool_profile=None):
+    async def start(self, capabilities=None, version="2025-11-25", *, tool_profile=None, task_mode=None):
         self.profile = ToolProfile(tool_profile or ToolProfile.FULL)
         options = () if tool_profile is None else ("--tool-profile", tool_profile)
+        if task_mode is not None:
+            options += ("--task-mode", task_mode)
         self.process = await asyncio.create_subprocess_exec(sys.executable, str(REPO / "server.py"),
             "--config", str(self.config), "serve", *options, cwd=tempfile.gettempdir(), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=FRAME_LIMIT)

@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .catalog_routes import step
-from . import plans, processes, projects
+from . import execution_recovery, plans, processes, projects
 from .evidence_pages import IDENTITY
 from .lifecycle import TERMINAL
 from .operation_contracts import OPERATIONS
@@ -385,6 +385,8 @@ class Scheduler:
                         actions.append(step("codex_resume", {"task_id": task["id"]},
                             reason="Only after restoration, reconcile this task. No plan side effect is replayed"))
                     else:
+                        if node["turn_id"] and task.get("turn_id") != node["turn_id"] and extra.get("thread_id") == task["thread_id"]:
+                            actions.append(execution_recovery.history_step(task["id"], node["turn_id"]))
                         actions.append(step("codex_resume", {"task_id": node["task_id"]},
                             reason="Reconcile this task; no plan side effect is replayed"))
                         if plan["cancel_requested"] and extra.get("reconciled") and extra.get("cancel_key") and task.get("turn_id") == node["turn_id"] and task["status"] in ("running", "waiting", "interrupting"):
@@ -464,6 +466,8 @@ class Scheduler:
         if turn_id:
             fields["turn_id"] = turn_id
         data = {"thread_id": task.get("thread_id")}
+        if turn_id and not node["turn_id"]:
+            data["generation"] = task.get("verified_generation")
         if token:
             data.update(start_token=token, before_turn_id=task.get("turn_id"))
             if scope := self.scope(operation_id):
@@ -778,7 +782,7 @@ class Scheduler:
             return
         turn = self.db.execute("SELECT status FROM turns WHERE task_id=? AND thread_id=? AND turn_id=?", (node["task_id"], data.get("thread_id"), node["turn_id"])).fetchone()
         if (not turn or turn[0] not in TERMINAL) and task.get("turn_id") != node["turn_id"]:
-            if node["status"] != "uncertain":
+            if node["status"] != "uncertain" or data.get("reconciled"):
                 self.update(identity, node["node_id"], {"status": "uncertain"}, data={"reason": "bound_turn_changed", "reconciled": False})
             return
         family = self.service.resources.family(node["task_id"])

@@ -33,6 +33,8 @@
 
    普通的 `codex_start` 成功后，请从返回的任务记录中读取 `id` 并在后续调用中作为 `task_id` 传入。`server.py call` 直接打印包含顶层 `id` 的纯 JSON 对象。MCP `2025-06-18` 及更新版本返回 `result.structuredContent.id`，仅返回文本的旧版本需将 `result.content[0].text` 解析为 JSON 后读取 `id`。切勿使用裸 `result.id` 或 JSON-RPC 的 `id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不同于 `task_id`。
 
+   在 MCP `2026-07-28` 上，默认的 `--task-mode auto` 可能在符合条件的启动回合调用上返回 Tasks 句柄，部分客户端会自动等待终态输出并阻塞调用方。如果等待中的代理需要亲自回答 `ask_parent`，请使用 `python3 server.py serve --task-mode acknowledgment` 启动服务器。该选项仅影响新受理的调用，返回带 `id` 的普通桥接记录，已有 Tasks 句柄仍可继续使用。
+
    `operation_id` 是你为这次操作自己起的唯一标识。如果回复丢失，在安全且参数未变的情况下重复调用会得到已保存的结果，不会启动第二个任务。一个标识只对应一组参数，换了参数再用同一个标识会报错。如果第一次调用失败了，或者无法确定它是否成功，请先检查原始操作再决定下一步，不要再次盲目执行。哪些工具需要这个标识以及旧名 `request_id` 的迁移说明，见[哪些调用需要 `operation_id`](#哪些调用需要-operation_id)。
 
 3. **跟踪进度。** 用上一次的游标调用 `codex_events`（从 `0` 开始）。`wait_seconds`（最多 25）会让调用等待新事件：
@@ -206,6 +208,8 @@ python3 server.py review PENDING_ID
 
 全部参数见[工具参考](tools.zh-CN.md)。
 
+当 `codex_queue` 在不带 `queued_id` 的情况下执行 `action: "start"` 时，桥接服务会核验并固定原生队首，即使重排后仍匹配同一预算预留。若无法核验队首，请先刷新 `list`，确认意图后再显式选择 `queued_id`。目标写入器就绪前的崩溃会释放遗留的孤立目标槽位。丢失回复后绝不能假定可以安全重放目标或队列操作，请先检查状态和回执。
+
 如需只读并由人工审核的 `codex_import` 导入（仅限 `full` 工具集），请先明确确认该对话已在所有其他 Codex 客户端中停止，再显式传入 `access: "read"` 和 `approval_mode: "ask"`（新导入省略它们时会默认为 `write` 和 `inherit`，已登记且非活动的匹配导入省略时会保留当前偏好，显式传入的值必须匹配）。
 
 ```json
@@ -238,6 +242,7 @@ python3 server.py review PENDING_ID
 - **观测到账号变更或登录成功。** 实时授权、待处理表单以及受影响的发现、子代理和历史游标均会失效，工作区占用在不确定期间继续保留（排除 `success: false` 登录及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`）。等待或计划调度期间观测到账号变更也会触发作用域复核，因此你可能需要使用新的 `operation_id` 显式调用 `codex_resume` 核验受阻或被撤销授权的任务（支持时会复核根会话成员可见性）。请省略 `cursor` 重新开始原生列表（旧版 `v0.4-full` 的 `codex_sessions` `action: "list"` 在首次观测到切换后从原生原始位置改为返回绑定账号的 `nextCursor`，输入参数不变），仅需查看已缓存子代理时改用 `codex_subagents` `refresh: false`。未被观测到的切换无法检出，`currentAccountOnly` 也不保证身份或隔离全部共享本地历史。
 - **状态为 `uncertain`。** 某个操作的确认丢失了。重试之前先查看 `codex_get` 和 `codex_history`，不要盲目重复工作。
 - **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.zh-CN.md#核对报告)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
+- **遗漏已绑定回合的精确回合恢复。** `codex_resume` 和 `codex_get`（`view: "reconciliation"`）包含 `reconciliation.execution_recovery`，列出 `checked` 和 `unresolved` 计数、逐回合结果、`source` 和 `next_steps`。如果回合 B 已开始或完成后遗漏了回合 A，绝不能从 B 推断 A。针对未解决 A 的非终态 `tasks/get` 会公开 `_meta["codex-local-mcp/recovery"]` 和 `statusMessage`。请先查看 `codex_history`（`kind: "turns"`，跟随 `nextCursor`）及该回合的 `items_read`，再用新的 `operation_id` 再次调用 `codex_resume` 推进有界恢复，不会自动重新提交。若没有经核验的最终文本，恢复后的终态 Tasks 结果会返回空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和绑定范围的 `codex_history` 条目下一步建议。不可变结果在重启后仍保持固定。
 - **回合已经结束，但项目仍被占用。** 回合结束时，服务器会向 Codex 询问项目里是否还有东西会运行，一旦确认没有，就立即释放项目。如果项目仍被占用，说明确实还有未完成的事情：排队中的指令、处于活动状态的目标、后台终端，或者结果未知的操作。拒绝信息和 `codex_get` 中的 `workspace_claims` 会指出是哪一项。在 Linux 上，服务器还会查找 Codex 已不再跟踪的命令，并列出它们的进程号。如果停止后台服务时仍有工作在运行，项目会一直被占用，直到你对那个任务调用 `codex_resume`，因为重启前启动的命令可能仍在运行。可以暂停或清除目标、清空队列或停止后台终端；调用 `codex_resume` 会立即重新检查。见[项目为何一直被占用](tools.zh-CN.md#项目为何一直被占用)。
 - **部分进度文本缺失。** 输出量过大时，服务器会跳过一部分流式文本，并用 `bridge/event_gap` 事件标出位置。最终结果和审批请求绝不会被跳过。可通过 `codex_history` 读取 Codex 保存的历史记录，但受 `16 KiB` 列表预览、脱敏、省略及构建能力限制，不保证包含完整输出。
 - **重启后结果可能不完整。** 这时 `codex_get` 会显示 `evidence_complete: false`，原因列在 `evidence_gaps` 中。用 `codex_history` 翻页查看 Codex 保存的内容。
@@ -252,7 +257,7 @@ python3 server.py review PENDING_ID
 {"workdir": "/Users/me/projects/shop", "prompt": "为结账表单添加输入校验，并运行测试。", "approval_mode": "ask", "operation_id": "checkout-start-1"}
 ```
 
-`codex_start` 立即返回状态 `running` 和包含 `id` 的任务记录（后续调用将其作为 `task_id` 传入）。MCP `2025-06-18` 及更新版本读取 `result.structuredContent.id`，仅返回文本的旧版本将 `result.content[0].text` 解析为 JSON 后读取 `id`，`server.py call` 读取顶层 `id`。切勿使用裸 `result.id`、JSON-RPC 的 `id` 或 Tasks 的 `taskId`。
+`codex_start` 立即返回状态 `running` 和包含 `id` 的任务记录（后续调用将其作为 `task_id` 传入）。MCP `2025-06-18` 及更新版本读取 `result.structuredContent.id`，仅返回文本的旧版本将 `result.content[0].text` 解析为 JSON 后读取 `id`，`server.py call` 读取顶层 `id`。切勿使用裸 `result.id`、JSON-RPC 的 `id` 或 Tasks 的 `taskId`。由于默认的 `--task-mode auto` 可能返回 Tasks 句柄，且部分客户端会自动等待终态输出而阻塞调用方，当调用方需要在第 3 步立即拿到 `id` 以亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment`。该设置仅改变新受理的调用，已有 Tasks 句柄仍可继续使用。
 
 **2. 等待。** 主代理用精简视图轮询，这样占用的上下文很少：
 

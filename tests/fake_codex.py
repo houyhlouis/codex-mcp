@@ -127,7 +127,10 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
             event("item/started", {**common, "item": item})
             event("item/completed", {**common, "item": item})
         event("turn/started", {"threadId": tid, "turn": started_turn} if started_turn else {**common, "turn": turn})
-        if started is not None:
+        # In the consumer probe's event-first mode, put the child's request
+        # on the pipe before acknowledging a turn that depends on it.
+        child_start = WIRE_ORDER == "event-first" and prompt in ("native_mixed", "native_question")
+        if started is not None and not child_start:
             started.set()
         if started_turn and start_first:
             item = {"id": "review-entry", "type": "enteredReviewMode", "review": "fixture review"}
@@ -139,7 +142,7 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
         if prompt == "disconnect":
             os._exit(17)
         elif prompt in ("native_children", "native_grandchildren", "native_outside", "native_siblings",
-                        "native_spawn", "native_wait", "native_unrelated", "native_question", "native_patch"):
+                        "native_spawn", "native_wait", "native_unrelated", "native_question", "native_patch", "native_mixed"):
             child_id = str(uuid.uuid4())
             child = {"id": child_id, "parent_id": tid, "session_id": thread.get("session_id", tid),
                      "options": copy.deepcopy(thread["options"]), "turns": []}
@@ -174,8 +177,12 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
             persist()
             child_prompt = {"native_grandchildren": "native_children", "native_question": "parent",
                             "native_patch": "file_approval"}.get(prompt, "approval")
-            jobs[child_id] = asyncio.create_task(drive(child, child_turn, child_prompt))
+            jobs[child_id] = asyncio.create_task(drive(child, child_turn, child_prompt,
+                                                      started=started if child_start else None))
             event("thread/started", {"thread": view(child)})
+            if prompt == "native_mixed":
+                turn["fixture_response"] = await ask("item/tool/call", {**common, "tool": "ask_parent",
+                    "callId": "mixed", "arguments": {"question": "Which test?"}})
             await jobs[child_id]
             if prompt in ("native_siblings", "native_wait"):
                 event("item/completed", {**common, "item": {**call, "status": "completed"}})
@@ -189,6 +196,10 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
                         "command": "fixture sleep", "cwd": thread["options"]["cwd"]}]
                 persist()
             await asyncio.Future()
+        elif prompt == "turnless":
+            turn["fixture_response"] = await ask("mcpServer/elicitation/request", {"threadId": tid,
+                "serverName": "offline", "mode": "form", "message": "Select a label",
+                "requestedSchema": {"type": "object", "properties": {"label": {"type": "string"}}}})
         elif prompt == "supervision":
             await ask("item/tool/call", {**common, "tool": "ask_parent", "callId": "context",
                 "arguments": {"question": "Which checks should I run?"}})

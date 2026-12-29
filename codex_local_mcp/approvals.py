@@ -301,11 +301,23 @@ async def deliver(service, request_id, response, *, human=False, proposal_hash=N
                 service.raw_requests.pop(request_id, None)
         await service.wake()
         raise
+    sent = confirm_delivery(service, req, params, decision_receipt, human)
+    service.raw_requests.pop(request_id, None)
+    await service.wake()
+    return sent
+
+
+def confirm_delivery(service, req, params, decision_receipt, human):
+    """Commit and return the native decision without consulting any UI lifetime."""
+    request_id = req["id"]
     with service.store.transaction():
         service.store.update("requests", request_id, {"status": "answered"}, expected={"status": "answering"})
         # Store the one-shot receipt without copying the answer to the journal.
         decision_receipt = {**decision_receipt, "delivery": "sent"}
-        service.store.db.execute("UPDATE decision_receipts SET data=? WHERE id=?", (json.dumps(decision_receipt), decision_receipt["receipt_id"]))
+        changed = service.store.db.execute("UPDATE decision_receipts SET data=? WHERE id=? AND request_id=?",
+            (json.dumps(decision_receipt), decision_receipt["receipt_id"], request_id))
+        if changed.rowcount != 1:
+            raise BridgeError("Decision receipt changed during native delivery", code="state_invalid", uncertain=True)
         receipt = {"request_id": request_id, "kind": req["kind"], "human_review": human,
                    "receipt_id": decision_receipt["receipt_id"], "decision_source": decision_receipt["decision_source"], "decision": decision_receipt["decision"],
                    "decided_at": decision_receipt["decided_at"]}
@@ -315,8 +327,6 @@ async def deliver(service, request_id, response, *, human=False, proposal_hash=N
                 proposal_revision=req.get("proposal_revision"), proposal_hash=req.get("proposal_hash"))
         service.store.event(req["task_id"], "bridge/response_sent", receipt)
         service.lifecycle.answered(req["task_id"], service.lifecycle.request_turn(req), service.blocking_requests(req["task_id"]))
-    service.raw_requests.pop(request_id, None)
-    await service.wake()
     return {"request_id": request_id, "status": "sent", "receipt": decision_receipt, "note": "Codex remains responsible for enforcing its policies"}
 
 

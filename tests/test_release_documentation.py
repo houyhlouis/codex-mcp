@@ -18,6 +18,10 @@ def page(name, suffix):
     return (ROOT / (name + suffix)).read_text(encoding="utf-8")
 
 
+def audit(release, filename):
+    return json.loads((ROOT / f"tests/fixtures/audit-{release.tag}" / filename).read_bytes())
+
+
 def terms(line):
     return [match[2] for match in CODE_SPAN.finditer(line)]
 
@@ -43,8 +47,12 @@ class ReleaseDocumentationTest(unittest.TestCase):
         self.assertEqual(project["urls"]["Changelog"], REPOSITORY + "/blob/main/CHANGELOG.md")
         self.assertEqual(project["urls"]["Documentation"], REPOSITORY + "/tree/main/docs")
         self.assertEqual((upgrade_install.BASE, upgrade_install.RELEASE), (BASE.commit, RELEASE.commit))
-        ci = json.loads((ROOT / f"tests/fixtures/audit-{RELEASE.tag}/ci.json").read_bytes())
+        ci = audit(RELEASE, "ci.json")
         self.assertEqual((ci["revision"], ci["tag"]["ref"]), (RELEASE.commit, "refs/tags/" + RELEASE.tag))
+        publication = audit(LATEST, "release.json")
+        self.assertEqual((publication["repository"], publication["tag"], publication["revision"],
+                          publication["release_published_at"][:10]),
+                         (REPOSITORY, LATEST.tag, LATEST.commit, LATEST.published))
         for suffix in EDITIONS:
             with self.subTest(edition=suffix):
                 notes = changelog(ROOT / ("CHANGELOG" + suffix))
@@ -53,6 +61,11 @@ class ReleaseDocumentationTest(unittest.TestCase):
                 dev = page("docs/development", suffix)
                 for release in (LATEST, PREVIOUS):
                     self.record(dev, "scripts/release_metadata.py", release.tag, release.commit, release.published)
+                self.record(dev, "| " + LATEST.published, f"{REPOSITORY}/releases/tag/{LATEST.tag}",
+                            publication["release_published_at"], LATEST.commit, publication["tree"])
+                self.record(notes[LATEST.version][1], LATEST.tag, LATEST.commit, LATEST.published)
+                for name in ("README", "docs/installation"):
+                    self.record(page(name, suffix), LATEST.tag, "`codex_options`", '`kind: "models"`')
                 for release in (BASE, RELEASE):
                     self.record(notes[release.version][1], release.tag, release.commit, release.published)
                     self.record(dev, "| " + release.published, release.tag, release.commit, "GitHub Actions")
@@ -63,8 +76,8 @@ class ReleaseDocumentationTest(unittest.TestCase):
                 self.record(page("docs/tools", suffix), RELEASE.version, RELEASE.commit,
                             *(f"--tool-profile {profile}" for profile in ToolProfile))
 
-    def test_dated_live_and_inspection_results_stay_bound_to_the_right_catalog(self):
-        panels = json.loads((ROOT / f"tests/fixtures/audit-{RELEASE.tag}/panels.json").read_bytes())
+    def test_historical_inspection_keeps_its_original_catalog_and_unverified_pre_release_row(self):
+        panels = audit(RELEASE, "panels.json")
         grade, score = panels["overall_grade"], str(panels["overall_score"])
         count = str(len(panels["tools"]))
         dimensions = str(sum(len(tool["dimensions"]) for tool in panels["tools"].values()))
@@ -80,21 +93,53 @@ class ReleaseDocumentationTest(unittest.TestCase):
                                          panels["source_url"], f"`{grade}`", f"`{score}`", f"`{count}`", f"`{dimensions}`")
                 self.assertRegex(inspection, r"No scored Git SHA|Git SHA 未经")
                 self.assertNotIn(__version__, inspection)
-                for name in ("README", "docs/installation"):
-                    report = self.record(page(name, suffix), panels["source_url"], RELEASE.published, RELEASE.tag,
-                                         f"`{grade} {score}`", f"`{count}`", __version__)
+
+    def test_published_inspection_is_distinct_from_the_unverified_checkout(self):
+        panels, prior = audit(LATEST, "panels.json"), audit(PREVIOUS, "panels.json")
+        grade, score = panels["overall_grade"], panels["overall_score"]
+        count = len(panels["tools"])
+        dimensions = sum(len(tool["dimensions"]) for tool in panels["tools"].values())
+        self.assertEqual(panels["schema_version_observed"], LATEST.tag)
+        self.assertIsNone(panels["scored_commit"])
+        follow_up = audit(LATEST, "release.json")["public_inspection"]["follow_up"]
+        self.assertEqual((follow_up["release"], follow_up["status"]), ("v" + __version__, "unverified"))
+        for suffix in EDITIONS:
+            with self.subTest(edition=suffix):
+                published = self.record(page("docs/development", suffix),
+                    "| " + panels["scored_at_as_displayed"][:10], LATEST.version, panels["source_url"],
+                    panels["scored_at_as_displayed"], panels["protocol"], f"`{panels['profile']}`",
+                    f"`{count}/{count}`", f"`{dimensions}/{dimensions}`", f"`{grade}`", f"`{score}`",
+                    follow_up["owner"], follow_up["release"], f"`≥{follow_up['target']}`")
+                self.assertRegex(published, r"Git SHA was not independently|Git SHA 未经独立")
+                self.assertRegex(published.split(follow_up["release"])[-1], r"unverified|未验证")
+                for name in ("README", "docs/installation", "docs/tools"):
+                    report = self.record(page(name, suffix), panels["source_url"], panels["scored_at_as_displayed"][:10],
+                                         f"`{panels['profile']}`", f"`{count}`", __version__, "TDQS")
+                    report = report.partition(panels["source_url"])[2]
+                    self.assertEqual(re.findall(r"`(v\d+\.\d+\.\d+|[A-F] \d\.\d)`", report),
+                                     [LATEST.tag, f"{grade} {score}", PREVIOUS.tag,
+                                      f"{prior['overall_grade']} {prior['overall_score']}"])
                     self.assertRegex(report, r"without independently|未独立")
-                    self.assertRegex(report, r"no verified TDQS|没有经过验证的 TDQS")
-                pending = self.record(page("docs/tools", suffix), "Glama", "TDQS", __version__, RELEASE.tag)
-                self.assertRegex(pending, r"unverified|未验证")
-                self.assertNotIn(score, pending)
+                    checkout = re.escape(f"`{__version__}`")
+                    self.assertRegex(report, rf"{checkout} (?:has no verified TDQS|没有经过验证的 TDQS)"
+                                             rf"|No {checkout} TDQS result is inferred|不推断任何 {checkout} TDQS 结果")
+                    self.assertNotIn(str(score), report.partition(f"`{__version__}`")[2])
+
+    def test_dated_package_index_and_live_account_checks(self):
+        for suffix in EDITIONS:
+            with self.subTest(edition=suffix):
+                for name in ("README", "docs/installation", "docs/development"):
+                    index = self.record(page(name, suffix), "2026-12-29", "PyPI", "`codex-local-mcp`", "HTTP `404`")
+                    self.assertRegex(index, r"project JSON|项目 JSON")
+                    self.assertRegex(index, rf"`{re.escape(LATEST.version)}` (?:version|版本) JSON")
                 old, current = CODEX_TESTED_VERSIONS
                 installation = page("docs/installation", suffix)
                 self.assertRegex(self.record(installation, "| Codex CLI " + old).split("|")[2], r"Live|真实运行")
                 newer = self.record(installation, "| Codex CLI " + current)
                 self.assertNotRegex(newer.split("|")[2], r"Live|真实运行")
                 self.assertRegex(newer, r"No live provider|尚未针对")
-                self.assertRegex(self.record(dev, __version__, current, "PyPI", "404"), r"no live account|尚未针对")
+                self.assertRegex(self.record(page("docs/development", suffix), __version__, current,
+                                             "PyPI", "404"), r"no live account|尚未针对")
 
     def test_security_guide_routes_match_the_private_broker_dispatch(self):
         tree = ast.parse((ROOT / "codex_local_mcp/broker.py").read_bytes())
@@ -143,8 +188,8 @@ class ReleaseDocumentationTest(unittest.TestCase):
         pending = self.record(text, "`pending_request_id`", "`codex_requests`", "`codex_prompt_human`",
                               "`codex_respond`", "`full`", "`core`", "`request_id`")
         self.assertRegex(pending, r"reject|拒绝")
-        window = __version__.rsplit(".", 1)[0] + ".x"
-        self.record(text, "`request_id`", RELEASE.tag, window, *(profile for profile in ToolProfile if profile.legacy))
+        # The v0.4 migration promise covers 0.5.x. A broker restart does not extend it.
+        self.record(text, "`request_id`", RELEASE.tag, "0.5.x", *(profile for profile in ToolProfile if profile.legacy))
 
     def test_agent_typed_answers_and_uncertain_recovery_require_the_right_evidence(self):
         for suffix in EDITIONS:

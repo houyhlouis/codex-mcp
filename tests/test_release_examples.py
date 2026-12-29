@@ -15,11 +15,12 @@ from codex_local_mcp.config import load_config
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
 from codex_local_mcp.profiles import ToolProfile
-from scripts.release_metadata import EDITIONS, RELEASE
+from codex_local_mcp.trusted_inputs import validate
+from scripts.release_metadata import EDITIONS, LATEST, RELEASE
 from tests import test_decisions
 from tests.contract_clients import Client, ProfileHarness
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
-from tests.test_documentation_contract import ROOT, markdown
+from tests.test_documentation_contract import ROOT, descriptors, markdown
 from tests.test_mcp_modern import TASK_CAPS
 
 
@@ -52,10 +53,15 @@ def command_examples(text):
         if "server.py call" not in source:
             continue
         call = re.fullmatch(syntax[language], source.strip())
-        if not call or call["name"] not in ("codex_models", "codex_options", "codex_events"):
+        if not call or call["name"] not in ("codex_options", "codex_events"):
             raise ValueError(f"Unexpected {language} call syntax: {source}")
         heading = text[:block.start()].rstrip().splitlines()[-1]
         yield language, heading, call["name"], call["body"]
+
+
+def released_catalog(release, profile=ToolProfile.FULL):
+    archive = ROOT / "tests/fixtures" / f"audit-{release.tag}" / f"tools-list-{profile.base}.json"
+    return {tool["name"]: tool for tool in json.loads(archive.read_bytes())["tools"]}
 
 
 class ReleaseExamplesTest(ProfileHarness):
@@ -197,6 +203,40 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(process.returncode, 0, stderr)
         return stdout
 
+    async def run_model_call(self, language, name, raw, catalog, *options):
+        # A shallow checkout or source ZIP still has the exact released schema.
+        # Exercise the same arguments on the checkout's matching CLI route.
+        validate(json.loads(raw), catalog[name]["inputSchema"])
+        stdin = (raw + "\r\n").encode() if language == "powershell" else None
+        result = await self.run_cli("call", name, *options, "--args", "-" if stdin else raw, stdin=stdin)
+        page = json.loads(result)
+        self.assertTrue(page["data"])
+        return page
+
+    async def test_model_commands_use_the_named_release_and_checkout_catalogs(self):
+        catalogs = {LATEST.version: released_catalog(LATEST), __version__: descriptors(ToolProfile.FULL)}
+        for suffix in EDITIONS:
+            seen = []
+            for language, heading, name, raw in command_examples(guide("installation", suffix)):
+                with self.subTest(edition=suffix, heading=heading):
+                    version, = re.findall(r"`v?(\d+\.\d+\.\d+)`", heading)
+                    seen.append((language, version))
+                    self.assertEqual(bool(re.search(r"\bReleased\b|已发布的", heading)), version == LATEST.version)
+                    self.assertIn("Windows PowerShell" if language == "powershell" else "macOS / Linux", heading)
+                    self.assertEqual((name, json.loads(raw)), ("codex_options", {"kind": "models", "limit": 3}))
+                    page = await self.run_model_call(language, name, raw, catalogs[version])
+                    self.assertEqual(page["kind"], "models")
+            self.assertCountEqual(seen, [(lang, v) for lang in ("bash", "powershell") for v in catalogs])
+
+    async def test_old_model_command_still_works_on_explicit_migration_profiles(self):
+        for profile in (ToolProfile.V04_FULL, ToolProfile.V04_CORE):
+            catalog = released_catalog(RELEASE, profile)
+            for language in ("bash", "powershell"):
+                with self.subTest(profile=profile, language=language):
+                    page = await self.run_model_call(language, "codex_models", '{"limit": 3}', catalog,
+                                                     "--tool-profile", profile)
+                    self.assertNotIn("kind", page)
+
     async def test_call_examples_and_top_level_task_id(self):
         self.assertEqual((await self.run_cli("--version")).decode().strip(), "codex-local-mcp " + __version__)
         for suffix in EDITIONS:
@@ -210,21 +250,6 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("result", record)
                 tasks.add(record["id"])
             task, = tasks
-            commands = list(command_examples(guide("installation", suffix)))
-            self.assertCountEqual([(lang, name) for lang, _, name, _ in commands],
-                                  [(lang, name) for lang in ("bash", "powershell")
-                                   for name in ("codex_models", "codex_options")])
-            for language, heading, name, raw in commands:
-                legacy = name == "codex_models"
-                version = RELEASE.version if legacy else __version__
-                self.assertEqual(re.findall(r"`v?(\d+\.\d+\.\d+)`", heading), [version])
-                self.assertEqual(json.loads(raw), {"limit": 3} if legacy else {"kind": "models", "limit": 3})
-                # Only this test adapter needs the flag. The old checkout's
-                # default full catalog used codex_models directly.
-                options = ["--tool-profile", "v0.4-full"] if legacy else []
-                stdin = (raw + "\r\n").encode() if language == "powershell" else None
-                result = await self.run_cli("call", name, *options, "--args", "-" if stdin else raw, stdin=stdin)
-                self.assertTrue(json.loads(result)["data"])
             (language, _, name, raw), = command_examples(guide("tools", suffix))
             self.assertEqual((language, name, json.loads(raw)["task_id"]), ("bash", "codex_events", "TASK"))
             result = await self.run_cli("call", name, "--args", raw.replace('"TASK"', json.dumps(task)))

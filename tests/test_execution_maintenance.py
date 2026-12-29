@@ -115,7 +115,8 @@ class ExecutionMaintenanceTest(unittest.IsolatedAsyncioTestCase):
 
         self.dispatch.side_effect = concurrent_create
         created = await self.manager.create("codex_start", self.args)
-        self.assertEqual((created["taskId"], created["status"]), (same["id"], same["state"]))
+        self.assertEqual((created["taskId"], created["status"]), (same["id"], "working"))
+        self.assertNotIn("inputRequests", created)
         self.assertEqual(len(self.snapshot()), 6)
         self.assertEqual(tasks.read_execution(self.store, same["id"]), same)
 

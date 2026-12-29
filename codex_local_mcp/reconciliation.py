@@ -1,7 +1,6 @@
 """Explicit recovery observations. An acknowledgement is not completed work."""
 
 import asyncio
-import hashlib
 import json
 import time
 from collections.abc import Mapping
@@ -11,7 +10,9 @@ from types import MappingProxyType
 from typing import Literal
 
 from .catalog_routes import step
-from .evidence import canonical
+from .evidence import message_projection
+from .execution_recovery import Recovery
+from .history_text import hidden
 from .lifecycle import TERMINAL
 from .security import BridgeError, redact
 from .supervision import touch
@@ -65,9 +66,10 @@ class ClaimObservation:
     terminals: tuple
     observed_at: float
     thread_changed: bool
+    bound: Recovery | None = None
 
     @classmethod
-    def capture(cls, task, generation, protocol_epoch, revisions, native, final, goal, turn, queue, terminals):
+    def capture(cls, task, generation, protocol_epoch, revisions, native, final, goal, turn, queue, terminals, bound=None):
         changed = (final["id"] != native["id"] or final["cwd"] != native["cwd"]
                    or final["status"]["type"] != native["status"]["type"])
         # Keep only the fields used by classification, reporting and reservation reconciliation.
@@ -76,14 +78,15 @@ class ClaimObservation:
                        for entry in queue]
         commands = [{"command": entry.get("command")} if isinstance(entry, dict) else None for entry in terminals]
         return cls(_freeze(task), generation, protocol_epoch, _freeze(revisions), _freeze(thread),
-                   _freeze(goal), _freeze(turn), _freeze(submissions), _freeze(commands), time.time(), changed)
+                   _freeze(goal), _freeze(turn), _freeze(submissions), _freeze(commands), time.time(), changed, bound)
 
     def current(self, service):
         task_id = self.task["id"]
         return (service.backend.alive and self.generation == service.backend.generation
                 and task_id not in service.protocol_quarantine
                 and self.protocol_epoch == service.protocol_epochs.get(task_id, 0)
-                and service.task(task_id, allow_deleted=True, light=True)["revision"] == self.task["revision"])
+                and service.task(task_id, allow_deleted=True, light=True)["revision"] == self.task["revision"]
+                and (self.bound is None or self.bound.current()))
 
     def classify(self, same_path) -> ClaimDecision | Literal["invalid_shape", "invalid_state"]:
         result = classify_native_claims(self.task, self.native, self.goal, self.turn, self.queue,
@@ -152,7 +155,7 @@ def _recover_projection(service, observation, decision, turn):
         current = service.task(task_id, light=True)
         recovered_turn = {**turn, "status": current["turn_status"]} if newer_terminal else turn
         current = service.lifecycle.recover(task_id, recovered_turn, decision.native_status == "active",
-                                            expected_revision=current["revision"])
+                                            expected_revision=current["revision"], bound=observation.bound)
     if current["status"] == "needs_resume" or (turn and (current.get("turn_id") != turn["id"] or
             current.get("turn_status") != turn["status"] and not newer_terminal)):
         raise _RecoveryConflict()
@@ -160,6 +163,8 @@ def _recover_projection(service, observation, decision, turn):
         service.lifecycle.queued(task_id, {"status": "queued"})
     if current.get("verified_generation") != observation.generation:
         service.lifecycle.metadata(task_id, {"verified_generation": observation.generation})
+    if observation.bound:
+        observation.bound.apply()
     processes.acknowledge(service, task_id)
 
 
@@ -214,7 +219,8 @@ def apply_claims(service, observation: ClaimObservation, decision: ClaimDecision
             service.apply_release_scan(task_id, scanned)
             if not conflicted:
                 service.resources.reconcile(task_id, turn, idle=not running and decision.native_status != "active"
-                    and not states["goal"], queue=observation.queue, goal_active=states["goal"])
+                    and not states["goal"], queue=observation.queue, goal_active=states["goal"],
+                    before_queue=observation.task.get("turn_id"))
     except _RecoveryConflict:
         return "rolled_back"
     return "conflict" if conflicted else "applied"
@@ -235,8 +241,7 @@ def projection_item(item):
         return None
     result = {k: item[k] for k in fields if k in item}
     if kind == "agentMessage":
-        text = result.get("text", "")
-        result.update(text=text[:16384], text_truncated=len(text) > 16384)
+        return message_projection(item)
     if kind == "fileChange":
         changes = item.get("changes") or []
         result["changes"] = [{k: c[k] for k in ("path", "kind") if k in c} for c in changes[:200] if isinstance(c, dict)]
@@ -245,17 +250,25 @@ def projection_item(item):
     return redact(result)
 
 
-def page_items(page, turn_id):
+def page_items(page, head):
+    turn_id = head["turn_id"]
+    def matches(record):
+        return (isinstance(record, dict) and not hidden(record)
+                and record.get("turnId", turn_id) == turn_id
+                and record.get("threadId", head["thread_id"]) == head["thread_id"]
+                and record.get("sessionId", head.get("session_id")) == head.get("session_id"))
+    if not matches(page):
+        return [], True
     data = page["data"]
     if not isinstance(data, list):
         raise TypeError("Expected a list of native items")
     items, skipped = [], len(data) > ITEM_LIMIT
     for entry in data[:ITEM_LIMIT]:
-        if not isinstance(entry, dict) or entry.get("turnId") not in (None, turn_id):
+        if not matches(entry):
             skipped = True
             continue
         raw = entry.get("item", entry)
-        if not isinstance(raw, dict) or not isinstance(raw.get("type"), str) or not isinstance(raw.get("id"), str):
+        if not matches(raw) or not isinstance(raw.get("type"), str) or not isinstance(raw.get("id"), str):
             skipped = True
             continue
         if raw["type"] == "agentMessage" and not isinstance(raw.get("text"), str):
@@ -350,6 +363,9 @@ def report(service, task_id):
     previous = json.loads(row["data"]) if row else {}
     ops, more = operations(service, task_id)
     unknown = list(previous.get("unknown", []))
+    binding_report = previous.get("execution_recovery")
+    if binding_report and binding_report["unresolved"]:
+        unknown.append("bound_turn_unresolved")
     native = previous.get("native")
     if not native:
         unknown.append("native_state_not_checked")
@@ -417,6 +433,7 @@ def report(service, task_id):
             actions.append(step("codex_resume", {"task_id": owner["id"]}, reason=processes.warning(owner)))
     return {"format_version": 1, "task_id": task_id, "thread_id": task.get("thread_id"), "turn_id": task.get("turn_id"),
         "status": task["status"], "checked_at": row["created_at"] if row else None,
+        **({"execution_recovery": {k: v for k, v in binding_report.items() if k != "checkpoint"}} if binding_report else {}),
         "report_revision": row["revision"] if row else 0, "report_stale": stale,
         "native": native, "operations": [bounded_result(o, 8192) for o in ops], "operations_has_more": more,
         "workspace_claims": claims, "expired_requests": expired,
@@ -435,19 +452,13 @@ def merge_native_item(store, task, known, item, unknown):
     if previous and previous[1].get("method") == "item/completed":
         if projection_item(previous[0]) != item:
             unknown.append("journal_native_disagreement")
-        return False
+        if item.get("phase") != "final_answer" or previous[0].get("phase") not in ("commentary", "partial_answer"):
+            return False
     if previous and item["type"] == "commandExecution" and (previous[0].get("exitCode") is not None or previous[0].get("status") in ("completed", "failed", "declined")):
         if item.get("exitCode") not in (None, previous[0].get("exitCode")):
             unknown.append("journal_native_disagreement")
         return False
-    digest = hashlib.sha256(canonical(item)).hexdigest()
-    key = (task["id"], task["turn_id"], item["id"])
-    cached = store.db.execute("SELECT sha256,source_seq FROM recovered_items WHERE task_id=? AND turn_id=? AND item_id=?", key).fetchone()
-    seq = cached["source_seq"] if cached and cached["sha256"] == digest and store.db.execute("SELECT 1 FROM events WHERE seq=?", (cached["source_seq"],)).fetchone() else None
-    if seq is None:
-        seq = store.event(task["id"], "bridge/recovered_item", {"threadId": task["thread_id"], "turnId": task["turn_id"],
-            "item": item, "source": "native_history", "observed_at": time.time()})
-        store.db.execute("INSERT OR REPLACE INTO recovered_items VALUES (?,?,?,?,?)", (*key, digest, seq))
+    seq = store.evidence.recover_item(task["id"], task["thread_id"], task["turn_id"], item)
     if previous and previous[1]["source"] == "journal" and previous[0].get("status") in ("completed", "failed", "declined"):
         return False
     known[item["id"]] = (item, {"source": "native_history", "event_seq": seq, "turn_id": task["turn_id"]})
@@ -457,6 +468,10 @@ def merge_native_item(store, task, known, item, unknown):
 async def reconcile(service, task_id, *, failure=None):
     head = service.task(task_id, allow_deleted=True, light=True)
     generation = service.backend.generation
+    native = dict(service.native_observations.get(task_id) or {})
+    binding_report = native.pop("execution_recovery", None)
+    if failure is not None:
+        binding_report = (getattr(failure, "details", None) or {}).get("execution_recovery")
     unknown, native_items, recent_messages = [], [], []
     partial, recent_skipped, summary_verified = False, False, False
     if failure is not None:
@@ -466,7 +481,7 @@ async def reconcile(service, task_id, *, failure=None):
             async with asyncio.timeout(RECOVERY_SECONDS):
                 params = {"threadId": head["thread_id"], "turnId": head["turn_id"], "limit": ITEM_LIMIT}
                 page = await service.backend.call("thread/items/list", {**params, "cursor": None, "sortDirection": "asc"})
-                items, skipped = page_items(page, head["turn_id"])
+                items, skipped = page_items(page, head)
                 native_items = [projected for item in items if (projected := projection_item(item))]
                 partial = bool(page.get("nextCursor")) or skipped
                 summary_verified = not partial
@@ -477,7 +492,7 @@ async def reconcile(service, task_id, *, failure=None):
                     cursor = None
                     for _ in range(SUMMARY_PAGE_LIMIT):
                         page = await service.backend.call("thread/items/list", {**params, "cursor": cursor, "sortDirection": "desc"})
-                        items, skipped = page_items(page, head["turn_id"])
+                        items, skipped = page_items(page, head)
                         messages = [projection_item(item) for item in items if item["type"] == "agentMessage"]
                         recent_messages.extend(messages)
                         recent_skipped |= skipped
@@ -508,7 +523,9 @@ async def reconcile(service, task_id, *, failure=None):
                     kind = item.get("type")
                     if kind in ("commandExecution", "fileChange", "agentMessage") and item.get("id"):
                         previous = known.get(item["id"])
-                        if previous and previous[1].get("method") == "item/completed" and entry["method"] != "item/completed":
+                        final = (entry["method"] == "bridge/recovered_item" and item.get("phase") == "final_answer"
+                                 and previous and previous[0].get("phase") in ("commentary", "partial_answer"))
+                        if previous and previous[1].get("method") == "item/completed" and entry["method"] != "item/completed" and not final:
                             continue
                         if previous and entry["method"] == "item/started" and previous[0].get("status") in ("completed", "failed", "declined"):
                             continue
@@ -555,7 +572,14 @@ async def reconcile(service, task_id, *, failure=None):
                 observed = [entry for entry in summaries if entry[1]["source"] == "journal"]
                 item, source = native_summary or (observed or summaries)[-1]
                 fields["summary"], sources["summary"] = item["text"], source
-            if not summary_verified or (native_summary is None and (summaries or current.get("summary"))):
+            provisional = any(t["turn_id"] == current["turn_id"] and t.get("summary_status") == "unavailable"
+                              for t in (binding_report or {}).get("turns", ()))
+            # The binding is settled after the first recovery. Subsequent
+            # projection reads must still distinguish progress from an answer.
+            newest = next((item for item in chain(recent_messages, reversed(native_items))
+                           if item["type"] == "agentMessage"), {})
+            provisional |= newest.get("phase") in ("commentary", "partial_answer")
+            if provisional or not summary_verified or (native_summary is None and (summaries or current.get("summary"))):
                 unknown.append("summary_may_be_stale")
             fields.update(commands=list(commands.values())[-100:], files=sorted(files)[:200])
             if len(commands) > 100 or len(files) > 200 or partial:
@@ -569,7 +593,8 @@ async def reconcile(service, task_id, *, failure=None):
         else:
             unknown.append("projection_not_rebuilt")
         latest = service.store.task_head(task_id)
-        data = {"native": service.native_observations.get(task_id), "unknown": unknown,
+        data = {"native": native or None, "unknown": unknown,
+                **({"execution_recovery": binding_report} if binding_report else {}),
                 "projection_sources": sources, "rebuilt": rebuilt}
         row = service.store.db.execute("SELECT revision FROM reconciliation_reports WHERE task_id=?", (task_id,)).fetchone()
         service.store.db.execute("INSERT OR REPLACE INTO reconciliation_reports VALUES (?,?,?,?,?)",

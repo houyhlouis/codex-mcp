@@ -29,6 +29,7 @@ def acknowledged_turn(store, name, operation_id):
             return None  # Compaction may have only an empty start reply.
         turn = details["acknowledged_turn"]
         if (not isinstance(turn, dict) or row["task_id"] not in (None, turn.get("task_id"))
+                or "native_turn_id" in turn and (not isinstance(turn["native_turn_id"], str) or not turn["native_turn_id"])
                 or not all(isinstance(turn.get(k), str) and turn[k] for k in ("task_id", "thread_id", "turn_id"))):
             raise _invalid()
         return turn
@@ -43,7 +44,7 @@ def check_receipt(store, record):
     if ack and (ack["task_id"], ack["thread_id"], ack["turn_id"]) != (task, thread, turn):
         raise _invalid()
     row = store.db.execute("""SELECT task_id,state,CASE WHEN json_valid(result)
-        THEN json_extract(result,'$.id','$.thread_id','$.turn_id') END AS identity
+        THEN json_extract(result,'$.id','$.thread_id','$.turn_id','$.verified_generation') END AS identity
         FROM operations WHERE id=?""", (record["operation_id"],)).fetchone()
     if row is None:
         # An interrupted turn carries no result and permits neither inputs nor
@@ -56,11 +57,13 @@ def check_receipt(store, record):
     if row["state"] != "done" or row["task_id"] not in (None, task) or not row["identity"]:
         raise _invalid()
     try:
-        owner, native_thread, projected_turn = json.loads(row["identity"])
+        owner, native_thread, projected_turn, generation = json.loads(row["identity"])
     except (TypeError, ValueError, RecursionError) as exc:
         raise _invalid() from exc
-    if owner != task or native_thread != thread or (not ack and projected_turn != turn):
+    if (owner != task or native_thread != thread or (not ack and projected_turn != turn)
+            or generation is not None and generation != record["generation"]):
         raise _invalid()
+    return ack
 
 
 def _snapshot(store, identity, status):
@@ -98,6 +101,8 @@ def _output(store, identity, snapshot):
         result["summary_truncated"] |= summary["summary_truncated"]
         if summary.get("artifact_id"):
             result["summary_artifact_id"] = summary["artifact_id"]
+        if summary.get("summary_status"):
+            result["summary_status"] = summary["summary_status"]
         return result
     artifact_id = None
     if item.get("artifact_id") and item.get("encoding") == "json":
@@ -118,8 +123,8 @@ def _output(store, identity, snapshot):
     return result
 
 
-def _native_error(raw):
-    error = redact(json.loads(raw)) if raw else None
+def native_error(error):
+    error = redact(error)
     if len(canonical(error)) <= ERROR_BYTES:
         return error
     text = error.get("message") if isinstance(error, dict) else error
@@ -176,7 +181,7 @@ def terminal_projection(store, record):
                   "result_revision": snapshot["revision"], "artifacts": artifacts, "artifact_count": count,
                   "artifacts_truncated": count > len(artifacts)}
         if status == "failed":
-            result["native_error"] = _native_error(turn["error"])
+            result["native_error"] = native_error(json.loads(turn["error"]) if turn["error"] else None)
         if record["tool_name"] == "codex_delegate":
             result.update(_delegation(store, record))
         if result["summary_truncated"] and not result.get("summary_artifact_id"):
@@ -185,6 +190,10 @@ def terminal_projection(store, record):
         if result.get("summary_artifact_id") or result["artifacts_truncated"]:
             result["next_steps"] = [step("codex_get", {"task_id": identity["task_id"],
                 "turn_id": identity["turn_id"], "view": "result", "result_id": result["result_id"]})]
+        if result.get("summary_status") == "unavailable":
+            result.setdefault("next_steps", []).insert(0, step("codex_history", {"task_id": identity["task_id"],
+                "kind": "items", "turn_id": identity["turn_id"]},
+                reason="Final text could not be verified. Inspect this turn's saved items."))
         return redact(result)
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError, sqlite3.OperationalError) as exc:
         raise _invalid() from exc

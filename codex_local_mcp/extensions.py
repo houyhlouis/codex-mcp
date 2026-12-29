@@ -16,7 +16,7 @@ from .contract import NATIVE_METHODS
 from .lifecycle import BUSY, TERMINAL
 from .security import BridgeError, project_path, within, private_dir, private_file, read_project_file, same_path
 from .results import result_size
-from . import decisions, processes, workspace_processes, native_turns, sessions, native_sessions, skill_catalog
+from . import decisions, processes, workspace_processes, native_turns, sessions, native_sessions, skill_catalog, execution_recovery
 
 
 @dataclass(frozen=True)
@@ -349,11 +349,18 @@ class ExtendedControls:
         self.trust.grant(child)
         snapshot = child["revision"] if snapshot is None or (existing and existing["revision"] == snapshot) else -1
         turn = await self.latest_turn(child["id"])
+        bound = await execution_recovery.collect(self, child, turn) if existing else None
         self.check_recovery(child["id"], protocol_epoch, generation)
         with self.store.transaction():
             child = self.task(child["id"])
+            if bound and not bound.current():
+                raise BridgeError("Child execution changed during recovery. Retry codex_resume", code="state_conflict")
+            unchanged = child["revision"] == snapshot
             child = self.lifecycle.recover(child["id"], turn,
-                (result["thread"].get("status") or {}).get("type") == "active", expected_revision=snapshot, adopted=True)
+                (result["thread"].get("status") or {}).get("type") == "active", expected_revision=snapshot, adopted=True,
+                bound=bound)
+            if bound and unchanged:
+                bound.apply()
             self.store.event(parent["id"], "bridge/subagent_discovered", {"task_id": child["id"], "thread_id": child["thread_id"], "nickname": child.get("nickname")})
         if turn and turn.get("status") == "inProgress":
             self.dependencies.observe(child, "turn/started", {"turn": turn})
@@ -1067,18 +1074,21 @@ class ExtendedControls:
         await self.turn_control(task, "thread/compact/start", {"threadId": task["thread_id"]}, checkpoint=checkpoint)
         return self.get(task_id)
 
-    async def turn_control(self, task, method, params, *, checkpoint=None):
+    async def turn_control(self, task, method, params, *, checkpoint=None, queue_target=None):
         checkpoint = checkpoint or self.trust.snapshot()
         self.trust.check(checkpoint, task["thread_id"])
+        if method == "thread/queue/start" and (not queue_target or params.get("queuedSubmissionId") != queue_target[0]):
+            raise self.resources.queue_conflict()
         task = self.task(task["id"])
         self.require_idle({**task, "status": "idle"} if method == "thread/queue/start" and task["status"] == "queued" else task)
         previous_claim = self.claim_snapshot(task["id"], "turn")
+        previous, token = self.reserve_turn(task["id"], queue_target=queue_target)
         borrowed = None
-        if method == "thread/queue/start":
+        if queue_target is not None:
+            revision = self.store.task_head(task["id"])["revision"]
             borrowed = self.store.db.execute("""SELECT native_key,queue_id,after_turn_id
                 FROM resource_reservations WHERE task_id=? AND queue_owner=?""",
                 (task["id"], self.current_operation.get())).fetchone()
-        previous, token = self.reserve_turn(task["id"])
         claim_revision = self.intent_inflight[(task["id"], "turn")]
         generation = self.backend.generation
         review = None
@@ -1086,6 +1096,10 @@ class ExtendedControls:
             review = {"generation": generation, "sent": False, "turn_id": None, "deferred": {}}
             self.inline_reviews[task["id"]] = review
         def guard():
+            if queue_target is not None:
+                if self.store.task_head(task["id"])["revision"] != revision:
+                    raise self.resources.queue_conflict()
+                self.resources.arm_queue_start(self.current_operation.get(), task["id"], params["queuedSubmissionId"], token)
             self.execution_guard(task["id"], generation, token, checkpoint=checkpoint)
             if review is not None:
                 review["sent"] = True
@@ -1102,6 +1116,16 @@ class ExtendedControls:
                     self.inline_reviews.pop(task["id"], None)
                 rolled = self.rollback_turn(task["id"], token, previous, claim_revision, previous_claim, unsent=unsent)
                 self.finish_intent(task["id"], "turn", claim_revision)
+                if queue_target is not None and unsent and not rolled:
+                    # An independent start can replace this token before our
+                    # writer runs. Release our loan so the fresh observation
+                    # can charge whichever submission actually disappeared.
+                    self.resources.finish(self.current_operation.get(), rejected=True)
+                    claim = self.claim_snapshot(task["id"], "turn")
+                    if (self.store.task_head(task["id"]).get("turn_start") != token
+                            and (not claim or claim["data"].get("start_token") != token)):
+                        self.reservation_rejected()
+                    await self.reconcile_claims(task["id"])
                 if not unsent:
                     observed = await self.reconcile_claims(task["id"], submission_key=borrowed["native_key"] if borrowed else None)
                     if (rolled and self.same_observed_turn(task["id"], generation, previous.get("turn_id"), observed,
@@ -1163,6 +1187,10 @@ class ExtendedControls:
 
     async def queue(self, task_id, action="list", prompt=None, queued_id=None, ordered_ids=None, cursor=None, limit=50,
                     images=None, context_files=None, skills=None, operation_id=None):
+        if action == "start" and self.current_operation.get() is None:
+            values = {"task_id": task_id, "action": action, **({"queued_id": queued_id} if queued_id is not None else {})}
+            return await self.operation(operation_id or "local:" + str(uuid.uuid4()), "codex_queue", values,
+                                        lambda: self.queue(**values))
         account = self.trust.account_epoch
         task = self.task(task_id)
         self.assert_writable_session(task)
@@ -1200,14 +1228,8 @@ class ExtendedControls:
                 raise BridgeError("Provide a nonempty list of unique ordered_ids", code='invalid_arguments')
             params["queuedSubmissionIds"] = ordered_ids
         elif action == "start":
-            await self.resume(task_id, rebuild=False)
-            self.trust.check_epoch(account)
-            checkpoint = self.trust.snapshot()
-            task = self.task(task_id)
-            self.require_idle({**task, "status": "idle"} if task["status"] == "queued" else task)
-            await self.check_capacity(task["project"], exclude=task_id)
-            if queued_id:
-                params["queuedSubmissionId"] = queued_id
+            task, checkpoint, target = await self._queue_start_target(task, queued_id)
+            params["queuedSubmissionId"] = target[0]
         elif action == "list":
             params.update(cursor=cursor, limit=limit)
         try:
@@ -1215,7 +1237,8 @@ class ExtendedControls:
                 self.input_guard(task_id, generation, params.get("input"), execution=action == "add",
                                  checkpoint=checkpoint, skill_guard=skill_guard)
             if action == "start":
-                result = await self.turn_control(task, "thread/queue/start", params, checkpoint=checkpoint)
+                result = await self.turn_control(task, "thread/queue/start", params, checkpoint=checkpoint,
+                                                 queue_target=target)
             else:
                 result = await self.backend.call("thread/queue/" + action, params,
                     before_send=guard if action in ("add", "update", "reorder") else visibility)
@@ -1238,7 +1261,7 @@ class ExtendedControls:
         if action == "start":
             await self.reconcile_claims(task_id)
             return self.get(task_id)
-        if action == "delete":
+        if action == "delete" and result.get("deleted") is True:
             self.resources.queue_removed(task_id, queued_id)
         if action != "list":
             await self.sync_queue(task_id, allow_idle=action == "delete")
@@ -1246,6 +1269,37 @@ class ExtendedControls:
         elif not result.get("nextCursor") and not cursor:
             await self.reconcile_claims(task_id)
         return self.safe_payload(result)
+
+    async def _queue_start_target(self, task, queued_id):
+        # Select under the family lock, after receipt lookup. Never rewrite
+        # the caller's omitted or explicit ID in the operation fingerprint.
+        task_id, thread_id = task["id"], task["thread_id"]
+        checkpoint = self.trust.snapshot()
+
+        async def read_head():
+            page = await self.backend.call("thread/queue/list", {"threadId": thread_id, "limit": 1})
+            self.trust.check(checkpoint, thread_id)
+            return self.resources.queue_target(page.get("data"), None)
+
+        # Capture the head at the first verified opportunity. An auto-start
+        # during reconciliation must not silently select the next entry.
+        head = await read_head() if queued_id is None and self.trust.verified(task) else None
+        await self.resume(task_id, rebuild=False)
+        self.trust.check_account(checkpoint)
+        checkpoint = self.trust.snapshot()
+        task = self.task(task_id)
+        if task.get("thread_id") != thread_id:
+            raise self.resources.queue_conflict()
+        if queued_id is None and head is None:
+            head = await read_head()
+        self.require_idle({**task, "status": "idle"} if task["status"] == "queued" else task)
+        await self.check_capacity(task["project"], exclude=task_id)
+        queue = await self.native_pages("thread/queue/list", thread_id)
+        self.trust.check(checkpoint, thread_id)
+        target = self.resources.queue_target(queue, queued_id)
+        if head is not None and target != head:
+            raise self.resources.queue_conflict()
+        return task, checkpoint, target
 
     async def _reserve_queue_add(self, task, generation, native_key) -> _QueueAdd:
         task_id = task["id"]
@@ -1380,8 +1434,10 @@ class ExtendedControls:
         if account != self.trust.account_epoch:
             return
         turn = await self.latest_turn(task_id)
+        bound = (await execution_recovery.collect(self, task, turn)
+                 if not queued and turn and turn["status"] in TERMINAL and self.trust.verified(task) else None)
         latest = self.task(task_id)
-        if account != self.trust.account_epoch or any(latest.get(k) != v for k, v in expected.items()):
+        if account != self.trust.account_epoch or any(latest.get(k) != v for k, v in expected.items()) or bound and not bound.current():
             return
         native_status = native.get("status", {}).get("type")
         if native_status not in ("idle", "active", "notLoaded", "systemError"):
@@ -1407,7 +1463,11 @@ class ExtendedControls:
                     if task.get("turn_id") != turn["id"]:
                         return
                     if turn.get("status") in TERMINAL:
-                        self.lifecycle.complete(task_id, turn["id"], turn["status"], turn.get("error"))
+                        proof = bound.turns.get(turn["id"]) if bound else None
+                        self.lifecycle.complete(task_id, turn["id"], turn["status"], turn.get("error"),
+                                                native=proof, recovered=proof is not None)
+                        if bound:
+                            bound.apply()
                     self.lifecycle.gap(task_id, "queue_reconciliation")
                     if reservation.get("outcome") == "accepted":
                         self.record_execution(task_id, self.backend.generation)

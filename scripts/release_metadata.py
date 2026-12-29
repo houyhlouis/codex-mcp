@@ -20,7 +20,8 @@ class Release:
 # after publication. Dating a changelog does not publish a tag or release.
 BASE = Release("0.3.0", "2026-11-29", "620a44e70ed50b1d7b6054f76a51e8fab21f5bc2")
 RELEASE = Release("0.4.0", "2026-12-20", "55498873463dc6eb97123da183c8c443ac9b612a")
-LATEST, PREVIOUS = RELEASE, BASE
+PREVIOUS = RELEASE
+LATEST = Release("0.5.0", "2026-12-27", "b8c5ae97be146649605d107f898bb7dc01de24ae")
 REPOSITORY = "https://github.com/houyhlouis/codex-mcp"
 EDITIONS = (".md", ".zh-CN.md")
 DRAFT = re.compile(r"\b(?:unreleased|candidate|draft)\b|未发布|候选|草稿", re.I)

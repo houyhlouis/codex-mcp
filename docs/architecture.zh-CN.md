@@ -31,6 +31,7 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`mcp_output.py`](../codex_local_mcp/mcp_output.py) | 有界 FIFO stdio 输出写入器（`StdioOutput`），使用单个阻塞写入线程（`mcp-stdout`）、响应帧与错误帧独立保留区、停顿看门狗以及 EOF 排空宽限期 |
 | [`mcp_modern.py`](../codex_local_mcp/mcp_modern.py)、[`protocol_tasks.py`](../codex_local_mcp/protocol_tasks.py) | MCP 2026-07-28 的独立适配器，处理每个请求声明的能力、审核表单和 Tasks 扩展 |
 | [`execution_results.py`](../codex_local_mcp/execution_results.py) | 核验操作回执与已确认回合，从不可变的 `turn_results` 证据中读取已完成 MCP Tasks 的有界终态投影 |
+| [`execution_recovery.py`](../codex_local_mcp/execution_recovery.py) | 负责已绑定回合的精确回合历史结算，绝不从后续回合推断较早回合，公开 `execution_recovery` 恢复提示，并在终态回合账本匹配后结算已绑定句柄 |
 | [`task_dependencies.py`](../codex_local_mcp/task_dependencies.py) | 维护内存中的原生实时依赖（`turn.rootTurnId`、`collabAgentToolCall` 的 `wait` 与 `spawnAgent`），并为 Tasks 句柄上的子代理阻塞项核验 `scope_hash` |
 | [`forms.py`](../codex_local_mcp/forms.py) | 面向原生接收与所有审核路径的统一非凭据表单策略，处理 `user_input` 与 `elicitation`（封闭标量 schema、大小与选项限制、敏感词识别、拒绝 URL 模式正向接受） |
 | [`approvals.py`](../codex_local_mcp/approvals.py) | 从 `service.py` 拆分的原生审批接收、文件提案跟踪与修订号更新、路径和权限校验以及一次性投递 |
@@ -161,6 +162,7 @@ sequenceDiagram
 - `approvals.py` 将接收和提案更新与受影响请求的 `revision` 及 `proposal_revision` 同步提交。任何 SQLite 事务都不会跨越 `await`，审批路径也绝不获取受理锁或任务组锁。投递在让出执行前先将状态从 `pending` 声明为 `answering`，随后在原生写入锁内的 `before_send` 和 `check_write` 中复核实时信任、提案哈希、请求修订号、执行绑定、`scope_hash` 以及表单哈希与过期时间，在发送前写入决定回执，发送后提交 `answered` 和日志事件。
 - `event_processor.py` 在 broker 事件循环上有序应用入站原生消息和断开连接，独立于 `queries.py` 的只读任务列表、请求分页和日志重放。`backend.py`（`AppServer`）负责读取器、事件队列和工作协程，`sessions.py`（`SessionTrust`）在入口处执行屏障校验并撤销权限，`approvals.py` 负责请求接收与提案绑定，`lifecycle.py` 负责回合修订号、占用记录和请求过期，`resources.py` 负责用量统计，`service.py` 作为门面持有实时映射和后台任务。事件分派在使用请求或提案前检查捕获的代次与会话修订号，在子代理发现后重新核验归属（接管逻辑持有自身锁），且不获取受理锁或任务组锁，因此事件可以先于或晚于控制操作的确认到达。子代理发现、队列读取和删除扫描在 SQLite 事务之外执行，每条通知则在单个事务中一并提交逻辑回合、日志条目和投影。回合完成同时处理迟到的确认，并仅清理匹配的审核和提案状态。进度缺口会将证据标为不完整，协议错误会撤销并隔离受影响任务的会话，断连则会先清空会话与实时状态并使 `pending` 和 `answering` 请求过期，再唤醒观察者。
 - `execution_results.py` 在核验操作回执与 `acknowledged_turn` 快照时，固定已确认回合在 `turn_results` 中首个非 `inProgress` 修订版本（较旧桥接数据缺失时仅捕获一次）。活跃句柄会保护所绑定回合不被清理，直至按操作者保留策略过期。
+- `execution_recovery.py` 通过有界倒序回合扫描负责已绑定回合的精确回合历史结算，绝不从后续回合推断遗漏的较早回合。它填充 `reconciliation.execution_recovery`（含 `checked` 和 `unresolved` 计数、逐回合结果、`source` 和 `next_steps`），在未结束的 `tasks/get` 上为未解决回合公开 `_meta["codex-local-mcp/recovery"]` 和 `statusMessage`，且仅在再次使用新 `operation_id` 显式调用 `codex_resume` 时继续推进（不自动重新提交）。不可变结果在重启后仍保持固定，空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件。
 - `evidence_pages.py` 在可丢弃的 `evidence_offsets` 表中为大于 16 KiB 的不可变 `turn_results` 记录存储带摘要校验的稀疏 UTF-8 字节偏移量（数据库结构版本仍为 11），读取时通过 SQLite 增量 Blob I/O 获取所需片段。原始 JSON、规范化哈希、数组顺序、结果 ID、保留规则和过期机制仍是权威依据。数据库触发器会在 `INSERT`、`DELETE` 和 `UPDATE` 时使受影响条目失效（包括回滚到 `v0.4.0` 后），索引缺失或损坏时会触发一次经校验的完整重建（含历史未建索引旧行）。
 - `protocol_tasks.py` 对执行元数据强制执行 CAS `revision` 校验和终态不可变性（最多 1,024 条记录，每条上限 64 KiB，输入历史最多 128 条，终态保留 24 小时）。仅当终态写入超出 64 KiB 时，才会精简实时输入字段（`item_id`、`form_hash`、`expires_at`、`deny_only`），命名空间维护在单个事务内执行。
 - `task_dependencies.py` 在回合投影提交后同步更新内存中的回合生命周期。每次范围核验都会重建完整实时路径（`task_id`、`thread_id`、`turn_id`、`session_id`、`verified_generation` 和信任修订号）并计算 `scope_hash`。

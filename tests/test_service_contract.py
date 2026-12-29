@@ -134,6 +134,9 @@ class ServiceContractTest(ServiceHarness):
                 if method == "thread/unarchive":
                     await self.service.archive(task["id"])
                     self.assertTrue(self.service.task(task["id"])["archived"])
+                if method == "thread/queue/start":
+                    # A start can reach the writer only with a verified native submission.
+                    queued = await self.service.queue(task["id"], "add", "never execute")
                 gate = self.gates[f"optional-{index}"] = FaultGate(f"optional-{index}")
                 self.rejected[method] = gate
                 key = f"unsupported-{index}"
@@ -176,6 +179,8 @@ class ServiceContractTest(ServiceHarness):
                             await dispatch(self.service, tool, retry)
                         self.assertEqual(repeated.exception.as_dict(), caught.exception.as_dict())
                         self.assertEqual(self.rejection_count[method], count)
+                if method == "thread/queue/start":
+                    await self.service.queue(task["id"], "delete", queued_id=queued["queuedSubmission"]["id"])
 
     async def test_unavailable_current_settings_preserves_running_turn(self):
         task = await self.start_task("hold")

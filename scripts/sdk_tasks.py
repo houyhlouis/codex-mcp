@@ -42,6 +42,8 @@ class Report(Task):
 
     @model_validator(mode="after")
     def check_payload(self):
+        if self.status == "input_required" and not self.input_requests:
+            raise ValueError("An input round must have at least one actionable request")
         for status, payload in (("input_required", self.input_requests), ("completed", self.result),
                                 ("failed", self.error)):
             if (self.status == status) != (payload is not None):
@@ -61,12 +63,12 @@ UPDATE = Method("tasks/update", TaskUpdate, Acknowledgement, name_param="taskId"
 CANCEL = Method("tasks/cancel", TaskId, Acknowledgement, name_param="taskId")
 
 
-async def poll(client, handle, status):
+async def poll(client, handle, status, *, pending=False):
     async with asyncio.timeout(25):
         while True:
             report = await client.request(GET, TaskId(task_id=handle.task_id))
             assert report.task_id == handle.task_id and report.created_at == handle.created_at
-            if report.status == status:
+            if report.status == status and (not pending or (report.meta or {}).get("codex-local-mcp/pendingRequests")):
                 return report
             assert report.status == "working", report
             await asyncio.sleep((report.poll_interval_ms or 1000) / 1000)

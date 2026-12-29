@@ -121,7 +121,7 @@ async def execute(args):
         return report["exit_code"]
     config = load_config(args.config, legacy_stop=args.command == "stop", defer_binary=args.command == "serve")
     if args.command == "serve":
-        await MCP(config, args.tool_profile).run()
+        await MCP(config, args.tool_profile, task_mode=getattr(args, "task_mode", "auto")).run()
         return
     if args.command == "broker":
         await run_broker(config)
@@ -176,6 +176,9 @@ def main():
         cmd = sub.add_parser(name, help=text, description=text)
         if name == "serve":
             add_tool_profile(cmd)
+            cmd.add_argument("--task-mode", choices=("auto", "acknowledgment"), default="auto",
+                             help="Use MCP Tasks when supported (auto), or return the bridge task ID at admission "
+                                  "so the caller can answer parent questions (acknowledgment).")
     cmd = sub.add_parser("call", help="Call an allowlisted tool for diagnosis")
     add_tool_profile(cmd)
     cmd.add_argument("tool")

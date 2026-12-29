@@ -170,7 +170,11 @@ class LiveApprovalReferencesTest(ServiceHarness):
                         expected = link(profile, identity)
                         self.assertEqual(detail["detail_tool"], expected["detail_tool"])
                         self.assertEqual(detail["detail_arguments"], expected["detail_arguments"])
-                        self.assertEqual(bool(value["inputRequests"]), caps == FORM_CAPS)
+                        self.assertEqual(value["status"], "input_required" if caps == FORM_CAPS else "working")
+                        if caps == FORM_CAPS:
+                            self.assertTrue(value["inputRequests"])
+                        else:
+                            self.assertNotIn("inputRequests", value)
                         self.assertIn("codex_review_request mode=details" if profile.legacy else "codex_requests view=details",
                                       value["statusMessage"])
                         if not profile.legacy:

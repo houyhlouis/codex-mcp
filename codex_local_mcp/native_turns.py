@@ -2,6 +2,7 @@
 
 import json
 
+from .history_text import hidden
 from .security import BridgeError
 
 NESTED_REVERT = "Revert requires a root turn id; use logical_turn_id from codex_history"
@@ -76,6 +77,21 @@ def nested(turn, scope=None):
     return bool(isinstance(turn, dict) and turn.get("rootTurnId") and turn.get("id") != logical_id(turn, scope))
 
 
+def recoverable(turn, scope, headers, bindings):
+    """A causal parent in another thread is not a local nested root."""
+    key, root = turn["id"], turn.get("rootTurnId")
+    if not scope.owns(key) or root and root != key and not scope.foreign(root):
+        return False
+    for binding in bindings:
+        if binding.native_id != key:
+            # A nested acknowledgement can only finish through its own
+            # logical root. Reject contradicting physical history.
+            physical = headers.get(binding.native_id)
+            if physical is not None and physical.get("rootTurnId") != key:
+                return False
+    return True
+
+
 def event_id(params, scope=None):
     return logical_id(params.get("turn"), scope) or params.get("turnId")
 
@@ -86,6 +102,7 @@ def final_message(turn, thread_id):
     if isinstance(items, list):
         for item in reversed(items):
             if (isinstance(item, dict) and item.get("type") == "agentMessage" and isinstance(item.get("text"), str)
+                    and not hidden(item)
                     and item.get("turnId", turn.get("id")) == turn.get("id")
                     and item.get("threadId", thread_id) == thread_id):
                 return item

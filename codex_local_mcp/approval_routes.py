@@ -78,7 +78,7 @@ def protocol(value, profile):
     if value.get("resultType") != "complete":
         return value
     meta = value.get("_meta")
-    if value.get("status") == "input_required" and isinstance(meta, dict) and meta.get(_PENDING):
+    if value.get("status") in ("working", "input_required") and isinstance(meta, dict) and meta.get(_PENDING):
         shown = _inbox(meta, profile, _PENDING)
         message = value.get("statusMessage", "")
         if any(isinstance(row, dict) and "detail_arguments" in row for row in shown[_PENDING]):

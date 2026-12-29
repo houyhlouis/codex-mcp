@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional black-box interoperability check using official mcp==1.26.0.
+"""Optional black-box interoperability check with official mcp 1.26.0 or 1.30.0.
 
 Uses the deterministic fake Codex process, not a real account. Install the MCP
 SDK in a separate test environment; it is not a server runtime dependency.
@@ -97,7 +97,10 @@ async def check_native_import(session, task):
 
 
 async def main():
-    async with sdk_bridge("1.26.0") as (project, config, params):
+    sdk = version("mcp")
+    if sdk not in ("1.26.0", "1.30.0"):
+        raise RuntimeError("Use an isolated environment with mcp==1.26.0 or mcp==1.30.0")
+    async with sdk_bridge(sdk) as (project, config, params):
         reviewed = []
 
         async def elicit(context, params):

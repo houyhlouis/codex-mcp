@@ -19,7 +19,7 @@ from .extensions import ExtendedControls
 from .lifecycle import ACTIVE, TERMINAL, Lifecycle, TurnIdentity
 from .security import BridgeError, project_path, redact, within, same_path
 from .results import bounded_result
-from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns
+from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns, execution_recovery
 from .managed_worktrees import ManagedWorktrees
 from . import history as saved_history
 from .operation_contracts import OPERATIONS
@@ -150,6 +150,7 @@ class Service(ExtendedControls):
             for _, req in self.store.records("requests", statuses=("pending", "answering"), light=True):
                 self.store.update("requests", req["id"], {"status": "expired"})
             self.store.db.execute("UPDATE operations SET state='uncertain' WHERE state='running'")
+            self.resources.recover_reservations()
             (scheduler or self.scheduler).preserve_admissions()
             self.store.db.execute("DELETE FROM admissions")
             self.managed_worktrees.restore()
@@ -1262,7 +1263,8 @@ class Service(ExtendedControls):
             if isinstance(decision, str):
                 self.reconciliation_failed(task_id, "unknown_native_intent", expected_revision=observation.revisions.get("uncertain", 0))
                 return
-            if self._predates_active_turn(task, observation.turn):
+            if (observation.bound and observation.bound.settle_before_head(task.get("turn_id"), (observation.turn or {}).get("id"))
+                    or self._predates_active_turn(task, observation.turn)):
                 self.reconciliation_failed(task_id, "native_state_changed",
                     expected_revision=observation.revisions.get("uncertain", 0),
                     error="Native history still reports a turn preceding the active turn. Workspace ownership retained.")
@@ -1330,6 +1332,8 @@ class Service(ExtendedControls):
             queue = await self.native_pages("thread/queue/list", task["thread_id"])
             turn = await self.latest_turn(task_id)
             self.trust.check_account(checkpoint)
+            bound = await execution_recovery.collect(self, task, turn) if recovery and not check_only else None
+            self.trust.check_account(checkpoint)
             # Inspect processes after the terminal history fact, so a command
             # detached while ending the turn cannot hide behind an older list.
             terminal_token = self.terminal_token()
@@ -1369,6 +1373,8 @@ class Service(ExtendedControls):
                     self.unavailable_conversation(task, exc, message="Native workspace state could not be read. Inspect history and re-check with codex_resume"))
             self.reconciliation_failed(task_id, reason, error=failure,
                                        expected_revision=snapshot.get("uncertain", 0))
+            if recovery and (getattr(exc, "details", None) or {}).get("execution_recovery"):
+                raise
             if recovery and failure is not exc:
                 # Only a changed snapshot warrants another recovery attempt.
                 raise failure from exc
@@ -1376,7 +1382,7 @@ class Service(ExtendedControls):
                 raise
             return
         return reconciliation.ClaimObservation.capture(task, generation, protocol_epoch, snapshot,
-            native, final, goal, turn, queue, terminals)
+            native, final, goal, turn, queue, terminals, bound)
 
     def _finish_claims(self, task_id, observation, decision, outcome):
         if decision.states["uncertain"]:
@@ -1392,6 +1398,9 @@ class Service(ExtendedControls):
 
         self.native_observations[task_id] = observation.report(decision)
         if outcome == "applied":
+            if observation.bound and observation.bound.outcomes:
+                self.native_observations[task_id]["execution_recovery"] = {
+                    **observation.bound.report(), "checkpoint": observation.bound.checkpoint}
             self.schedule_budget_check(task_id)
         return self.native_observations[task_id]
 
@@ -1854,7 +1863,7 @@ class Service(ExtendedControls):
     def _apply_observed_turn(self, task, observed, method, params):
         return event_processor.apply_observed_turn(self, task, observed, method, params)
 
-    def reserve_turn(self, task_id, fields=None):
+    def reserve_turn(self, task_id, fields=None, *, queue_target=None):
         task = self.task(task_id)
         if not self.trust.verified(task):
             raise BridgeError("Native thread scope is unverified; resume before starting a turn", code='scope_unverified')
@@ -1864,7 +1873,10 @@ class Service(ExtendedControls):
             key = self.current_operation.get()
             if key is None:
                 key = "local:" + str(uuid.uuid4())
-            self.resources.require_turn(key, task_id)
+            if queue_target is not None:
+                self.resources.pin_queue_start(key, task_id, *queue_target)
+            else:
+                self.resources.require_turn(key, task_id)
             previous, token = self.lifecycle.reserve(task_id, fields)
             self.resources.bind(key, task_id, token=token)
             self.scheduler.bind(key, task_id, token=token)
@@ -2154,11 +2166,18 @@ class Service(ExtendedControls):
         # against persisted turns without replaying a prompt.
         snapshot = self.task(task_id)
         turn = await self.latest_turn(task_id)
+        bound = await execution_recovery.collect(self, snapshot, turn)
         self.check_recovery(task_id, protocol_epoch, generation)
         latest = self.store.get("tasks", task_id)
         if latest["status"] in ("needs_resume", "uncertain", "starting"):
             active = result["thread"].get("status", {}).get("type") == "active"
-            latest = self.lifecycle.recover(task_id, turn, active, expected_revision=snapshot["revision"])
+            if bound and not bound.current():
+                raise BridgeError("Execution changed during recovery. Retry codex_resume", code="state_conflict")
+            with self.store.transaction():
+                unchanged = latest["revision"] == snapshot["revision"]
+                latest = self.lifecycle.recover(task_id, turn, active, expected_revision=snapshot["revision"], bound=bound)
+                if bound and unchanged and latest.get("turn_id") == (turn or {}).get("id"):
+                    bound.apply()
         elif latest["revision"] == snapshot["revision"]:
             latest = self.lifecycle.gap(task_id, "recovery")
         with self.store.transaction():

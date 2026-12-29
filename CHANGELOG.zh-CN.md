@@ -2,9 +2,27 @@
 
 [English](CHANGELOG.md) | 简体中文
 
+## 0.6.0（未发布）
+
+未发布的 `0.6.0` 保留当前的 `29` 个 `full` 和 `16` 个 `core` 工具目录，并提升包版本号，以确保运行中的 `0.5.x` broker 必须停止并重启。过渡性工具集 `v0.4-full`（`34` 个工具）和 `v0.4-core`（`17` 个工具）目前自 `0.5.x` 沿用保留，不承诺在完成的 `0.6.0` 中继续支持旧版工具集。更新前请先保存私有备份，使用原有配置（如已配置请加上 `--config FILE`）停止旧版 broker，替换文件后重启 MCP 客户端，并在继续前先用 `codex_get` 和 `codex_history` 检查所有结果不确定的工作。
+
+### 新增功能
+
+- 为 `server.py serve` 新增 `--task-mode {auto,acknowledgment}`（默认 `auto`）。当调用方代理需要立即获得桥接任务 `id` 并亲自回答 `ask_parent`，而不能被自动创建的 MCP Tasks 句柄阻塞等待时，请使用 `python3 server.py serve --task-mode acknowledgment`。该选项仅影响新受理的调用，已有 Tasks 句柄仍可继续使用。
+
+### 问题修复
+
+- 被动的 MCP Tasks 阻塞项（例如 `parent_question`、无回合的 `elicitation`、正在提交的答复、作用域未核验或客户端不支持表单）现保持 `working` 状态，通过 `statusMessage` 和 `_meta["codex-local-mcp/pendingRequests"]` 展示详情并省略 `inputRequests`，不再返回空的 `inputRequests`。仅在下发一个或多个可操作表单键时才会返回 `input_required`，混合子代理阻塞项保留各自的作用域和归属方。
+- 启动重排后的队列现会精确扣减实际启动的条目，并保持其他待处理条目和预留完好。此前的缺陷是将 A 的预留扣在原生 B 上并遗留 B 的槽位预留，而非将移位条目重复计费两次。不带 `queued_id` 的队列 `start` 会核验并固定原生队首，队首变更、存在歧义或为空时会安全失败并返回 `state_conflict`，调用方可在仍需执行时刷新 `list` 并携带新 `operation_id` 显式传入仍待处理的 `queued_id`。精确的桥接启动会匹配经核验的待处理提交并仅扣减其自身预留一次，缺少桥接确认或排队条目消失时则持久化 `family_usage.gaps`（`queued_turn_attribution_inferred` 表示保守计入上限且 `turns` 与 `native_turns` 的划分即使在重启后仍不确定，`queued_turn_unconfirmed` 表示槽位仍未确认）且不会自动重放。
+- 目标写入器就绪前的崩溃现会释放遗留的孤立目标预算槽位，不再将其长期占用。丢失回复后请先检查状态和回执，切勿假定可以安全重放目标或队列操作。
+- 精确回合恢复现会公开 `reconciliation.execution_recovery`（含 `checked`、`unresolved`、逐回合结果、`source` 和 `next_steps`），并在非终态 `tasks/get` 上公开 `_meta["codex-local-mcp/recovery"]`，绝不从后续回合推断遗漏的较早回合。当 A 已结算但更新的活跃回合 B 在已保存历史中不可见时，`codex_resume` 仍可能返回 `state_conflict` 并保留工作区占用，直至 B 得到核验。若没有经核验的最终文本，恢复后的终态 Tasks 结果会返回空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和绑定范围的 `codex_history` 条目下一步建议，不可变结果在重启后仍保持固定。空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件。
+- 在 5 分钟表单过期临界点确认已送达的审查现会返回已存回执，不会因表单过期而显得失败。结果不确定的投递仍保持 `uncertain: true`，绝不能盲目重试。
+
 ## 0.5.0 — 2026-12-27
 
 版本 0.5.0 将标准工具面重新设计为 `29` 个 `full` 工具和 `16` 个 `core` 工具，在 `0.5.x` 期间保留显式的 `--tool-profile v0.4-full`（`34` 个）和 `--tool-profile v0.4-core`（`17` 个）兼容工具集，并修复会话校验、审批处理和操作回执。
+
+**发布状态。** GitHub 正式版 `v0.5.0` 于 `2026-12-27` 发布，对应提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
 
 将 `approval_mode` 设为 `"inherit"` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。不要将 `inherit` 视为确定由人工审核。执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。
 

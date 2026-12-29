@@ -89,7 +89,7 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 - 授予的权限必须是所请求权限的子集，仅在当前回合有效，且不得超出项目范围。
 - 回合结束、Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突导致实时信任失效时，请求会过期。信任失效后绝不能重发待处理决定，请先用 `codex_resume` 重新核验会话，再让 Codex 重新发起请求。关闭提示框、超时或缺少交互界面都不会导致任何请求获批。
 - 所有审核路径对 `user_input` 和 `elicitation` 统一采用非凭据表单策略。启发式检测可以识别已知字段和输入，但无法辨别所有机密信息。不受支持、涉及机密、敏感或发生变更的普通表单（包括 URL 模式的正向接受）会被拒绝，最多保留带警告的脱敏待处理占位记录，并保留 `elicitation` 的安全 `decline`/`cancel` 路径（审批和权限请求仍可拒绝）。用户切勿将凭据或支付信息粘贴到普通表单中。请引导用户前往原生 Codex 或提供方流程。
-- MCP 2026-07-28 同样遵循上述规则。下发表单要求客户端声明支持表单，5 分钟后过期且只能使用一次。工具参数绝不能携带人工答复。Tasks 句柄上的子代理阻塞项仅覆盖已核验的关联工作，各子任务保留所有权和权限。活跃的 `tasks/update` 输入须通过当前身份、授权、过期与一次性检查（仅 Tasks 更新可跳过过期键，内联审核绝不允许）。部分投递返回 `uncertain: true`，须先检查状态再采取行动。新版 `codex_prompt_human` 后续响应仍单独绑定到 `requestState`、单个输入键和 `pending_request_id`（`codex_review_request` 在 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上保留原有 `mode` 绑定）。取消 MCP 任务会中断回合，不会批准任何请求。
+- MCP 2026-07-28 同样遵循上述规则。下发表单要求客户端声明支持表单，5 分钟后过期且只能使用一次。工具参数绝不能携带人工答复。`python3 server.py serve --task-mode acknowledgment` 仅改变受理返回方式（返回带 `id` 的普通桥接记录，已有 Tasks 句柄仍可使用，且不转移同意权限）。被动阻塞项（无已下发的可操作键，例如 `parent_question`、无回合的 `elicitation`、正在提交的答复、作用域未核验或客户端不支持表单）保持 `working` 并省略 `inputRequests`，仅在下发一个或多个可操作表单键时才返回 `input_required`。混合子代理阻塞项保留各自的作用域和归属方，`tasks/update` 仅适用于已下发的键。`parent_question` 需使用服务器下发的 `pending_request_id` 和 `response.text` 调用 `codex_respond`，无人工表单且不转移同意权限。活跃的 `tasks/update` 输入须通过当前身份、授权、过期与一次性检查（仅 Tasks 更新可跳过过期键，内联审核绝不允许）。在 5 分钟过期临界点已确认送达的审查会返回已存回执，不会因过期而显得失败，部分投递或结果不确定的投递仍保持 `uncertain: true`，须先检查而绝不能盲目重试。新版 `codex_prompt_human` 后续响应仍单独绑定到 `requestState`、单个输入键和 `pending_request_id`（`codex_review_request` 在 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上保留原有 `mode` 绑定）。取消 MCP 任务会中断回合，不会批准任何请求。
 
 ## 凭据
 
@@ -111,7 +111,7 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 - 首次读取已保存的产物时，broker 会完整核对其大小和 SHA-256。校验后的副本只缓存在 broker 进程的内存中，绝不写入磁盘（最多 128 个产物，总计不超过 64 MiB，优先淘汰最久未使用的项，broker 停止或重启时清空）。已存储的内容如果原本就已损坏，首次读取会失败并返回 `artifact_version_mismatch`（`Captured artifact failed its integrity check`）。实时文件（`live_file`）仍会逐页重新读取并校验。如果已校验的副本进入内存后，数据库中保存的字节或日志事件的内容才在原处受损，broker 会继续提供已校验的原始字节，绝不会返回损坏的内容。副本被移出内存或 broker 重启后，下次读取就会失败并返回 `artifact_version_mismatch`。
 - 所有数据均未加密。除了旧的升级备份，服务器不会自动删除任何数据。请将状态文件夹、它的备份和 Codex 在 `~/.codex` 中保存的历史记录都视为敏感数据。
 - `server.py incident-export` 可导出任务结构，供报告问题时使用。它会直接省略全部内容（提示词、输出、路径、命令），无需从中识别机密信息。它会先展示预览，只写入你确认过的数据。
-- 由你决定保留哪些数据。`server.py backup` 会创建一份经过校验的副本，broker 运行时也可以备份。`server.py prune` 会先列出计划，再清理旧数据。它绝不会清理运行中的任务、待处理的审批或结果未明的操作仍需使用的数据。主代理不能运行这两条命令。见[备份与清理](installation.zh-CN.md#备份与清理)。broker 运行期间，请勿手动复制或删除数据库文件。
+- 由你决定保留哪些数据。`server.py backup` 会创建一份经过校验的副本，broker 运行时也可以备份。`server.py prune` 会先列出计划，再清理旧数据。它绝不会清理运行中的任务、待处理的审批或结果未明的操作仍需使用的数据。空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件，不可变结果在重启后仍保持固定，结果未知的写入也不会自动释放预留。主代理不能运行这两条命令。见[备份与清理](installation.zh-CN.md#备份与清理)。broker 运行期间，请勿手动复制或删除数据库文件。
 
 ## 报告漏洞
 

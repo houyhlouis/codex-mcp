@@ -13,7 +13,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Let Claude Code (or another compatible MCP client) hand coding work to your local OpenAI Codex CLI, and keep a two-way conversation with it.**
 
-Codex MCP is a small local MCP server. The default `full` profile exposes `29` tools, and the optional `core` profile exposes `16` core tools (`codex_list` `source: "native"` is available in `full` only). Migration profiles `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) remain supported through `0.5.x`. It turns the Codex CLI on your computer into a persistent coding subagent for your main AI agent.
+Codex MCP is a small local MCP server. The default `full` profile exposes `29` tools, and the optional `core` profile exposes `16` core tools (`codex_list` `source: "native"` is available in `full` only). Transitional profiles `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) remain available from `0.5.x` for now, without promising legacy support in completed `0.6.0`. It turns the Codex CLI on your computer into a persistent coding subagent for your main AI agent.
 
 - **Persistent conversations.** Start a task, send follow-ups, steer or interrupt it, and resume it after a restart.
 - **Two-way communication.** Codex can ask the main agent questions (`ask_parent`), and the main agent answers them.
@@ -76,27 +76,27 @@ The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older
 
 ### Step 3: Download Codex MCP
 
-This guide covers [`0.5.0`](CHANGELOG.md). The latest published release is [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0), published on `2026-12-20` at `55498873463dc6eb97123da183c8c443ac9b612a`.
+This guide covers unreleased [`0.6.0`](CHANGELOG.md). The latest published GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published on `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`. On `2026-12-29`, the PyPI project JSON endpoint and `0.5.0` version JSON endpoint for `codex-local-mcp` each returned HTTP `404`, so installation guidance uses the GitHub source. No paid account checks ran.
 
 Keep the folder in a permanent location (such as `~/tools/codex-mcp` or `C:\Tools\codex-mcp`), because your MCP client runs the server from there. The repository is public, so no GitHub account is needed.
 
-1. **Staying on released `v0.4.0`.** Download **Source code (zip)** from the [`v0.4.0` release page](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0) and rename the extracted folder to `codex-mcp`, or clone the release tag directly. Use the [`v0.4.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README contains outdated release labels.
+1. **Staying on released `v0.5.0`.** Download **Source code (zip)** from the [`v0.5.0` release page](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) and rename the extracted folder to `codex-mcp`, or clone the release tag directly. Use the [`v0.5.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README can carry stale labels and examples. Version `0.5.0` uses `codex_options` with `kind: "models"`.
 
    ```bash
-   git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git
+   git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git
    cd codex-mcp
    ```
 
-   A clone created with `--branch v0.4.0` sits on a detached tag and does not update with a simple `git pull`. See [Updating and uninstalling](#updating-and-uninstalling) before upgrading.
+   A clone created with `--branch v0.5.0` sits on a detached tag and does not update with a simple `git pull`. See [Updating and uninstalling](#updating-and-uninstalling) before upgrading.
 
-   With GitHub Desktop, cloning the default branch alone does not pin released `v0.4.0`. Use the release ZIP directly, or after choosing **File → Clone repository**, opening the **URL** tab, entering `https://github.com/houyhlouis/codex-mcp`, choosing a local path, and clicking **Clone**, open a terminal in that clean checkout and pin the tag before checking `--version`.
+   With GitHub Desktop, cloning the default branch alone does not pin released `v0.5.0`. Use the release ZIP directly, or after choosing **File → Clone repository**, opening the **URL** tab, entering `https://github.com/houyhlouis/codex-mcp`, choosing a local path, and clicking **Clone**, open a terminal in that clean checkout and pin the tag before checking `--version`.
 
    ```bash
    git fetch --tags
-   git checkout --detach v0.4.0
+   git checkout --detach v0.5.0
    ```
 
-2. **Testing `0.5.0` from a reviewed commit.** Clone the repository, replace `REVIEWED_COMMIT_SHA` with the reviewed commit SHA after protecting any uncommitted work, and verify the reported version in Step 4.
+2. **Testing `0.6.0` from a reviewed commit.** Clone the repository, replace `REVIEWED_COMMIT_SHA` with the reviewed commit SHA after protecting any uncommitted work, and verify the reported version in Step 4.
 
    ```bash
    git clone https://github.com/houyhlouis/codex-mcp.git
@@ -108,7 +108,7 @@ Nothing needs to be installed after downloading. The server runs straight from t
 
 ### Step 4: Check that it works
 
-Run these commands inside the `codex-mcp` folder. `--version` prints `codex-local-mcp 0.4.0` for released `v0.4.0`, or `codex-local-mcp 0.5.0` for a checked-out `0.5.0` commit.
+Run these commands inside the `codex-mcp` folder. `--version` prints `codex-local-mcp 0.5.0` for released `v0.5.0`, or `codex-local-mcp 0.6.0` for a checked-out `0.6.0` commit.
 
 macOS / Linux:
 
@@ -159,7 +159,7 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 
 On Windows use `"command": "py"` and `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`. Ready-made examples are in [examples/mcp.json](examples/mcp.json) and [examples/mcp.windows.json](examples/mcp.windows.json).
 
-The server defaults to the `full` profile (`29` tools). The optional `core` profile exposes `16` core tools. Explicit `--tool-profile v0.4-full` (`34` tools) and `--tool-profile v0.4-core` (`17` tools) remain supported through `0.5.x` for migration. See [tool profiles](docs/installation.md#tool-profiles) and the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
+The server defaults to the `full` profile (`29` tools). The optional `core` profile exposes `16` core tools. Explicit `--tool-profile v0.4-full` (`34` tools) and `--tool-profile v0.4-core` (`17` tools) remain available from `0.5.x` for now, without promising legacy support in completed `0.6.0`. See [tool profiles](docs/installation.md#tool-profiles) and the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
 
 ### Step 6 (optional): Teach your agent the workflow
 
@@ -190,7 +190,7 @@ Continue the same Codex conversation: add a --json flag and run the tests again.
 1. **Select a project.** Call keyless `codex_projects` and use the returned `projects[].id` (or `id` and `project_id` from `select` and `create`).
 2. **Preflight options (optional).** Call `codex_options` to list visible models (`kind: "models"`) and enabled project skills (`kind: "skills"` with `workdir`, `project_id`, or `task_id`). Preflight starts no work.
 3. **Start the task.** Call `codex_start` with a fresh `operation_id`. For sensitive inspection, pass `access: "read"` and `approval_mode: "ask"`. For an ordinary successful call, the returned task record contains `id`. On MCP `2025-06-18` and newer, read `result.structuredContent.id` on the successful JSON-RPC reply. On earlier text-only revisions, parse `result.content[0].text` as JSON and read its `id`. `server.py call` prints that plain object with top-level `id`. Pass that value as `task_id` on later calls, and never use raw `result.id` or the JSON-RPC `id`.
-4. **Keep IDs distinct.** Use `tasks[].id` from `codex_list` (`source: "bridge"`) for already registered tasks. Keep native `sessions[].thread_id`, current `turn_id`, and `expected_turn_id` distinct. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is not `task_id`.
+4. **Keep IDs distinct.** Use `tasks[].id` from `codex_list` (`source: "bridge"`) for already registered tasks. Keep native `sessions[].thread_id`, current `turn_id`, and `expected_turn_id` distinct. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is not `task_id`. Under default `--task-mode auto`, eligible calls may return a Tasks handle that holds clients waiting for terminal output, so launch `python3 server.py serve --task-mode acknowledgment` when the waiting agent must receive `id` immediately and answer `ask_parent` itself (new admissions only, existing Tasks handles still work). The `--task-mode` flag applies to unreleased `0.6.0` only and is unavailable on published `v0.5.0`.
 5. **Follow progress and read evidence.** Poll `codex_events` until the turn ends. Use `codex_get` for state, `workspace_claims`, permission records, and `reconciliation`. Read turn results (`view: "result"`), artifact bytes (`view: "artifact"`), and the latest reported native diff (`view: "diff"`) with `codex_evidence`.
 6. **Handle pending requests.** Use the server-issued `pending_request_id` from the inbox for `codex_requests` (`view: "details"`), `codex_prompt_human`, and `codex_respond`. Canonical `full` and `core` profiles reject `request_id` on tool inputs (`request_id` is accepted only on legacy `--tool-profile v0.4-full` and `--tool-profile v0.4-core`).
 
@@ -224,7 +224,7 @@ For sensitive inspection, explicitly set `approval_mode` to `"ask"` and `access`
 - **Human prompt.** Call `codex_prompt_human` with `pending_request_id` (no caller-supplied answer or authorization) in a trusted client.
 - **Direct response.** Call `codex_respond` with `pending_request_id` for parent guidance, denials, typed answers, and authorized responses under live checks.
 - **Code review.** Call `codex_review` (`full` only) to start a separate code review turn.
-- **Legacy migration.** Through `0.5.x`, explicit `--tool-profile v0.4-full` and `--tool-profile v0.4-core` retain `codex_review_request`, where `mode: "details"` or any `offset` (including `0`) reads passively, `mode: "prompt"` forbids `offset`, and omitting both keeps the legacy interactive path.
+- **Legacy migration.** Retained from `0.5.x` for now without promising legacy support in completed `0.6.0`, explicit `--tool-profile v0.4-full` and `--tool-profile v0.4-core` keep `codex_review_request`, where `mode: "details"` or any `offset` (including `0`) reads passively, `mode: "prompt"` forbids `offset`, and omitting both keeps the legacy interactive path.
 
 The main agent can always *deny* a request, but it cannot *approve* one on your behalf unless you explicitly enable `approval_relay` in the [configuration](docs/configuration.md). If your client cannot show prompts, review the request in a terminal with the command below.
 
@@ -245,15 +245,15 @@ git status
 ```
 
 - **Ordinary branch clone with a clean working tree.** Run `git pull --ff-only`.
-- **Detached release-tag clone (such as `--branch v0.4.0`).** A simple `git pull` does not advance a detached tag. Run `git fetch --tags`, then replace `TAG_OR_REVIEWED_SHA` with the target tag or reviewed commit SHA and run `git checkout --detach TAG_OR_REVIEWED_SHA` only after protecting any uncommitted work. If you have local changes, clone into a separate folder instead of discarding them.
+- **Detached release-tag clone (such as `--branch v0.5.0`).** A simple `git pull` does not advance a detached tag. Run `git fetch --tags`, then replace `TAG_OR_REVIEWED_SHA` with the target tag or reviewed commit SHA and run `git checkout --detach TAG_OR_REVIEWED_SHA` only after protecting any uncommitted work. If you have local changes, clone into a separate folder instead of discarding them.
 - **ZIP installation.** Stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases).
 
-When moving from `v0.4.0` to `0.5.0`, follow these steps.
+When moving from `v0.5.0` to `0.6.0`, follow these steps.
 
-1. Save an isolated [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. Version `0.5.0` keeps storage layout 11 with a disposable evidence index.
-2. Replace the folder with your reviewed `0.5.0` checkout or archive, then **restart your MCP client**, reconnect, and refresh `tools/list`.
+1. Save an isolated [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. Storage layout 11 with a disposable evidence index remains in use.
+2. Replace the folder with your reviewed `0.6.0` checkout or archive, then **restart your MCP client**, reconnect, and refresh `tools/list`.
 3. Inspect any in-flight or uncertain work with `codex_get` and `codex_history` before proceeding. Mutations are never replayed automatically, and active handles can expire.
-4. Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` and `pending_request_id`. Clients that still need `v0.4.0` names, allowlists, or `request_id` inputs can pass `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) to `serve` or `call` through `0.5.x`. Keep profiles out of shared broker settings. See the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
+4. Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` and `pending_request_id`. Clients that still need `v0.4.0` names, allowlists, or `request_id` inputs can pass `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) to `serve` or `call` while those transitional `0.5.x` profiles remain available, without promising legacy support in completed `0.6.0`. Keep profiles out of shared broker settings. See the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
 
 Restoring an older backup loses changes made after that backup.
 
@@ -319,7 +319,7 @@ python3 scripts/run_tests.py
 
 The offline suite uses a simulated Codex process and uses no model quota. `python3 -m unittest discover -v` remains available as an optional manual unit run. [CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) runs `python3 scripts/run_tests.py` on Windows, macOS and Linux with Python 3.11 and 3.14 after every push, and also checks the native protocol against the pinned Codex versions (`0.167.0` and `0.180.0`). See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The Glama inspection published on `2026-12-20` reported grade `B 3.2` without independently publishing the inspected commit. On `2026-12-26`, the [Glama schema listing](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) still showed the `34` `v0.4.0` tool names. Version `0.5.0` has no verified TDQS, and the badge at the top of this page does not reflect current CI status or a `0.5.0` score.
+The latest inspected `full` catalog on [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) is `v0.5.0` with `29` tools. The `2026-12-28` inspection reported grade `B 3.0` (prior `v0.4.0` was `B 3.2`) without independently attesting the inspected Git SHA. Version `0.6.0` has no verified TDQS and no model performance claims, and the badge at the top of this page does not reflect current CI status or a `0.6.0` score.
 
 ## License
 

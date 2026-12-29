@@ -71,8 +71,8 @@ class TaskReviewTest(ServiceHarness):
             "threadId": record["thread_id"], "serverName": "fixture", "mode": "form", "message": "Offline form",
             "requestedSchema": {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}}})
         pending = (await self.request("tasks/get", {"taskId": created["taskId"]}))["result"]
-        self.assertEqual(pending["status"], "input_required")
-        self.assertEqual(pending["inputRequests"], {})
+        self.assertEqual(pending["status"], "working")
+        self.assertNotIn("inputRequests", pending)
         detail = pending["_meta"]["codex-local-mcp/pendingRequests"][0]
         positive = await self.request("tasks/update", {"taskId": created["taskId"], "inputResponses": {
             detail["input_key"]: {"action": "accept", "content": {"answer": "Person's answer"}}}})

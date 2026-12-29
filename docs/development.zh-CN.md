@@ -654,14 +654,14 @@ python scripts/release_check.py --require-build --require-install
 脚本会构建 wheel 包和源码分发包，并检查以下各项。
 
 - `pyproject.toml`、`codex_local_mcp/__init__.py` 以及 `CHANGELOG.md` 和 `CHANGELOG.zh-CN.md` 的最新标题版本号一致，运行时依赖保持为空，且双语更新日志的版本、状态和日期相互一致。
-- `scripts/release_metadata.py` 离线核对最近两个已确认发布的版本（`v0.4.0`，`2026-12-20`，`55498873463dc6eb97123da183c8c443ac9b612a`，以及 `v0.3.0`，`2026-11-29`，`620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`），仅在正式发布后才推进这些记录。它会校验英文和简体中文的 `README` 与 `docs/installation` 中的当前链接、固定版本 README 链接、`--version` 输出以及分离标签检出示例。
+- `scripts/release_metadata.py` 离线核对最近两个已确认发布的版本（`v0.5.0`，`2026-12-27`，`b8c5ae97be146649605d107f898bb7dc01de24ae`，以及 `v0.4.0`，`2026-12-20`，`55498873463dc6eb97123da183c8c443ac9b612a`），仅在正式发布后才推进这些记录。它会校验英文和简体中文的 `README` 与 `docs/installation` 中的当前链接、固定版本 README 链接、`--version` 输出以及分离标签检出示例。
 - 包含 `LICENSE`，并声明了 `codex-local-mcp` 命令。
 - wheel 中包含所有模块，不含测试、状态文件或疑似包含密钥的文件，且构建出的 wheel `METADATA`、sdist `PKG-INFO` 描述以及 sdist 中的 `README.md` 均与源码 `README.md` 一致。
 - 每个包都能安装到临时文件夹，并能从该文件夹运行 `codex-local-mcp --version` 和 `codex-local-mcp doctor --json`。
 
 CI 会在每个平台上运行这项检查。
 
-**此包尚未发布到 PyPI。** `2026-12-26` 查询 PyPI JSON 时 `codex-local-mcp` 返回 `404`。
+`2026-12-29` 查询 PyPI 上 `codex-local-mcp` 的项目 JSON 端点和 `0.5.0` 版本 JSON 端点均返回 HTTP `404`，这与 GitHub 发布相互独立，因此安装指南使用 GitHub 源码。未运行付费账户检查。
 
 `.github/workflows/publish.yml` 实现了手动启用的可信发布（Trusted Publishing）门禁，仅允许在 `houyhlouis/codex-mcp`（仓库 ID `1450335811`）内从与包版本匹配的标签（`refs/tags/vX.Y.Z`）通过 `workflow_dispatch` 触发。手动触发会拒绝无效引用、错误仓库、缺少确认或缺少金丝雀引用。工作流使用并发组 `codex-local-mcp-pypi`（`cancel-in-progress: false`）、顶层 `contents: read` 权限以及两项必填触发参数（`confirmation` 必须等于 `publish codex-local-mcp`，`reviewed_canary` 必须填写经独立审核的同 SHA 手动 `Tests` 触发记录 `RUN_ID/ATTEMPT`）。
 
@@ -764,6 +764,7 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 
 | 日期 | 环境 | 结果 |
 |---|---|---|
+| 2026-12-29（0.6.0，未发布） | 本地 Linux（Python `3.11.18` 和 `3.14.4`，Codex CLI `0.180.0` 客户端） | 最新 GitHub 发布版 `v0.5.0` 之后的仅限本地验证。在 Linux Python `3.14.4` 上，以 Codex CLI `0.180.0` 为客户端、经真实桥接 stdio 连接模拟内部 Codex 及独立的脚本化本地合成提供方（非模型推理，也非真实账户）已验证直接、子代理、混合、被动、无表单（仅在此场景中由测试中继有意移除所通告的表单能力）、无回合、忽略关闭、一次显式取消、零次意外取消，以及直接与子代理两条 `parent_question` 确认路径。与早先的 HTTP 回环探测（`tests.mcp_client_probe`）相互独立。`1.26.0`、`1.30.0` 和 `2.4.1` 的 SDK 冒烟检查（v2 使用仅用于测试的 Tasks 扩展）已在 Linux Python `3.11.18` 和 `3.14.4` 上通过。终端用户界面、真实账户、模型证据和托管 CI 仍未验证 |
 | 2026-12-28（0.5.0） | Glama（已发布检查） | 于 `2026-12-28T10:50:24.132236Z` 评分的已发布检查（[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)）在 `2025-11-25` `full` 上匹配了 `29/29` 个工具和 `174/174` 个维度单元格。服务器级评分为 `B`（`3.0`），此前为 `B`（`3.2`），质量为 `2.8`，连贯性为 `3.5`，另有 `14` 个 `C` 评级。公开 Git SHA 未经独立证实。保留的单工具例外记录了展示值与精确四舍五入（half-up）结果之间的差异，分别为 `codex_events`（`2.4` 对 `2.5`）和 `codex_review`（`3.6` 对 `3.7`）。发布负责人 `houyhlouis` 正在跟踪下一轮完整检查，`v0.6.0` 目标 `A`（`≥3.8`，冲刺 `4.0`，无 `C`）仍未验证 |
 | 2026-12-27（0.5.0） | GitHub 发布 `v0.5.0` | GitHub 于 `2026-12-27T15:59:58Z` 从提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`（树 `5d0649d435d047c1e500cc9fca38a378d9d7f471`）发布了 [`v0.5.0` 版本](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) |
 | 2026-12-26（0.5.0，尚未发布） | GitHub Actions（第 8 阶段首次推送 `250177a140bd03df54374039de46f71ba0e5a105`） | [Tests 运行 51922830485](https://github.com/houyhlouis/codex-mcp/actions/runs/51922830485) 通过了 `16` 项必需作业中的 `11` 项。Windows 离线作业 Python `3.11`（[作业 160533919162](https://github.com/houyhlouis/codex-mcp/actions/runs/51922830485/job/160533919162)）和 `3.14`（[作业 160533919114](https://github.com/houyhlouis/codex-mcp/actions/runs/51922830485/job/160533919114)）各运行 `2,485` 项测试，各含 `25` 项平台跳过及同样 `11` 项路由证据重放失败。评估器在 `RT-01`、`RT-16`、`RT-48` 和 `RT-72` 上遗漏了初始 Windows `config/read`。Linux 测试借助后端的 Windows 启动分支和经 stdio 通信的模拟 CLI 复现了该不一致。Windows 协议压力测试通过全部 `100` 次捕获。三项 macOS 作业因托管 ARM64 运行器容量不足在执行任何步骤前被取消。后续验证须按独立提交 SHA 单独核验 |
@@ -795,4 +796,4 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 
 **broker 生命周期清理（`2026-12-26`）。** 分离运行的 broker 仍会在短生命周期 CLI 会话结束后继续存活。在长期运行的启动器中，旧版健康探测可能在停止后将 broker 遗留为未回收子进程，直到启动另一个子进程才会被回收，该现象已在 Linux Python `3.11` 和 `3.14` 上通过 `waitid` 确认。启动器现会在启动自身 broker 前准备后台等待线程，并在启动失败时释放该等待线程。如果无法创建等待线程，它会在启动子进程前报告 `transport_unavailable`（`retryable=true`，`uncertain=false`）。此问题独立于上方的 Windows 锁调查。在第 6 阶段提交 `bfe195b7f0319a9f157b6383a8d07215354c0767` 上，[Actions 运行 51886499097](https://github.com/houyhlouis/codex-mcp/actions/runs/51886499097) 通过了原生 Windows `3.11` 和 `3.14` 的 broker 清理测试，该结果仅覆盖第 6 阶段，不涵盖后续候选版本的 CI。
 
-真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于 `0.5.0`，尚未针对 Codex `0.180.0` 运行真实账户测试，`2026-12-26` 查询 PyPI JSON 时 `codex-local-mcp` 返回 `404`，当前 `16` 项 CI 作业和手动 `protocol-canary` 状态请在 [GitHub Actions 测试工作流](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)中按确切分支 SHA 查阅。
+真实环境测试尚未覆盖 Claude Code 的用户界面、在原生 Windows 或 macOS 上使用真实 Codex 账户以及通过 API 密钥登录，也未逐一验证目录中的所有模型。对于 `0.6.0`，尚未针对 Codex `0.180.0` 运行真实账户测试，`2026-12-29` 查询 PyPI 上 `codex-local-mcp` 的项目 JSON 端点和 `0.5.0` 版本 JSON 端点均返回 HTTP `404`，因此安装指南使用 GitHub 源码，当前 `16` 项 CI 作业和手动 `protocol-canary` 状态请在 [GitHub Actions 测试工作流](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)中按确切分支 SHA 查阅。

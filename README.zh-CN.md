@@ -13,7 +13,7 @@
 
 **让 Claude Code（或其他兼容的 MCP 客户端）把编程工作交给本机的 OpenAI Codex CLI，并与它保持双向对话。**
 
-Codex MCP 是一个轻量的本地 MCP 服务器。默认 `full` 提供 `29` 个工具，可选 `core` 提供 `16` 个核心工具（`codex_list` 的 `source: "native"` 仅在 `full` 中提供）。迁移工具集 `v0.4-full`（`34` 个工具）和 `v0.4-core`（`17` 个工具）在整个 `0.5.x` 期间保持支持。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
+Codex MCP 是一个轻量的本地 MCP 服务器。默认 `full` 提供 `29` 个工具，可选 `core` 提供 `16` 个核心工具（`codex_list` 的 `source: "native"` 仅在 `full` 中提供）。过渡性工具集 `v0.4-full`（`34` 个工具）和 `v0.4-core`（`17` 个工具）目前自 `0.5.x` 沿用保留，不承诺在完成的 `0.6.0` 中继续支持旧版工具集。借助它，主代理可以把你电脑上的 Codex CLI 当作能持续对话的编程子代理来使用。
 
 - 在**持久会话**中启动任务、发送后续指令、中途引导或中断，重启后还能恢复会话。
 - Codex 与主代理可以**双向沟通**。Codex 通过 `ask_parent` 向主代理提问，主代理负责回答。
@@ -76,27 +76,27 @@ codex login status
 
 ### 第 3 步：下载 Codex MCP
 
-本指南适用于 [`0.5.0`](CHANGELOG.zh-CN.md)。最新正式发布版本为 [`v0.4.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)，发布于 `2026-12-20`，提交为 `55498873463dc6eb97123da183c8c443ac9b612a`。
+本指南适用于尚未发布的 [`0.6.0`](CHANGELOG.zh-CN.md)。最新正式发布的 GitHub 版本为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。`2026-12-29` 查询 PyPI 上 `codex-local-mcp` 的项目 JSON 端点和 `0.5.0` 版本 JSON 端点均返回 HTTP `404`，因此安装指南使用 GitHub 源码。未运行付费账户检查。
 
 请把文件夹放在固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
 
-1. **继续使用已发布的 `v0.4.0`。** 在 [`v0.4.0` 发布页](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.4.0)下载 **Source code (zip)** 并把解压出的文件夹重命名为 `codex-mcp`，或直接克隆发布标签。[`v0.4.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.4.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 包含过时的发布标签。
+1. **继续使用已发布的 `v0.5.0`。** 在 [`v0.5.0` 发布页](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)下载 **Source code (zip)** 并把解压出的文件夹重命名为 `codex-mcp`，或直接克隆发布标签。[`v0.5.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 可能包含过时的标签与示例。版本 `0.5.0` 使用带 `kind: "models"` 的 `codex_options`。
 
    ```bash
-   git clone --branch v0.4.0 https://github.com/houyhlouis/codex-mcp.git
+   git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git
    cd codex-mcp
    ```
 
-   使用 `--branch v0.4.0` 克隆的仓库处于分离标签状态，无法通过简单的 `git pull` 更新。升级前请先查看[更新与卸载](#更新与卸载)。
+   使用 `--branch v0.5.0` 克隆的仓库处于分离标签状态，无法通过简单的 `git pull` 更新。升级前请先查看[更新与卸载](#更新与卸载)。
 
-   使用 GitHub Desktop 时，仅克隆默认分支不会固定到已发布的 `v0.4.0`。请直接使用发布页 ZIP，或在选择 **File → Clone repository**、打开 **URL** 选项卡、输入 `https://github.com/houyhlouis/codex-mcp`、选择本地路径并点击 **Clone** 后，在该干净检出目录中打开终端，先固定标签再检查 `--version`。
+   使用 GitHub Desktop 时，仅克隆默认分支不会固定到已发布的 `v0.5.0`。请直接使用发布页 ZIP，或在选择 **File → Clone repository**、打开 **URL** 选项卡、输入 `https://github.com/houyhlouis/codex-mcp`、选择本地路径并点击 **Clone** 后，在该干净检出目录中打开终端，先固定标签再检查 `--version`。
 
    ```bash
    git fetch --tags
-   git checkout --detach v0.4.0
+   git checkout --detach v0.5.0
    ```
 
-2. **从已审核提交测试 `0.5.0`。** 克隆仓库，在保护好任何未提交改动后将 `REVIEWED_COMMIT_SHA` 替换为已审核的提交 SHA，然后在第 4 步核验版本号。
+2. **从已审核提交测试 `0.6.0`。** 克隆仓库，在保护好任何未提交改动后将 `REVIEWED_COMMIT_SHA` 替换为已审核的提交 SHA，然后在第 4 步核验版本号。
 
    ```bash
    git clone https://github.com/houyhlouis/codex-mcp.git
@@ -108,7 +108,7 @@ codex login status
 
 ### 第 4 步：确认可以运行
 
-在 `codex-mcp` 文件夹中执行。`--version` 对已发布的 `v0.4.0` 输出 `codex-local-mcp 0.4.0`，对已检出的 `0.5.0` 提交输出 `codex-local-mcp 0.5.0`。
+在 `codex-mcp` 文件夹中执行。`--version` 对已发布的 `v0.5.0` 输出 `codex-local-mcp 0.5.0`，对已检出的 `0.6.0` 提交输出 `codex-local-mcp 0.6.0`。
 
 macOS / Linux：
 
@@ -159,7 +159,7 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 
 Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`。现成的配置文件见 [examples/mcp.json](examples/mcp.json) 和 [examples/mcp.windows.json](examples/mcp.windows.json)。
 
-服务器默认使用 `full` 工具集（`29` 个工具）。可选的 `core` 工具集提供 `16` 个核心工具。显式的 `--tool-profile v0.4-full`（`34` 个工具）和 `--tool-profile v0.4-core`（`17` 个工具）在整个 `0.5.x` 期间保持支持，便于迁移。详见[工具集配置](docs/installation.zh-CN.md#工具集配置)和[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
+服务器默认使用 `full` 工具集（`29` 个工具）。可选的 `core` 工具集提供 `16` 个核心工具。显式的 `--tool-profile v0.4-full`（`34` 个工具）和 `--tool-profile v0.4-core`（`17` 个工具）目前自 `0.5.x` 沿用保留，不承诺在完成的 `0.6.0` 中继续支持旧版工具集。详见[工具集配置](docs/installation.zh-CN.md#工具集配置)和[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
 
 ### 第 6 步（可选）：告诉主代理工作流程
 
@@ -190,7 +190,7 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 1. **选择项目。** 调用无需操作键的 `codex_projects`，使用返回的 `projects[].id`（或 `select` 和 `create` 返回的 `id` 与 `project_id`）。
 2. **预先检查选项（可选）。** 调用 `codex_options` 查询可见模型（`kind: "models"`）和项目已启用技能（`kind: "skills"`，传入 `workdir`、`project_id` 或 `task_id`）。预检不会启动工作。
 3. **启动任务。** 携带新的 `operation_id` 调用 `codex_start`。执行敏感检查时请传入 `access: "read"` 和 `approval_mode: "ask"`。普通调用成功后，返回的任务记录包含 `id`。在 MCP `2025-06-18` 及更新版本中，请读取成功 JSON-RPC 响应中的 `result.structuredContent.id`。在仅返回文本的旧版本中，请将 `result.content[0].text` 解析为 JSON 后读取其 `id`。`server.py call` 会直接打印包含顶层 `id` 的纯 JSON 对象。后续调用请将该值作为 `task_id` 传入，切勿使用裸 `result.id` 或 JSON-RPC 的 `id`。
-4. **区分各类 ID。** 已登记任务使用 `codex_list`（`source: "bridge"`）返回的 `tasks[].id`，并区分原生 `sessions[].thread_id`、当前 `turn_id` 与 `expected_turn_id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不是 `task_id`。
+4. **区分各类 ID。** 已登记任务使用 `codex_list`（`source: "bridge"`）返回的 `tasks[].id`，并区分原生 `sessions[].thread_id`、当前 `turn_id` 与 `expected_turn_id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不是 `task_id`。在默认的 `--task-mode auto` 下，符合条件的调用可能返回 Tasks 句柄并使部分客户端等待终态输出，因此当等待中的代理需要立即拿到 `id` 并亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment` 启动（仅影响新受理的调用，已有 Tasks 句柄仍可继续使用）。`--task-mode` 参数仅适用于尚未发布的 `0.6.0`，在已发布的 `v0.5.0` 上不可用。
 5. **跟踪进度与读取证据。** 轮询 `codex_events` 直到回合结束。用 `codex_get` 查看状态、`workspace_claims`、权限记录和 `reconciliation`。用 `codex_evidence` 读取回合结果（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的原生差异（`view: "diff"`）。
 6. **处理待处理请求。** 将收件箱返回的 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond`。标准 `full` 和 `core` 拒绝在工具输入中传入 `request_id`（仅旧版 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 接受 `request_id`）。
 
@@ -224,7 +224,7 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 - **请求人工决定。** 在受信任客户端中显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。
 - **直接答复。** 调用 `codex_respond` 并传入 `pending_request_id`，用于父代理指导、拒绝、类型化回答和经授权答复，仍受现有实时检查约束。
 - **代码审查。** 调用 `codex_review`（仅限 `full`）发起独立的代码审查回合。
-- **旧版迁移。** 在 `0.5.x` 期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
+- **旧版迁移。** 目前自 `0.5.x` 沿用保留（不承诺在完成的 `0.6.0` 中继续支持旧版工具集），显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
 主代理随时可以*拒绝*请求，但只有你在[配置](docs/configuration.zh-CN.md)中明确开启 `approval_relay` 后，它才能替你*批准*。如果客户端无法显示提示框，可以用以下命令在终端中审核。
 
@@ -245,15 +245,15 @@ git status
 ```
 
 - **工作区干净的普通分支克隆。** 运行 `git pull --ff-only`。
-- **分离的发布标签克隆（例如 `--branch v0.4.0`）。** 简单的 `git pull` 无法推进分离的标签。请先运行 `git fetch --tags`，在保护好任何未提交改动后将 `TAG_OR_REVIEWED_SHA` 替换为目标标签或已审核提交 SHA，再运行 `git checkout --detach TAG_OR_REVIEWED_SHA`。如有本地改动，请在独立目录中重新克隆，避免丢失工作。
+- **分离的发布标签克隆（例如 `--branch v0.5.0`）。** 简单的 `git pull` 无法推进分离的标签。请先运行 `git fetch --tags`，在保护好任何未提交改动后将 `TAG_OR_REVIEWED_SHA` 替换为目标标签或已审核提交 SHA，再运行 `git checkout --detach TAG_OR_REVIEWED_SHA`。如有本地改动，请在独立目录中重新克隆，避免丢失工作。
 - **ZIP 安装。** 先停止 broker，再从[发布页](https://github.com/houyhlouis/codex-mcp/releases)下载所选版本的 **Source code (zip)** 并替换原文件夹。
 
-从 `v0.4.0` 升级到 `0.5.0` 时，请按以下步骤操作。
+从 `v0.5.0` 升级到 `0.6.0` 时，请按以下步骤操作。
 
-1. 替换文件前先保存一份独立的[私有备份](docs/installation.zh-CN.md#备份与清理)，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。版本 `0.5.0` 沿用存储结构版本 11 和可丢弃的证据索引。
-2. 用已审核的 `0.5.0` 检出或压缩包替换文件夹，然后**重启 MCP 客户端**，重新连接并刷新 `tools/list`。
+1. 替换文件前先保存一份独立的[私有备份](docs/installation.zh-CN.md#备份与清理)，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。继续沿用存储结构版本 11 和可丢弃的证据索引。
+2. 用已审核的 `0.6.0` 检出或压缩包替换文件夹，然后**重启 MCP 客户端**，重新连接并刷新 `tools/list`。
 3. 继续操作前先用 `codex_get` 和 `codex_history` 检查在途或结果不确定的工作。变更操作绝不会自动重放，活动句柄可能过期。
-4. 标准的 `full`（`29` 个工具）和 `core`（`16` 个工具）客户端使用 `operation_id` 和 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，可在 `0.5.x` 期间为 `serve` 或 `call` 传入 `--tool-profile v0.4-full`（`34` 个工具）或 `--tool-profile v0.4-core`（`17` 个工具）。不要把工具集配置写入共享 broker 的配置文件。详见[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
+4. 标准的 `full`（`29` 个工具）和 `core`（`16` 个工具）客户端使用 `operation_id` 和 `pending_request_id`。仍依赖 `v0.4.0` 名称、允许列表或 `request_id` 输入的客户端，在过渡性 `0.5.x` 工具集仍保留期间可为 `serve` 或 `call` 传入 `--tool-profile v0.4-full`（`34` 个工具）或 `--tool-profile v0.4-core`（`17` 个工具），但不承诺在完成的 `0.6.0` 中继续支持旧版工具集。不要把工具集配置写入共享 broker 的配置文件。详见[迁移表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
 
 恢复旧备份会丢失备份之后产生的变更。
 
@@ -319,7 +319,7 @@ python3 scripts/run_tests.py
 
 离线测试使用模拟的 Codex 进程，不消耗模型额度。`python3 -m unittest discover -v` 仍可作为可选的手动单元测试命令。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行 `python3 scripts/run_tests.py`，并对照固定的 Codex 版本（`0.167.0` 和 `0.180.0`）检查原生协议。详见 [docs/development.zh-CN.md](docs/development.zh-CN.md) 和 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
 
-发布于 `2026-12-20` 的 Glama 检查报告评级为 `B 3.2`，未独立公布所检查的提交。截至 `2026-12-26`，[Glama schema 列表](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)仍显示 `34` 个 `v0.4.0` 工具名称。版本 `0.5.0` 没有经过验证的 TDQS，页面顶部的徽章也不代表当前 CI 状态或 `0.5.0` 评分。
+[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上最新完成检查的 `full` 工具目录为包含 `29` 个工具的 `v0.5.0`。`2026-12-28` 的检查报告评级为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。版本 `0.6.0` 没有经过验证的 TDQS，也不作任何模型性能声明，页面顶部的徽章不代表当前 CI 状态或 `0.6.0` 评分。
 
 ## 许可证
 

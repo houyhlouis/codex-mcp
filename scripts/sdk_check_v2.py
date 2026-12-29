@@ -29,6 +29,16 @@ def check_required_fields(raw):
     required = ["taskId", "ttlMs", "resultType"]
     if model is Report and raw["status"] in ("input_required", "completed"):
         required.append("inputRequests" if raw["status"] == "input_required" else "result")
+    if model is Report and raw["status"] == "input_required":
+        assert raw["inputRequests"]
+        try:
+            model.model_validate({**raw, "inputRequests": {}}, by_name=False)
+        except ValidationError:
+            pass
+        else:
+            raise AssertionError("Accepted an empty Tasks input round")
+    else:
+        assert "inputRequests" not in raw
     for field in required:
         try:
             model.model_validate({k: v for k, v in raw.items() if k != field}, by_name=False)
@@ -133,8 +143,8 @@ async def begin(client, probe, project):
                                  -32021, "mcp_capability_required")
     assert error["requiredCapabilities"] == TASKS
     probe.capabilities = TASKS
-    waiting = await poll(client, handle, "input_required")
-    assert waiting.input_requests == {} and waiting.status_message
+    waiting = await poll(client, handle, "working", pending=True)
+    assert waiting.input_requests is None and waiting.status_message
     proposal, = waiting.meta["codex-local-mcp/pendingRequests"]
     update = TaskUpdate(task_id=handle.task_id, input_responses={proposal["input_key"]:
         types.ElicitResult(action="accept", content={"decision": "accept"})})
@@ -293,7 +303,7 @@ async def descendant_inputs():
             probe.capabilities = TASKS
             query = TaskId(task_id=handle.task_id)
             passive = await client.request(GET, query)
-            assert passive.status == "input_required" and passive.input_requests == {}
+            assert passive.status == "working" and passive.input_requests is None
             assert "codex_requests view=details" in passive.status_message
             detail, = passive.meta["codex-local-mcp/pendingRequests"]
             assert detail["task_id"] == request["task_id"] and detail["pending_request_id"] == request["id"]

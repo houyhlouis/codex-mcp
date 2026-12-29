@@ -1,7 +1,7 @@
-"""Run the 0.180.0 Codex MCP client against a synthetic task and provider.
+"""Run the 0.180.0 Codex MCP client against a synthetic task and the real stdio bridge.
 
 Run python -m tests.mcp_client_probe --codex /absolute/path/to/codex.
-The App Server runs two ephemeral turns. All Responses API output is canned
+All App Server threads are ephemeral. Responses API output is canned
 locally. Only the temporary home opts into the experimental modern MCP client.
 """
 
@@ -12,12 +12,14 @@ import os
 import tempfile
 import uuid
 from collections import deque
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_SERVER, META_VERSION
 from codex_local_mcp.operation_contracts import PUBLIC_OPERATIONS
 from codex_local_mcp.probe_environment import probe_environment
+from codex_local_mcp.protocol_tasks import POLL_INTERVAL_MS
 from codex_local_mcp.tools import TOOLS, validate
 from scripts.protocol_stdio import OVERRIDES, stop_process
 
@@ -35,8 +37,8 @@ features.hooks = false
 features.shell_tool = false
 features.shell_snapshot = false
 mcp_oauth_credentials_store = "file"
-mcp_servers.fixture = {{url="{url}/mcp", required=true}}
 """
+HTTP_SERVER = 'mcp_servers.fixture = {{url="{url}/mcp", required=true}}\n'
 TOOL = {"name": "long_job", "description": "Synthetic task",
         "inputSchema": {"type": "object", "properties": {"job": {"type": "string"}}, "required": ["job"]},
         "annotations": {"readOnlyHint": True, "openWorldHint": False}}
@@ -126,7 +128,7 @@ def check_parameters(tools):
         validate({"pending_request_id": "R1", "response": response}, received["codex_respond"])
 
 
-def verify_config(config, url):
+def verify_config(config, url, *, stdio=None):
     """Check the effective config before allowing thread startup to load tools."""
     limit = config.get("project_doc_max_bytes")
     check(type(limit) is int and limit == 0, "Project instruction discovery must be disabled in the temporary probe home")
@@ -136,9 +138,16 @@ def verify_config(config, url):
           and provider["requires_openai_auth"] is False and not any(provider.get(key) for key in (
               "env_key", "experimental_bearer_token", "auth", "gateway_oauth", "aws", "credential_file",
               "http_headers", "env_http_headers", "model_catalog_url", "usage_url")), "Unexpected provider configuration")
-    check(set(servers) == {"fixture"} and servers["fixture"]["url"] == url + "/mcp"
-          and not any(servers["fixture"].get(key) for key in ("command", "bearer_token_env_var", "http_headers",
-                                                              "env_http_headers")), "Unexpected MCP configuration")
+    if stdio is None:
+        check(set(servers) == {"fixture"} and servers["fixture"]["url"] == url + "/mcp"
+              and not any(servers["fixture"].get(key) for key in ("command", "bearer_token_env_var", "http_headers",
+                                                                  "env_http_headers")), "Unexpected MCP configuration")
+    else:
+        check(set(servers) == set(stdio) and all(
+            all(servers[name].get(key) == value for key, value in expected.items())
+            and not any(servers[name].get(key) for key in ("url", "env_vars", "bearer_token_env_var", "http_headers",
+                                                          "env_http_headers"))
+            for name, expected in stdio.items()), "Unexpected stdio bridge configuration")
     check(config["sandbox_mode"] == "read-only" and config["analytics"]["enabled"] is False
           and config["features"]["mcp_2026_07_28"] is True and not config.get("notify")
           and all(config["features"][feature] is False for feature in ("apps", "plugins", "hooks", "shell_tool")),
@@ -170,6 +179,9 @@ class Fixture:
             check_parameters(next(tool["tools"] for tool in request["tools"] if tool["name"] == "mcp__fixture"))
             item = {"type": "function_call", "id": "fc_" + job, "call_id": job, "namespace": "mcp__fixture",
                     "name": TOOL["name"], "arguments": json.dumps({"job": job})}
+        return self.events(item)
+
+    def events(self, item):
         response_id = "resp_" + str(self.responses)
         events = [{"type": "response.created", "response": {"id": response_id}},
                   {"type": "response.output_item.added", "item": item, "output_index": 0},
@@ -193,8 +205,10 @@ class Fixture:
         check(MCP_TASKS_EXTENSION in meta[META_CAPABILITIES]["extensions"], "Tasks extension not negotiated")
         job = meta["callId"]
         check(job in PROGRESS, "Unexpected tool call identity")
+        # Use the same advertised interval as bridge stdio. A 50 ms timer
+        # can trigger another read while the synthetic user is still answering.
         seed = {"taskId": "task-" + job, "status": "working", "createdAt": "2026-01-01T00:00:00Z",
-                "lastUpdatedAt": "2026-01-01T00:00:00Z", "ttlMs": None, "pollIntervalMs": 50}
+                "lastUpdatedAt": "2026-01-01T00:00:00Z", "ttlMs": None, "pollIntervalMs": POLL_INTERVAL_MS}
         if method == "tools/call":
             check(job not in self.calls and params["name"] == TOOL["name"] and params["arguments"] == {"job": job},
                   "Original tool call was repeated or changed")
@@ -223,7 +237,8 @@ class Fixture:
         if self.polls == 3:
             return {**complete, **seed, "status": "input_required", "statusMessage": PROGRESS[job][2],
                     "inputRequests": {"color": {"method": "elicitation/create", "params": FORM}}}
-        check(self.polls == 4 and self.updates == 1, "Expected one final poll after input")
+        check(self.polls == 4 and self.updates == 1,
+              f"Expected one final poll after input, observed {self.polls} polls and {self.updates} updates")
         return {**complete, **seed, "status": "completed",
                 "result": {**complete, "content": [{"type": "text", "text": OUTPUT}]}}
 
@@ -286,12 +301,12 @@ class Client:
             check(frame["id"] == self.serial, "Mismatched App Server reply")
             return frame["result"]
 
-    async def start(self, root, env, url):
+    async def start(self, root, env, url, *, stdio=None):
         hello = await self.call("initialize", {"clientInfo": {"name": "offline", "version": "1"},
                                                "capabilities": {"experimentalApi": True}})
         check(Path(hello["codexHome"]) == Path(env["CODEX_HOME"]), "App Server home was not isolated")
         await self.send({"method": "initialized", "params": {}})
-        verify_config((await self.call("config/read", {"includeLayers": False}))["config"], url)
+        verify_config((await self.call("config/read", {"includeLayers": False}))["config"], url, stdio=stdio)
         result = await self.call("thread/start", {"cwd": str(root), "ephemeral": True, "model": "offline",
                                 "modelProvider": "offline", "approvalPolicy": "on-request", "approvalsReviewer": "user"})
         check(result["thread"]["ephemeral"] and result["modelProvider"] == result["model"] == "offline"
@@ -343,40 +358,57 @@ class Client:
         return progress
 
 
-async def run(binary):
+@asynccontextmanager
+async def connection(binary, root, env, fixture, *, stdio=None):
     if not binary.is_absolute() or not binary.is_file():
         raise ValueError("Supply an absolute path to a trusted Codex executable")
+    process = None
+    try:
+        async with asyncio.timeout(90 if stdio else 45), asyncio.TaskGroup() as handlers:
+            def accept(reader, writer):
+                handlers.create_task(fixture.serve(reader, writer))
+
+            server = await asyncio.start_server(accept, "127.0.0.1", 0)
+            async with server:
+                url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}{fixture.prefix}"
+                config = CONFIG.format(url=url)
+                if stdio is None:
+                    config += HTTP_SERVER.format(url=url)
+                else:
+                    for name, values in stdio.items():
+                        for key, value in values.items():
+                            path = f"mcp_servers.{name}.{key}"
+                            if isinstance(value, dict):
+                                for k, v in value.items():
+                                    config += f"{path}.{k} = {json.dumps(v)}\n"
+                            else:
+                                config += f"{path} = {json.dumps(value)}\n"
+                (Path(env["CODEX_HOME"]) / "config.toml").write_text(config, encoding="utf-8")
+                args = [str(binary), "app-server", "--listen", "stdio://"]
+                for override in OVERRIDES:
+                    args.extend(("-c", override))
+                process = await asyncio.create_subprocess_exec(*args, cwd=root, env=env,
+                    start_new_session=os.name == "posix", stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024)
+                client = Client(process)
+                await client.start(root, env, url, stdio=stdio)
+                yield client
+                process.stdin.close()
+                while await process.stdout.read(65536):
+                    pass
+                check(await process.wait() == 0, "App Server did not exit cleanly")
+    finally:
+        if process and process.returncode is None:
+            await stop_process(process)
+
+
+async def run(binary):
     fixture = Fixture()
     with tempfile.TemporaryDirectory(prefix="cmcp-client-") as directory:
         root = Path(directory).resolve()
-        env = probe_environment(root)
-        process = None
-        try:
-            async with asyncio.timeout(45), asyncio.TaskGroup() as handlers:
-                def accept(reader, writer):
-                    handlers.create_task(fixture.serve(reader, writer))
-
-                server = await asyncio.start_server(accept, "127.0.0.1", 0)
-                async with server:
-                    url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}{fixture.prefix}"
-                    (Path(env["CODEX_HOME"]) / "config.toml").write_text(CONFIG.format(url=url), encoding="utf-8")
-                    args = [str(binary), "app-server", "--listen", "stdio://"]
-                    for override in OVERRIDES:
-                        args.extend(("-c", override))
-                    process = await asyncio.create_subprocess_exec(*args, cwd=root, env=env,
-                        start_new_session=os.name == "posix", stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=4 * 1024 * 1024)
-                    client = Client(process)
-                    await client.start(root, env, url)
-                    progress = {job: await client.turn(job) for job in ("finish", "stop")}
-                    await fixture.cancelled.wait()
-                    process.stdin.close()
-                    while await process.stdout.read(65536):
-                        pass
-                    check(await process.wait() == 0, "App Server did not exit cleanly")
-        finally:
-            if process and process.returncode is None:
-                await stop_process(process)
+        async with connection(binary, root, probe_environment(root), fixture) as client:
+            progress = {job: await client.turn(job) for job in ("finish", "stop")}
+            await fixture.cancelled.wait()
     check(fixture.calls == ["finish", "stop"] and fixture.polls == 4 and fixture.updates == 1
           and fixture.responses == 3 and fixture.cancelled.is_set(), "Unexpected client invocation counts")
     return {"version": VERSION, "provider": "synthetic-loopback", "protocol": MCP_MODERN_VERSION,
@@ -384,7 +416,14 @@ async def run(binary):
             "recovered_http_503": True, "input_updates": fixture.updates, "cancelled": "task-stop"}
 
 
+async def run_all(binary):
+    from tests.bridge_client_probe import run as run_bridge
+    result = await run(binary)
+    result["stdio_bridge"] = await run_bridge(binary)
+    return result
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", required=True, type=Path)
-    print(json.dumps(asyncio.run(run(parser.parse_args().codex)), indent=2))
+    print(json.dumps(asyncio.run(run_all(parser.parse_args().codex)), indent=2))

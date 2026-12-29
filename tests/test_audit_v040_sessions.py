@@ -194,7 +194,7 @@ class AuditSessionTest(ServiceHarness):
         self.assertEqual((parent["pending_requests_total"], request["kind"]), (1, "command_approval"))
         for form in (False, True):
             poll = await manager.get(record["id"], form=form)
-            self.assertEqual(poll["status"], "input_required")
+            self.assertEqual(poll["status"], "input_required" if form else "working")
             self.assertIn("subagent", poll["statusMessage"])
             detail, = poll["_meta"]["codex-local-mcp/pendingRequests"]
             self.assertEqual((detail["task_id"], detail["pending_request_id"]), (child["id"], request["id"]))
@@ -203,7 +203,7 @@ class AuditSessionTest(ServiceHarness):
                 self.assertIn(child["thread_id"], issued["message"])
                 self.assertIn("accept", issued["requestedSchema"]["properties"]["decision"]["enum"])
             else:
-                self.assertEqual(poll["inputRequests"], {})
+                self.assertNotIn("inputRequests", poll)
                 legacy = present_protocol(poll, "v0.4-full")
                 current = present_protocol(poll, "full")
                 self.assertIn("codex_review_request mode=details", legacy["statusMessage"])
