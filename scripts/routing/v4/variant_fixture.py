@@ -113,6 +113,7 @@ def prepare(f, case):
         for n in range(1, v["registered"]):
             path = f.project.parent / f"existing-{n}"
             path.mkdir()
+            f.path_aliases[str(path)] = f"/fixture/existing-{n}"
             f.path_aliases[f.service.register_project(path)["id"]] = f"existing-project-{n}"
     if "tasks" in v:
         for i in range(3 if case == "RT-02" else 2, v["tasks"] + 1):

@@ -13,7 +13,7 @@ from ..study_replay import native_calls
 from ..study_trial import CommandAdapter
 from . import gold
 from .catalog import require
-from .design import driver_sha256, positive, sha
+from .design import driver_sha256, sha
 from .transcript import Transcript
 
 
@@ -39,7 +39,9 @@ async def adapter_session(executable, expected):
 
 
 async def interact(trial, fixture, observed, command):
-    start = time.monotonic_ns()
+    # On Windows Python 3.11 the monotonic timer can tick more slowly than
+    # an entire scripted decision. Use the performance counter throughout.
+    start = time.perf_counter_ns()
     async with adapter_session(command, trial.manifest["driver_sha256"]) as choose:
         while not trial.termination:
             try:
@@ -49,14 +51,15 @@ async def interact(trial, fixture, observed, command):
                     raise
                 choose.fail("invalid_response")
                 break
-            call = trial.step(response, time.monotonic_ns() - start)
+            call = trial.step(response, time.perf_counter_ns() - start)
             if call is not None:
                 offset = len(fixture.native)
                 result = await gold.dispatch(trial.cid, trial.current, fixture, call)
                 await fixture.settle(offset)
                 observed.collect(len(trial.calls) + 1)
                 trial.observe(call, {**call, "result": result, "native": native_calls(fixture.native[offset:])})
-        elapsed = time.monotonic_ns() - start
+        elapsed = time.perf_counter_ns() - start
+        trial.check_clock(elapsed)
     return choose.adapter_exit if choose else None, elapsed
 
 
@@ -192,7 +195,7 @@ class Replay:
         require(next(calls, None) is None, "Unrecorded extra call")
         t.finish(record["adapter_exit"])
         elapsed = record["elapsed_ns"]
-        require(positive(elapsed) and (not t.steps or elapsed >= t.steps[-1]["elapsed_ns"]), "Invalid elapsed time")
+        t.check_clock(elapsed)
         if t.command:
             require(t.session not in self.sessions and self.receipts.isdisjoint(t.receipt_ids),
                     "Reused model session or provider usage")

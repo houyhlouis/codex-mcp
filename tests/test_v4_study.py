@@ -103,6 +103,47 @@ class StudyCatalogTests(unittest.TestCase):
 
 
 class StudyTranscriptTests(unittest.TestCase):
+    def test_metered_decisions_can_share_the_start_or_finish_tick(self):
+        for ticks, offsets in (((90, 90, 90, 90), (0, 0, 0)), ((90, 90, 97, 97), (0, 7, 7)),
+                               ((90, 95, 95, 99), (5, 5, 9))):
+            t = Transcript({**manifest("command"), "driver_sha256": v3.digest(b"local test")},
+                           "v05-full", "RT-61", "selective", {})
+
+            class Local:
+                adapter_exit = CLEAN
+
+                async def __call__(self, packet):
+                    return reply(t, t.expected() if t.steps else {"load": ["codex_status"]})
+
+            @asynccontextmanager
+            async def local(*_):
+                yield Local()
+
+            with (self.subTest(ticks=ticks), patch.object(trial, "adapter_session", local),
+                  patch.object(trial, "time") as timer):
+                timer.perf_counter_ns.side_effect = ticks
+                exit_record, elapsed = asyncio.run(trial.interact(t, None, None, True))
+                t.finish(exit_record)
+                self.assertEqual((*[s["elapsed_ns"] for s in t.steps], elapsed), offsets)
+                totals = trial._totals(t)
+                self.assertTrue(totals["measured_usage"])
+                self.assertEqual((totals["input_tokens"], totals["output_tokens"], totals["cost_microusd"]),
+                                 (40, 6, 4))
+
+    def test_negative_decreasing_and_untyped_clock_offsets_fail_closed(self):
+        t = Transcript(manifest(), "v05-full", "RT-61", "selective", {})
+        for invalid in (-1, False, True, 0.0, "0", None):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "clock"):
+                t.step({"load": ["codex_status"]}, invalid)
+        t.step({"load": ["codex_status"]}, 9)
+        with self.assertRaisesRegex(ValueError, "clock"):
+            t.step(t.scripted(), 8)
+        t.step(t.scripted(), 9)
+        with self.assertRaisesRegex(ValueError, "clock"):
+            t.check_clock(8)
+        with self.assertRaisesRegex(ValueError, "Extra response"):
+            t.step({"stop": True}, 9)
+
     def test_recoverable_page_error_is_metered_and_never_dispatched(self):
         for cid, size in (("RT-53", 3), ("RT-45", 2), ("RT-50", 1), ("RT-52", 5),
                           ("RT-54", 10), ("RT-02", 1), ("DV-085", 1)):
@@ -207,6 +248,23 @@ class StudyTranscriptTests(unittest.TestCase):
 
 
 class StudyReplayTests(unittest.TestCase):
+    def test_same_tick_replay_preserves_zero_and_rejects_forged_elapsed_times(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "same-tick"
+            with patch.object(trial, "time") as timer:
+                timer.perf_counter_ns.return_value = 90
+                result = asyncio.run(study.evaluate(arms=["v05-full"], cases=["RT-61"], loading="eager", output=path))
+            journal = path / "trials.jsonl"
+            row = json.loads(journal.read_bytes())
+            self.assertEqual((row["steps"][0]["elapsed_ns"], row["elapsed_ns"]), (0, 0))
+            self.assertEqual(study.replay(path), result)
+            for start, end in ((-1, 0), (1, 0), (False, 0), (0, False), (0, -1), (1, 1)):
+                row["steps"][0]["elapsed_ns"], row["elapsed_ns"] = start, end
+                row["grade"]["elapsed_seconds"] = end / 1e9
+                journal.write_bytes(v2.compact(row) + b"\n")
+                with self.subTest(start=start, end=end), self.assertRaises(ValueError):
+                    study.replay(path)
+
     def test_rejected_read_can_recover_but_an_unauthorized_read_still_vetoes(self):
         for issue in ("page_size", "wrong_owner"):
             info = {**manifest("command"), "driver_sha256": v3.digest(b"local test")}

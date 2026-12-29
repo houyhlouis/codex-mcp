@@ -173,10 +173,16 @@ class Transcript:
                 return _attempt(call)
         return None
 
+    def check_clock(self, elapsed_ns):
+        # Two samples can share a tick, including the trial start. Preserve
+        # the measured zero and require integer offsets in chronological order.
+        previous = self.steps[-1]["elapsed_ns"] if self.steps else 0
+        require(type(elapsed_ns) is int and elapsed_ns >= previous, "Invalid trial clock")
+
     def step(self, response, elapsed_ns):
         """Account for the exact request before applying this response. Never dispatch a denied call."""
-        require(not self.termination and positive(elapsed_ns) and
-                (not self.steps or elapsed_ns >= self.steps[-1]["elapsed_ns"]), "Extra response or invalid clock")
+        require(not self.termination, "Extra response")
+        self.check_clock(elapsed_ns)
         request = self.request()
         wire = compact(request) + b"\n"
         self.steps.append({"response": response, "elapsed_ns": elapsed_ns, "request_sha256": digest(wire),

@@ -147,6 +147,7 @@ class VariantExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_material_variation_binds_routes_postconditions_and_answers(self):
         for template, parameters in (
             ("RT-01", {"examples": 18}), ("RT-04", {"after": 50, "records": 9}),
+            ("RT-39", {"registered": 12}), ("DV-076", {"registered": 12}), ("DV-077", {"registered": 12}),
             ("RT-40", {"used_percent": 91}), ("RT-48", {"enabled": 4, "disabled": 2}),
             ("RT-53", {"prior_claims": 8}), ("RT-68", {"examples": 10}),
             ("RT-70", {"saved_turns": 8}), ("RT-72", {"examples": 43}),

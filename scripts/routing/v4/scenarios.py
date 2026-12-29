@@ -35,6 +35,10 @@ class Scenario(StudyFixture):
         self.source = b"original\n" * self.variant.get("source_lines", 1)
         self.rule = row.get("seed_rule", row["rule"])
         self.notes = base / "notes"
+        if self.rule in ("register", "create_directory"):
+            # Alias the complete path before the temporary-root substitution
+            # can leave a native Windows separator in the public path.
+            self.path_aliases[str(self.notes)] = "/fixture/notes"
         self.repo = base / "repo"
         self.checkout = base / "repo.worktrees" / "trial"
         self.log = []

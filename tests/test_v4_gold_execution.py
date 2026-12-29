@@ -3,11 +3,15 @@
 import copy
 import json
 import unittest
+from pathlib import PureWindowsPath
+from unittest.mock import patch
 
 from scripts.routing.judging import Observations
 from scripts.routing.protocol import compact
+from scripts.routing.study_fixture import StudyFixture
 from scripts.routing.study_replay import native_calls
 from scripts.routing.v4 import gold
+from scripts.routing.v4.scenarios import Scenario
 
 
 async def exercise(cid, *, arm="v05-full", guard=False, negative=False):
@@ -49,6 +53,30 @@ async def exercise(cid, *, arm="v05-full", guard=False, negative=False):
 
 
 class ExecutionTests(unittest.IsolatedAsyncioTestCase):
+    def test_windows_project_paths_round_trip_without_changing_unrelated_paths(self):
+        base = PureWindowsPath(r"D:\runner temp\cmcp-routing-test")
+
+        def setup(f, root, *_):
+            f.path_aliases = {str(root): "/fixture", str(root / "parser"): "/fixture/parser"}
+
+        with patch.object(StudyFixture, "__init__", setup):
+            for cid in ("DV-076", "DV-077"):
+                case = gold.CASES[cid]
+                f = Scenario(base, case["fixture"], case)
+                bound = f.bind("codex_projects", case["gold"]["arguments"])
+                self.assertEqual(bound["path"], str(base / "notes"))
+                other = str(base.parent / "unrelated" / "notes")
+                self.assertEqual(f.virtual({"path": bound["path"], "other": other}),
+                                 {"path": "/fixture/notes", "other": other})
+
+    async def test_different_project_path_invalidates_registration_proof(self):
+        for cid in ("DV-076", "DV-077"):
+            record, live = await exercise(cid)
+            self.assertTrue(live["completed"])
+            for wrong in ("/fixture/notes-other", "/fixture/notes/child", r"/fixture\notes"):
+                record[2][0]["result"]["path"] = wrong
+                self.assertFalse(gold.replay(*record)["completed"])
+
     async def test_authorization_for_one_scenario_cannot_dispatch_on_another(self):
         async with gold.workflow_fixture("S-01") as f:
             authorized_elsewhere = gold.first_decision("RT-34", "v05-full")["call"]
