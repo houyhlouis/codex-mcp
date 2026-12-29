@@ -1,0 +1,117 @@
+"""Stage 0 reproductions for v0.5.0. Reverse the defect assertions with the Stage 1 fixes."""
+
+import json
+
+from codex_local_mcp.protocol_tasks import read_execution
+from codex_local_mcp.retention import Retention
+from codex_local_mcp.tools import dispatch
+from tests.test_execution_results import ExecutionResultHarness
+
+
+class AuditExecutionTest(ExecutionResultHarness):
+    async def test_r1_parent_question_advertises_an_empty_input_round(self):
+        record = await self.create("parent")
+        task = record["bridge_task_id"]
+        await self.until(task, ("waiting",))
+        request, = self.service.requests(task)
+        poll = await self.tasks.get(record["id"], form=True)
+        detail, = poll["_meta"]["codex-local-mcp/pendingRequests"]
+        self.assertEqual((detail["task_id"], detail["pending_request_id"]), (task, request["id"]))
+        self.assertEqual(detail["kind"], "parent_question")
+        self.assertIn("codex_respond", detail["next_step"])
+        self.assertNotIn("input_key", detail)
+        # Codex 0.180.0 requires a nonempty inputRequests map for this status.
+        self.assertEqual((poll["status"], poll["inputRequests"]), ("input_required", {}))
+
+    async def test_r1_formless_poll_advertises_an_empty_input_round(self):
+        record = await self.create("approval")
+        await self.until(record["bridge_task_id"], ("waiting",))
+        passive = await self.tasks.get(record["id"], form=False)
+        detail, = passive["_meta"]["codex-local-mcp/pendingRequests"]
+        self.assertEqual(detail["kind"], "command_approval")
+        self.assertEqual((passive["status"], passive["inputRequests"]), ("input_required", {}))
+
+        # The same request is actionable when the client supports forms.
+        active = await self.tasks.get(record["id"], form=True)
+        issued, = active["_meta"]["codex-local-mcp/pendingRequests"]
+        self.assertEqual(issued["pending_request_id"], detail["pending_request_id"])
+        self.assertEqual(active["status"], "input_required")
+        self.assertEqual(active["inputRequests"][issued["input_key"]]["method"], "elicitation/create")
+
+    async def miss_completion(self, record, items, *, later=None, summary=None):
+        # Reopen SQLite with the fake app server still offline. Advance only its
+        # saved history, leaving the bridge's last observed turn untouched.
+        await self.reopen()
+        self.assertFalse(self.service.backend.alive)
+        self.assertEqual(self.service.lifecycle.turn(record["bridge_task_id"], record["turn_id"])["status"],
+                         "inProgress")
+        path = self.state / "fake-history.json"
+        history = json.loads(path.read_bytes())
+        turns = history[record["thread_id"]]["turns"]
+        first, = turns
+        self.assertEqual(first["id"], record["turn_id"])
+        first.update(status="completed", items=items)
+        if summary is not None:
+            # The fixture chooses this subset only for itemsView=summary.
+            first.update(itemsView="summary", summary=summary)
+        if later:
+            turns.append(later)
+        path.write_text(json.dumps(history), encoding="utf-8")
+
+    async def resume(self, record, key):
+        return await dispatch(self.service, "codex_resume",
+                              {"task_id": record["bridge_task_id"], "operation_id": key})
+
+    async def test_r2_missed_completion_stays_working_after_a_later_turn_and_two_resumes(self):
+        record = await self.create("hold")
+        task, turn = record["bridge_task_id"], record["turn_id"]
+        first = {"type": "agentMessage", "id": "answer-a", "phase": "final_answer", "text": "Answer A"}
+        second = {**first, "id": "answer-b", "text": "Answer B"}
+        later = {"id": "turn-b", "status": "completed", "items": [second]}
+        await self.miss_completion(record, [first], later=later)
+        for key in ("resume", "resume-again"):
+            resumed = await self.resume(record, key)
+            self.assertEqual((resumed["turn_id"], resumed["turn_status"], resumed["summary"]),
+                             (later["id"], "completed", second["text"]))
+            history = await dispatch(self.service, "codex_history", {"task_id": task})
+            self.assertEqual([(row["id"], row["status"], row["items"][-1]["text"]) for row in history["data"]],
+                             [(turn, "completed", first["text"]), (later["id"], "completed", second["text"])])
+            self.assertEqual(self.service.lifecycle.turn(task, turn)["status"], "inProgress")
+            poll = await self.tasks.get(record["id"])
+            self.assertEqual((poll["taskId"], poll["status"], poll["ttlMs"]), (record["id"], "working", None))
+            self.assertNotIn("statusMessage", poll)
+            self.assertNotIn("result", poll)
+
+        future = record["created_at"] + 10 * 365 * 86400
+        self.assertEqual(read_execution(self.store, record["id"], now=future)["state"], "working")
+        self.assertFalse(self.store.claims(task_id=task))
+        self.assertIsNotNone(self.store.db.execute("SELECT 1 FROM turn_results WHERE task_id=? AND turn_id=?",
+                                                   (task, later["id"])).fetchone())
+        counts = Retention(self.store, clock=lambda: future).plan(1)["counts"]
+        self.assertEqual((counts["execution_metadata"], counts["turn_results"]), (0, 0))
+
+    async def test_r5_final_answer_recovered_but_execution_pins_progress_across_restart(self):
+        record = await self.create("hold")
+        interim = {"type": "agentMessage", "id": "message", "phase": "commentary", "text": "Working on checks"}
+        final = {**interim, "id": "final", "phase": "final_answer", "text": "All checks passed"}
+        await self.event(record, "item/completed", item=interim, completedAtMs=1)
+        await self.miss_completion(record, [interim, final], summary=[])
+        resumed = await self.resume(record, "resume")
+        self.assertEqual((resumed["turn_id"], resumed["summary"]), (record["turn_id"], final["text"]))
+        self.assertEqual(resumed["projection_sources"]["summary"]["source"], "native_history")
+        history = await dispatch(self.service, "codex_history", {"task_id": record["bridge_task_id"]})
+        header, = history["data"]
+        self.assertEqual((header["id"], header["itemsView"], header["items"]), (record["turn_id"], "summary", []))
+        items = await dispatch(self.service, "codex_history", header["items_read"])
+        self.assertEqual([row["item"] for row in items["data"]], [interim, final])
+
+        poll = await self.tasks.get(record["id"])
+        result = self.content(record, poll)
+        self.assertEqual(result["summary"], interim["text"])
+        self.assertFalse(result["summary_truncated"])
+        self.assertFalse(result["evidence_complete"])
+        later = await self.create("hold", task_id=record["bridge_task_id"])
+        self.assertNotEqual(later["turn_id"], record["turn_id"])
+        self.assertEqual(await self.tasks.get(record["id"]), poll)
+        await self.reopen()
+        self.assertEqual(await self.tasks.get(record["id"]), poll)

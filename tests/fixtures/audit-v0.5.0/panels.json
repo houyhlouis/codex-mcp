@@ -1,0 +1,685 @@
+{
+  "source_url": "https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema",
+  "html_sha256": "811a216f09a4f17d4b7d0d776bb2f02cd32199f17bf3686946b49c9183fd64f9",
+  "rendered_at": "2026-12-29T15:45:29.901Z",
+  "profile": "full",
+  "protocol": "2025-11-25",
+  "capabilities": {
+    "tools": {
+      "listChanged": false
+    }
+  },
+  "prompts": null,
+  "resources": null,
+  "fields": [
+    "name",
+    "title",
+    "description",
+    "inputSchema",
+    "outputSchema",
+    "annotations"
+  ],
+  "catalog_sha256": "2896edded82960622c7dd0ee86dca3a167de16ba4825b37d92370d166cf2987b",
+  "sorted_catalog_sha256": "54998523d31755149da2e2d222668bdc194a390b1abf9a5afe0ffdb2d5dafd5a",
+  "instructions_sha256": "b2a5425f894013724f7bed1d75c2942ac8a65eee87cd86f484ddeb6cc55dd1d4",
+  "scored_at_as_displayed": "2026-12-28T10:50:24.132236Z",
+  "schema_version_observed": "v0.5.0",
+  "timezone": "UTC",
+  "scored_commit": null,
+  "scored_tool_count": 29,
+  "overall_score": 3.0,
+  "overall_grade": "B",
+  "server_dimensions": {
+    "Disambiguation": 3,
+    "Naming Consistency": 4,
+    "Tool Count": 3,
+    "Completeness": 4
+  },
+  "assessment_sha256": "59f78c815249a68ed3e45949e48cb1d66325c14843fcd15667aaa4b1273f2237",
+  "definition_quality": [
+    "C",
+    2.8
+  ],
+  "coherence": [
+    "A",
+    3.5
+  ],
+  "mean": 3.1,
+  "minimum": 2.3,
+  "tools": {
+    "codex_compact": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 2
+      },
+      "assessment_sha256": "2f875b8b3f64bebfd750824bddcd9171141dff0bab42e7f186404c4f6b036d88",
+      "flags": [
+        "contextual_completeness",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "5245c81f88f16b7270d76146278c9500f43ae07033fd3df4854b7317add8d2e3",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "265f100eae393055efe88dad1f0298d1a5a9f3d94fcfca42d08481307959eb8d",
+      "rendered_at": "2026-12-29T15:45:31.133Z"
+    },
+    "codex_delete": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "b842abe98c28856362ccebe4073220028d58a61ae0ea9db7a785898eafee1996",
+      "flags": [],
+      "descriptor_sha256": "17b256f20cb705c550740218fab7d2c8362f958f87a57784364951cfbdb466f6",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "48bbddb8c9fe984649344ec2dd4b3c9d090a3558ba8a137d10ef14667d1ac0d4",
+      "rendered_at": "2026-12-29T15:45:32.345Z"
+    },
+    "codex_events": {
+      "grade": "C",
+      "score": 2.4,
+      "dimensions": {
+        "Purpose": 2,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "57f9a5b09bf5a20fb810aa993b9594c7f8970a0795da73168f8245c45e7cb730",
+      "flags": [
+        "contextual_completeness",
+        "purpose_clarity",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "14077dc7488eab38ccd5fc4f8d42b2e159fad20d28295e52e1c2867082cb9a5b",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "9027cdef9131aecdc2bc74203019909896956b71d980e60eec0d010fb0c99177",
+      "rendered_at": "2026-12-29T15:45:33.549Z"
+    },
+    "codex_evidence": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "78c842eefbdaf849002c1c852ca1d6c5c2e11f78c06f8a2ae9f79a1f899eec92",
+      "flags": [],
+      "descriptor_sha256": "d6e42cfcdadf749e32108b8b9111fb339f60a95ecf487f0e3f11435b67178d47",
+      "change": "added",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "72cf904ad829c2def91bc78d914b2636f15780dc8edaf7a3f9f139dd63bfc448",
+      "rendered_at": "2026-12-29T15:45:34.861Z"
+    },
+    "codex_fork": {
+      "grade": "B",
+      "score": 3.2,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 5,
+        "Completeness": 3
+      },
+      "assessment_sha256": "0e67dde0bd3a09f05c53f05390b479d5bb74eaa92bf0e713d2669d8b7bb51d40",
+      "flags": [],
+      "descriptor_sha256": "522527c1719dc7e0a3f2bf57045aa90e5d3eba5b9247baf188402c73fdad0e68",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "5dff8504e66df6fddc12f702072330b76de4b36a8fa5de5dbf17db28ac1ec232",
+      "rendered_at": "2026-12-29T15:45:36.025Z"
+    },
+    "codex_get": {
+      "grade": "C",
+      "score": 2.7,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "f906c0484140aa31c148476988b78adab2393a6314d216be572f3e1ab09d6992",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness"
+      ],
+      "descriptor_sha256": "54617618361feb85b470871d9c08823cb7c88701722c25c449a65896c0b4f392",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "750ad7397887aace7f943443804ab4839cc3e5ef9a2a6d7c820bfff3e616a8f7",
+      "rendered_at": "2026-12-29T15:45:37.245Z"
+    },
+    "codex_goal": {
+      "grade": "C",
+      "score": 2.4,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 2,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "19a8f57019f32134211dda4835ee37588c2e29c581396a34f8c8bd929a2db128",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness",
+        "parameter_semantics",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "497fa0b60c739c1d2c556c68cae728b524c8abce7b05c93019a73fb3194c6128",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "35f838aedbe0591ff79d4b194b2a266548e790450e67264ccbdd18cbca5b5090",
+      "rendered_at": "2026-12-29T15:45:38.509Z"
+    },
+    "codex_history": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "5dddd46849db753bec3c66de4fca08be4ef6b121d71cc0f96f9ae97704bd764d",
+      "flags": [],
+      "descriptor_sha256": "9f20332a6836abb519b1ea22d6d4dac741766234a152b0b643b780a1d0c9529d",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "3244ac6794c6f93b85c7db1e7896cf1844a5401425f7abb23db06d44834172ec",
+      "rendered_at": "2026-12-29T15:45:39.773Z"
+    },
+    "codex_import": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "10faf7b9bd177cb500bbafa2ce074df714d8246377e9045f2742b31fc9fb4040",
+      "flags": [],
+      "descriptor_sha256": "73397e2545a31131eb1d371c4bd8a82c8cb41a846963606c2866041c66508956",
+      "change": "added",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "ab8a1e4e641e21eaca1bbe00c3388c3e5d1b137cd9970a6420287ce7cd4b8f26",
+      "rendered_at": "2026-12-29T15:45:40.973Z"
+    },
+    "codex_interrupt": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "5abf687d85dd2a5293ab9adcc4e2b25872d319612d320ae4c3970eec31f0165a",
+      "flags": [],
+      "descriptor_sha256": "c6a2b98d6f666b9b045191e1ad16956c62436bcebdaa25148c358a5a9b57e6c0",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "8b9eb35602ec156d202afbadc76c698cce5b9115db7b9883a2198a501365dd69",
+      "rendered_at": "2026-12-29T15:45:42.144Z"
+    },
+    "codex_list": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "c5c7608170cc981b6d218a359d17e19f029ee0a8cea5b80a2b9731963f318049",
+      "flags": [],
+      "descriptor_sha256": "d07d311366943426c95f35027b1887f289cd807cac5356e150776a17c68db9c2",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "e746ed7dd1b7d85d9fd2669ba5450bc448a7c7805b7b1a66c28790d06ea7ae98",
+      "rendered_at": "2026-12-29T15:45:43.342Z"
+    },
+    "codex_options": {
+      "grade": "C",
+      "score": 2.4,
+      "dimensions": {
+        "Purpose": 2,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 2,
+        "Completeness": 2
+      },
+      "assessment_sha256": "159fd7c42ab49ad8f1e64470f78210302bcd5a1ad5fd935535acdfaff4852adf",
+      "flags": [
+        "conciseness_structure",
+        "contextual_completeness",
+        "purpose_clarity",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "61e3b6b8e565e329c536404e8ddff3b8d78b155920d20a2f812162b092624d65",
+      "change": "added",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "747379253edb12d326660e843d5f1cb1a586e2b3fb58532eb994aa44f0bc9881",
+      "rendered_at": "2026-12-29T15:45:44.563Z"
+    },
+    "codex_organize": {
+      "grade": "A",
+      "score": 4.0,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 5,
+        "Completeness": 4
+      },
+      "assessment_sha256": "41e9fd5251474929263c406eae09092ff3cf6c92a8b11c05fddd3ea9b8cca588",
+      "flags": [],
+      "descriptor_sha256": "1bd1d6976c7146b5e3513ffd903cd37fb1b0180b2ac1a6495d6e27d60135ddcd",
+      "change": "added",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "932794583da1c68e608bf2edc0525e5d66366efff5085a89f8b14e8eb7d5a0d2",
+      "rendered_at": "2026-12-29T15:45:45.879Z"
+    },
+    "codex_plans": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 2
+      },
+      "assessment_sha256": "87020fa15fe497d2a0dac2defda262801becd43e102141d1944b6d019bd61838",
+      "flags": [
+        "contextual_completeness",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "ddb889bf0eb983130ecb413ddc12304c8dc2b5298a0dd0c83f56facbceea5efa",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "b30ebbe42c3df9d8f51946826ddd3913878233311852eb728c56e6639553bc43",
+      "rendered_at": "2026-12-29T15:45:47.191Z"
+    },
+    "codex_projects": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 3
+      },
+      "assessment_sha256": "ac8388e46ece02c7dc4facb20bbdd91f9f9db70b56b2ef90c443057af7bdf11a",
+      "flags": [
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "695a454a4b02db3635126bca9e5901bebfab4b379c4ae618c1a6ad4307655464",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "47f362e43ee77d4f30324ed9c62b6568fed16694b8a38f45bc203759476c9fb6",
+      "rendered_at": "2026-12-29T15:45:48.473Z"
+    },
+    "codex_prompt_human": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 5,
+        "Usage Guidelines": 4,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "03bb47fa2dd125ebd4f7df9a5126a0dd97e96c6ec905a587bdc9a0d7cefa84ee",
+      "flags": [
+        "behavioral_transparency"
+      ],
+      "descriptor_sha256": "f6f43ddfc97b8eebaf74f7ccbd8b50ca60e1c1666163f944e40d4574229cf3a3",
+      "change": "added",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "7a918b4aca4e2924fc6ee1bee2bb825b0f080912e1647aee7510ed33f22f1d78",
+      "rendered_at": "2026-12-29T15:45:49.706Z"
+    },
+    "codex_queue": {
+      "grade": "C",
+      "score": 2.9,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "6d466f6d2560b6432410e0e0c38f2439b9a0820e993e12463055d8d88ac4ebbd",
+      "flags": [
+        "contextual_completeness"
+      ],
+      "descriptor_sha256": "c74c10fc99e67cec2e9808ade087ba5e32f1b64371dfb5b995d28a0564a6e854",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "e5438dd170eab282003b27733ab717b3f86157951d48e7b3f3936002de11e968",
+      "rendered_at": "2026-12-29T15:45:51.039Z"
+    },
+    "codex_requests": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "30114fa7a75ac996f60321d262039fd0471ec75505350e9c403524dda9657fe3",
+      "flags": [],
+      "descriptor_sha256": "ff548328ea79ad8424eaf35a257367112f7d19ce55f1f0add3ac1af10a995b17",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "d04add517375ebeaecc9ca71ee9372d472d0e5810c4b42611108ed73b783eac5",
+      "rendered_at": "2026-12-29T15:45:52.508Z"
+    },
+    "codex_respond": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "8040fe793e63f47b1e9091f6d4b63181a3aeec02176fc967ad78a877f7af8d5f",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "72d9cb8667abe54367af67979ce33a79a0948e2f95770615a97983d060f470d4",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "77383d93472a0e241d980df3cdb49d6821f408425dc10fac27c8b711289ee418",
+      "rendered_at": "2026-12-29T15:45:53.861Z"
+    },
+    "codex_resume": {
+      "grade": "C",
+      "score": 2.6,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 2
+      },
+      "assessment_sha256": "7a9b5be870ef584655d71713f0bb0eb83da408dec9d798de83cdd3f11088d561",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "fa65b08592f917cdedfae88bf8a53e1a19be5efc16a78d3a654f9e2597f160a6",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "8c61533d13727296570a242e327523cc25c3061207f8b98a841ade1cc12eeb84",
+      "rendered_at": "2026-12-29T15:45:55.209Z"
+    },
+    "codex_revert": {
+      "grade": "A",
+      "score": 3.9,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 4
+      },
+      "assessment_sha256": "6f1143cf673d1006e5bd2e9f42ac7874643d461881fc39f72f6abac1176e11e5",
+      "flags": [],
+      "descriptor_sha256": "d96f69dbbe19f2f13afcd16934e5e6eabdfdfd31b3e874117108b5aa410d4dea",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "fe6401beaebfae5234c0200b1631493e5fa1392d92e763a8a2c5dd8bab88d6a1",
+      "rendered_at": "2026-12-29T15:45:56.670Z"
+    },
+    "codex_review": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 4
+      },
+      "assessment_sha256": "95e8358d925375199c37f742f6c1d7ae3293e88be1e29d21f0f62613726d3d88",
+      "flags": [],
+      "descriptor_sha256": "c11687316ddb02146ed6dba42ac455f578c870ff6ec7e229acb094e6342a8ba5",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "ee2706a4871dbe7f740bcfb105f158b8c9e3e565097eca129d8c8da56df3faef",
+      "rendered_at": "2026-12-29T15:45:57.940Z"
+    },
+    "codex_send": {
+      "grade": "C",
+      "score": 2.7,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "353c9d7e9946b293e7754735af6e06242f8f75ec5fa7aca5ae5194f8b289410b",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness"
+      ],
+      "descriptor_sha256": "22fa77d9bc91a67c83f27885adc7285a1b0b541f89c5d3a5860f9a20bf04b165",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "3ef71b22e9db11bba98dca962eaa834345a223bce385286aa3218dd0d2269382",
+      "rendered_at": "2026-12-29T15:45:59.277Z"
+    },
+    "codex_settings": {
+      "grade": "C",
+      "score": 2.3,
+      "dimensions": {
+        "Purpose": 2,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "80200617283145143bedea491ad47974c459f5dcdf21d04eeceb3f7ff102d30c",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness",
+        "purpose_clarity",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "5778ea51243f31a4cb5cf9c2da49367cde870bf51dc8fe53b21184372f71dd53",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "6d4bc90d5333a7d17146c25bc9c5d4a7b818cbb17ae82dbaf0c4d949d9f438a7",
+      "rendered_at": "2026-12-29T15:46:00.579Z"
+    },
+    "codex_start": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      },
+      "assessment_sha256": "820bd63e8ce6c412ee974cca87875633f3f27374e6715f1bf0e59e8d039e6d36",
+      "flags": [
+        "behavioral_transparency"
+      ],
+      "descriptor_sha256": "5cb04211586ab7ce25a2edb4a5f9518ee0ceef99db43aa933ce7bfc65d9c62fb",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "cbad421564f98cb87261f531d04560fee8475130e33ffab6731a42bb0494b8d3",
+      "rendered_at": "2026-12-29T15:46:01.877Z"
+    },
+    "codex_status": {
+      "grade": "A",
+      "score": 3.5,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 4
+      },
+      "assessment_sha256": "4ad52ad544f99bef9ac8e22bb10e0ccfe99a8c34c9a745673a138e5cafd2a48b",
+      "flags": [],
+      "descriptor_sha256": "c36f3964dcd47abf6c722307c79132f8a23d0cdefd3af91eacf702444c602c1f",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "8e64c46be504f8a59c285c31eca6a0edaa6d5aeec22a483af824d8882804bf3d",
+      "rendered_at": "2026-12-29T15:46:03.249Z"
+    },
+    "codex_subagents": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 4
+      },
+      "assessment_sha256": "851d480cf8fcfe727a947251d151ea6b707f35e13655686f25477e502d07213f",
+      "flags": [],
+      "descriptor_sha256": "d0620422732b2a0ec22a6735c8441799ecacdc448cfe8a706464f10a49044688",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "884dcab279f07762942f1bb0f4bb23960c62347ed19231a5796f33985e85d37b",
+      "rendered_at": "2026-12-29T15:46:04.441Z"
+    },
+    "codex_terminals": {
+      "grade": "C",
+      "score": 2.5,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "8b3120364ba7dc7e16e6d6ee0f42d980f33d629edb07eb16b059418f911badff",
+      "flags": [
+        "behavioral_transparency",
+        "contextual_completeness",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "569c97fef4b57e992ee725971ac555ff90057e35e23dea78b7b975049a4f37a2",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "1ef2a2b2d87a74bc6d11f4ae103bd910a72bbbcc9544c36469872f74cd0c713a",
+      "rendered_at": "2026-12-29T15:46:05.785Z"
+    },
+    "codex_worktrees": {
+      "grade": "C",
+      "score": 2.7,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      },
+      "assessment_sha256": "30685b61de549d874899dc0ccb63d17890366b62702777a5c720967ff68bae5e",
+      "flags": [
+        "contextual_completeness",
+        "usage_guidelines"
+      ],
+      "descriptor_sha256": "db7a462235f86e51974168a854ab4ffe7cbe2785af6059388f838da6a9683dff",
+      "change": "changed",
+      "observed_at": "2026-12-28T10:40:20.197521Z",
+      "release_version": "0.5.0",
+      "html_sha256": "7c5a0f727c3f3143679f00d269814adb7b7399940611158746dd9b39121cdff3",
+      "rendered_at": "2026-12-29T15:46:06.972Z"
+    }
+  }
+}

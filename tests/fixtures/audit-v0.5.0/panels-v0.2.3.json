@@ -1,0 +1,427 @@
+{
+  "provenance": "Transcribed from the supplied 2026-12-29 roadmap, section 1 and Appendix A. The saved PDF reports the rounded mean tool score. The November audit gives the server composite. The original reports were not reread for this freeze.",
+  "source_sha256": {
+    "codex-mcp-audit-and-roadmap-v0.6.0.md": "1a21ce4a177e5d80a7714b0c5a4a55897f0796131e207688b2f4947bd0b19eb4"
+  },
+  "audit": "https://drive.google.com/file/d/1uSRbXqZbQ9i2wgydTJB613Vg5mMkUmqw/view",
+  "pdf_page_2": "https://drive.google.com/file/d/1bSu6uQomnXrwZt86WUlTygriekqcxqPI/view",
+  "profile": "full",
+  "scored_at_as_displayed": "2026-11-20 15:32",
+  "timezone": "UTC",
+  "scored_commit": null,
+  "protocol": null,
+  "overall_grade": "B",
+  "overall_score": 3.0,
+  "mean": 3.3,
+  "server_dimensions": null,
+  "tools": {
+    "codex_archive": {
+      "grade": "A",
+      "score": 3.8,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 5,
+        "Completeness": 4
+      }
+    },
+    "codex_capabilities": {
+      "grade": "C",
+      "score": 2.6,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 2
+      }
+    },
+    "codex_compact": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_delegate": {
+      "grade": "B",
+      "score": 3.0,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 2
+      }
+    },
+    "codex_delete": {
+      "grade": "A",
+      "score": 3.8,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 5,
+        "Completeness": 4
+      }
+    },
+    "codex_diff": {
+      "grade": "A",
+      "score": 3.7,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 4
+      }
+    },
+    "codex_events": {
+      "grade": "B",
+      "score": 3.3,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 4
+      }
+    },
+    "codex_fork": {
+      "grade": "A",
+      "score": 4.0,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 5,
+        "Completeness": 4
+      }
+    },
+    "codex_get": {
+      "grade": "C",
+      "score": 2.6,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 2,
+        "Conciseness": 3,
+        "Completeness": 2
+      }
+    },
+    "codex_goal": {
+      "grade": "A",
+      "score": 4.1,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 4,
+        "Parameters": 4,
+        "Conciseness": 5,
+        "Completeness": 4
+      }
+    },
+    "codex_history": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 2,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_interrupt": {
+      "grade": "A",
+      "score": 3.8,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 5,
+        "Completeness": 4
+      }
+    },
+    "codex_list": {
+      "grade": "B",
+      "score": 3.2,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_models": {
+      "grade": "B",
+      "score": 3.3,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 4,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_plans": {
+      "grade": "A",
+      "score": 3.7,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 4,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_projects": {
+      "grade": "B",
+      "score": 3.3,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 2,
+        "Parameters": 4,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_queue": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 2,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 4,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_rename": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 2
+      }
+    },
+    "codex_requests": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 4
+      }
+    },
+    "codex_respond": {
+      "grade": "A",
+      "score": 3.8,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_resume": {
+      "grade": "B",
+      "score": 3.1,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_revert": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_review": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_review_request": {
+      "grade": "C",
+      "score": 2.2,
+      "dimensions": {
+        "Purpose": 2,
+        "Usage Guidelines": 2,
+        "Behavior": 2,
+        "Parameters": 2,
+        "Conciseness": 3,
+        "Completeness": 3
+      }
+    },
+    "codex_send": {
+      "grade": "B",
+      "score": 3.1,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 2,
+        "Conciseness": 4,
+        "Completeness": 2
+      }
+    },
+    "codex_sessions": {
+      "grade": "C",
+      "score": 2.9,
+      "dimensions": {
+        "Purpose": 2,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 4,
+        "Conciseness": 4,
+        "Completeness": 2
+      }
+    },
+    "codex_settings": {
+      "grade": "A",
+      "score": 3.6,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_skills": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 4,
+        "Behavior": 3,
+        "Parameters": 2,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_start": {
+      "grade": "B",
+      "score": 3.4,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 4,
+        "Parameters": 2,
+        "Conciseness": 5,
+        "Completeness": 2
+      }
+    },
+    "codex_status": {
+      "grade": "B",
+      "score": 3.0,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 2,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_subagents": {
+      "grade": "C",
+      "score": 2.8,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 3,
+        "Completeness": 3
+      }
+    },
+    "codex_terminals": {
+      "grade": "B",
+      "score": 3.1,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 2,
+        "Behavior": 3,
+        "Parameters": 4,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    },
+    "codex_usage": {
+      "grade": "A",
+      "score": 3.7,
+      "dimensions": {
+        "Purpose": 4,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 4,
+        "Conciseness": 5,
+        "Completeness": 4
+      }
+    },
+    "codex_worktrees": {
+      "grade": "B",
+      "score": 3.1,
+      "dimensions": {
+        "Purpose": 3,
+        "Usage Guidelines": 3,
+        "Behavior": 3,
+        "Parameters": 3,
+        "Conciseness": 4,
+        "Completeness": 3
+      }
+    }
+  }
+}

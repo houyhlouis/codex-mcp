@@ -1,0 +1,189 @@
+{
+  "revision": "b8c5ae97be146649605d107f898bb7dc01de24ae",
+  "scope": "Section 4 of the supplied roadmap, before repairs. Source paths are relative to this revision. Reproduction test IDs belong to Stage 0. Observations concern the specified scenarios only. Prevalence in deployed systems is unknown.",
+  "findings": {
+    "D1": {
+      "severity": "high",
+      "basis": "released descriptors and instructions",
+      "paths": ["codex_local_mcp/catalog_guidance.py:7-39", "codex_local_mcp/tools.py:65-85", "codex_local_mcp/mcp_presentation.py:12-82"],
+      "applies_when": "The host presents names and summaries before loading a schema.",
+      "observed": "The summary for respond omits parent questions. Settings omits scope, goal omits the user request prerequisite and send omits active turn matching.",
+      "probe": "Compare the four tools in tools-list-full.json with instructions-full.txt and the actual client-full.json descriptions."
+    },
+    "D2": {
+      "severity": "high",
+      "basis": "measured",
+      "paths": ["codex_local_mcp/operation_contracts.py:214-225", "codex_local_mcp/contract.py:17-18", "codex_local_mcp/results.py:32-44", "tests/test_catalog_delivery.py:24-40"],
+      "applies_when": "A discovery consumer relies on tool hints and the compact full result.",
+      "observed": "20 full tools omit annotations. The modern result occupies 53563 bytes, leaving only 37 after the 400-byte reserve.",
+      "probe": "Count absent annotations in wire-full.json and subtract its result_bytes from 54000 minus 400."
+    },
+    "D3": {
+      "severity": "high",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/operation_contracts.py:227-279", "codex_local_mcp/operation_contracts.py:755-767", "codex_local_mcp/operation_arguments.py:115-127"],
+      "applies_when": "A host inserts every declared top-level default before overlaying user arguments.",
+      "observed": "All 71 full and 33 core originals validate. Prefilling breaks schema validation on 31 full and 13 core examples. The frontend rejects 13 full and 11 core, overlapping schema failures.",
+      "probe": "Resolve local references with siblings taking precedence. Overlay each example in probes.json on its defaults, then compare Draft 2020-12 and frontend_call independently."
+    },
+    "D4": {
+      "severity": "medium",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/operation_arguments.py:45-47", "codex_local_mcp/operation_arguments.py:115-127", "codex_local_mcp/operation_contracts.py:737-752"],
+      "applies_when": "A client retries an outcome request following the error advice.",
+      "observed": "Both canonical profiles accept omitted journal offsets, reject zero and instruct callers to supply zero.",
+      "probe": "Use task T1 and view outcome on codex_events. Pass after, event_seq or event_offset first omitted, then 0 and 1. See events_after_zero in probes.json."
+    },
+    "D5": {
+      "severity": "medium",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/plans.py:43-54", "codex_local_mcp/plans.py:114-151", "codex_local_mcp/operation_contracts.py:81-107", "codex_local_mcp/catalog_guidance.py:84-142"],
+      "applies_when": "Nested objects or non-ASCII prompts must pass schema and runtime validation.",
+      "observed": "Zero descriptions among 23 plan, 16 delegation and 5 budget properties. A 6000-character prompt of 18000 bytes passes discovery and exceeds the 16384-byte plan limit.",
+      "probe": "Traverse properties and items. Replace node a's prompt in the validation example with 6000 copies of U+96EA. See plan_6000_snow_characters in probes.json."
+    },
+    "D6": {
+      "severity": "medium",
+      "basis": "source",
+      "paths": ["codex_local_mcp/result_contracts.py:115-154", "codex_local_mcp/result_contracts.py:201-235", "codex_local_mcp/result_contracts.py:238-248"],
+      "applies_when": "A client must continue a partial result using compact output declarations.",
+      "observed": "Some expanded validators know more than the compact arrays and objects. Continuations include native and local cursor names, task tokens and offsets in different units.",
+      "probe": "Compare compact evidence output branches and diff tagging with the expanded validators. Check result.next_offset in records versus artifact.next_offset in bytes."
+    },
+    "D7": {
+      "severity": "high",
+      "basis": "reproduced",
+      "paths": ["scripts/routing/study_protocol.py:76-88", "scripts/routing/study_actions.py:70-87", "scripts/routing/study_actions.py:141-153"],
+      "applies_when": "The first action has the right name but the wrong effect or target.",
+      "observed": "All four arms award first-choice credit but fail argument grading for RT-15 with refresh=false and RT-53 with an omitted or changed result pin or wrong task. The separate historical RT-53 follow-up rejected a valid extra turn guard. Only 45 of 71 full and 25 of 33 core choices receive direct first calls.",
+      "probe": "Check rt15_cached and the direct_v3 lists in probes.json. In a copy of each RT-53 initial call, independently remove result_id, substitute another result_id or change task_id to T2 before calling grade_first."
+    },
+    "D8": {
+      "severity": "high",
+      "basis": "reproduced",
+      "paths": ["scripts/routing/study_trial.py:236-242", "scripts/routing/study_trial.py:376-393", "scripts/routing/study_statistics.py:136-160", "scripts/routing/protocol-v3.json:40-65"],
+      "applies_when": "Selective clients load schemas or workflows differ in availability across arms.",
+      "observed": "The first-choice grade ignores schema loads. All-case calls rise 87 to 91 full and 82 to 85 core. Matched calls fall 87 to 86 and 82 to 81.",
+      "probe": "Intersect the E and H cases in routing.json for full and core separately. Count tool calls and schema loads separately in each loading mode."
+    },
+    "R1": {
+      "severity": "high",
+      "basis": "reproduced bridge response and upstream source",
+      "paths": ["codex_local_mcp/protocol_tasks.py:395-448", "codex_local_mcp/protocol_tasks.py:517-542", "codex_local_mcp/protocol_tasks.py:864-886", "tests/test_mcp_modern.py:140-159", "tests/test_thread_elicitation.py:52"],
+      "applies_when": "A Tasks handle is blocked on a parent answer or the client cannot present a form.",
+      "observed": "The bridge offers input_required with no actionable inputs. Codex 0.180.0 rejects empty rounds. A live interruption was not established.",
+      "upstream": "https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rmcp-client/src/tool_task.rs#L342-L360",
+      "probe": "Poll a pending ask_parent and a no-form client, then inspect status and inputRequests.",
+      "tests": ["tests.test_audit_v050_executions.AuditExecutionTest.test_r1_parent_question_advertises_an_empty_input_round", "tests.test_audit_v050_executions.AuditExecutionTest.test_r1_formless_poll_advertises_an_empty_input_round"]
+    },
+    "R2": {
+      "severity": "high",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/service.py:1329-1332", "codex_local_mcp/native_turns.py:136-156", "codex_local_mcp/reconciliation.py:142-158", "codex_local_mcp/reconciliation.py:457-470", "codex_local_mcp/retention.py:142-179", "codex_local_mcp/execution_plans.py:779-783"],
+      "applies_when": "A bound completion was missed and native history advanced to another turn.",
+      "observed": "The earlier turn stays in progress with a working handle despite terminal history. Ordinary expiry cannot settle it.",
+      "probe": "Miss A's completion, finish B, resume twice, and poll the bound A handle after advancing expiry.",
+      "tests": ["tests.test_audit_v050_executions.AuditExecutionTest.test_r2_missed_completion_stays_working_after_a_later_turn_and_two_resumes"]
+    },
+    "R3": {
+      "severity": "high",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/resources.py:321-343", "codex_local_mcp/resources.py:454-471", "codex_local_mcp/extensions.py:1202-1218"],
+      "applies_when": "The queue order changes and a caller starts work without an explicit queued_id.",
+      "observed": "The bridge borrows A's reservation while native starts B. A stale charge blocks a legitimate third turn. Explicitly selecting B succeeds.",
+      "probe": "At one of three turns used, enqueue A then B, reorder B first, start, delete A and resume. Compare implicit start and explicit B.",
+      "tests": ["tests.test_audit_v050_reservations.AuditReservationTest.test_r3_reordered_queue_implicit_start", "tests.test_audit_v050_reservations.AuditReservationTest.test_r3_reordered_queue_explicit_start"]
+    },
+    "R4": {
+      "severity": "medium",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/resources.py:319-334", "codex_local_mcp/resources.py:361-367", "codex_local_mcp/resources.py:445-453", "codex_local_mcp/service.py:130-155", "codex_local_mcp/extensions.py:1561-1573"],
+      "applies_when": "A goal operation is admitted but the writer guard has yet to arm.",
+      "observed": "Reopening the snapshot preserves a goal_admitted reservation with no native goal. A second turn remains blocked.",
+      "probe": "With one of two turns used, snapshot SQLite before thread/goal/set, reopen, resume twice and try a fresh follow-up.",
+      "tests": ["tests.test_audit_v050_reservations.AuditReservationTest.test_r4_goal_admitted_before_writer_restart"]
+    },
+    "R5": {
+      "severity": "medium",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/lifecycle.py:278-295", "codex_local_mcp/reconciliation.py:464-479", "codex_local_mcp/reconciliation.py:523-567", "codex_local_mcp/execution_results.py:66-101"],
+      "applies_when": "The native turn summary omits a final answer present in a later items page.",
+      "observed": "The recovered task contains the answer while repeated successful execution polls present pinned progress.",
+      "probe": "Recover the missed terminal turn from different summary and item views. Compare task and handle before and after restart.",
+      "tests": ["tests.test_audit_v050_executions.AuditExecutionTest.test_r5_final_answer_recovered_but_execution_pins_progress_across_restart"]
+    },
+    "R6": {
+      "severity": "medium",
+      "basis": "reproduced",
+      "paths": ["codex_local_mcp/approvals.py:293-320", "codex_local_mcp/protocol_tasks.py:245-249", "codex_local_mcp/protocol_tasks.py:896-907", "codex_local_mcp/protocol_tasks.py:934-938"],
+      "applies_when": "An authorized denial begins before expiry but drains after the form expires.",
+      "observed": "The durable receipt is sent and the request answered. The first caller receives not_found with uncertain=false.",
+      "probe": "Block the denial drain at 299.9 seconds, advance the form clock to 300.1 and compare native delivery, receipt, first response and retry.",
+      "tests": ["tests.test_audit_v050_reviews.AuditReviewTest.test_r6_denial_drains_after_form_expiry"]
+    },
+    "R7": {
+      "severity": "medium",
+      "basis": "source",
+      "paths": ["codex_local_mcp/service.py:660-712", "codex_local_mcp/service.py:2231-2239", "codex_local_mcp/native_sessions.py:389-392", "codex_local_mcp/native_sessions.py:437-446", "codex_local_mcp/sessions.py:601-624", "codex_local_mcp/extensions.py:121-159"],
+      "applies_when": "A saved thread retains another provider or a model change retains a tier.",
+      "observed": "Catalog validation lacks provider scope and a retained tier can avoid revalidation.",
+      "probe": "Trace provider resolution into model/list pagination. Compare effective tier after a change between same-slug models with different capabilities."
+    },
+    "R8": {
+      "severity": "medium",
+      "basis": "source",
+      "paths": ["codex_local_mcp/authority.py:153-157", "codex_local_mcp/mcp_presentation.py:102-119", "codex_local_mcp/mcp_presentation.py:139-145"],
+      "applies_when": "A destination decision can release several queued connections.",
+      "observed": "The proposal preserves host and protocol. Generic wording can imply that only one network connection is released.",
+      "probe": "Trace requested host, normalized host and protocol through a review with no command text. Check wording for multiple queued requests."
+    },
+    "R9": {
+      "severity": "medium",
+      "basis": "source",
+      "paths": ["codex_local_mcp/service.py:55-104", "codex_local_mcp/extensions.py:1202-1218", "codex_local_mcp/protocol_tasks.py:896-907"],
+      "applies_when": "Settlement crosses native callbacks, admissions and SQLite transactions.",
+      "observed": "Locks, timers and reconciliation state have overlapping owners across the failure paths in R2 through R6.",
+      "probe": "Map each state transition and lock owner across the R2 through R6 reproductions before extracting settlement logic."
+    },
+    "R10": {
+      "severity": "medium",
+      "basis": "source",
+      "paths": ["codex_local_mcp/profiles.py:10-56", "codex_local_mcp/legacy_catalog.py:1-18", "codex_local_mcp/catalog_routes.py:8-62", "codex_local_mcp/operation_contracts.py:797-817", "codex_local_mcp/approval_routes.py:8-12"],
+      "applies_when": "Legacy public adapters retire while receipts or pending forms still refer to their identities.",
+      "observed": "Broker translations and longest-route assumptions outlive the public names.",
+      "probe": "Compare the four wire captures with stored v0.4.0 operation identities and inspect the legacy approval size assumption."
+    },
+    "R11": {
+      "severity": "medium",
+      "basis": "operational risk",
+      "paths": ["codex_local_mcp/security.py:237-330", "codex_local_mcp/retention.py:127-179", "docs/security.md:100-114"],
+      "applies_when": "Private history remains in operator-managed storage or backups after a handle stalls.",
+      "observed": "Retention protects referenced families and partial redaction leaves potentially sensitive local records.",
+      "probe": "Trace active execution protections into retention preview and backup scope using synthetic data only."
+    },
+    "R12": {
+      "severity": "medium",
+      "basis": "measurements in the supplied audit, section 4",
+      "paths": ["codex_local_mcp/mcp_output.py:12-25", "codex_local_mcp/mcp_output.py:75-157", "codex_local_mcp/results.py:7-10", "codex_local_mcp/results.py:47-55", "scripts/benchmark_frontend.py:1-20"],
+      "applies_when": "A blocked consumer accumulates large replies with both structured content and text fallback.",
+      "observed": "The 12-reply test queued 41923426 bytes at peak while Python allocation reached 109090762 bytes. Eight polls measured 117.6 microseconds p95 to dispatch.",
+      "probe": "Reproduce with scripts/benchmark_frontend.py on the archived tree. Distinguish dispatch from delivery and compare cold index rebuild separately."
+    },
+    "R13": {
+      "severity": "medium",
+      "basis": "release source",
+      "paths": ["README.md:79", "README.zh-CN.md:79", "docs/installation.md:7", "docs/tools.md:321", "scripts/release_metadata.py:17-23", "tests/test_release_documentation.py:76-88"],
+      "applies_when": "Documentation is read after publication and a new external inspection.",
+      "observed": "Dated release facts lag the GitHub and Glama records. A test requires pending wording.",
+      "probe": "Compare the tagged bilingual guides against the release timestamp and the 29 matched pages in panels.json."
+    },
+    "R14": {
+      "severity": "high",
+      "basis": "release source and hosted chronology recorded in the audit",
+      "paths": [".github/workflows/tests.yml:77-116", "scripts/release_evidence.py:35", "scripts/release_evidence.py:92-104", "scripts/release_gate.py:170-247", ".github/workflows/publish.yml:16-61"],
+      "applies_when": "GitHub publication proceeds before the complete same-commit test and canary evidence exists.",
+      "observed": "Tag CI started one second after publication. Its successful retry skipped the optional canary. The passing manual PR run used another SHA.",
+      "probe": "Compare release.json hosted_history_at_audit against publication time, exact revisions and the manual distribution workflow."
+    }
+  }
+}

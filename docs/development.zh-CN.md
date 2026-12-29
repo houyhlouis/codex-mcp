@@ -53,6 +53,8 @@ CI 使用 `python3 scripts/run_tests.py` 运行同一套测试，结果相同。
 
 在受限沙箱中运行 IPC 测试时，必须允许使用本地 Unix 套接字和启动子进程。
 
+如需复现离线 `v0.5.0` 冻结结果，请在包含 `scripts/audit_v050` 且历史中含有固定提交 `b8c5ae97be146649605d107f898bb7dc01de24ae` 的当前检出目录中使用 Python `3.11+` 和 `jsonschema>=4.20,<5` 运行 `python -m scripts.audit_v050 --output NEW_DIRECTORY --controls --codex /absolute/path/to/codex --glama DIRECTORY_OF_SAVED_HTML`，脚本会在内部提取该旧版源码树，仅检出分离的 `v0.5.0` 目录并不包含这个新脚本。可选参数 `--controls` 会重跑历史 `v3` 脚本对照，`--codex` 使用 `0.180.0` 配合合成回环提供方捕获客户端投影，`--glama` 读取预先保存的 `schema.html` 和 `29` 个 `codex_*.html` 页面。该命令不会运行模型推理，也不会请求重新扫描注册表。可将输出与 `tests/fixtures/audit-v0.5.0` 对比，注意时间戳和原始页面摘要可能变化。
+
 ### 2026-12-24 证据索引与分页合成探测对比
 
 以下测量数据来自 `2026-12-24` 在隔离 Linux 环境运行的合成探测，不使用模型推理，也不构成生产环境延迟承诺。对比对象为已发布的 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和在 Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上测量的尚未发布的 `0.5.0` 候选版本。共享宿主机上的耗时仅供参考。请将这些数据与早期基线对比、外部 Glama 记录以及模型评估分开看待。
@@ -762,6 +764,8 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 
 | 日期 | 环境 | 结果 |
 |---|---|---|
+| 2026-12-28（0.5.0） | Glama（已发布检查） | 于 `2026-12-28T10:50:24.132236Z` 评分的已发布检查（[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)）在 `2025-11-25` `full` 上匹配了 `29/29` 个工具和 `174/174` 个维度单元格。服务器级评分为 `B`（`3.0`），此前为 `B`（`3.2`），质量为 `2.8`，连贯性为 `3.5`，另有 `14` 个 `C` 评级。公开 Git SHA 未经独立证实。保留的单工具例外记录了展示值与精确四舍五入（half-up）结果之间的差异，分别为 `codex_events`（`2.4` 对 `2.5`）和 `codex_review`（`3.6` 对 `3.7`）。发布负责人 `houyhlouis` 正在跟踪下一轮完整检查，`v0.6.0` 目标 `A`（`≥3.8`，冲刺 `4.0`，无 `C`）仍未验证 |
+| 2026-12-27（0.5.0） | GitHub 发布 `v0.5.0` | GitHub 于 `2026-12-27T15:59:58Z` 从提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`（树 `5d0649d435d047c1e500cc9fca38a378d9d7f471`）发布了 [`v0.5.0` 版本](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) |
 | 2026-12-26（0.5.0，尚未发布） | GitHub Actions（第 8 阶段首次推送 `250177a140bd03df54374039de46f71ba0e5a105`） | [Tests 运行 51922830485](https://github.com/houyhlouis/codex-mcp/actions/runs/51922830485) 通过了 `16` 项必需作业中的 `11` 项。Windows 离线作业 Python `3.11`（[作业 160533919162](https://github.com/houyhlouis/codex-mcp/actions/runs/51922830485/job/160533919162)）和 `3.14`（[作业 160533919114](https://github.com/houyhlouis/codex-mcp/actions/runs/51922830485/job/160533919114)）各运行 `2,485` 项测试，各含 `25` 项平台跳过及同样 `11` 项路由证据重放失败。评估器在 `RT-01`、`RT-16`、`RT-48` 和 `RT-72` 上遗漏了初始 Windows `config/read`。Linux 测试借助后端的 Windows 启动分支和经 stdio 通信的模拟 CLI 复现了该不一致。Windows 协议压力测试通过全部 `100` 次捕获。三项 macOS 作业因托管 ARM64 运行器容量不足在执行任何步骤前被取消。后续验证须按独立提交 SHA 单独核验 |
 | 2026-12-26（0.5.0，尚未发布） | 本地 Linux（第 8 阶段升级演练，Python 3.11 和 3.14） | 历史 `v0.3.0` 源码演练（`profiles` 为 `full`/`core`，`candidate_profiles` 为 `v0.4-full`/`v0.4-core`）和已安装的 `v0.4.0` wheel 演练均通过（尚非针对最终定稿 wheel 的正式发布证明）。只有已安装的 `v0.4.0` 演练切换了 wheel，并使用相同设置和已停止的 broker，在暂缓回复期间生成原始备份，另行核验停止后的目录（含发生变更的占用与审批状态），在就地重开时保留了 `69` 条操作记录、`58` 份回合结果、`2` 个计划节点、`4` 项占用以及全部执行句柄与绑定，并在旧版已安装 wheel 下还原了原始备份。丢失响应保持为 `uncertain`，无重复写入、重复答复或未经授权的批准，先前待处理的审批在重启时过期。日志游标继续推进，原始历史和子代理扫描重新开始（标准子代理扫描到达第二个合成记录，回滚恢复已保存的 `v0.4.0` 位置）。未在真实数据库或真实账号上执行升级，也不声称具备公开哈希来源证明或支持原地降级 |
 | 2026-12-26（0.5.0，尚未发布） | GitHub Actions（第 7 阶段提交 `8032f9af80754525cd37a7e67cb5798755898745`）及本地 Linux（Python 3.11 和 3.14） | 本地 Linux Python `3.11` 和 `3.14` 各运行 `2,376` 项测试，各含 `10` 项特定平台跳过。[Actions 运行 51903938394](https://github.com/houyhlouis/codex-mcp/actions/runs/51903938394) 在对未分配运行器的 macOS `3.14` 作业（运行步骤前已取消）进行同 SHA 重试后通过 `14/14` 项必需作业。两个受支持的 Python 版本各核验了 `50` 次 Windows 压力捕获，无真实模型提供方测试 |
