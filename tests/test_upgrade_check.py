@@ -14,6 +14,20 @@ from scripts import check_upgrade as upgrade
 
 
 class UpgradeCheckTest(unittest.TestCase):
+    def test_rehearsal_requires_provider_for_both_owners_and_no_fallback(self):
+        resumed = {"modelProvider": "test"}
+        fresh = {**resumed, "allowProviderModelFallback": False}
+        for left, right in ((resumed, fresh), ({}, fresh), ({"modelProvider": "other"}, fresh),
+                            (resumed, {"allowProviderModelFallback": False}), (resumed, resumed),
+                            (resumed, {**fresh, "allowProviderModelFallback": True})):
+            with self.subTest(resumed=left, fresh=right):
+                threads = {"old": {"options": left}, "new": {"options": right}}
+                if left == resumed and right == fresh:
+                    upgrade.check_providers(threads, "old", "new")
+                else:
+                    with self.assertRaisesRegex(upgrade.CheckFailed, "provider"):
+                        upgrade.check_providers(threads, "old", "new")
+
     def test_completed_handle_keeps_the_first_terminal_evidence_after_another_turn(self):
         binding = {"id": "T", "thread_id": "H", "turn_id": "first", "operation_id": "start"}
         old = {"structuredContent": {**binding, "status": "running"}}

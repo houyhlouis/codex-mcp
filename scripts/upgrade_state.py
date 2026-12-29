@@ -40,12 +40,27 @@ def requests(db):
         "SELECT id,data,revision FROM requests")}
 
 
+def check_network_denial(answered, receipt, destination):
+    """An older denial must stay bound to one request and never become consent."""
+    params = answered["params"]
+    check(answered["kind"] == "command_approval" and params.get("networkApprovalContext") == destination
+          and receipt.get("request_id") == answered["id"] and receipt.get("task_id") == answered["task_id"]
+          and receipt.get("generation") == answered["generation"]
+          and receipt.get("thread_id") == params["threadId"] and receipt.get("turn_id") == params["turnId"]
+          and receipt.get("decision") == "decline" and receipt.get("delivery") == "sent"
+          and receipt.get("authorization_scope") == "request" and receipt.get("one_shot") is True
+          and receipt.get("reusable") is False, "Unexpected historical network denial or authorization scope")
+
+
 def check_forms(db, approval):
     records, inbox = executions(db), requests(db)
     pending, answered = inbox[approval["request_id"]], inbox[approval["answer_id"]]
     check(pending["status"] == "pending" and answered["status"] == "answered"
           and [r[0] for r in db.execute("SELECT request_id FROM decision_receipts")] == [answered["id"]],
           "Missing issued or answered approval")
+    receipt = json.loads(db.execute("SELECT data FROM decision_receipts WHERE request_id=?",
+                                    (answered["id"],)).fetchone()[0])
+    check_network_denial(answered, receipt, approval["destination"])
     for token, proposal in (("old_form", "previous"), ("form", "proposal")):
         form, shown = approval[token], approval[proposal]
         key, = form["inputResponses"]

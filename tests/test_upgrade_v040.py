@@ -120,6 +120,24 @@ class UpgradeStateTest(unittest.TestCase):
         self.previous = self.enterContext(closing(sqlite3.connect(":memory:")))
         self.current = self.enterContext(closing(sqlite3.connect(":memory:")))
 
+    def test_historical_network_denial_stays_on_the_same_request_and_destination(self):
+        destination = {"host": "Fixture.Example.Invalid.", "protocol": "https"}
+        params = {"threadId": "H", "turnId": "U", "networkApprovalContext": destination}
+        request = {"kind": "command_approval", "id": "R", "task_id": "T", "generation": 4, "params": params}
+        receipt = {"request_id": "R", "task_id": "T", "generation": 4, "thread_id": "H", "turn_id": "U",
+                   "decision": "decline", "delivery": "sent", "authorization_scope": "request",
+                   "one_shot": True, "reusable": False}
+        state.check_network_denial(request, receipt, destination)
+        for key, value in (("request_id", "other"), ("task_id", "other"), ("generation", 5),
+                           ("thread_id", "other"), ("turn_id", "other"), ("decision", "accept"),
+                           ("delivery", "uncertain"), ("authorization_scope", "session"),
+                           ("one_shot", False), ("reusable", True)):
+            with self.subTest(key=key), self.assertRaisesRegex(run.CheckFailed, "network denial"):
+                state.check_network_denial(request, {**receipt, key: value}, destination)
+        for change in ({"host": "fixture.example.invalid"}, {"protocol": "http"}, {"port": 443}):
+            with self.subTest(change=change), self.assertRaisesRegex(run.CheckFailed, "network denial"):
+                state.check_network_denial(request, receipt, {**destination, **change})
+
     def test_only_the_known_evidence_index_is_additive(self):
         schema = (((11, "layout"),), [("table", "turn_results")])
         indexed = [*schema[1], *state.INDEX_OBJECTS]

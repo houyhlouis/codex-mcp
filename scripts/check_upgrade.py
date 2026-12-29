@@ -55,6 +55,16 @@ def snapshot(old, fake, *, packaged=False):
                  "excludeTmpdirEnvVar": True, "excludeSlashTmp": True}
                 if p["permissions"].startswith("local_mcp_write_")
                 else {"type": "readOnly", "networkAccess": False})''')
+    # Both historical doubles identify their sessions as provider "test".
+    # Supply the matching 0.167 configuration and explicit absence of managed
+    # policy in the disposable reader, leaving old tasks and receipts intact.
+    settings = '                result = {"config": {"mcp_servers": {"unrelated": {"enabled": True}}}, "origins": {}}'
+    check(fixture.count(settings) == 1, "Missing archived provider configuration boundary")
+    fixture = fixture.replace(settings, '''                result = {"config": {"model_provider": "test",
+                    "mcp_servers": {"unrelated": {"enabled": True}}}, "origins": {}}
+            elif method == "configRequirements/read":
+                assert p is None
+                result = {"requirements": None}''')
     anchor = '            if method == "initialized":'
     check(fixture.count(anchor) == 1, "Missing fake native message boundary")
     fake.write_text(fixture.replace(anchor, '''
@@ -180,6 +190,7 @@ def active_fixture(history, running):
     # Model a native owner still serving exactly the original turn on reconnect.
     threads = json.loads(history.read_bytes())
     thread = threads[running["thread_id"]]
+    check("modelProvider" not in thread["options"], "Baseline unexpectedly pinned a provider")
     turn = thread["turns"][-1]
     check(turn["id"] == running["turn_id"] and turn["status"] == "inProgress", "Lost the original native turn")
     thread.update(fixture_stale_in_progress=True, fixture_loaded=True, fixture_drive="hold")
@@ -410,6 +421,14 @@ async def recover_active(full, core, state, data, *, key="operation_id", others=
     await wait_status(full, fresh["id"], "completed")
     check(fresh["thread_id"] != current["thread_id"] and writes(state)[1:] == [
         ["thread/start", None, None], ["turn/start", fresh["thread_id"], None]], "Fresh work did not start exactly once")
+    check_providers(json.loads((state / "fake-history.json").read_bytes()), current["thread_id"], fresh["thread_id"])
+
+
+def check_providers(threads, resumed, fresh):
+    """Require explicit native scope for both a historical owner and a new start."""
+    check(all(threads[key]["options"].get("modelProvider") == "test" for key in (resumed, fresh))
+          and threads[fresh]["options"].get("allowProviderModelFallback") is False,
+          "Missing verified provider or unexpected model fallback")
 
 
 def digest(state):

@@ -24,6 +24,7 @@ PROFILES = ("full", "core")
 LEGACY = ("v0.4-full", "v0.4-core")
 FORMS = {**run.META, META_CAPABILITIES: {**run.META[META_CAPABILITIES], "elicitation": {"form": {}}}}
 SAMPLE = "print('雪')\n".encode() * 75
+DESTINATION = {"host": "Reviews.Example.Invalid.", "protocol": "https"}
 
 
 def instrument(fake):
@@ -37,6 +38,10 @@ def instrument(fake):
 
     replace('if method in ("thread/start", "turn/start", "review/start", "turn/steer", "turn/interrupt"):',
             f'if method not in {sorted(NATIVE_OBSERVATIONS)!r} and method != "thread/resume":')
+    # Exercise a real v0.4 command form that predates destination-specific
+    # warnings. The disposable native does not make a network connection.
+    command = '"approval": {"itemId": "c1", "command": "printf fixture",'
+    replace(command, command + f' "networkApprovalContext": {DESTINATION!r},')
     replace('            if "method" not in msg:', '''
             if "method" not in msg:
                 with Path("writes").open("a", encoding="utf-8") as log:
@@ -151,6 +156,10 @@ async def seed_approvals(full, core, base, state):
     waiting = await run.wait_status(core, started["id"], "waiting")
     binding = (await form_call(full, "tasks/get", taskId=created["taskId"]))["result"]
     key, = binding["inputRequests"]
+    original = binding["inputRequests"][key]["params"]
+    decision = original["requestedSchema"]["properties"]["decision"]
+    check(DESTINATION["host"] in original["message"] and "grants this request once" in decision["description"]
+          and set(decision["enum"]) == {"accept", "decline", "cancel"}, "Missing historical destination form")
     query = {"task_id": started["id"], "turn_id": started["turn_id"], "view": "result"}
     provisional = (await core.tool("codex_get", **query))["result"]
     update = {"taskId": created["taskId"], "inputResponses": answer(key, "decline")}
@@ -190,7 +199,8 @@ async def seed_approvals(full, core, base, state):
                             arguments={"request_id": request_id, "mode": "prompt"}, **old_form)
     check(stale["error"]["data"]["error"]["code"] == "stale_proposal", "Old proposal accepted")
     form = await issue(full, request_id)
-    return dict(answer_id=waiting["pending_requests"][0]["id"], update=update, previous=previous, proposal=current,
+    return dict(answer_id=waiting["pending_requests"][0]["id"], destination=DESTINATION,
+                update=update, previous=previous, proposal=current,
                 old_form=old_form, form=form, request_id=request_id, result=result, provisional=provisional,
                 artifact=first, page=page)
 
@@ -335,6 +345,9 @@ async def check_approvals(client, approval, *, canonical):
     for inputs in (update["inputResponses"], answer(key, "accept")):
         reply = await form_call(client, "tasks/update", taskId=update["taskId"], inputResponses=inputs)
         check(reply["error"]["data"]["error"]["code"] == "stale_request", "Consumed answer accepted twice")
+    await run.failure(client, "codex_respond", {
+        "pending_request_id" if canonical else "request_id": approval["answer_id"],
+        "response": {"decision": "accept"}}, "stale_request")
     request_id = approval["request_id"]
     name = "codex_prompt_human" if canonical else "codex_review_request"
     args = {"pending_request_id": request_id} if canonical else {"request_id": request_id, "mode": "prompt"}
