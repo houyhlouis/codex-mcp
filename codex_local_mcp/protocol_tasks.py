@@ -12,6 +12,7 @@ from . import approval_routes, approvals, authority, decisions, execution_recove
 from .execution_results import acknowledged_turn, check_receipt, terminal_projection
 from .lifecycle import TERMINAL
 from .mcp_presentation import review_form, review_notice
+from .operation_contracts import REVIEW_OPERATION
 from .profiles import ToolProfile
 from .security import BridgeError
 from .tools import (arguments, dispatch, result_envelope, error_envelope, tool_result, encoded_size, RESULT_BUDGET,
@@ -34,7 +35,7 @@ LIVE_INPUT_FIELDS = ("item_id", "form_hash", "expires_at", "deny_only")
 
 
 def _valid_binding(value):
-    review = value.get("tool_name") == "codex_review_request"
+    review = value.get("tool_name") == REVIEW_OPERATION
     if not review and value.get("tool_name") not in TASK_TOOLS:
         return False
     # Older records can omit this field. When present it must describe the
@@ -114,15 +115,26 @@ def _expiry_clock(now):
     raise ValueError("Execution expiry time must be finite")
 
 
-def _expired_metadata(key, raw, now):
+def execution_retention(key, raw, now):
+    """Classify one execution for read-only diagnostics and offline expiry."""
     # A future or damaged layout is not ours to delete during offline cleanup.
     if not isinstance(key, str) or not re.fullmatch(PREFIX + r"[a-f0-9]{32}", key) or not isinstance(raw, str):
-        return False
+        return "unknown", None
     try:
         value = _decode(raw)
-        return key == PREFIX + value["id"] and bool(value.get("thread_id")) and _expired(value, now)
+        if key != PREFIX + value["id"] or not value.get("thread_id"):
+            return "unknown", None
+        if _expired(value, now):
+            return "expired", None
+        if value["state"] in FINAL:
+            return "terminal", value["terminal_at"]
+        return ("review" if value["tool_name"] == REVIEW_OPERATION else "active"), value["created_at"]
     except (BridgeError, ValueError, TypeError, OverflowError, RecursionError, UnicodeError):
-        return False
+        return "unknown", None
+
+
+def _expired_metadata(key, raw, now):
+    return execution_retention(key, raw, now)[0] == "expired"
 
 
 def expired_execution_keys(store, now: float) -> dict[str, str]:
@@ -472,6 +484,10 @@ class ProtocolTasks:
             if all(encoded_size(approval_routes.protocol(result, profile)) <= RESULT_BUDGET - 2048
                    for profile in ToolProfile):
                 break
+        else:
+            # The denial-only fallback still has to fit. Never spend a
+            # form key or supersede an older binding for an unseen reply.
+            raise BridgeError("MCP task result exceeds the response budget; use ordinary paged tools", code="result_too_large")
         if bindings != record["inputs"] or status != record["state"]:
             record = update_execution(self.store, record["id"], {"state": status, "inputs": bindings},
                                       expected=record["revision"])
@@ -687,7 +703,7 @@ class ProtocolTasks:
         latest = self.input_record(record)
         binding = record["inputs"][key]
         if (latest["inputs"].get(key) != binding or binding.get("consumed") is not True
-                or record["tool_name"] == "codex_review_request" and record != latest):
+                or record["tool_name"] == REVIEW_OPERATION and record != latest):
             raise BridgeError("MCP elicitation changed before delivery", code="stale_request")
         self.check_binding(latest, binding, current, claimed=True)
         if binding["issued"]:
@@ -784,7 +800,7 @@ class ProtocolTasks:
         # Delivery is recorded separately by approvals, under the request ID.
         # No write to expiring form state may follow a confirmed delivery.
         changes = {"inputs": {**record["inputs"], key: {**record["inputs"][key], "consumed": True}}}
-        if record["tool_name"] == "codex_review_request":
+        if record["tool_name"] == REVIEW_OPERATION:
             changes["state"] = "completed"
         return update_execution(self.store, record["id"], changes, expected=record["revision"])
 
@@ -967,7 +983,7 @@ class ProtocolTasks:
     async def review_begin(self, request_id, *, form=False, mode=None):
         request = self.service.review_request(request_id)
         if form:
-            record = {"id": uuid.uuid4().hex, "state": "input_required", "tool_name": "codex_review_request",
+            record = {"id": uuid.uuid4().hex, "state": "input_required", "tool_name": REVIEW_OPERATION,
                 "operation_id": uuid.uuid4().hex, "bridge_task_id": request["task_id"], "thread_id": request["params"].get("threadId"),
                 "turn_id": request["params"].get("turnId"), "generation": request["generation"], "cancel_requested": False,
                 "expires_at": time.time() + REVIEW_AGE_SECONDS, "inputs": {}}
@@ -999,7 +1015,7 @@ class ProtocolTasks:
 
     async def review_answer(self, request_state, request_id, responses, *, form=False, mode=None):
         record = self.review_record(request_state)
-        if (record.get("tool_name") != "codex_review_request" or record["state"] != "input_required"
+        if (record.get("tool_name") != REVIEW_OPERATION or record["state"] != "input_required"
                 or len(record["inputs"]) != 1):
             raise BridgeError("No active human review matches this state", code="stale_request")
         binding, = record["inputs"].values()

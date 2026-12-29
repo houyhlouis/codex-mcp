@@ -52,7 +52,8 @@ class OptionRoutesTest(unittest.IsolatedAsyncioTestCase):
                     for kind, target in ROUTES.items():
                         op, selector = public_route(target, None, profile)
                         self.assertEqual((op.name, selector), (OPTIONS, kind))
-                    examples = [("models", {}, {"limit": 100}), ("capabilities", TASK, TASK)]
+                    examples = [("models", {}, {"limit": 100}), ("models", TASK, {**TASK, "limit": 100}),
+                                ("capabilities", TASK, TASK)]
                     for limit in (1, 200):
                         page = {"limit": limit, "cursor": "x" * 100000}
                         examples.append(("models", page, page))
@@ -68,7 +69,8 @@ class OptionRoutesTest(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_or_missing_choice_and_legacy_scope_changes_fail_before_broker(self):
         invalid = [{}, TASK, {"kind": "other"}, {"kind": None}, {"kind": "skills"}, {"kind": "capabilities"}]
         for extra in ({"limit": 0}, {"limit": 201}, {"limit": True}, {"cursor": ""}, {"cursor": "x" * 100001},
-                      {"operation_id": "K"}, {"request_id": "K"}, {"force_reload": False}, *SCOPES):
+                      {"operation_id": "K"}, {"request_id": "K"}, {"force_reload": False}, {"task_id": ""},
+                      {"provider": "foreign"}, {"model_provider": "foreign"}, {"modelProvider": "foreign"}, *SCOPES[1:]):
             invalid.append({"kind": "models", **extra})
         for extra in ({"limit": 100}, {"cursor": "C"}, {"force_reload": 1}, {"skills": ["name"]},
                       {"project_id": "P"}, {"workdir": "/workspace"}):
@@ -90,6 +92,7 @@ class OptionRoutesTest(unittest.IsolatedAsyncioTestCase):
             for profile in ToolProfile:
                 if profile.legacy:
                     cases = [(OPTIONS, {"kind": "models"})]
+                    cases.append((MODELS, TASK))
                     cases.extend((SKILLS, scope) for scope in SCOPES[1:])
                     cases.append((SKILLS, {**TASK, "workdir": "/workspace"}))
                 else:
@@ -179,7 +182,10 @@ class OptionCliTest(ServiceHarness):
         def reply(data):
             request = json.loads(data)
             sent.append(request["method"])
-            response = {"id": request["id"], "result": {"data": [], "nextCursor": token}}
+            result = {"config/read": {"config": {"model_provider": "test"}},
+                      "configRequirements/read": {"requirements": None},
+                      "model/list": {"data": [], "nextCursor": token}}[request["method"]]
+            response = {"id": request["id"], "result": result}
             native.stdout.feed_data((json.dumps(response) + "\n").encode("utf-8"))
 
         async def exchange(config, method, *, name, args):
@@ -212,7 +218,8 @@ class OptionCliTest(ServiceHarness):
                         await cli.execute(cmd)
                     self.assertEqual(out.getvalue(), "")
                     self.assertEqual(str(caught.exception), error["message"])
-            self.assertEqual(sent, ["model/list"] * (len(ToolProfile) * 2 * (len(MCP_VERSIONS) + 1)))
+            self.assertEqual(sent, ["config/read", "configRequirements/read", "model/list"]
+                             * (len(ToolProfile) * 2 * (len(MCP_VERSIONS) + 1)))
 
     async def test_profile_selection_precedes_startup_and_only_projects_the_returned_scope(self):
         async def exchange(config, method, *, name, args):

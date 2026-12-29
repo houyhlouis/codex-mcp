@@ -23,7 +23,7 @@ from .results import bounded_result
 from . import reconciliation, queries, children, authority, decisions, processes, procscan, workspace_processes, native_turns, execution_recovery
 from .managed_worktrees import ManagedWorktrees
 from . import history as saved_history
-from .operation_contracts import OPERATIONS
+from . import model_catalog
 from .operation_context import OperationContext
 from .task_dependencies import Dependencies
 from .execution_plans import Scheduler
@@ -114,6 +114,7 @@ class Service(ExtendedControls):
         self.protocol_quarantine = set()
         self.protocol_epochs = {}
         self.trust = sessions.SessionTrust(self)
+        self.model_pages = model_catalog.ModelPages()
         self.dependencies = Dependencies(self)
         self.backend.on_ingress = self.trust.on_ingress
         self.backend.on_discard = self.trust.discard
@@ -665,59 +666,12 @@ class Service(ExtendedControls):
     async def plans(self, **args):
         return await self.scheduler.call(**args)
 
-    async def models(self, cursor=None, limit=100):
-        await self.ensure_backend(passive=self.current_operation.get() is None)
-        params = {"cursor": cursor, "limit": limit}
-        restart = "Restart model discovery without a cursor."
-
-        def invalid():
-            return BridgeError("Codex returned an invalid model page or cursor. " + restart,
-                               code="native_protocol_incompatible", next_steps=[restart],
-                               details={"method": "model/list", "codex_version": self.backend.version})
-
-        try:
-            page = await self.backend.call("model/list", params)
-        except NativeCompatibilityError as exc:
-            raise invalid() from exc
-        # Direct backend adapters must meet the same row and cursor contract
-        # as stdio. Check the raw token before any transport can redact it.
-        if native_reply_error("model/list", params, {"result": page}):
-            raise invalid()
-        after = page.get("nextCursor")
-        if after is not None:
-            maximum = OPERATIONS["codex_models"].properties["cursor"]["maxLength"]
-            if not after or len(after) > maximum or after == cursor or redact(after) != after:
-                raise invalid()
-            try:
-                after.encode("utf-8")
-            except UnicodeEncodeError:
-                raise invalid() from None
-        return page
+    async def models(self, cursor=None, limit=100, task_id=None):
+        return await self.model_pages.read(self, task_id, cursor, limit)
 
     async def choose_model(self, model=None, effort=None, service_tier=None):
-        cursor, seen = None, set()
-        for _ in range(100):
-            seen.add(cursor)
-            page = await self.models(cursor)
-            cursor = page.get("nextCursor")
-            if cursor is not None and cursor in seen:
-                raise BridgeError("Model catalog pagination did not terminate", code='invalid_arguments')
-            selected = next((m for m in page["data"]
-                             if (model in (m["id"], m["model"]) if model else m["isDefault"])), None)
-            if selected is not None:
-                break
-            if cursor is None:
-                raise BridgeError("Model is not in the visible Codex catalog.", code="invalid_arguments",
-                                  details={"recovery_action": "discover_models"})
-        else:
-            raise BridgeError("Model catalog pagination did not terminate", code='invalid_arguments')
-        selected_effort = effort or selected["defaultReasoningEffort"]
-        if selected_effort not in [e["reasoningEffort"] for e in selected["supportedReasoningEfforts"]]:
-            raise BridgeError("Unsupported reasoning effort for this model.", code="invalid_arguments",
-                              details={"recovery_action": "discover_models"})
-        if service_tier is not None and service_tier != "default" and service_tier not in [x["id"] for x in selected.get("serviceTiers", [])]:
-            raise BridgeError("Service tier is not offered for this model", code='invalid_arguments')
-        return selected["model"], selected_effort
+        catalog = await model_catalog.context(self)
+        return await catalog.choose(model, effort, service_tier)
 
     async def status(self, requests_cursor=None, requests_limit=50):
         await self.ensure_backend(passive=True)
@@ -750,24 +704,34 @@ class Service(ExtendedControls):
                 "unavailable_optional_methods": sorted(self.backend.unavailable_methods),
                 "ingress_backlog": self.backend.backlog}
 
-    async def thread_options(self, task):
+    async def thread_options(self, task, *, catalog=None):
         config = {"model_reasoning_effort": task["effort"]}
+        cwd = task.get("native_cwd", task["project"])
+        if catalog:
+            effective = await catalog.confirm_config(cwd)
+        else:
+            effective = (await self.backend.call("config/read", {"cwd": cwd, "includeLayers": False}))["config"]
         if not self.config.allow_external_tools:
-            effective = await self.backend.call("config/read", {"cwd": task["project"], "includeLayers": False})
-            for name in effective.get("config", {}).get("mcp_servers", {}):
+            for name in effective.get("mcp_servers", {}):
                 config[f"mcp_servers.{json.dumps(name)}.enabled"] = False
         result = {"cwd": task.get("native_cwd", task["project"]), "model": task["model"],
                 "permissions": self.backend.profile(task["access"]),
                 "runtimeWorkspaceRoots": [task["project"]],
                 "approvalPolicy": "on-request", "config": config,
                 "developerInstructions": INSTRUCTIONS}
-        descriptor = self.store.get("projects", task["project_id"])
-        if descriptor.get("worktree"):
+        # A new project is registered only after all input checks succeed.
+        project = self.store.db.execute("SELECT json_extract(data,'$.worktree') FROM projects WHERE id=?",
+                                        (task["project_id"],)).fetchone()
+        if project and project[0]:
             result["developerInstructions"] += ("\nThis is a managed worktree. Shared Git metadata is outside your project sandbox. "
                 "Edit project files; ask the main agent to use codex_worktrees handoff for the patch. Do not modify shared Git metadata.\n")
+        if catalog:
+            result["modelProvider"] = catalog.provider_id
         result.update(sessions.reviewer_params(sessions.requested_mode(task)))
         if task.get("service_tier"):
             result["serviceTier"] = task["service_tier"]
+        elif catalog and catalog.defaults[2]:
+            result["serviceTier"] = None
         return result
 
     def capacity(self, project, exclude=None):
@@ -1793,30 +1757,33 @@ class Service(ExtendedControls):
         scope = self.scheduler.scope(request_id)
         inputs = self.text_input(project, prompt, context_files)
         skill_scope = skill_catalog.Scope.capture(self, workdir=workdir, project_id=project_id) if skills else None
-        with self.store.transaction():
-            descriptor = self.register_project(project)
         await self.check_capacity(str(project))
         self.trust.check_epoch(account)
         if scope:
             scope.check(self)
         requested_settings = {"model": model, "effort": effort, "access": access, "approval_mode": approval_mode,
                               "collaboration_mode": collaboration_mode, "service_tier": service_tier}
-        model, effort = await self.choose_model(model, effort, service_tier)
+        catalog = await model_catalog.context(self, cwd=project)
+        default_model, default_effort, default_tier = catalog.defaults
+        tier = service_tier if service_tier is not None else default_tier
+        model, effort = await catalog.choose(model or default_model, effort or (None if model else default_effort),
+                                             tier, images=images)
+        catalog.permit(access, approval_mode, model)
         self.trust.check_epoch(account)
-        if service_tier == "default":
-            # "default" means no explicit tier; it is not a catalog tier id.
-            service_tier = None
-        task = {"id": admission["family_id"], "thread_id": None, "project_id": descriptor["id"], "project": str(project),
+        service_tier = None if tier == "default" else tier
+        task = {"id": admission["family_id"], "thread_id": None, "project_id": projects.project_id(project), "project": str(project),
                 "model": model, "effort": effort, "access": access, "status": "starting",
                 "turn_id": None, "created_at": time.time(), "updated_at": time.time(),
                 "summary": "", "files": [], "commands": [], "plan": [], "usage": None,
                 "approval_mode": approval_mode, "collaboration_mode": collaboration_mode,
                 "service_tier": service_tier, "name": name, "archived": False, "requested_settings": requested_settings}
+        options = await self.thread_options(task, catalog=catalog)
         skill_guard = await self.add_input_attachments(task, inputs, images, skills, skill_scope=skill_scope)
         self.trust.check_epoch(account)
         if scope:
             scope.check(self, task)
         with self.store.transaction():
+            self.register_project(project)
             task = self.lifecycle.create(task)
             self.resources.bind(request_id, task["id"])
             self.store.db.execute("UPDATE operations SET task_id=? WHERE id=?", (task["id"], request_id))
@@ -1824,18 +1791,19 @@ class Service(ExtendedControls):
             self.store.event(task["id"], "bridge/task_created", {"project": str(project)})
         try:
             snapshot = self.trust.snapshot()
-            options = await self.thread_options(task)
             def start_guard():
+                catalog.check()
                 self.trust.check_account(snapshot)
                 if scope:
                     scope.check(self, self.store.task_head(task["id"]))
                 if skill_guard:
                     skill_guard()
             result = await self.backend.call("thread/start", {**options, "ephemeral": False,
+                                             "allowProviderModelFallback": False,
                                              "historyMode": "paginated", "dynamicTools": [PARENT_TOOL]},
                                              before_send=start_guard)
             self.trust.check_epoch(account, sent=True)
-            fields = self.verify_thread(task, result, snapshot, create=True)
+            fields = self.verify_thread(task, result, snapshot, create=True, catalog=catalog)
             with self.store.transaction():
                 self.lifecycle.attach(task["id"], result["thread"]["id"])
                 task = self.lifecycle.metadata(task["id"], fields)
@@ -2047,7 +2015,7 @@ class Service(ExtendedControls):
             bool(self.store.db.execute("SELECT 1 FROM tasks WHERE id=? AND json_extract(data,'$.native_conversation')='not_started'",
                 (task["id"],)).fetchone()))
 
-    async def resume(self, task_id, *, rebuild=True, require_stopped=False, import_guard=None):
+    async def resume(self, task_id, *, rebuild=True, require_stopped=False, import_guard=None, repair_tier=None):
         account = self.trust.account_epoch
         task = self.task(task_id, light=True)
         self.assert_writable_session(task, allow_recovery=True)
@@ -2061,14 +2029,16 @@ class Service(ExtendedControls):
             try:
                 message = self.recover_unstarted(task_id) if rebuild else None
                 if message is None:
-                    await self._resume(task_id, require_stopped=require_stopped, import_guard=import_guard)
+                    await self._resume(task_id, require_stopped=require_stopped, import_guard=import_guard,
+                                       repair_tier=repair_tier)
             except Exception as exc:
                 if rebuild:
                     try:
-                        # A conflicting legacy fork preflight only records a
-                        # refusal. Failed recovery reads must retain ownership
-                        # until another observation can verify the workspace.
-                        preflight = isinstance(exc, native_sessions.ForkSourceConflict)
+                        # Recording a preflight refusal can retain ownership
+                        # without turning an unsent resume into a partial write.
+                        preflight = (isinstance(exc, native_sessions.ForkSourceConflict)
+                            or isinstance(exc, RpcError) and getattr(exc, "method", None) in
+                               ("thread/read", "config/read", "configRequirements/read", "model/list"))
                         with self.observing_claims() if preflight else nullcontext():
                             await reconciliation.reconcile(self, task_id, failure=exc)
                     except Exception:
@@ -2088,7 +2058,7 @@ class Service(ExtendedControls):
             if self.store.claims(task_id=task_id):
                 self.schedule_reconciliation(task_id)
 
-    async def _resume(self, task_id, *, require_stopped=False, import_guard=None):
+    async def _resume(self, task_id, *, require_stopped=False, import_guard=None, repair_tier=None):
         account = self.trust.account_epoch
         task = self.task(task_id)
         scope = self.scheduler.scope(self.current_operation.get())
@@ -2119,14 +2089,35 @@ class Service(ExtendedControls):
         if ("native_forked_from_id" not in task and not task.get("forked_from_task_id")
                 and not task.get("native_child")):
             legacy_fork = await native_sessions.legacy_fork_source(self, task)
-        options = await self.thread_options(task)
-        self.trust.check_epoch(account)
         account_guard = await native_sessions.account_guard(self, task, checkpoint)
+        candidate = {**task, "native_forked_from_id": legacy_fork} if legacy_fork else task
+        catalog = await model_catalog.context(self, task=candidate, owner_guard=account_guard)
+        await catalog.validate(task, mode=sessions.requested_mode(task), tier=repair_tier)
+        if repair_tier is not None:
+            self.require_idle(task)
+            await native_sessions.require_inactive(self, task["thread_id"], catalog.thread_status, checkpoint)
+        options = await self.thread_options(task, catalog=catalog)
+        if repair_tier is not None:
+            options["serviceTier"] = None if repair_tier == "default" else repair_tier
+        self.trust.check_epoch(account)
         snapshot = self.task(task_id)
+        def repair_guard():
+            if repair_tier is None:
+                return
+            live = self.task(task_id)
+            self.require_idle(live)
+            if (not require_stopped or live["revision"] != snapshot["revision"] or live["revision"] != task_revision
+                    or live.get("queue_reservation") or live.get("queue_uncertain")):
+                raise BridgeError("The task changed during tier correction. Inspect the task before retrying.",
+                                  code="state_conflict")
+        task_revision = task["revision"]
+        repair_guard()
         if not processes.pending(task):
             self.store.claim(task_id, "uncertain", "uncertain", {
                 "operation_id": self.current_operation.get(), "reason": "resume"})
         def resume_guard():
+            repair_guard()
+            catalog.check()
             self.trust.check(checkpoint, task["thread_id"])
             if import_guard:
                 import_guard()
@@ -2141,6 +2132,8 @@ class Service(ExtendedControls):
         except OptionalCapabilityUnavailable:
             raise
         except RpcError as exc:
+            if exc.provider_failure:
+                raise
             raise self.unavailable_conversation(task, exc, message="Codex could not resume this conversation. Inspect its history before retrying") from exc
         self.trust.check_epoch(account, sent=True)
         task = self.task(task_id)
@@ -2151,12 +2144,24 @@ class Service(ExtendedControls):
             import_guard()
         if account_guard:
             account_guard()
+        repair_guard()
         candidate = {**task, "native_forked_from_id": legacy_fork} if legacy_fork else task
-        fields = self.verify_thread(candidate, result, checkpoint, require_stopped=require_stopped or legacy_fork is not None)
+        if repair_tier is not None:
+            candidate = {**candidate, "service_tier": options["serviceTier"]}
+            if "serviceTier" not in result:
+                raise BridgeError("Codex did not confirm the requested tier correction.", code="scope_unverified")
+        fields = self.verify_thread(candidate, result, checkpoint, catalog=catalog,
+                                    require_stopped=require_stopped or legacy_fork is not None)
+        if repair_tier is not None:
+            fields.update(service_tier=candidate["service_tier"],
+                          requested_settings={**task.get("requested_settings", {}), "service_tier": repair_tier})
         if task["revision"] != snapshot["revision"]:
             fields.pop("native_status")
         with self.store.transaction():
             task = self.lifecycle.metadata(task_id, fields)
+            if repair_tier is not None:
+                self.store.event(task_id, "bridge/settings_changed",
+                                 {"scope": "next", "settings": {"service_tier": repair_tier}})
         self.trust.grant(task)
         if self.process_acknowledgement.get() == task_id:
             self.protocol_quarantine.discard(task_id)
@@ -2233,8 +2238,6 @@ class Service(ExtendedControls):
         self.resources.assert_execution(task_id)
         self.require_direct_input(task)
         checkpoint = self.trust.snapshot()
-        skill_guard = await self.add_input_attachments(task, inputs, images, skills)
-        self.trust.check_epoch(checkpoint[2])
         if mode == "steer":
             if task["status"] not in ("running", "waiting") or not expected_turn_id or task["turn_id"] != expected_turn_id:
                 raise BridgeError("Steering requires the current active expected_turn_id", code='stale_turn')
@@ -2242,6 +2245,10 @@ class Service(ExtendedControls):
                 raise BridgeError("Change model/effort on a follow-up turn, not during steering", code='state_conflict')
             if not self.trust.verified(task):
                 raise BridgeError("Resume and reconcile the disconnected task before steering", code='state_conflict')
+            catalog = await model_catalog.context(self, task=task)
+            await catalog.validate(self.trust.active_model(task, require_images=bool(images)), images=images)
+            self.trust.check(checkpoint, task["thread_id"])
+            skill_guard = await self.add_input_attachments(task, inputs, images, skills)
             params = {"threadId": task["thread_id"], "expectedTurnId": expected_turn_id, "input": inputs}
             result = await self.backend.call("turn/steer", params,
                 before_send=lambda: self.input_guard(task_id, task["verified_generation"], inputs,
@@ -2260,8 +2267,10 @@ class Service(ExtendedControls):
         if task["status"] in ("running", "waiting", "starting", "queued", "interrupting"):
             raise BridgeError("Resume found an active turn; use steer or interrupt it before sending a follow-up", code='state_conflict')
         await self.check_capacity(task["project"], exclude=task_id)
-        task["model"], task["effort"] = await self.choose_model(model or task["model"],
-            effort if effort else (None if model and model != task["model"] else task["effort"]))
+        catalog = await model_catalog.context(self, task=task)
+        task["model"], task["effort"] = await catalog.validate(task, model=model, effort=effort, images=images)
+        self.trust.check(checkpoint, task["thread_id"])
+        skill_guard = await self.add_input_attachments(task, inputs, images, skills)
         return await self.start_turn(task, prompt, inputs, output_schema, checkpoint=checkpoint, skill_guard=skill_guard)
 
     async def send_interrupt(self, task_id, expected_turn_id, *, before_send=None):

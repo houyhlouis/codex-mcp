@@ -9,7 +9,7 @@ from typing import Literal
 
 from mcp import Method, types
 from mcp.client import ClientExtension, ResultClaim
-from pydantic import StrictInt, model_validator
+from pydantic import Field, StrictInt, model_validator
 
 
 class TaskId(types.RequestParams):
@@ -17,7 +17,7 @@ class TaskId(types.RequestParams):
 
 
 class TaskUpdate(TaskId):
-    input_responses: types.InputResponses
+    input_responses: types.InputResponses = Field(min_length=1)
 
 
 class Task(types.Result):
@@ -31,6 +31,8 @@ class Task(types.Result):
 
 
 class Handle(Task):
+    # Handles carry no forms. Only a poll can issue an actionable round.
+    status: Literal["working", "completed", "cancelled", "failed"]
     result_type: Literal["task"]
 
 

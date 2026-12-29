@@ -10,6 +10,10 @@
 
 - 为 `server.py serve` 新增 `--task-mode {auto,acknowledgment}`（默认 `auto`）。当调用方代理需要立即获得桥接任务 `id` 并亲自回答 `ask_parent`，而不能被自动创建的 MCP Tasks 句柄阻塞等待时，请使用 `python3 server.py serve --task-mode acknowledgment`。该选项仅影响新受理的调用，已有 Tasks 句柄仍可继续使用。
 - 在受支持的标准 `full` 和 `core` 响应上新增桥接服务生成的续查与审批投影。部分已完成的分页页面可能附带可选的 `next_reads`（含 `tool`、`arguments` 和 `unit`，`unit` 取自 `cursor`、`records`、`sequence`、`characters`、`bytes` 或 `outcome`）。返回条目本身既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_worktrees` `action: "inspect"` 可能核对本地状态，`codex_evidence` `view: "result"` 可能触发预算记账），执行精确返回参数前须先核对原始范围、效果与授权。页面不完整时会改为返回 `continuation_warning` 而绝不猜测。已核验的待处理摘要除被动 `detail_tool` 和 `detail_arguments` 外（末页 `details` 会省略 `detail_arguments`），还会按请求类型附带 `response_tool`（`codex_respond`）以及刻意包含无效空占位符的 `response_template`，差异响应会返回 `view: "diff"`。
+- 为已检查存储结构 `11` 的数据库在 `doctor --json` 中新增 `facts.database.retention_blockers.<category>.{count,oldest_age_seconds}`（为空或不可用时 `oldest_age_seconds` 为 `null`），普通 `doctor` 显示非空分组。各类别可能重叠，反映保留保护来源而非预计可释放字节数。
+- 为涉及网络目标的命令审批在被动详情和摘要的 `review_warning` 中新增提示，与人工表单和终端提示一致。提示保留所请求的主机与协议而不凭空补造端口，一次决定可能放行多个排队连向该目标的连接，绝非会话级授权，绝不把缺失命令或展示提示当作同意，拒绝也不授予任何权限。
+- 更新 `2026-12-29` 上游策略说明（最新稳定版 CLI `0.180.0` 与兼容下限 `0.167.0`、MCP Python SDK `2.4.1`、已移除的 `codex mcp-server`、实验性 App Server 提示以及涵盖 Python 与 TypeScript 的 Codex SDK 说明），并记录按提供方限定范围的 `codex_options` `kind: "models"` 规则（可选 `task_id`、`0.167.0` 拒绝备用提供方、范围游标规则、保留服务层级校验以及纯文本模型拒绝图片输入）。
+- 新增 `scripts/benchmark_paired.py` 与 `scripts/benchmark_pending.py`，用于对照可信 `v0.5.0` 目录运行离线配对合成比较（每项探测 `101` 组交替 AB/BA 样本，区分实时回复缓冲、排队线缆字节与跟踪的 Python 内存分配，在 `64 MiB` 排队上限内保持 FIFO 与控制预留区，新增每次轮询复核访问范围的密集多项目与不可用作用域收件箱检查、精确转义后 UTF-8 计数、冷与热 `evidence_offsets` 重建以及必需不变量校验，`2026-12-29` 配对检查点结果已记录于 `docs/development.zh-CN.md`）。
 
 ### 变更内容
 

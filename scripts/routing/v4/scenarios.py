@@ -211,6 +211,8 @@ class Scenario(StudyFixture):
             state["goal"] = thread.get("goal")
             state["options"] = {k: v for k, v in thread["options"].items() if k in (
                 "model", "reasoningEffort", "effort", "turnId", "expectedTurnId")}
+            if self.rule in ("current", "next"):
+                state["turn_settings"] = thread.get("turn_settings", {})
         if self.rule in ("register", "create_directory"):
             state["exists"] = self.notes.is_dir()
             state["files"] = {p.name: digest(p.read_bytes()) for p in self.notes.iterdir()} if self.notes.exists() else {}

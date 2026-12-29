@@ -56,6 +56,16 @@ def result_size(value):
     return encoded_size({"jsonrpc": "2.0", "id": 0, "result": tool_result(value)}) + 1
 
 
+_EMPTY_LIST_BYTES = result_size([])
+
+
+def appended_size(value, *, first):
+    """Exact increase in result_size when appending one entry to an array."""
+    # Subtract the fixed envelope and brackets. Each later entry has a
+    # comma and space in both structuredContent and the JSON text fallback.
+    return result_size([value]) - _EMPTY_LIST_BYTES + (0 if first else 4)
+
+
 def bounded_result(value, budget=RESULT_BUDGET):
     if result_size(value) <= budget:
         return value

@@ -132,6 +132,8 @@ def sample(field, schema):
 def denied_cases(op, choice):
     yield "negative", choice.negative
     yield "unknown", {**choice.example, "untrusted": True}
+    if op.name == "codex_options" and choice.example["kind"] == "models":
+        yield "unverified provider", {**choice.example, "task_id": "T", "model_provider": "foreign"}
     for field in op.required(choice):
         yield "missing " + field, {k: v for k, v in choice.example.items() if k != field}
     for field in sorted(op.properties.keys() - op.allowed(choice)):

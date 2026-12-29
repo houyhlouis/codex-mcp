@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import approval_routes, decisions, outcomes, tool_progress
 from .pagination import TaskScan
-from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
+from .results import appended_size, bounded_result, result_size, REQUEST_PAGE_BUDGET
 from .security import BridgeError, project_boundaries
 
 PAGE_BUDGET = 6 * 1024 * 1024
@@ -139,12 +139,15 @@ def request_page(service, task_id=None, cursor=None, limit=50, *, include_descen
     if after > service.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
         raise BridgeError("Pending-request cursor is ahead of this request list; restart without a cursor", code='invalid_arguments')
     pending = list(service.store.records("requests", statuses=("pending",), **scope, light=True, after=after, limit=limit + 1))
-    summaries, served, last = [], [], after
+    summaries, last = [], after
+    size = result_size({"requests": []})
     for seq, request in pending[:limit]:
         # Commit the cursor only after the largest served link fits. Never
         # store the profile-specific arguments on a request or a receipt.
-        served.append(approval_routes.largest_link(request))
-        if summaries and result_size({"requests": served}) > REQUEST_PAGE_BUDGET:
+        size += appended_size(approval_routes.largest_link(request), first=not summaries)
+        if size > REQUEST_PAGE_BUDGET:
+            if not summaries:
+                raise BridgeError("Pending request metadata exceeds its budget", code="result_too_large")
             break
         summaries.append(request)
         last = seq

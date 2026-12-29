@@ -209,6 +209,8 @@ def record_contract(service, task_id, record, delivery):
 
 
 def task_view(task):
+    # The native provider binds future requests and is private to the broker.
+    task = {k: v for k, v in task.items() if k != "native_model_provider"}
     fields = {}
     if task.get("delegation_contract"):
         fields["delegation_contract"] = state(task["delegation_contract"])

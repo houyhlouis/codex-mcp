@@ -36,6 +36,27 @@ class MissingConversationHarness(ServiceHarness):
 
 
 class MissingConversationTest(MissingConversationHarness):
+    async def test_missing_provider_preflight_keeps_ownership_and_replays_the_same_refusal(self):
+        task = await self.missing()
+        args = {"task_id": task["id"], "operation_id": "missing-rejoin"}
+        with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as native:
+            with self.assertRaises(BridgeError) as original:
+                await dispatch(self.service, "codex_resume", args)
+            self.assertTrue(native.await_args_list)
+            self.assertNotIn("thread/resume", [c.args[0] for c in native.await_args_list])
+            self.assertNotIn("model/list", [c.args[0] for c in native.await_args_list])
+            native.reset_mock()
+            with self.assertRaises(BridgeError) as replay:
+                await dispatch(self.service, "codex_resume", args)
+            native.assert_not_awaited()
+        self.assertEqual(original.exception.as_dict(), replay.exception.as_dict())
+        self.assertFalse(original.exception.uncertain)
+        stored = self.store.db.execute("SELECT result FROM operations WHERE id=?", (args["operation_id"],)).fetchone()
+        self.assertTrue(json.loads(stored[0])["operation_rejected"])
+        self.assertEqual(original.exception.ids, {**args, "thread_id": task["thread_id"]})
+        self.assertFalse(self.service.trust.verified(self.service.task(task["id"])))
+        self.assertTrue(self.service.get(task["id"])["workspace_reserved"])
+
     async def test_goal_pause_retries_a_conflicting_older_failure_observation(self):
         task = await self.start_task()
         await self.until(task["id"], ("completed",))

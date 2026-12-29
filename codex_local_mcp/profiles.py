@@ -2,12 +2,12 @@
 
 from enum import StrEnum
 
-from .operation_contracts import CORE_OPERATIONS, LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS
+from .operation_contracts import CORE_OPERATIONS, LEGACY_MODELS, LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS
 from .security import BridgeError, FULL_PROFILE_RESTART
 
 
 CORE_TOOLS = tuple(name for name, op in PUBLIC_OPERATIONS.items() if "core" in op.profiles)
-_LEGACY_OPERATIONS = {**OPERATIONS, "codex_plans": LEGACY_PLANS}
+_LEGACY_OPERATIONS = {**OPERATIONS, "codex_models": LEGACY_MODELS, "codex_plans": LEGACY_PLANS}
 
 
 class ToolProfile(StrEnum):

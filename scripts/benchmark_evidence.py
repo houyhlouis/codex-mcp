@@ -15,6 +15,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
@@ -25,9 +26,9 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.samples < 2:
         parser.error("Use at least two latency samples")
-    sys.path.insert(0, str(options.source.resolve()))
+    sys.path[:0] = [str(ROOT / "scripts"), str(options.source.resolve())]
 
-from codex_local_mcp import __version__
+from codex_local_mcp import __version__, evidence
 from codex_local_mcp.evidence import canonical
 from codex_local_mcp.protocol_tasks import EXECUTION_LIMIT, PREFIX, ProtocolTasks, read_execution
 from codex_local_mcp.results import encoded_size
@@ -35,10 +36,10 @@ from codex_local_mcp.store import Store
 from codex_local_mcp.tools import dispatch
 from tests.test_service import ServiceHarness
 
-if __package__ in (None, ""):
-    from benchmark_metrics import measure
+if __name__ == "__main__" or not __package__:
+    import benchmark_metrics as metrics
 else:
-    from .benchmark_metrics import measure
+    from . import benchmark_metrics as metrics
 
 F19 = json.loads((ROOT / "tests/fixtures/audit-v0.4.0/findings-workflows.json").read_bytes())["F19"]
 
@@ -172,11 +173,32 @@ def verify_rollback(source):
         return {"layout": 11, "upgrade": True, "backup_reopens": 2, "rollback_write_and_prune": True}
 
 
+def rebuild_cpu(row, samples):
+    """Profile the two pure rebuild stages off-loop, without a live SQLite connection."""
+    from codex_local_mcp.evidence_pages import _ranges, _verify
+
+    scan, digest = [], []
+    raw = row.pop("data")
+    for _ in metrics.rounds(samples):
+        start = time.perf_counter_ns()
+        value, spans = _ranges(raw, None)
+        middle = time.perf_counter_ns()
+        _verify(row, value, stream=True)
+        stop = time.perf_counter_ns()
+        scan.append((middle - start) / 1000)
+        digest.append((stop - middle) / 1000)
+        del value, spans
+    return {"range_scan": metrics.latency(scan), "digest_check": metrics.latency(digest)}
+
+
 async def run(samples):
     harness = ServiceHarness()
     await harness.asyncSetUp()
     try:
-        result_id = capture(harness)
+        # Fix only the generated revision ID so the entire reply has a
+        # reproducible digest across independent source trees.
+        with patch.object(evidence, "uuid", SimpleNamespace(uuid4=lambda: "00000000-0000-4000-8000-000000000019")):
+            result_id = capture(harness)
         fixture, expected = F19["fixture"], F19["observed"]
 
         async def reopen():
@@ -193,8 +215,13 @@ async def run(samples):
         async def pin(offset=0):
             return await dispatch(harness.service, "codex_get", {**fixture["read"], "offset": offset, "result_id": result_id})
 
+        def verify(reply):
+            if reply != first:
+                raise ValueError("A warm, reopened or rebuilt page changed the pinned reply")
+
         first = await pin()
         if (encoded_size(first) != expected["response_bytes"] or first["result"]["next_offset"] != 1 or
+                first["result"]["result_id"] != result_id or first["result"]["sha256"] != expected["result_sha256"] or
                 first["result"]["observed_commands"][0]["reported"]["id"] != "cmd-0"):
             raise ValueError("F19 returned the wrong first page")
         last = await pin(999)
@@ -202,9 +229,11 @@ async def run(samples):
             raise ValueError("F19 returned the wrong last command")
         report = {"version": __version__, "python": platform.python_version(), "sqlite": sqlite3.sqlite_version,
                   "samples": samples, "result_sha256": expected["result_sha256"], "stored_bytes": expected["stored_bytes"]}
-        report["first"] = await measure(harness, pin, samples)
-        report["late"] = await measure(harness, lambda: pin(999), samples)
-        report["first_after_reopen"] = await measure(harness, pin, samples, prepare=reopen)
+        report["first_reply_sha256"] = hashlib.sha256(json.dumps(first, ensure_ascii=False).encode()).hexdigest()
+        report["first"] = await metrics.measure(harness, pin, samples, verify=verify)
+        report["late"] = await metrics.measure(harness, lambda: pin(999), samples,
+                                               verify=lambda reply: harness.assertEqual(reply, last))
+        report["first_after_reopen"] = await metrics.measure(harness, pin, samples, prepare=reopen, verify=verify)
         if hasattr(harness.store.evidence, "pages"):
             rows, metadata = harness.store.db.execute("SELECT COUNT(*),SUM(LENGTH(metadata)) FROM evidence_offsets").fetchone()
             report.update(index_rows=rows, index_metadata_bytes=metadata)
@@ -214,20 +243,30 @@ async def run(samples):
             except sqlite3.OperationalError:
                 report["index_storage_bytes"] = None  # dbstat is optional in SQLite builds.
             report["rebuild_source_bytes"] = expected["stored_bytes"]
-            report["rebuild"] = await measure(harness, pin, samples, prepare=rebuild)
+            report["rebuild"] = await metrics.measure(harness, pin, samples, prepare=rebuild, verify=verify)
+            row = harness.store.db.execute("""SELECT id,task_id,turn_id,sha256,CAST(data AS BLOB) data
+                FROM turn_results WHERE id=?""", (result_id,)).fetchone()
+            report["rebuild_cpu"] = await asyncio.to_thread(rebuild_cpu, dict(row), samples)
         history = active_history(harness)
         execution = retain_handles(harness.store, with_history=True)
         for i in range(1, EXECUTION_LIMIT + 1):
             read_execution(harness.store, f"{i:032x}")
         report["retained_handles"] = EXECUTION_LIMIT
         tasks = ProtocolTasks(harness.service)
+
+        def same_result(handle):
+            return lambda reply: harness.assertEqual(reply["result"]["structuredContent"].get("result_id"),
+                                                     handle.get("result_id"))
+
         handle = (await tasks.get(execution))["result"]["structuredContent"]
         report["handle_pinned_to_original"] = handle.get("result_id") == result_id
-        report["terminal_poll"] = await measure(harness, lambda: tasks.get(execution), samples)
+        report["terminal_poll"] = await metrics.measure(harness, lambda: tasks.get(execution), samples,
+                                                        verify=same_result(handle))
         busy = f"{1:032x}"
         handle = (await tasks.get(busy))["result"]["structuredContent"]
         report["history_pinned_to_original"] = handle.get("result_id") == history
-        report["poll_after_1024_active_revisions"] = await measure(harness, lambda: tasks.get(busy), samples)
+        report["poll_after_1024_active_revisions"] = await metrics.measure(harness, lambda: tasks.get(busy), samples,
+                                                                          verify=same_result(handle))
         return report
     finally:
         await harness.asyncTearDown()
@@ -235,6 +274,8 @@ async def run(samples):
 
 
 if __name__ == "__main__":
+    if Path(evidence.__file__).resolve().parents[1] != options.source.resolve():
+        parser.error("The selected checkout was not imported")
     report = asyncio.run(run(options.samples))
     if options.rollback_source:
         report["rollback"] = verify_rollback(options.rollback_source)

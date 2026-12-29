@@ -17,6 +17,7 @@ from .lifecycle import BUSY, TERMINAL
 from .security import BridgeError, project_path, within, private_dir, private_file, read_project_file, same_path
 from .results import result_size
 from . import decisions, processes, workspace_processes, native_turns, sessions, native_sessions, skill_catalog, execution_recovery
+from . import model_catalog
 
 
 @dataclass(frozen=True)
@@ -266,6 +267,8 @@ class ExtendedControls:
         if existing and existing.get("parent_task_id") != parent["id"]:
             raise BridgeError("Native child's parent differs from its recorded ownership", code='scope_unverified')
         snapshot = existing["revision"] if existing else None
+        model_fields = ("native_model_provider", "model", "effort", "service_tier")
+        previous_model = {k: existing.get(k) for k in model_fields} if existing else None
         parent = self.task(parent["id"])
         cwd = project_path(self.config, thread["cwd"])
         if not within(cwd, Path(parent["project"])):
@@ -274,6 +277,9 @@ class ExtendedControls:
         root = self.task(root_id, light=True)
         sessions.validate_child(thread, thread_id=thread["id"], parent=parent, root=root,
                                 session_id=existing.get("session_id") if existing else None)
+        child_provider = model_catalog.provider(thread.get("modelProvider"))
+        if existing and existing.get("native_model_provider", child_provider) != child_provider:
+            raise model_catalog.unavailable("The verified child provider changed.")
         self.trust.check(checkpoint, thread["id"])
         account_guard = await native_sessions.account_guard(self, existing or parent, checkpoint)
         if scope_guard:
@@ -311,8 +317,12 @@ class ExtendedControls:
             raise BridgeError("Child ownership changed during adoption", code="state_conflict")
         if existing:
             existing = self.task(existing["id"])
+            if any(existing.get(k) != v for k, v in previous_model.items()):
+                raise BridgeError("Child model settings changed during adoption. Resume to verify the child.",
+                                  code="state_conflict")
         child = {**(existing or parent), "id": existing["id"] if existing else str(uuid.uuid4()), "thread_id": thread["id"],
             "native_cwd": str(cwd), "parent_task_id": parent["id"],
+            "native_model_provider": child_provider, "service_tier": result.get("serviceTier"),
             "root_task_id": parent.get("root_task_id", parent["id"]), "native_child": True,
             "nickname": thread.get("agentNickname"), "agent_role": thread.get("agentRole"),
             "name": thread.get("name") or thread.get("agentNickname"),
@@ -338,9 +348,9 @@ class ExtendedControls:
         # update this child without a later history ACK replacing their state.
         with self.store.transaction():
             if existing:
-                owned = {k: child.get(k) for k in ("nickname", "agent_role", "native_agent_path")}
+                owned = {k: child.get(k) for k in ("nickname", "agent_role", "native_agent_path", *model_fields)}
                 if existing["revision"] == snapshot:
-                    owned.update({k: child.get(k) for k in ("name", "model", "effort")})
+                    owned["name"] = child.get("name")
                 else:
                     effective.pop("native_status", None)
                 child = self.lifecycle.metadata(child["id"], {**owned, **effective})
@@ -452,16 +462,29 @@ class ExtendedControls:
                 self.resources.set_budget(task_id, budget)
                 self.schedule_budget_check(task_id)
                 return self.get(task_id)
-        await self.resume(task_id, rebuild=False)
-        task = self.task(task_id)
         values = {k: v for k, v in {"model": model, "effort": effort, "approval_mode": approval_mode,
                   "collaboration_mode": collaboration_mode, "service_tier": service_tier, "access": access}.items() if v is not None}
         if not values:
             raise BridgeError("Provide at least one setting to change", code='invalid_arguments')
+        if (scope == "next" and values.keys() == {"service_tier"} and budget is None
+                and task.get("service_tier") and task["service_tier"] != service_tier
+                and task["status"] in ("idle", *TERMINAL) and not self.trust.verified(task)):
+            # A retired tier cannot be reapplied just to reach the settings
+            # writer. A stopped, explicitly requested tier-only correction
+            # can instead be confirmed by the native resume itself.
+            return await self.resume(task_id, rebuild=False, require_stopped=True, repair_tier=service_tier)
+        await self.resume(task_id, rebuild=False)
+        task = self.task(task_id)
         checkpoint = self.trust.snapshot()
-        candidate = {**task, **values}
-        candidate["model"], candidate["effort"] = await self.choose_model(model or task["model"],
-            effort or (None if model and model != task["model"] else task["effort"]), service_tier or task.get("service_tier"))
+        check_queue = scope == "next" and model is not None
+        if check_queue:
+            self.check_execution(task_id, checkpoint[0])
+            queue_revision = self.trust.live[task["thread_id"]].queue_revision
+        baseline = self.trust.active_model(task) if scope == "current" else task
+        candidate = {**baseline, **values}
+        catalog = await model_catalog.context(self, task=task)
+        candidate["model"], candidate["effort"] = await catalog.validate(baseline, model=model, effort=effort,
+            tier=service_tier, mode=approval_mode, access=access, check_queue=check_queue)
         task = self.task(task_id)
         params = {"threadId": task["thread_id"]}
         if model or effort:
@@ -473,19 +496,29 @@ class ExtendedControls:
         def guard():
             self.trust.check(checkpoint, task["thread_id"])
             self.check_execution(task_id, checkpoint[0])
+        def next_guard():
+            guard()
+            if check_queue and self.trust.live[task["thread_id"]].queue_revision != queue_revision:
+                raise BridgeError("The queue changed during model selection. Inspect the queue and retry.",
+                                  code="state_conflict")
         if scope == "current":
             if collaboration_mode or access:
                 raise BridgeError("Access/collaboration mode changes apply only to subsequent turns", code='invalid_arguments')
             if not expected_turn_id or expected_turn_id != task["turn_id"] or task["status"] not in ("running", "waiting"):
                 raise BridgeError("Current-turn changes require the active expected_turn_id", code='stale_turn')
             params["turnId"] = expected_turn_id
-            with self.trust.settings_change(task, values):
+            with self.trust.settings_change(task, values, candidate):
                 result = await self.backend.call("turn/settings/update", params, before_send=guard)
             guard()
             if result.get("status") != "applied":
                 raise BridgeError("Native turn settings were not applied: " + str(result.get("status")), code='invalid_arguments')
-            changed = self.lifecycle.current_settings(task_id, expected_turn_id, values, result)
-            self.trust.confirm_override(changed, expected_turn_id)
+            overrides = dict(values)
+            if model or effort:
+                overrides.update(model=candidate["model"], effort=candidate["effort"])
+            if service_tier == "default":
+                overrides["service_tier"] = None
+            changed = self.lifecycle.current_settings(task_id, expected_turn_id, overrides, result)
+            self.trust.confirm_override(changed, expected_turn_id, model_changed=model is not None)
         else:
             if access:
                 if task.get("native_child") and access == "write" and self.task(task["parent_task_id"])["access"] == "read":
@@ -494,8 +527,8 @@ class ExtendedControls:
                 params["permissions"] = self.backend.profile(access)
             if collaboration_mode or model or effort:
                 params["collaborationMode"] = self.turn_options(candidate)["collaborationMode"]
-            with self.trust.settings_change(task, values):
-                await self.backend.call("thread/settings/update", params, before_send=guard)
+            with self.trust.settings_change(task, values, candidate):
+                await self.backend.call("thread/settings/update", params, before_send=next_guard)
             guard()
             fields = dict(values)
             if fields.get("service_tier") == "default":
@@ -530,12 +563,15 @@ class ExtendedControls:
         self.trust.check_epoch(account)
         checkpoint = self.trust.snapshot()
         visibility = await native_sessions.account_guard(self, source, checkpoint)
-        options = await self.thread_options(source)
+        catalog = await model_catalog.context(self, task=source, owner_guard=visibility)
+        await catalog.validate(source, mode=sessions.requested_mode(source))
+        options = await self.thread_options(source, catalog=catalog)
         fork_turn = source.get("turn_id")
         params = {**options, "threadId": source["thread_id"], "excludeTurns": True, "ephemeral": False, "deferGoalContinuation": True}
         if last_turn_id:
             params["lastTurnId"] = last_turn_id
         def guard():
+            catalog.check()
             self.trust.check(checkpoint, source["thread_id"])
             if visibility:
                 visibility()
@@ -545,7 +581,7 @@ class ExtendedControls:
         if visibility:
             visibility()
         source = self.task(task_id)
-        fields = self.verify_thread(source, result, checkpoint, fork=source)
+        fields = self.verify_thread(source, result, checkpoint, fork=source, catalog=catalog)
         baseline = self.resources.fork_baseline(source, last_turn_id) if last_turn_id or source.get("turn_id") == fork_turn else None
         child = {**source, "id": str(uuid.uuid4()), "thread_id": result["thread"]["id"], "status": "idle",
                  "forked_from_task_id": task_id, "turn_id": None, "created_at": time.time(), "name": name,
@@ -1071,6 +1107,7 @@ class ExtendedControls:
         task = self.task(task_id)
         self.require_idle(task)
         await self.check_capacity(task["project"], exclude=task_id)
+        await model_catalog.check_execution(self, task)
         await self.turn_control(task, "thread/compact/start", {"threadId": task["thread_id"]}, checkpoint=checkpoint)
         return self.get(task_id)
 
@@ -1212,6 +1249,9 @@ class ExtendedControls:
         addition = None
         params = {"threadId": task["thread_id"]}
         if inputs is not None:
+            catalog = await model_catalog.context(self, task=task)
+            await catalog.validate(task, images=images)
+            self.trust.check(checkpoint, task["thread_id"])
             skill_guard = await self.add_input_attachments(task, inputs, images, skills, skill_scope=skill_scope)
             params["input"] = inputs
         if action in ("update", "delete"):
@@ -1299,6 +1339,11 @@ class ExtendedControls:
         target = self.resources.queue_target(queue, queued_id)
         if head is not None and target != head:
             raise self.resources.queue_conflict()
+        submission = next(entry for entry in queue if entry["id"] == target[0])
+        images = any(item.get("type") in ("image", "localImage") for item in submission["input"])
+        catalog = await model_catalog.context(self, task=task)
+        await catalog.validate(task, images=images)
+        self.trust.check(checkpoint, thread_id)
         return task, checkpoint, target
 
     async def _reserve_queue_add(self, task, generation, native_key) -> _QueueAdd:
@@ -1510,6 +1555,8 @@ class ExtendedControls:
             if task_id not in self.protocol_quarantine:
                 self.lifecycle.begin(task_id, turn_id, source="ack", token=token)
                 if turn_id:
+                    if not review and (generation is None or generation == self.backend.generation):
+                        self.trust.confirm_turn_model(self.task(task_id), turn_id)
                     self.record_execution(task_id, self.backend.generation if generation is None else generation)
                     completed = native_turns.terminal_evidence(self.store, self.task(task_id, light=True), turn_id)
                     if completed:
@@ -1540,6 +1587,7 @@ class ExtendedControls:
             if not instructions:
                 raise BridgeError("Review instructions are required", code='invalid_arguments')
             review_target["instructions"] = instructions
+        await model_catalog.check_execution(self, task)
         await self.turn_control(task, "review/start", {"threadId": task["thread_id"], "target": review_target,
                                                      "delivery": "inline"}, checkpoint=checkpoint)
         return self.get(task_id)
@@ -1580,14 +1628,20 @@ class ExtendedControls:
             return await self.operation("local:" + str(uuid.uuid4()), "codex_goal", values, lambda: self.goal(**values))
         task = self.task(task_id)
         await self.ensure_backend()
+        method = "thread/goal/" + action
         params = {"threadId": task["thread_id"]}
         if action != "get":
             if not user_requested:
                 raise BridgeError("Goal mutations require an explicit user request; do not infer one from a coding task", code="user_request_required")
+            if action == "set":
+                self.assert_writable_session(task)
+            # A refusal on this connection rules out the mutation. Do not
+            # resume a thread or read its catalog on behalf of a blocked write.
+            if method in self.backend.unavailable_methods:
+                raise OptionalCapabilityUnavailable(method, self.backend.version, {})
             checkpoint = self.trust.snapshot()
             params["origin"] = "user"
             if action == "set":
-                self.assert_writable_session(task)
                 task = await self.verified_session(task_id)
                 checkpoint = self.trust.snapshot()
                 if status == "active" or (objective is not None and status is None):
@@ -1601,9 +1655,10 @@ class ExtendedControls:
                 if len(params) == 2:
                     raise BridgeError("Provide an objective, status or budget", code='invalid_arguments')
         enabling = action == "set" and status not in ("paused", "blocked", "complete")
+        if enabling:
+            await model_catalog.check_execution(self, task)
         mutating = action != "get"
         before = None
-        method = "thread/goal/" + action
         visibility = await native_sessions.account_guard(self, task, checkpoint) if action == "clear" else None
         if mutating and method not in self.backend.unavailable_methods:
             # Equal statuses alone cannot exclude a changed objective or

@@ -87,6 +87,31 @@ python scripts/check_inspector.py --v05 TRUSTED_V050_DIRECTORY --out NEW_DIRECTO
 python -m scripts.quality.treatments --benchmark NEW_DIRECTORY --wheel WHEEL --out TREATMENTS_DIR
 ```
 
+### 离线配对性能基准
+
+如需离线对比当前检出目录与可信的 `v0.5.0` 目录，请在含有固定 `v0.5.0` Git 对象的当前检出目录中运行 `python -B scripts/benchmark_paired.py --baseline TRUSTED_V050_DIRECTORY --candidate . --samples 101 --output NEW_REPORT.json`。`scripts/benchmark_paired.py` 会在隔离的 `-I -B -u` 工作进程中分别导入两棵源码树，在每个计时区间之外交替执行 AB 与 BA 样本顺序，核验 `v0.5.0` 基线来源，并在运行前后校验源码树与基准脚本指纹。该命令输出的耗时和内存分配属于配对合成观测值，较早报告的时间数据仍保留各自原有日期。下方记录了 `2026-12-29` 的检查点结果。
+
+- **前端缓冲与控制分派（`scripts/benchmark_frontend.py`）。** 活跃响应生产者持有的实时回复缓冲（`structured_string_bytes` 与 `fallback_string_bytes`）、排队线缆字节（`queued_bytes` 与 `queued_bytes_peak`）以及 `tracemalloc` 跟踪的 Python 内存分配（`python_live_bytes` 与 `python_peak_bytes`）测量的是不同指标，不应混淆。基准会在 `12` 个并发回复（`8` 个普通与 `4` 个控制）上保持 FIFO 顺序和控制预留区且匹配 `wire_sha256`，将排队序列化输出上限设为 `64 MiB`，并在 `8` 个长轮询占满全部普通槽位且写入刷新被阻塞的情况下独立于完整帧投递测量控制分派 p95。
+- **稀疏扫描与密集待处理收件箱（`scripts/benchmark_pages.py` 与 `scripts/benchmark_pending.py`）。** 稀疏 VM 步数探测覆盖在 `10000` 个任务与 `1024` 个保留句柄中从位置 `9500` 续查的 `codex_list` 和全局 `codex_events` `view: "outcome"`，以及在 `106` 个后代中读取 `50` 个已缓存子代理的 `codex_subagents`。独立的密集多项目探测（`pending_1_projects` 与 `pending_64_projects`）在 `requests_limit: 5` 下预置 `256` 个任务与 `4096` 个待处理问题，覆盖 `global`、`global_exact`、`exact`、`exact_batch`、`root`、`subtree`、`overlapping_batch`、`after_write` 和 `inaccessible` 作用域，并在每次轮询时重新核验访问范围，绝不在轮询或续查之间复用早先的访问决定。
+- **证据解码、重建与摘要（`scripts/benchmark_evidence.py`）。** 响应大小采用精确的转义后 UTF-8 字节计数（`encoded_size`）校验。套件区分清空 `evidence_offsets` 后的冷重建耗时与热态首页读取，并在事件循环外单独剖析 `range_scan` 与 `digest_check`。固定证据检查要求 `result_sha256` 与 `first_reply_sha256` 一致、保留 `1024` 个句柄，且原句柄与历史均保持固定。
+- **必需不变量。** 每次配对运行均校验每项探测至少 `101` 个样本、`12` 个完整帧的 `wire_sha256` 一致、排队字节不超过 `64 MiB`、热态首页解码 `≤16384` 字节、`codex_list` VM 步数 `≤200`、`codex_events` `view: "outcome"` VM 步数 `≤2500`、`50` 个已缓存子代理的 SQL 语句数 `≤20`、Python 峰值分配增长 `≤10%`、`8` 个活跃轮询下的控制分派 p95 低于 `1000` µs（亚毫秒），以及分页 ID 与收件箱总数一致。
+
+**`2026-12-29` 配对平台检查点。** 在 Linux Python `3.11.18` 与 SQLite `3.55.0` 上对照 `v0.5.0` 运行 `101` 组交替配对（候选运行时源码 SHA-256 为 `105f78d961677387b82793fe1173644440f46780bcbf0e4191e5c2eb8a738613`），全部 `13` 项检查均已通过。这些合成观测值显示密集待处理扫描的工作量减少，但不作通用提速声明。
+
+| 检查项 | `v0.5.0` | 候选检查点 |
+|---|---:|---:|
+| `12` 个完整回复 / 排队线缆字节峰值 | `100,616,214` B / `41,923,426` B | `100,616,214` B / `41,923,426` B |
+| 跟踪的 Python 内存分配峰值（`12` 个回复） | `109,090,451` B | `109,095,600` B |
+| 控制分派 p95（`8` 个活跃轮询） | `168.6` µs | `155.1` µs |
+| 热态首条记录最大解码 / 响应（`5b70452053c6914bd394eb5aae7b36c89d4ac74a85025a82b77d615997e73a12`） | `16,022` B / `1,766` B | `16,022` B / `1,766` B |
+| 热态首条记录 p95 / 冷索引重建 p95 | `1,432.2` µs / `23,915.1` µs | `1,617.1` µs / `23,476.3` µs |
+| 稀疏 `codex_list` / `codex_events` `view: "outcome"` VM 步数（ID 相同） | `93` / `1,585` | `93` / `1,555` |
+| `50` 个已缓存子代理的 SQL 语句数 | `15` | `15` |
+| `256` 个任务上 `4,096` 个请求的热态全局（`1` 个项目 / `64` 个项目）VM 步数 | `230,139` / `232,281` | `8,086` / `9,031` |
+| 密集 `16` 个隐藏项目的 VM 步数 | `223,857` | `7,299` |
+
+**`2026-12-29` 模型策略性能权衡测量。** 在 `101` 组交替执行的无账号 Linux Python `3.11.18` 首页样本（p50/p95，单位 ms）中，对比旧版无作用域检查与新版作用域检查时，`0.167.0` 由 `2.021`/`2.841` 变为 `17.975`/`22.892`，`0.180.0` 由 `2.201`/`2.933` 变为 `9.836`/`11.785`。审批与作用域安全优先于首页延迟，该测量既非提供方成本声明也非全流程性能声明。
+
 ### 2026-12-24 证据索引与分页合成探测对比
 
 以下测量数据来自 `2026-12-24` 在隔离 Linux 环境运行的合成探测，不使用模型推理，也不构成生产环境延迟承诺。对比对象为已发布的 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和在 Stage 4 提交 `4df065d5f6303f6fa80f78882b88f24ce9f34943` 上测量的尚未发布的 `0.5.0` 候选版本。共享宿主机上的耗时仅供参考。请将这些数据与早期基线对比、外部 Glama 记录以及模型评估分开看待。
@@ -341,7 +366,7 @@ python3 scripts/routing_eval.py \
 
 1. 将所有源码编译为字节码。
 2. 安装 `jsonschema>=4.20,<5`，并用 `scripts/run_tests.py` 运行离线测试套件。Windows 作业限时 75 分钟，Ubuntu 和 macOS 限时 45 分钟（Windows 和 macOS 启动进程比 Linux 慢得多，单项看门狗时限保持不变）。
-3. 在 `$RUNNER_TEMP` 下分别为 `scripts/sdk_check.py`（`mcp==1.26.0`，MCP `2025-11-25`）和 `scripts/sdk_check_v2.py`（`mcp==2.4.1`，MCP `2026-07-28`，配合仅用于测试的 `scripts/sdk_tasks.py`）创建独立的虚拟环境，每个环境均安装 `jsonschema>=4.20,<5`。在 Linux Python 3.14 作业上运行 `python scripts/check_mcp_schemas.py --download`。切勿在同一个环境中同时安装两个 `mcp` 版本。
+3. 在 `$RUNNER_TEMP` 下分别为 `mcp==1.26.0` 的 `scripts/sdk_check.py`、独立的 `mcp==1.30.0` 的 `scripts/sdk_check.py`（均为 MCP `2025-11-25`）以及 `mcp==2.4.1` 的 `scripts/sdk_check_v2.py`（MCP `2026-07-28`，配合仅用于测试的 `scripts/sdk_tasks.py`）创建独立虚拟环境，每个环境均安装 `jsonschema>=4.20,<5`，在全部三个操作系统上的 Python `3.11` 和 `3.14` 作业中运行。在 Linux Python 3.14 作业上运行 `python scripts/check_mcp_schemas.py --download`。切勿在同一个环境中同时安装多个 `mcp` 版本。
 4. 执行 `pip install .`，然后运行 `codex-local-mcp` 命令。
 5. 构建 wheel 包和源码分发包，并用 `scripts/release_check.py` 检查这两个包。
 6. 构建并验证源码压缩包。
@@ -375,17 +400,18 @@ python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke -
 python -m tests.session_probe --codex /absolute/path/to/codex
 ```
 
-**固定版本的协议矩阵（`protocol`）。** 该必过作业在 `ubuntu-latest`、`windows-latest` 和 `macos-latest` 与两个固定版本（`0.167.0` 和 `0.180.0`）组成的矩阵上运行，均使用 Python 3.14。作业使用 `npm install --prefix "$RUNNER_TEMP/native" --ignore-scripts --no-audit --no-fund` 安装 `@openai/codex@$CODEX_PIN`，并直接定位原生可执行文件，不经过 shell 包装脚本。每个矩阵作业都会核验报告的确切 CLI 版本、`tests/fixtures/native-schema-hashes.json` 中记录的已审核 `schema_sha256`、`drift_class == "pinned"`、`stdio_smoke.status == "passed"`、`checks.samples.total == 45`、`checks.required_abi_failures == []` 和 `checks.unexercised_shapes == []`。在 `0.167.0` 上还要求 `checks.response_contracts == {"required": 11, "optional": 30}`、`checks.optional_methods_missing == ["thread/images/read", "thread/metadata/list"]` 且 `checks.samples.passed == 43`。在 `0.180.0` 上还要求 `checks.response_contracts == {"required": 11, "optional": 32}`、`checks.optional_methods_missing == []` 且 `checks.samples.passed == 45`。作业还会在隔离主目录上运行 `tests.session_probe`，仅在 `0.180.0` 上运行 `tests.mcp_client_probe`，并运行离线兼容性和入站消息测试。
+**固定版本的协议矩阵（`protocol`）。** 该必过作业在 `ubuntu-latest`、`windows-latest` 和 `macos-latest` 与两个固定版本（`0.167.0` 和 `0.180.0`）组成的矩阵上运行，均使用 Python 3.14。作业使用 `npm install --prefix "$RUNNER_TEMP/native" --ignore-scripts --no-audit --no-fund` 安装 `@openai/codex@$CODEX_PIN`，并直接定位原生可执行文件，不经过 shell 包装脚本。每个矩阵作业都会核验报告的确切 CLI 版本、`tests/fixtures/native-schema-hashes.json` 中记录的已审核 `schema_sha256`、`drift_class == "pinned"`、`stdio_smoke.status == "passed"`、`checks.samples.total == 45`、`checks.required_abi_failures == []` 和 `checks.unexercised_shapes == []`。在 `0.167.0` 上还要求 `checks.response_contracts == {"required": 12, "optional": 30}`、`checks.optional_methods_missing == ["thread/images/read", "thread/metadata/list"]` 且 `checks.samples.passed == 43`。在 `0.180.0` 上还要求 `checks.response_contracts == {"required": 12, "optional": 32}`、`checks.optional_methods_missing == []` 且 `checks.samples.passed == 45`。作业还会在隔离主目录上运行 `tests.session_probe`（两个固定版本均在隔离提供方下覆盖模型分页、审核方模式、选项拒绝及中断与取消），仅在 `0.180.0` 上运行 `tests.mcp_client_probe`，并运行离线兼容性和入站消息测试。
 
 ```bash
 python -m unittest -v tests.test_contract tests.test_backend_contract \
   tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire \
   tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility \
   tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust \
-  tests.test_native_sessions tests.test_human_checkpoints
+  tests.test_native_sessions tests.test_human_checkpoints tests.test_provider_admission \
+  tests.test_network_reviews
 ```
 
-**每周的金丝雀测试（`protocol-canary`）。** 该作业在 `ubuntu-latest` 和 Python 3.14 上将 `@openai/codex@latest` 安装到临时前缀目录（`npm install --prefix "$RUNNER_TEMP/canary" --ignore-scripts --no-audit --no-fund @openai/codex@latest`），不做全局安装，并调用 `"$RUNNER_TEMP/canary/node_modules/.bin/codex"`。每周一 UTC 04:23 的定时任务只运行此作业。如需手动运行，在 **Actions → Tests → Run workflow** 中保持勾选 **protocol**（默认已勾选）。推送和拉取请求会跳过金丝雀测试。由于设置了 `continue-on-error: true`，该作业失败不会导致整个工作流失败。维护者会在[打标签之前](#发布检查清单)独立跟踪并审阅金丝雀结果，包括实际的 CLI 版本和协议差异情况。
+**每周的金丝雀测试（`protocol-canary`）。** 该作业在 `ubuntu-latest` 和 Python 3.14 上将 `@openai/codex@latest` 安装到临时前缀目录（`npm install --prefix "$RUNNER_TEMP/canary" --ignore-scripts --no-audit --no-fund @openai/codex@latest`），不做全局安装，并调用 `"$RUNNER_TEMP/canary/node_modules/@openai"/*/vendor/*/bin/codex`。每周一 UTC 04:23 的定时任务只运行此作业。如需手动运行，在 **Actions → Tests → Run workflow** 中保持勾选 **protocol**（默认已勾选）。推送和拉取请求会跳过金丝雀测试。由于设置了 `continue-on-error: true`，该作业失败不会导致整个工作流失败。每周定时与手动启用的运行都会上传产物 `protocol-canary-{sha}-{run_id}-{attempt}`，其中 `protocol-canary.json` 记录解析后的 Codex CLI 版本（同时记于 `canary.package_version`）、`canary.binary_sha256`、`schema_sha256`、运行元数据（`sha`、`run_id`、`attempt`、`event`、`exit_code`）、`drift_class`、`stdio_smoke` 和 `failures`。维护者必须在[打标签之前](#发布检查清单)人工审阅被测 SHA 上最新的金丝雀结果，不设自动签核。
 
 作业摘要会显示固定版本或最新版的 Schema 检查结果、固定版本作业的离线契约测试结果以及 JSON 报告。如果没有生成报告，请查看环境准备和 Schema 检查的日志。
 
@@ -393,14 +419,21 @@ python -m unittest -v tests.test_contract tests.test_backend_contract \
 
 ## 可选的兼容性检查
 
-请为两个 MCP SDK 版本分别使用独立的虚拟环境。切勿在同一个环境中同时安装两个 `mcp` 版本。运行桥接服务时**无需**安装这些包。
+请为受测的各 MCP SDK 版本分别使用独立的虚拟环境。切勿在同一个环境中同时安装多个 `mcp` 版本。运行桥接服务时**无需**安装这些包。在 CI 中，离线矩阵会在 Ubuntu、Windows 和 macOS 三个操作系统上的 Python `3.11` 和 `3.14` 作业中分别运行这三项检查。
 
 ```bash
-# SDK v1 环境（MCP 2025-11-25）
+# SDK v1.26.0 环境（MCP 2025-11-25）
 python3 -m venv .venv-mcp-v1
 . .venv-mcp-v1/bin/activate     # Windows: .venv-mcp-v1\Scripts\activate
 python -m pip install "jsonschema>=4.20,<5" "mcp==1.26.0"
 python scripts/check_protocol.py --stdio-smoke   # 使用已安装的 Codex CLI，无需账户
+python scripts/sdk_check.py         # 使用模拟的 Codex，无需账户或推理
+deactivate
+
+# SDK v1.30.0 环境（MCP 2025-11-25）
+python3 -m venv .venv-mcp-v1-30
+. .venv-mcp-v1-30/bin/activate  # Windows: .venv-mcp-v1-30\Scripts\activate
+python -m pip install "jsonschema>=4.20,<5" "mcp==1.30.0"
 python scripts/sdk_check.py         # 使用模拟的 Codex，无需账户或推理
 deactivate
 
@@ -412,7 +445,7 @@ python scripts/sdk_check_v2.py      # 使用模拟的 Codex，无需账户或推
 deactivate
 ```
 
-两个 SDK 检查都会使用确定性的模拟 Codex 进程覆盖 `full` 和 `core` 两种工具集配置，不进行模型提供方推理。两代 SDK 均在未安装 CLI 时成功列出了工具，随后在安装模拟 CLI 后通过同一已连接前端成功自动启动。`scripts/sdk_check.py` 使用 `mcp==1.26.0` 检查 `2025-11-25` 握手、工具调用和表单。`scripts/sdk_check_v2.py` 使用 `mcp==2.4.1` 检查 MCP `2026-07-28`。SDK v2 未内置 Tasks 扩展，`scripts/sdk_tasks.py` 通过公开 SDK API 提供仅用于测试的类型化客户端扩展，不属于生产依赖。v2 检查覆盖能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重复取消、单个夹具中的四个合成回合，以及一个独立的三代子代理场景（三个合成回合），用于校验被阻塞的孙子任务和混合响应处理。对于跨前端进程的重连以及 broker 重启后的持久轮询，v2 检查使用针对进程监管客户端单独启动的共享 broker。早先的四回合版本已在 [Actions 运行 51624997227](https://github.com/houyhlouis/codex-mcp/actions/runs/51624997227)（提交 `bd5769314606e755e745c8a6c7232a2e85749244`）中于 Linux、Windows 和 macOS 上通过（涵盖两个 SDK 的 6 项操作系统与 Python 作业，以及 6 项原生协议作业）。新增子代理场景的扩展检查目前仅在本地运行，仍需托管环境验证。
+三项 SDK 检查都会使用确定性的模拟 Codex 进程覆盖 `full` 和 `core` 两种工具集配置，不进行模型提供方推理。两代 SDK 均在未安装 CLI 时成功列出了工具，随后在安装模拟 CLI 后通过同一已连接前端成功自动启动。`scripts/sdk_check.py` 分别配合 `mcp==1.26.0` 和 `mcp==1.30.0` 检查 `2025-11-25` 握手、工具调用和表单。`scripts/sdk_check_v2.py` 使用 `mcp==2.4.1` 检查 MCP `2026-07-28`。SDK v2 未内置 Tasks 扩展，`scripts/sdk_tasks.py` 通过公开 SDK API 提供仅用于测试的类型化客户端扩展，不属于生产依赖。v2 检查覆盖能力发现、跳过发现直接调用、按请求变更能力、内联表单、任务完成与报错、重复取消、单个夹具中的四个合成回合，以及一个独立的三代子代理场景（三个合成回合），用于校验被阻塞的孙子任务和混合响应处理。对于跨前端进程的重连以及 broker 重启后的持久轮询，v2 检查使用针对进程监管客户端单独启动的共享 broker。早先的四回合版本已在 [Actions 运行 51624997227](https://github.com/houyhlouis/codex-mcp/actions/runs/51624997227)（提交 `bd5769314606e755e745c8a6c7232a2e85749244`）中于 Linux、Windows 和 macOS 上通过（涵盖两个 SDK 的 6 项操作系统与 Python 作业，以及 6 项原生协议作业）。包含 `mcp==1.30.0` 和新增子代理场景的扩展检查目前仅在本地运行，仍需托管环境验证。
 
 如需对照 3 份按提交和哈希固定的官方 JSON Schema 校验已记录的 MCP 帧（含扩展工具目录和负向对照），请在安装了 `jsonschema>=4.20,<5` 的环境中运行以下任一命令。
 
@@ -430,7 +463,7 @@ python -m tests.session_probe --codex /absolute/path/to/codex
 
 用 `--codex PATH` 指定可信的可执行文件，`check_protocol.py` 默认使用 `PATH` 中的 `codex`。对于每个已审核的 CLI 版本（`0.167.0` 和 `0.180.0`），请在隔离主目录上分别运行 `python scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python -m tests.session_probe --codex /absolute/path/to/codex`，并各自使用不同的 `--report FILE`。只有使用已测试的 CLI 时，才能通过 `--update-fixtures` [更新测试数据](#固定版本的测试数据)。
 
-**默认检查**会运行 `codex --version`（限时 10 秒），对受支持的版本还会运行 `codex app-server generate-json-schema --experimental`（限时 60 秒）。运行这两条命令时，标准输入均已关闭。检查脚本会检查桥接契约（11 个必需和 32 个可选客户端方法），并依据生成的 Schema 校验 45 个代表性样本、模拟的 Codex 发来的入站帧，以及本次和以往记录的协议消息。`0.167.0` 覆盖 43/45 个样本并包含两项经审核的可选缺失（`thread/images/read` 和 `thread/metadata/list`），`0.180.0` 覆盖 45/45 个样本且无经审核缺失。两个固定版本均支持有界的 `thread/items/read`、`thread/items/list` 的 `cursor.itemId` 锚点、通知抑制以及工具进度通知。它会检查桥接服务实际读取的字段，并为捕获流程中未出现的必需通知补充样本。
+**默认检查**会运行 `codex --version`（限时 10 秒），对受支持的版本还会运行 `codex app-server generate-json-schema --experimental`（限时 60 秒）。运行这两条命令时，标准输入均已关闭。检查脚本会检查桥接契约（12 个必需和 32 个可选客户端方法，含两个固定版本上原生参数为 `null` 的必需方法 `configRequirements/read`），并依据生成的 Schema 校验 45 个代表性样本、模拟的 Codex 发来的入站帧，以及本次和以往记录的协议消息。`0.167.0` 覆盖 43/45 个代表性请求样本（仅接受 `null` 的 `configRequirements/read` 没有独立的请求参数对象）并包含两项经审核的可选缺失（`thread/images/read` 和 `thread/metadata/list`），`0.180.0` 覆盖 45/45 个代表性请求样本且无经审核缺失。两个固定版本均支持有界的 `thread/items/read`、`thread/items/list` 的 `cursor.itemId` 锚点、通知抑制以及工具进度通知。它会检查桥接服务实际读取的字段，并为捕获流程中未出现的必需通知补充样本。
 
 使用 `--stdio-smoke` 启用**可选的 stdio 冒烟测试**后，脚本还会使用测试专用的配置启动真正的 `codex app-server`，仅发送 `initialize`、`initialized` 通知和 `config/read`。在已测试的固定版本（`0.167.0` 和 `0.180.0`）上，`initialize` 还会发送包含 `item/reasoning/textDelta` 和 `thread/realtime/outputAudio/delta` 的 `capabilities.optOutNotificationMethods`。脚本会确认 Codex 使用临时主目录、处于只读模式且已禁用分析功能，然后关闭标准输入，持续校验消息直至文件结束（EOF），并要求进程正常退出。通信和关闭进程合计限时 15 秒。最多接收 32 条通知，每行不超过 1 MiB。
 
@@ -459,7 +492,7 @@ stdio_smoke
 
 `checks.live` 记录的是本次**模拟**通信中捕获的协议消息。这项检查和针对补充样本、历史记录的检查都会按方向（`inbound` 和 `outbound`）统计消息数和不同的消息结构数。每种结构由方向、消息类型和方法标识，例如 `inbound:response:turn/start`。专门构造的 `future/unknownApproval` 样本用于验证桥接服务会拒绝未知请求。它可能出现在 `unchecked` 中，但不会导致检查失败。
 
-`optional_methods_missing` 列出有效方法清单中缺少的可选功能（`0.167.0` 经审核的已知缺失仅为 `thread/images/read` 和 `thread/metadata/list`，`0.180.0` 无缺失）。对应的 `optional_absent` 列表显示因此跳过了哪些样本或帧。`checks.optional_fields_missing` 和 `checks.optional_field_guidance` 报告缺失的可选原生字段及其处理建议（`0.167.0` 有 `12` 个经审核缺失字段，含 `thread/settings/updated.threadSettings.environments`，`0.180.0` 无缺失），与运行时连接级的 `unavailable_optional_methods` 和 `compatibility.unavailable_optional_fields` 相互独立。`checks.response_contracts` 统计已校验的响应结构（`0.167.0` 为 `{"required": 11, "optional": 30}`，`0.180.0` 为 `{"required": 11, "optional": 32}`）。`checks.unexercised_shapes` 记录已声明但没有对应协议消息示例的方法。完整的失败信息请查看 `failures`，其中包括 `required_abi_failures` 中记录的必需接口检查失败项。冒烟测试的状态为 `not_requested`、`not_run`、`passed` 或 `failed`。
+`optional_methods_missing` 列出有效方法清单中缺少的可选功能（`0.167.0` 经审核的已知缺失仅为 `thread/images/read` 和 `thread/metadata/list`，`0.180.0` 无缺失）。对应的 `optional_absent` 列表显示因此跳过了哪些样本或帧。`checks.optional_fields_missing` 和 `checks.optional_field_guidance` 报告缺失的可选原生字段及其处理建议（`0.167.0` 有 `15` 个经审核缺失字段，含 `configRequirements/read.requirements.allowLocal`、`configRequirements/read.requirements.allowedModelProviders`、`model/list.modelProvider` 和 `thread/settings/updated.threadSettings.environments`，`0.180.0` 为 `0` 个），与运行时连接级的 `unavailable_optional_methods` 和 `compatibility.unavailable_optional_fields` 相互独立。`checks.response_contracts` 统计已校验的响应结构（`0.167.0` 为 `{"required": 12, "optional": 30}`，`0.180.0` 为 `{"required": 12, "optional": 32}`）。`checks.unexercised_shapes` 记录已声明但没有对应协议消息示例的方法。完整的失败信息请查看 `failures`，其中包括 `required_abi_failures` 中记录的必需接口检查失败项。冒烟测试的状态为 `not_requested`、`not_run`、`passed` 或 `failed`。
 
 **Schema 的 SHA-256 哈希**覆盖生成的整套 Schema。先将生成的所有 `.json` 文件按相对路径排序，路径分隔符统一用 `/`。对每个文件，依次将 UTF-8 编码的路径和文件内容的原始字节纳入计算，在两者之前分别写入各自的长度，均以 8 字节的大端整数表示。结果与列出文件的顺序无关，任何文件名或文件内容的字节发生变化都会改变结果。`tests/fixtures/native-schema-hashes.json` 中已预先记录并经审核的摘要为 Codex `0.167.0`（470 个文件）的 `332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe` 和 Codex `0.180.0` 的 `0491367215c04b3428a46dcba4361cc4b46d55157c9fcfeb911d0e3e7dd7a5b9`。每条摘要都必须经过独立审核并已写入该文件。已测试版本出现哈希不匹配时会按 `breaking` 失败，绝不能自动覆盖。
 
@@ -467,7 +500,7 @@ stdio_smoke
 
 | 分类 | 含义 | 退出码 | 打印的后续步骤 |
 |---|---|---|---|
-| `pinned` | Codex 版本已经过测试（`0.167.0` 或 `0.180.0`），所有检查均通过，可选方法与字段可用性符合已审核清单（`0.167.0` 为 `11+30`、43/45 个样本和 `12` 个已审核缺失字段，`0.180.0` 为 `11+32`、45/45 个样本且无缺失），且 Schema 哈希与 `tests/fixtures/native-schema-hashes.json` 中记录的该版本已审核哈希一致 | 0 | 无 |
+| `pinned` | Codex 版本已经过测试（`0.167.0` 或 `0.180.0`），所有检查均通过，可选方法与字段可用性符合已审核清单（`0.167.0` 为 `12+30`、43/45 个样本和 `15` 个已审核缺失字段，`0.180.0` 为 `12+32`、45/45 个样本且为 `0`），且 Schema 哈希与 `tests/fixtures/native-schema-hashes.json` 中记录的该版本已审核哈希一致 | 0 | 无 |
 | `compatible` | 未经测试的版本（包括未列出的中间版本、更新版本和符合条件的预发布版本）通过了所有适用的检查。允许缺少可选方法。只报告哈希，不作比对 | 0 | 无 |
 | `breaking` | 缺少必需方法，方法清单或受检消息的结构无效，已测试的 CLI 出现未经预期的可选方法或字段可用性变化（不同于已审核缺口）或其哈希与已审核的哈希不符，或 stdio 通信违反协议 | 1 | `Report the failing checks with the Codex version and schema SHA-256.` · `Install a tested Codex CLI (0.167.0 or 0.180.0) and rerun the check.` · `For an intentional change, review it and refresh the fixtures with --update-fixtures using a tested CLI.` |
 | `unsupported` | 所属版本系列低于支持下限，或无法解析版本字符串。跳过 Schema 生成步骤 | 1 | `Install a tested Codex CLI (0.167.0 or 0.180.0) and rerun the check.` |
@@ -495,7 +528,7 @@ python3 -m tests.session_probe --codex /absolute/path/to/codex
 python -m tests.mcp_client_probe --codex /absolute/path/to/0.180.0/codex
 ```
 
-该探测仅在临时主目录中启用 `features.mcp_2026_07_28` 并设置 `project_doc_max_bytes = 0`（在 `config/read` 阶段校验），运行两个临时的原生回合，每个回合包含一次工具调用和进度更新，覆盖读取请求（`tasks/get`）遇到一次 HTTP `503` 后的恢复、一次不含敏感信息的表单更新（`tasks/update`）以及一次取消操作（`tasks/cancel`）。探测不使用真实模型、界面、账号或真实外部工具。该探测已在 Linux Python `3.11` 和 `3.14` 上通过。
+该探测仅在临时主目录中启用 `features.mcp_2026_07_28` 并设置 `project_doc_max_bytes = 0`（在 `config/read` 阶段校验），运行两个临时的原生回合，每个回合包含一次工具调用和进度更新，覆盖读取请求（`tasks/get`）遇到一次 HTTP `503` 后的恢复、一次不含敏感信息的表单更新（`tasks/update`）以及一次取消操作（`tasks/cancel`）。探测不使用真实模型、界面、账号或真实外部工具。该探测已在 Linux Python `3.11` 和 `3.14` 上通过。另行通过真实 Codex `0.180.0` MCP 客户端经桥接 stdio 对接独立回环提供方（无真实账户推理）覆盖了十条流程（八条自动流程含目标网络拒绝、两条确认流程、一次忽略关闭和一次显式取消，零次意外取消），其中无表单场景仅刻意移除了客户端能力。
 
 ### 已评估的原生可选功能（暂缓启用）
 

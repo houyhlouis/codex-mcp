@@ -54,12 +54,12 @@ class VersionContractTest(unittest.TestCase):
         for inventory in (NATIVE_METHODS, NATIVE_NOTIFICATIONS, NATIVE_SERVER_REQUESTS):
             self.assertTrue(inventory)
             self.assertLessEqual(set(inventory.values()), {REQUIRED, OPTIONAL})
-        for method in ("thread/start", "thread/resume", "turn/start", "turn/interrupt", "config/read"):
+        for method in ("thread/start", "thread/resume", "turn/start", "turn/interrupt", "config/read", "configRequirements/read"):
             self.assertEqual(NATIVE_METHODS[method], REQUIRED)
         self.assertEqual(NATIVE_METHODS["permissionProfile/list"], OPTIONAL)
 
     def test_every_client_method_has_an_explicit_response_contract(self):
-        self.assertEqual(list(NATIVE_METHODS.values()).count(REQUIRED), 11)
+        self.assertEqual(list(NATIVE_METHODS.values()).count(REQUIRED), 12)
         self.assertEqual(list(NATIVE_METHODS.values()).count(OPTIONAL), 32)
         self.assertEqual(REVIEWED_METHOD_LIMITS, {"0.167.0": ("thread/images/read", "thread/metadata/list"), "0.180.0": ()})
         self.assertEqual(set(NATIVE_METHODS), set(NATIVE_RESPONSE_FIELDS))
@@ -132,7 +132,7 @@ class NativeHistoryContractTest(unittest.TestCase):
                               ("initialize", "capabilities.optOutNotificationMethods")):
             self.assertTrue(native_supports(old, method, field))
             self.assertTrue(native_supports(current, method, field))
-        for method, field in (("thread/items/list", "deferOutput"), ("thread/items/read", "deferImages"),
+        for method, field in (("model/list", "modelProvider"), ("thread/items/list", "deferOutput"), ("thread/items/read", "deferImages"),
                               ("thread/items/read", "data.*.outputDeferred"), ("thread/turns/list", "data.*.metadata"),
                               ("thread/list", "currentAccountOnly"), ("account/updated", "reason")):
             self.assertFalse(native_supports(old, method, field))

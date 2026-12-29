@@ -138,13 +138,14 @@ class OperationQueueTest(ServiceHarness):
     async def test_failed_history_lookup_restores_intent_before_reserving_a_submission(self):
         self.store.claim(self.task_id, "queue", "active", {"source": "observed"})
         with (patch.object(self.service, "latest_turn", side_effect=TimeoutError) as history,
-              patch.object(self.service.backend, "call") as native):
+              patch.object(self.service.backend, "call", wraps=self.service.backend.call) as native):
             for _ in range(2):
                 with self.assertRaises(BridgeError) as error:
                     await self.add("history")
                 self.assertEqual((error.exception.code, error.exception.uncertain), ("native_timeout", False))
             history.assert_awaited_once()
-        native.assert_not_awaited()
+        self.assertEqual([c.args[0] for c in native.await_args_list],
+                         ["config/read", "config/read", "configRequirements/read", "model/list"])
         claim = self.service.claim_snapshot(self.task_id, "queue")
         self.assertEqual((claim["state"], claim["data"]), ("active", {"source": "observed"}))
         self.assertIsNone(self.service.task(self.task_id).get("queue_reservation"))

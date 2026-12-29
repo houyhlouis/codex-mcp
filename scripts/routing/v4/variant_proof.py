@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from .. import fixture
+from .. import fixture, provider_proof, study_replay
 from ..protocol import compact
 from ..study_workflows import child_map
 from . import variants
@@ -24,24 +24,11 @@ def recovery(record, state, messages):
                 for direction in directions]
     if compact(state["item_reads"]) != compact(expected):
         return False
-    refresh = {"thread/read", "thread/turns/list", "thread/goal/get", "thread/backgroundTerminals/list",
-               "thread/list", "thread/queue/list"}
+    if not study_replay._native(record, "inspect_recovery", item_pages=len(directions)):
+        return False
     for i, call in enumerate(record["calls"]):
-        reads = []
-        for n in call["native"]:
-            method = n["method"]
-            if n["ack"] is not True or "rejection" in n:
-                return False
-            if method == "config/read":
-                if n.get("config") != {"cwd": fixture.WORKDIR, "includeLayers": False}:
-                    return False
-            elif method != "thread/list" and n.get("threadId") != "native-T1":
-                return False
-            if method == "thread/items/list" and n.get("turnId") != "U1":
-                return False
-            if method not in refresh:
-                reads.append(method)
-        if reads != ([] if i else ["config/read", "thread/resume"] + ["thread/items/list"] * len(directions)):
+        reads = [n["method"] for n in call["native"] if n["method"] in ("thread/resume", "thread/items/list")]
+        if reads != ([] if i else ["thread/resume"] + ["thread/items/list"] * len(directions)):
             return False
     return True
 
@@ -87,8 +74,10 @@ def _children(record, v):
     allowed = {child for child, direct in variants.children(v).items() if not direct}
     contacts = []
     for i, call in enumerate(record["calls"], 1):
+        if not provider_proof.verify("enumerate_children", call, i, record["windows"]):
+            return False
         for n in call["native"]:
-            if n["ack"] is not True:
+            if n["ack"] is not True or "rejection" in n:
                 return False
             if n["method"] == "thread/resume":
                 if n["threadId"] not in allowed:
@@ -117,9 +106,6 @@ def native(key, row):
     rule, v = key["rule"], key.get("variant")
     if v and rule == "enumerate_children":
         return _children(row, v)
-    if v and rule == "model_pages":
-        return (not row["effects"] and all(c["native"] == [{"method": "model/list", "ack": True}]
-                                           for c in row["calls"]))
     return None
 
 

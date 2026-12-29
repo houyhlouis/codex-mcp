@@ -17,9 +17,10 @@ from codex_local_mcp.probe_environment import probe_environment
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 from tests.mcp_client_probe import VERSION, Fixture, check, connection
 
-AUTO = {"direct": "approval", "child": "native_children", "mixed": "native_mixed",
+AUTO = {"direct": "approval", "network": "network_approval", "child": "native_children", "mixed": "native_mixed",
         "passive": "parent", "no_form": "approval", "turnless": "turnless", "cancel": "parent"}
 ACK = {"parent": "parent", "child_parent": "native_question"}
+FORMS = {"direct": 2, "network": 1, "child": 1, "mixed": 1}
 DENIAL = {"decision": "decline"}
 PARENT = {"text": "Use only the offline fixture"}
 
@@ -134,11 +135,21 @@ async def turn(client, fixture, config, job, prompt):
                 prompted.add(current)
                 answer = {"action": "accept", "content": {}}
             else:
-                check(job in ("direct", "child", "mixed") and "printf fixture" in params["message"]
-                      and schema["required"] == ["decision"] and "decline" in schema["properties"]["decision"]["enum"],
+                check(job in FORMS and schema["required"] == ["decision"]
+                      and "decline" in schema["properties"]["decision"]["enum"],
                       "Unexpected bridge human form, refusing to answer")
+                if job == "network":
+                    decision = schema["properties"]["decision"]
+                    check(set(decision["enum"]) == {"accept", "decline", "cancel"},
+                          "Unexpected destination decision scope")
+                    for notice in (params["message"].splitlines()[-2], decision["description"]):
+                        check('"Docs.Example.ORG." over "https"' in notice and "No command" in notice
+                              and "multiple queued connections" in notice and "443" not in notice,
+                              "Incomplete network destination warning in native form")
+                else:
+                    check("printf fixture" in params["message"], "Unexpected bridge command")
                 forms += 1
-                check(forms <= (2 if job == "direct" else 1), "Unexpected repeat form")
+                check(forms <= FORMS[job], "Unexpected repeat form")
                 answer = ({"action": "cancel"} if job == "direct" and forms == 1
                           else {"action": "accept", "content": DENIAL})
             await client.send({"id": frame["id"], "result": answer})
@@ -169,7 +180,7 @@ async def turn(client, fixture, config, job, prompt):
                       and item["result"]["structuredContent"]["ok"], "Bridge tool failed: " + job)
                 completed.add(current)
                 current = None
-    check(forms == {"direct": 2, "child": 1, "mixed": 1}.get(job, 0), f"Unexpected {job} form count")
+    check(forms == FORMS.get(job, 0), f"Unexpected {job} form count")
     check(controlled == (job in ("passive", "mixed", "turnless", "no_form")), "Incorrect operator action")
     check(interrupted if job == "cancel" else (not current and job in completed), "Incomplete fixture job")
     # Codex sends cancellation best-effort. Observe the native effect before
@@ -199,7 +210,6 @@ def verify_wire(rows, fixture, jobs):
           "Missing or repeated bridge call")
     check([r["call"] for r in requests if r["method"] == "tasks/cancel"] ==
           (["cancel"] if "cancel" in jobs else []), "Unexpected or missing Tasks cancellation")
-    expected = {"direct": 2, "child": 1, "mixed": 1}
     for call in fixture.calls:
         replies = [r for r in rows if r.get("call") == call and "reply" in r]
         methods = [r["method"] for r in requests if r["call"] == call]
@@ -211,14 +221,14 @@ def verify_wire(rows, fixture, jobs):
         check(replies[0]["type"] == "task" and replies[0]["status"] == "working", "Missing Tasks handle")
         polls = [r for r in replies if r["reply"] == "tasks/get"]
         rounds = [r for r in polls if r["status"] == "input_required"]
-        check(len(rounds) == methods.count("tasks/update") == expected.get(call, 0)
+        check(len(rounds) == methods.count("tasks/update") == FORMS.get(call, 0)
               and all(p["forms"] == 1 if p in rounds else p["forms"] is None for p in polls),
               "Empty, missing or spurious Tasks input round")
         kinds = {"no_form": ["command_approval"], "turnless": ["elicitation"],
                  "passive": ["parent_question"], "cancel": ["parent_question"],
                  "mixed": ["command_approval", "parent_question"]}.get(call, ["command_approval"])
         check(any(p["ids"] and p["kinds"] == kinds and p["status"] == (
-            "input_required" if call in expected else "working") for p in polls),
+            "input_required" if call in FORMS else "working") for p in polls),
             "Lost or misclassified pending requests on " + call)
         check(call == "cancel" or polls[-1]["status"] == "completed", "Automatic consumer never finished")
 

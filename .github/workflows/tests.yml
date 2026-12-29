@@ -50,6 +50,7 @@ jobs:
           import os, subprocess, sys
           from pathlib import Path
           for dependency, script in (("mcp==1.26.0", "scripts/sdk_check.py"),
+                                     ("mcp==1.30.0", "scripts/sdk_check.py"),
                                      ("mcp==2.4.1", "scripts/sdk_check_v2.py")):
               root = Path(os.environ["RUNNER_TEMP"]) / ("sdk-" + dependency.split("==")[1])
               subprocess.run([sys.executable, "-m", "venv", root], check=True)
@@ -241,11 +242,11 @@ jobs:
               .codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest and
               .drift_class == "pinned" and .stdio_smoke.status == "passed" and
               (if $pin == "0.167.0" then
-                .checks.response_contracts == {"required":11,"optional":30} and
+                .checks.response_contracts == {"required":12,"optional":30} and
                 .checks.optional_methods_missing == ["thread/images/read","thread/metadata/list"] and
                 .checks.samples.passed == 43
               else
-                $pin == "0.180.0" and .checks.response_contracts == {"required":11,"optional":32} and
+                $pin == "0.180.0" and .checks.response_contracts == {"required":12,"optional":32} and
                 .checks.optional_methods_missing == [] and .checks.samples.passed == 45
               end) and .checks.samples.total == 45 and
               .checks.required_abi_failures == [] and .checks.unexercised_shapes == []
@@ -259,7 +260,7 @@ jobs:
         run: python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"
       - name: Offline compatibility and ingress tests
         id: contracts
-        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust tests.test_native_sessions tests.test_human_checkpoints
+        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust tests.test_native_sessions tests.test_human_checkpoints tests.test_provider_admission tests.test_network_reviews
       - name: Report protocol result
         if: always()
         run: |
@@ -291,6 +292,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -301,20 +303,57 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/canary" --ignore-scripts --no-audit --no-fund @openai/codex@latest
       - name: Check for native protocol drift and account-free stdio
         id: schema
+        shell: bash
         run: |
-          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$RUNNER_TEMP/canary/node_modules/.bin/codex" --stdio-smoke
-          jq -e '(.codex_version | startswith("codex-cli ")) and
-            (.drift_class == "pinned" or .drift_class == "compatible") and
-            .stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          packages="$RUNNER_TEMP/canary/node_modules/@openai"
+          binaries=("$packages"/*/vendor/*/bin/codex)
+          test "${#binaries[@]}" -eq 1
+          binary=${binaries[0]}
+          test -x "$binary"
+          version=$(jq -er '.version' "$packages/codex/package.json")
+          digest=$(sha256sum < "$binary")
+          status=0
+          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$binary" --stdio-smoke || status=$?
+          jq -es --arg version "$version" --arg digest "${digest%% *}" --argjson status "$status" '
+            if length != 1 then error("Expected one protocol report") else .[0] end |
+            .canary = {sha: env.GITHUB_SHA, run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+                       event: env.GITHUB_EVENT_NAME, package_version: $version, binary_sha256: $digest,
+                       exit_code: $status}
+          ' "$RUNNER_TEMP/protocol.json" > "$RUNNER_TEMP/protocol-canary.tmp"
+          mv "$RUNNER_TEMP/protocol-canary.tmp" "$RUNNER_TEMP/protocol-canary.json"
+          jq -e --slurpfile pins tests/fixtures/native-schema-hashes.json '
+            .canary.exit_code == 0 and
+            (.canary.run_id | test("^[1-9][0-9]*$")) and (.canary.attempt | test("^[1-9][0-9]*$")) and
+            (.canary.event == "workflow_dispatch" or .canary.event == "schedule") and
+            (.canary.package_version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and
+            .codex_version == ("codex-cli " + .canary.package_version) and
+            (.canary.binary_sha256 | test("^[0-9a-f]{64}$")) and (.schema_sha256 | test("^[0-9a-f]{64}$")) and
+            (if $pins[0][.canary.package_version] then
+              .drift_class == "pinned" and .schema_sha256 == $pins[0][.canary.package_version]
+            else .drift_class == "compatible" end) and
+            .failures == [] and .checks.required_abi_failures == [] and .checks.unexercised_shapes == [] and
+            .stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol-canary.json"
+      - name: Preserve stable CLI canary evidence
+        if: always()
+        id: evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-canary-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/protocol-canary.json
+          if-no-files-found: error
       - name: Report canary result
         if: always()
         run: |
           {
             echo "Commit $GITHUB_SHA"
             echo "Latest schema check: ${{ steps.schema.outcome }}"
-            if test -s "$RUNNER_TEMP/protocol.json"; then
+            echo "Evidence artifact SHA-256: ${{ steps.evidence.outputs.artifact-digest }}"
+            if test -s "$RUNNER_TEMP/protocol-canary.json"; then
               echo '~~~json'
-              cat "$RUNNER_TEMP/protocol.json"
+              cat "$RUNNER_TEMP/protocol-canary.json"
               echo '~~~'
             else
               echo 'No report produced. Check the setup and schema-check logs.'

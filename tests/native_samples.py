@@ -77,6 +77,23 @@ def native_samples(*, settings_environments, declared_fields=()):
         {"direction": "outbound", "message": {"id": 102, "error": {"code": -32601,
             "message": "Mandatory human command checkpoints are disabled. Use an interactive Codex client."}}},
     ])
+    policy = {"modelProvider": "offline", "allowedApprovalPolicies": ["on-request"],
+              "allowedApprovalsReviewers": ["user"], "allowedSandboxModes": ["read-only"]}
+    if "configRequirements/read.requirements.allowedModelProviders" in declared_fields:
+        policy.update(allowedModelProviders=["offline"], allowLocal=True)
+    params = {"cursor": "1", "limit": 1}
+    if "model/list.modelProvider" in declared_fields:
+        params.update(modelProvider="offline")
+    catalog = {"data": [{"id": "offline", "model": "offline", "displayName": "Offline", "hidden": False,
+        "description": "Synthetic model", "isDefault": True, "inputModalities": ["text"],
+        "defaultReasoningEffort": "low", "supportedReasoningEfforts": [
+            {"reasoningEffort": "low", "description": "Fixture effort"}]}], "nextCursor": None}
+    for number, (method, request, reply) in enumerate((
+            ("configRequirements/read", None, {"requirements": policy}), ("model/list", params, catalog)), 103):
+        frames.extend([
+            {"direction": "outbound", "message": {"id": number, "method": method, "params": request}},
+            {"direction": "inbound", "reply_to": method, "message": {"id": number, "result": reply}},
+        ])
     frames.extend(history_samples(declared_fields))
     return {"messages": frames}
 

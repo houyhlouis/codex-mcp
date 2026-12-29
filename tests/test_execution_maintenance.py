@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import protocol_tasks as tasks
+from codex_local_mcp.retention import retention_blockers
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from tests.helpers import temp_root
@@ -80,6 +81,9 @@ class ExecutionMaintenanceTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_full_quota_still_terminalizes_all_turns_and_reclaims_at_exact_expiry(self):
         self.populate(execution(i) for i in range(1024))
+        with self.bounded(1024):
+            groups = retention_blockers(self.db, self.store.directory, now=100)
+        self.assertEqual(groups["active_executions"], {"count": 1024, "oldest_age_seconds": 99})
         statuses = ("completed", "failed", "interrupted")
         with self.store.transaction():
             self.db.executemany("INSERT INTO turns(task_id,thread_id,turn_id,status) VALUES (?,?,?,?)",
@@ -94,6 +98,13 @@ class ExecutionMaintenanceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(record, execution(i, revision=2, terminal_at=100, updated_at=100,
                 native_status=statuses[i % 3], state="cancelled" if i % 3 == 2 else "completed"))
         expiry = 100 + tasks.TERMINAL_AGE_SECONDS
+        with self.bounded(1024):
+            retained = retention_blockers(self.db, self.store.directory, now=expiry - .001)
+        self.assertEqual(retained["retained_executions"], {"count": 1024, "oldest_age_seconds": 86399})
+        with self.bounded(1024):
+            expired = retention_blockers(self.db, self.store.directory, now=expiry)
+        self.assertEqual(expired["retained_executions"], {"count": 0, "oldest_age_seconds": None})
+        self.assertEqual(self.snapshot(), before)
         with patch.object(tasks.time, "time", return_value=expiry - 0.001), self.bounded(2048):
             self.assertEqual((await self.manager.create("codex_start", self.args))["resultType"], "complete")
         self.assertEqual(self.snapshot(), before)

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from codex_local_mcp import protocol_tasks
 from codex_local_mcp.contract import MCP_MODERN_VERSION
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
+from codex_local_mcp.security import BridgeError
 from tests.audit_v050_native import AuditNativeHarness
 from tests.helpers import FaultGate
 from tests.test_mcp_errors import call
@@ -89,6 +90,50 @@ class AuditReviewTest(AuditNativeHarness):
         resolved.release.set()
         await self.until(self.task_id, ("completed",))
         self.assertEqual(self.receipt()["delivery"], "uncertain")
+
+    async def test_local_failure_after_write_rolls_back_confirmation_and_expires_the_claim(self):
+        resolved = self.gate_callback("resolved", "serverRequest/resolved")
+        failure = BridgeError("Injected local failure", code="state_invalid")
+        try:
+            with patch.object(self.service.lifecycle, "answered", side_effect=failure):
+                with self.assertRaises(BridgeError) as failed:
+                    await self.service.respond(self.request_id, {"decision": "decline"})
+            self.assertTrue(failed.exception.uncertain)
+            self.assertFalse(failed.exception.retryable)
+            self.assertFalse(self.store.db.in_transaction)
+            self.assertEqual(self.request()["status"], "expired")
+            self.assertNotIn(self.request_id, self.service.raw_requests)
+            self.assertEqual(self.receipt()["delivery"], "uncertain")
+            self.assertFalse(self.store.db.execute("SELECT 1 FROM events WHERE kind='bridge/response_sent'").fetchone())
+            with self.assertRaises(BridgeError):
+                await self.service.respond(self.request_id, {"decision": "decline"})
+            self.assertEqual(self.outbound(None), [self.denial])
+        finally:
+            resolved.release.set()
+
+    async def test_timeout_after_the_write_guard_cannot_authorize_another_delivery(self):
+        # A timeout can only be classified as unsent before the native guard.
+        # Preserve the uncertain receipt if a transport mislabels a late failure.
+        resolved = self.gate_callback("resolved", "serverRequest/resolved")
+        send = self.service.backend.respond
+
+        async def late_timeout(*args, **kwargs):
+            await send(*args, **kwargs)
+            raise BridgeError("Late timeout", code="native_timeout", retryable=True, uncertain=False)
+
+        try:
+            with patch.object(self.service.backend, "respond", late_timeout):
+                with self.assertRaises(BridgeError) as failed:
+                    await self.service.respond(self.request_id, {"decision": "decline"})
+            self.assertTrue(failed.exception.uncertain)
+            self.assertFalse(failed.exception.retryable)
+            self.assertEqual(self.request()["status"], "expired")
+            self.assertEqual(self.receipt()["delivery"], "uncertain")
+            with self.assertRaises(BridgeError):
+                await self.service.respond(self.request_id, {"decision": "decline"})
+            self.assertEqual(self.outbound(None), [self.denial])
+        finally:
+            resolved.release.set()
 
     async def delayed_drain(self, *, sweep=False, fail=False):
         # Keep native resolution behind the drain to observe both commits.

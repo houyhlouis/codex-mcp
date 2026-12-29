@@ -3,7 +3,7 @@
 import json
 
 from . import forms
-from .authority import command_approval_limitation
+from .authority import command_approval_limitation, destination_notice
 from .tools import RESULT_BUDGET, encoded_size
 from .catalog_routes import ToolNames, available, example
 from .security import FULL_PROFILE_RESTART
@@ -75,6 +75,9 @@ def review_notice(req):
         "redaction_count: " + str(req.get("redaction_count", 0))]
     if req.get("review_warning"):
         lines.append(req["review_warning"])
+    destination = destination_notice(req)
+    if destination and destination not in (req.get("review_warning") or ""):
+        lines.append(destination)
     return "\n".join(lines)
 
 
@@ -111,8 +114,12 @@ def _review_schema(req):
         choices.remove("accept")
     if kind in ("command_approval", "file_approval") and params.get("availableDecisions") is not None:
         choices = [x for x in choices if x in params["availableDecisions"]]
+    description = "accept grants this request once; decline denies it; cancel cancels it"
+    if destination := destination_notice(req):
+        description = destination + (" Decline or cancel grants nothing." if "accept" in choices
+                                     else " Acceptance is unavailable.")
     schema = {"type": "object", "properties": {"decision": {"type": "string", "enum": choices,
-        "description": "accept grants this request once; decline denies it; cancel cancels it"}}, "required": ["decision"]}
+        "description": description}}, "required": ["decision"]}
 
     def convert(content):
         decision = content["decision"]

@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+from itertools import chain, islice
 import json
 
 from . import approval_routes, continuations, evidence_routes, tool_progress
@@ -10,9 +11,10 @@ from .catalog_routes import step
 from .lifecycle import TERMINAL
 from .pagination import Continuation, TaskScan, signed, verified
 from .security import BridgeError
-from .results import result_envelope, result_size, REQUEST_PAGE_BUDGET
+from .results import appended_size, result_envelope, result_size, REQUEST_PAGE_BUDGET
 
 TASK_LIMIT = 50
+OWNER_BATCH = 1024
 CURSOR_LIMIT = 2048
 OUTCOME_BUDGET = 2 * 1024 * 1024
 # The structured reply and JSON text fallback both contain these tokens.
@@ -68,6 +70,88 @@ def forward_cursors(service, cursors, heads, rowid, identity, descendants, proje
     return result
 
 
+def pending_counts(store):
+    """Retain at most one bounded snapshot of database facts, never access decisions."""
+    db = store.db
+    # The broker owns the connection. Also invalidate on another connection's
+    # commit or a VACUUM that reassigns rowids. Never retain uncommitted data.
+    if not db.in_transaction:
+        key = (db.total_changes, db.execute("PRAGMA data_version").fetchone()[0],
+               db.execute("PRAGMA schema_version").fetchone()[0])
+        cached = getattr(store, "_pending_counts", None)
+        if cached and cached[0] == key:
+            return cached[1]
+    # Drive the join from pending owners even on a large, empty history.
+    rows = db.execute("""SELECT t.rowid,t.project_id,t.project,p.n FROM
+        (SELECT task_id,COUNT(*) n FROM requests WHERE status='pending' GROUP BY task_id) p
+        CROSS JOIN tasks t ON t.id=p.task_id WHERE t.deleted=0 ORDER BY t.project_id,t.project""")
+    if db.in_transaction:
+        return rows
+    prefix = tuple(islice(rows, OWNER_BATCH + 1))
+    if len(prefix) > OWNER_BATCH or sum(len(r[1] or "") + len(r[2] or "") for r in prefix) > 256 * 1024:
+        return chain(prefix, rows)
+    store._pending_counts = key, prefix
+    return prefix
+
+
+def family_counts(db, heads):
+    # Expand only selected families. UNION deduplicates overlapping roots and
+    # subtrees, with the same 32-edge bound as family_query().
+    if not db.execute("SELECT 1 FROM requests WHERE status='pending' LIMIT 1").fetchone():
+        return ()
+    roots = [h["id"] for h in heads if not h.get("parent_task_id")]
+    seeds = [h["id"] for h in heads if h.get("parent_task_id")]
+    return db.execute(f"""WITH RECURSIVE subtree(id,depth) AS (
+        SELECT id,0 FROM tasks WHERE id IN ({','.join('?' for _ in seeds)})
+        UNION SELECT t.id,s.depth+1 FROM subtree s JOIN tasks t ON t.parent_task_id=s.id WHERE s.depth<32)
+        SELECT t.rowid,t.project_id,t.project,
+            (SELECT COUNT(*) FROM requests WHERE status='pending' AND task_id=t.id)
+        FROM tasks t WHERE t.id IN (SELECT id FROM subtree UNION
+            SELECT id FROM tasks WHERE root_task_id IN ({','.join('?' for _ in roots)}))
+        ORDER BY t.project_id,t.project""", (*seeds, *roots))
+
+
+def pending_owners(service, rows, projects):
+    """Check each distinct project and stored path anew for this poll."""
+    previous = None
+    for rowid, project_id, path, count in rows:
+        if not count:
+            continue
+        if previous != (project_id, path):
+            previous = (project_id, path)
+            visible = service.checked_task({"project_id": project_id, "project": path},
+                                           allow_deleted=True, projects=projects, discovery=True)
+        if visible:
+            yield rowid, count
+
+
+def pending_rows(service, heads, global_scope, descendants, projects, after, count):
+    db = service.store.db
+
+    def page(selector, args):
+        return db.execute(f"""SELECT id,revision,projection,rowid seq FROM requests
+            WHERE status='pending' AND task_id IN ({selector}) AND rowid>? ORDER BY rowid LIMIT ?""",
+            (*args, after, count)).fetchall()
+
+    if not global_scope and not descendants:
+        # The exact selection was checked by task_window in this same snapshot.
+        args = tuple(h["id"] for h in heads)
+        selector = ",".join("?" for _ in args)
+        total = db.execute(f"SELECT COUNT(*) FROM requests WHERE status='pending' AND task_id IN ({selector})", args).fetchone()[0]
+        return total, page(selector, args) if total else []
+
+    counts = pending_counts(service.store) if global_scope else family_counts(db, heads)
+    visible = pending_owners(service, counts, projects)
+    # Keep only the earliest page across batches, even above the snapshot limit.
+    total, rows = 0, []
+    while batch := tuple(islice(visible, OWNER_BATCH)):
+        owners, sizes = zip(*batch)
+        total += sum(sizes)
+        candidates = page("SELECT id FROM tasks WHERE rowid IN (SELECT value FROM json_each(?))", (json.dumps(owners),))
+        rows = sorted(rows + candidates, key=lambda r: r["seq"])[:count] if rows else candidates
+    return total, rows
+
+
 def request_page(service, heads, *, global_scope, descendants, cursor_value, limit, projects):
     epoch = service.store.db.execute("SELECT request_epoch FROM retention_state WHERE id=1").fetchone()[0]
     position = Continuation(service.store.scan_identity(), "requests",
@@ -78,57 +162,24 @@ def request_page(service, heads, *, global_scope, descendants, cursor_value, lim
         after, = position.read(cursor_value)
         if after > service.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
             raise position.expired()
-    where, args = ["r.status='pending'"], []
-    if global_scope:
-        # Pending requests page independently of the task window. Check each
-        # candidate project/path pair, including owners outside that window.
-        candidates = service.store.db.execute("""SELECT DISTINCT t.project_id,t.project
-            FROM requests r JOIN tasks t ON t.id=r.task_id WHERE r.status='pending' AND t.deleted=0""")
-        visible = [list(row) for row in candidates
-                   if service.checked_task(dict(row), allow_deleted=True, projects=projects, discovery=True)]
-        where.append("""t.deleted=0 AND (t.project_id,t.project) IN
-            (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))""")
-        args.append(json.dumps(visible))
-    else:
-        roots, exact, subtrees = [], [], []
-        for h in heads:
-            if not descendants:
-                exact.append(h["id"])
-            elif not h.get("parent_task_id"):
-                roots.append(h["id"])
-            else:
-                subtrees.append(h["id"])
-        choices = []
-        if roots:
-            choices.append("t.root_task_id IN (" + ",".join("?" for _ in roots) + ")")
-            args.extend(roots)
-        if exact:
-            choices.append("r.task_id IN (" + ",".join("?" for _ in exact) + ")")
-            args.extend(exact)
-        for subtree in subtrees:
-            choices.append("""EXISTS(WITH RECURSIVE lineage(id,parent_task_id,depth) AS (
-                SELECT t.id,t.parent_task_id,0 UNION ALL SELECT p.id,p.parent_task_id,l.depth+1
-                FROM tasks p JOIN lineage l ON p.id=l.parent_task_id WHERE l.depth<32)
-                SELECT 1 FROM lineage WHERE id=?)""")
-            args.append(subtree)
-        where.append("(" + " OR ".join(choices) + ")")
-    query = " FROM requests r JOIN tasks t ON t.id=r.task_id WHERE " + " AND ".join(where)
-    total = service.store.db.execute("SELECT COUNT(*)" + query, args).fetchone()[0]
-    rows = service.store.db.execute("SELECT r.id,r.revision,r.projection,r.rowid seq" + query + " AND r.rowid>? ORDER BY r.rowid LIMIT ?", (*args, after, limit + 1)).fetchall()
+    total, rows = pending_rows(service, heads, global_scope, descendants, projects, after, limit + 1)
     result, positions, served = [], [], []
+    size = result_size({"pending_requests": []}) if rows else 0
     for row in rows[:limit]:
         summary = service.store._projection("requests", row)
-        served.append(approval_routes.largest_link(summary))
-        if result_size({"pending_requests": served}) > REQUEST_PAGE_BUDGET:
+        shown = approval_routes.largest_link(summary)
+        size += appended_size(shown, first=not served)
+        if size > REQUEST_PAGE_BUDGET:
             if not result:
                 raise BridgeError("Pending request metadata exceeds its budget", code="result_too_large")
             break
+        served.append(shown)
         result.append(summary)
         positions.append(position.issue(row["seq"]))
     more = len(rows) > len(result)
     return ({"pending_requests": result, "pending_requests_total": total,
              "pending_requests_has_more": more, "pending_requests_next_cursor": positions[-1] if more else None},
-            positions, served[:len(result)])
+            positions, served)
 
 
 def task_window(service, ids, tasks_offset, projects, scan, window):

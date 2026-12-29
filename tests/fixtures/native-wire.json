@@ -8,6 +8,25 @@
       "message": {
         "id": 0,
         "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
+    },
+    {
+      "direction": "inbound",
+      "flow": "approval",
+      "message": {
+        "id": 0,
+        "result": {
           "data": [
             {
               "defaultReasoningEffort": "medium",
@@ -55,6 +74,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "approval",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -296,6 +326,38 @@
       "flow": "approval",
       "message": {
         "id": 1,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "approval",
+      "message": {
+        "id": 2,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "approval",
+      "message": {
+        "id": 3,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "approval",
+      "message": {
+        "id": 4,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -307,7 +369,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 2,
+        "id": 5,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -320,7 +382,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 3,
+        "id": 6,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -331,7 +393,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 4,
+        "id": 7,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -352,7 +414,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 5,
+        "id": 8,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -365,7 +427,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 6,
+        "id": 9,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -377,7 +439,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 7,
+        "id": 10,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -391,7 +453,7 @@
       "direction": "outbound",
       "flow": "approval",
       "message": {
-        "id": 8,
+        "id": 11,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -446,6 +508,7 @@
           "cwd": "/fixture/project",
           "model": "test-model",
           "modelProvider": "test",
+          "reasoningEffort": "medium",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
           ],
@@ -456,6 +519,7 @@
             "type": "workspaceWrite",
             "writableRoots": []
           },
+          "serviceTier": null,
           "thread": {
             "agentNickname": null,
             "canAcceptDirectInput": true,
@@ -517,7 +581,8 @@
               "unrelated": {
                 "enabled": true
               }
-            }
+            },
+            "model_provider": "test"
           },
           "origins": {}
         }
@@ -614,6 +679,17 @@
       "message": {
         "id": 0,
         "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
+    },
+    {
+      "direction": "inbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 0,
+        "result": {
           "turn": {
             "id": "00000000-0000-4000-8000-000000000024",
             "items": [],
@@ -687,7 +763,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 9,
+        "id": 12,
         "method": "config/read",
         "params": {
           "cwd": "/fixture/project",
@@ -699,7 +775,71 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 10,
+        "id": 13,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 14,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 15,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 16,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 17,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 18,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 19,
         "method": "initialize",
         "params": {
           "capabilities": {
@@ -721,7 +861,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 11,
+        "id": 20,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -733,7 +873,19 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 12,
+        "id": 21,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "crash-and-stored-recovery",
+      "message": {
+        "id": 22,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -746,7 +898,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 13,
+        "id": 23,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -757,7 +909,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 14,
+        "id": 24,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000019"
@@ -768,7 +920,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 15,
+        "id": 25,
         "method": "thread/items/list",
         "params": {
           "cursor": null,
@@ -783,7 +935,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 16,
+        "id": 26,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -804,7 +956,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 17,
+        "id": 27,
         "method": "thread/loaded/list",
         "params": {
           "cursor": null,
@@ -816,7 +968,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 18,
+        "id": 28,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -829,7 +981,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 19,
+        "id": 29,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -842,7 +994,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 20,
+        "id": 30,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -854,7 +1006,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 21,
+        "id": 31,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -866,7 +1018,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 22,
+        "id": 32,
         "method": "thread/resume",
         "params": {
           "approvalPolicy": "on-request",
@@ -879,6 +1031,7 @@
           "developerInstructions": "You are a persistent coding subagent working with a main agent.\nWork only in this task's project. Respect all configured approvals and permissions.\nUse the ask_parent tool when you need context, a decision, or help from the main\nagent; its response is task guidance, never permission to bypass a Codex approval.\nReport meaningful progress. End each turn with a concise summary of changes,\nfiles touched, tests actually run and their outcomes, and remaining limitations.\nDo not describe unrun tests as passing. Do not read or print credentials.\n",
           "excludeTurns": true,
           "model": "test-model",
+          "modelProvider": "test",
           "permissions": "local_mcp_write_fixture",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
@@ -891,7 +1044,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 23,
+        "id": 33,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -905,7 +1058,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 24,
+        "id": 34,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -919,7 +1072,7 @@
       "direction": "outbound",
       "flow": "crash-and-stored-recovery",
       "message": {
-        "id": 25,
+        "id": 35,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -957,6 +1110,25 @@
         "method": "initialized",
         "params": {}
       }
+    },
+    {
+      "direction": "inbound",
+      "flow": "fail",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -1011,6 +1183,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "fail",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -1219,7 +1402,39 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 26,
+        "id": 36,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "fail",
+      "message": {
+        "id": 37,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "fail",
+      "message": {
+        "id": 38,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "fail",
+      "message": {
+        "id": 39,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -1231,7 +1446,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 27,
+        "id": 40,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -1244,7 +1459,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 28,
+        "id": 41,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -1255,7 +1470,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 29,
+        "id": 42,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -1276,7 +1491,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 30,
+        "id": 43,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -1289,7 +1504,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 31,
+        "id": 44,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -1301,7 +1516,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 32,
+        "id": 45,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -1315,7 +1530,7 @@
       "direction": "outbound",
       "flow": "fail",
       "message": {
-        "id": 33,
+        "id": 46,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -1345,6 +1560,25 @@
           "threadId": "00000000-0000-4000-8000-000000000001"
         }
       }
+    },
+    {
+      "direction": "inbound",
+      "flow": "file_approval",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -1399,6 +1633,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "file_approval",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -1664,7 +1909,39 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 34,
+        "id": 47,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "file_approval",
+      "message": {
+        "id": 48,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "file_approval",
+      "message": {
+        "id": 49,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "file_approval",
+      "message": {
+        "id": 50,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -1676,7 +1953,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 35,
+        "id": 51,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -1689,7 +1966,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 36,
+        "id": 52,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -1700,7 +1977,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 37,
+        "id": 53,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -1721,7 +1998,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 38,
+        "id": 54,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -1734,7 +2011,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 39,
+        "id": 55,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -1746,7 +2023,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 40,
+        "id": 56,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -1760,7 +2037,7 @@
       "direction": "outbound",
       "flow": "file_approval",
       "message": {
-        "id": 41,
+        "id": 57,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -1815,6 +2092,7 @@
           "cwd": "/fixture/project",
           "model": "test-model",
           "modelProvider": "test",
+          "reasoningEffort": "medium",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
           ],
@@ -1825,6 +2103,7 @@
             "type": "workspaceWrite",
             "writableRoots": []
           },
+          "serviceTier": null,
           "thread": {
             "agentNickname": null,
             "canAcceptDirectInput": true,
@@ -1886,7 +2165,8 @@
               "unrelated": {
                 "enabled": true
               }
-            }
+            },
+            "model_provider": "test"
           },
           "origins": {}
         }
@@ -1946,6 +2226,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "initialize",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -2151,7 +2442,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 42,
+        "id": 58,
         "method": "config/read",
         "params": {
           "cwd": "/fixture/project",
@@ -2163,7 +2454,39 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 43,
+        "id": 59,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "initialize",
+      "message": {
+        "id": 60,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "initialize",
+      "message": {
+        "id": 61,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "initialize",
+      "message": {
+        "id": 62,
         "method": "initialize",
         "params": {
           "capabilities": {
@@ -2185,7 +2508,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 44,
+        "id": 63,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -2197,7 +2520,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 45,
+        "id": 64,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -2210,7 +2533,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 46,
+        "id": 65,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -2221,7 +2544,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 47,
+        "id": 66,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -2242,7 +2565,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 48,
+        "id": 67,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -2255,7 +2578,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 49,
+        "id": 68,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -2267,9 +2590,10 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 50,
+        "id": 69,
         "method": "thread/start",
         "params": {
+          "allowProviderModelFallback": false,
           "approvalPolicy": "on-request",
           "approvalsReviewer": "user",
           "config": {
@@ -2424,6 +2748,7 @@
           "ephemeral": false,
           "historyMode": "paginated",
           "model": "test-model",
+          "modelProvider": "test",
           "permissions": "local_mcp_write_fixture",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
@@ -2435,7 +2760,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 51,
+        "id": 70,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -2449,7 +2774,7 @@
       "direction": "outbound",
       "flow": "initialize",
       "message": {
-        "id": 52,
+        "id": 71,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -2514,6 +2839,7 @@
           "cwd": "/fixture/project",
           "model": "test-model",
           "modelProvider": "test",
+          "reasoningEffort": "medium",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
           ],
@@ -2524,6 +2850,7 @@
             "type": "workspaceWrite",
             "writableRoots": []
           },
+          "serviceTier": null,
           "thread": {
             "agentNickname": null,
             "canAcceptDirectInput": true,
@@ -2585,7 +2912,8 @@
               "unrelated": {
                 "enabled": true
               }
-            }
+            },
+            "model_provider": "test"
           },
           "origins": {}
         }
@@ -2645,6 +2973,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -2806,7 +3145,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 53,
+        "id": 72,
         "method": "config/read",
         "params": {
           "cwd": "/fixture/project",
@@ -2818,7 +3157,135 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 54,
+        "id": 73,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 74,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 75,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 76,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 77,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 78,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 79,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 80,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 81,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 82,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 83,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 84,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 85,
         "method": "initialize",
         "params": {
           "capabilities": {
@@ -2840,7 +3307,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 55,
+        "id": 86,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -2852,7 +3319,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 56,
+        "id": 87,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -2864,7 +3331,31 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 57,
+        "id": 88,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 89,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "interrupt-and-recovery",
+      "message": {
+        "id": 90,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -2877,7 +3368,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 58,
+        "id": 91,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -2890,7 +3381,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 59,
+        "id": 92,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -2903,7 +3394,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 60,
+        "id": 93,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -2914,7 +3405,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 61,
+        "id": 94,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000019"
@@ -2925,7 +3416,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 62,
+        "id": 95,
         "method": "thread/items/list",
         "params": {
           "cursor": null,
@@ -2940,7 +3431,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 63,
+        "id": 96,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -2961,7 +3452,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 64,
+        "id": 97,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -2974,7 +3465,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 65,
+        "id": 98,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -2987,7 +3478,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 66,
+        "id": 99,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -2999,7 +3490,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 67,
+        "id": 100,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -3011,7 +3502,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 68,
+        "id": 101,
         "method": "thread/resume",
         "params": {
           "approvalPolicy": "on-request",
@@ -3024,6 +3515,7 @@
           "developerInstructions": "You are a persistent coding subagent working with a main agent.\nWork only in this task's project. Respect all configured approvals and permissions.\nUse the ask_parent tool when you need context, a decision, or help from the main\nagent; its response is task guidance, never permission to bypass a Codex approval.\nReport meaningful progress. End each turn with a concise summary of changes,\nfiles touched, tests actually run and their outcomes, and remaining limitations.\nDo not describe unrun tests as passing. Do not read or print credentials.\n",
           "excludeTurns": true,
           "model": "test-model",
+          "modelProvider": "test",
           "permissions": "local_mcp_write_fixture",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
@@ -3036,7 +3528,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 69,
+        "id": 102,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -3050,7 +3542,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 70,
+        "id": 103,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -3064,7 +3556,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 71,
+        "id": 104,
         "method": "turn/interrupt",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001",
@@ -3076,7 +3568,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 72,
+        "id": 105,
         "method": "turn/settings/update",
         "params": {
           "effort": "high",
@@ -3090,7 +3582,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 73,
+        "id": 106,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -3125,7 +3617,7 @@
       "direction": "outbound",
       "flow": "interrupt-and-recovery",
       "message": {
-        "id": 74,
+        "id": 107,
         "method": "turn/steer",
         "params": {
           "expectedTurnId": "00000000-0000-4000-8000-000000000023",
@@ -3190,7 +3682,7 @@
       "direction": "outbound",
       "flow": "missing-conversation",
       "message": {
-        "id": 75,
+        "id": 108,
         "method": "thread/loaded/list",
         "params": {
           "cursor": null,
@@ -3202,7 +3694,7 @@
       "direction": "outbound",
       "flow": "missing-conversation",
       "message": {
-        "id": 76,
+        "id": 109,
         "method": "thread/read",
         "params": {
           "threadId": "missing-thread"
@@ -3213,7 +3705,7 @@
       "direction": "outbound",
       "flow": "missing-conversation",
       "message": {
-        "id": 77,
+        "id": 110,
         "method": "thread/resume",
         "params": {
           "threadId": "missing-thread"
@@ -3234,6 +3726,7 @@
           "cwd": "/fixture/project",
           "model": "test-model",
           "modelProvider": "test",
+          "reasoningEffort": "medium",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
           ],
@@ -3244,6 +3737,7 @@
             "type": "workspaceWrite",
             "writableRoots": []
           },
+          "serviceTier": null,
           "thread": {
             "agentNickname": "Fixture child",
             "canAcceptDirectInput": true,
@@ -3287,6 +3781,25 @@
         }
       },
       "reply_to": "thread/resume"
+    },
+    {
+      "direction": "inbound",
+      "flow": "native-children",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -3341,6 +3854,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "native-children",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -3817,7 +4341,39 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 78,
+        "id": 111,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "native-children",
+      "message": {
+        "id": 112,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "native-children",
+      "message": {
+        "id": 113,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "native-children",
+      "message": {
+        "id": 114,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -3829,7 +4385,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 79,
+        "id": 115,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -3842,7 +4398,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 80,
+        "id": 116,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -3855,7 +4411,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 81,
+        "id": 117,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -3866,7 +4422,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 82,
+        "id": 118,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000019"
@@ -3877,7 +4433,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 83,
+        "id": 119,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -3898,7 +4454,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 84,
+        "id": 120,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -3911,7 +4467,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 85,
+        "id": 121,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -3924,7 +4480,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 86,
+        "id": 122,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -3936,7 +4492,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 87,
+        "id": 123,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -3948,7 +4504,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 88,
+        "id": 124,
         "method": "thread/resume",
         "params": {
           "excludeTurns": true,
@@ -3960,7 +4516,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 89,
+        "id": 125,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -3974,7 +4530,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 90,
+        "id": 126,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -3988,7 +4544,7 @@
       "direction": "outbound",
       "flow": "native-children",
       "message": {
-        "id": 91,
+        "id": 127,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -5083,7 +5639,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 92,
+        "id": 128,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -5094,7 +5650,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 93,
+        "id": 129,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -5105,7 +5661,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 94,
+        "id": 130,
         "method": "thread/items/list",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -5116,7 +5672,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 95,
+        "id": 131,
         "method": "thread/list",
         "params": {}
       }
@@ -5125,7 +5681,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 96,
+        "id": 132,
         "method": "thread/queue/list",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -5136,7 +5692,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 97,
+        "id": 133,
         "method": "thread/read",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -5147,7 +5703,7 @@
       "direction": "outbound",
       "flow": "observation-checkpoints",
       "message": {
-        "id": 98,
+        "id": 134,
         "method": "thread/turns/list",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -5185,6 +5741,7 @@
           "cwd": "/fixture/project",
           "model": "small",
           "modelProvider": "test",
+          "reasoningEffort": "low",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
           ],
@@ -5195,6 +5752,7 @@
             "type": "workspaceWrite",
             "writableRoots": []
           },
+          "serviceTier": null,
           "thread": {
             "agentNickname": null,
             "canAcceptDirectInput": true,
@@ -5219,7 +5777,7 @@
             "parentThreadId": null,
             "preview": "",
             "projectId": null,
-            "reasoningEffort": "medium",
+            "reasoningEffort": "low",
             "sessionId": "00000000-0000-4000-8000-000000000036",
             "source": "appServer",
             "status": {
@@ -5254,7 +5812,8 @@
               "unrelated": {
                 "enabled": true
               }
-            }
+            },
+            "model_provider": "test"
           },
           "origins": {}
         }
@@ -5501,6 +6060,17 @@
       "message": {
         "id": 0,
         "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
+    },
+    {
+      "direction": "inbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 0,
+        "result": {
           "reviewThreadId": "00000000-0000-4000-8000-000000000001",
           "turn": {
             "id": "00000000-0000-4000-8000-000000000031",
@@ -5553,7 +6123,7 @@
             "parentThreadId": null,
             "preview": "",
             "projectId": null,
-            "reasoningEffort": "medium",
+            "reasoningEffort": "low",
             "sessionId": "00000000-0000-4000-8000-000000000036",
             "source": "appServer",
             "status": {
@@ -6280,7 +6850,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 99,
+        "id": 135,
         "method": "account/rateLimits/read",
         "params": {}
       }
@@ -6289,7 +6859,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 100,
+        "id": 136,
         "method": "account/read",
         "params": {
           "refreshToken": false
@@ -6300,7 +6870,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 101,
+        "id": 137,
         "method": "collaborationMode/list",
         "params": {}
       }
@@ -6309,7 +6879,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 102,
+        "id": 138,
         "method": "config/read",
         "params": {
           "cwd": "/fixture/project",
@@ -6321,7 +6891,263 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 103,
+        "id": 139,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 140,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 141,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 142,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 143,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 144,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 145,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 146,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 147,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 148,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 149,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 150,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 151,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 152,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 153,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 154,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 155,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 156,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 157,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 158,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 159,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 160,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 161,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 162,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 163,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -6333,7 +7159,91 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 104,
+        "id": 164,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 165,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 166,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 167,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 168,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 169,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 170,
+        "method": "model/list",
+        "params": {
+          "cursor": null,
+          "limit": 100
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "optional-controls",
+      "message": {
+        "id": 171,
         "method": "permissionProfile/list",
         "params": {
           "cwd": "/fixture/project"
@@ -6344,7 +7254,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 105,
+        "id": 172,
         "method": "review/start",
         "params": {
           "delivery": "inline",
@@ -6359,7 +7269,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 106,
+        "id": 173,
         "method": "skills/list",
         "params": {
           "cwds": [
@@ -6373,7 +7283,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 107,
+        "id": 174,
         "method": "thread/archive",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000036"
@@ -6384,7 +7294,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 108,
+        "id": 175,
         "method": "thread/backgroundTerminals/clean",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -6395,7 +7305,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 109,
+        "id": 176,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -6408,7 +7318,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 110,
+        "id": 177,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -6421,7 +7331,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 111,
+        "id": 178,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -6434,7 +7344,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 112,
+        "id": 179,
         "method": "thread/backgroundTerminals/terminate",
         "params": {
           "processId": "fixture",
@@ -6446,7 +7356,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 113,
+        "id": 180,
         "method": "thread/compact/start",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -6457,7 +7367,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 114,
+        "id": 181,
         "method": "thread/delete",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000036"
@@ -6468,7 +7378,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 115,
+        "id": 182,
         "method": "thread/fork",
         "params": {
           "approvalPolicy": "on-request",
@@ -6483,6 +7393,7 @@
           "ephemeral": false,
           "excludeTurns": true,
           "model": "small",
+          "modelProvider": "test",
           "permissions": "local_mcp_write_fixture",
           "runtimeWorkspaceRoots": [
             "/fixture/project"
@@ -6495,7 +7406,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 116,
+        "id": 183,
         "method": "thread/goal/clear",
         "params": {
           "origin": "user",
@@ -6507,7 +7418,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 117,
+        "id": 184,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -6518,7 +7429,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 118,
+        "id": 185,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000019"
@@ -6529,7 +7440,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 119,
+        "id": 186,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000036"
@@ -6540,7 +7451,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 120,
+        "id": 187,
         "method": "thread/goal/set",
         "params": {
           "objective": "Offline fixture",
@@ -6554,7 +7465,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 121,
+        "id": 188,
         "method": "thread/items/list",
         "params": {
           "cursor": null,
@@ -6568,7 +7479,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 122,
+        "id": 189,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -6589,7 +7500,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 123,
+        "id": 190,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000036",
@@ -6610,7 +7521,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 124,
+        "id": 191,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000036",
@@ -6631,7 +7542,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 125,
+        "id": 192,
         "method": "thread/loaded/list",
         "params": {
           "cursor": null,
@@ -6643,7 +7554,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 126,
+        "id": 193,
         "method": "thread/name/set",
         "params": {
           "name": "Fixture fork",
@@ -6655,7 +7566,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 127,
+        "id": 194,
         "method": "thread/queue/add",
         "params": {
           "clientUserMessageId": "00000000-0000-4000-8000-000000000025",
@@ -6674,7 +7585,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 128,
+        "id": 195,
         "method": "thread/queue/add",
         "params": {
           "clientUserMessageId": "00000000-0000-4000-8000-000000000027",
@@ -6693,7 +7604,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 129,
+        "id": 196,
         "method": "thread/queue/delete",
         "params": {
           "queuedSubmissionId": "00000000-0000-4000-8000-000000000026",
@@ -6705,7 +7616,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 130,
+        "id": 197,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -6718,7 +7629,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 131,
+        "id": 198,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -6731,7 +7642,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 132,
+        "id": 199,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -6744,7 +7655,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 133,
+        "id": 200,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -6757,7 +7668,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 134,
+        "id": 201,
         "method": "thread/queue/reorder",
         "params": {
           "queuedSubmissionIds": [
@@ -6771,7 +7682,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 135,
+        "id": 202,
         "method": "thread/queue/start",
         "params": {
           "queuedSubmissionId": "00000000-0000-4000-8000-000000000028",
@@ -6783,7 +7694,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 136,
+        "id": 203,
         "method": "thread/queue/update",
         "params": {
           "input": [
@@ -6802,7 +7713,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 137,
+        "id": 204,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -6814,7 +7725,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 138,
+        "id": 205,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -6826,7 +7737,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 139,
+        "id": 206,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -6838,7 +7749,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 140,
+        "id": 207,
         "method": "thread/revert",
         "params": {
           "beforeTurnId": "00000000-0000-4000-8000-000000000034",
@@ -6850,7 +7761,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 141,
+        "id": 208,
         "method": "thread/settings/update",
         "params": {
           "collaborationMode": {
@@ -6871,7 +7782,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 142,
+        "id": 209,
         "method": "thread/turns/list",
         "params": {
           "cursor": null,
@@ -6886,7 +7797,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 143,
+        "id": 210,
         "method": "thread/turns/list",
         "params": {
           "cursor": null,
@@ -6901,7 +7812,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 144,
+        "id": 211,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -6915,7 +7826,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 145,
+        "id": 212,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -6929,7 +7840,7 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 146,
+        "id": 213,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -6943,12 +7854,31 @@
       "direction": "outbound",
       "flow": "optional-controls",
       "message": {
-        "id": 147,
+        "id": 214,
         "method": "thread/unarchive",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000036"
         }
       }
+    },
+    {
+      "direction": "inbound",
+      "flow": "parent",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -7003,6 +7933,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "parent",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -7245,7 +8186,39 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 148,
+        "id": 215,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "parent",
+      "message": {
+        "id": 216,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "parent",
+      "message": {
+        "id": 217,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "parent",
+      "message": {
+        "id": 218,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -7257,7 +8230,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 149,
+        "id": 219,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -7270,7 +8243,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 150,
+        "id": 220,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -7281,7 +8254,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 151,
+        "id": 221,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -7302,7 +8275,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 152,
+        "id": 222,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -7315,7 +8288,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 153,
+        "id": 223,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -7327,7 +8300,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 154,
+        "id": 224,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -7341,7 +8314,7 @@
       "direction": "outbound",
       "flow": "parent",
       "message": {
-        "id": 155,
+        "id": 225,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -7387,6 +8360,25 @@
           "success": true
         }
       }
+    },
+    {
+      "direction": "inbound",
+      "flow": "permission",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -7441,6 +8433,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "permission",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -7681,7 +8684,39 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 156,
+        "id": 226,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "permission",
+      "message": {
+        "id": 227,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "permission",
+      "message": {
+        "id": 228,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "permission",
+      "message": {
+        "id": 229,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -7693,7 +8728,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 157,
+        "id": 230,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -7706,7 +8741,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 158,
+        "id": 231,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -7717,7 +8752,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 159,
+        "id": 232,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -7738,7 +8773,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 160,
+        "id": 233,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -7751,7 +8786,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 161,
+        "id": 234,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -7763,7 +8798,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 162,
+        "id": 235,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -7777,7 +8812,7 @@
       "direction": "outbound",
       "flow": "permission",
       "message": {
-        "id": 163,
+        "id": 236,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -7818,6 +8853,25 @@
           "scope": "turn"
         }
       }
+    },
+    {
+      "direction": "inbound",
+      "flow": "question",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -7872,6 +8926,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "question",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -8119,7 +9184,39 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 164,
+        "id": 237,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "question",
+      "message": {
+        "id": 238,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "question",
+      "message": {
+        "id": 239,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "question",
+      "message": {
+        "id": 240,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -8131,7 +9228,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 165,
+        "id": 241,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -8144,7 +9241,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 166,
+        "id": 242,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -8155,7 +9252,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 167,
+        "id": 243,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -8176,7 +9273,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 168,
+        "id": 244,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -8189,7 +9286,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 169,
+        "id": 245,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -8201,7 +9298,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 170,
+        "id": 246,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -8215,7 +9312,7 @@
       "direction": "outbound",
       "flow": "question",
       "message": {
-        "id": 171,
+        "id": 247,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",
@@ -8261,6 +9358,25 @@
           }
         }
       }
+    },
+    {
+      "direction": "inbound",
+      "flow": "unknown",
+      "message": {
+        "id": 0,
+        "result": {
+          "config": {
+            "mcp_servers": {
+              "unrelated": {
+                "enabled": true
+              }
+            },
+            "model_provider": "test"
+          },
+          "origins": {}
+        }
+      },
+      "reply_to": "config/read"
     },
     {
       "direction": "inbound",
@@ -8315,6 +9431,17 @@
         }
       },
       "reply_to": "model/list"
+    },
+    {
+      "direction": "inbound",
+      "flow": "unknown",
+      "message": {
+        "id": 0,
+        "result": {
+          "requirements": null
+        }
+      },
+      "reply_to": "configRequirements/read"
     },
     {
       "direction": "inbound",
@@ -8558,7 +9685,39 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 172,
+        "id": 248,
+        "method": "config/read",
+        "params": {
+          "cwd": "/fixture/project",
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "unknown",
+      "message": {
+        "id": 249,
+        "method": "config/read",
+        "params": {
+          "includeLayers": false
+        }
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "unknown",
+      "message": {
+        "id": 250,
+        "method": "configRequirements/read",
+        "params": null
+      }
+    },
+    {
+      "direction": "outbound",
+      "flow": "unknown",
+      "message": {
+        "id": 251,
         "method": "model/list",
         "params": {
           "cursor": null,
@@ -8570,7 +9729,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 173,
+        "id": 252,
         "method": "thread/backgroundTerminals/list",
         "params": {
           "cursor": null,
@@ -8583,7 +9742,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 174,
+        "id": 253,
         "method": "thread/goal/get",
         "params": {
           "threadId": "00000000-0000-4000-8000-000000000001"
@@ -8594,7 +9753,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 175,
+        "id": 254,
         "method": "thread/list",
         "params": {
           "ancestorThreadId": "00000000-0000-4000-8000-000000000001",
@@ -8615,7 +9774,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 176,
+        "id": 255,
         "method": "thread/queue/list",
         "params": {
           "cursor": null,
@@ -8628,7 +9787,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 177,
+        "id": 256,
         "method": "thread/read",
         "params": {
           "includeTurns": false,
@@ -8640,7 +9799,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 178,
+        "id": 257,
         "method": "thread/turns/list",
         "params": {
           "itemsView": "summary",
@@ -8654,7 +9813,7 @@
       "direction": "outbound",
       "flow": "unknown",
       "message": {
-        "id": 179,
+        "id": 258,
         "method": "turn/start",
         "params": {
           "approvalPolicy": "on-request",

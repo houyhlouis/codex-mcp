@@ -247,7 +247,7 @@ python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 
 要在不启动 broker 的情况下检查安装，请运行 `python3 server.py doctor`。它可能会向已在运行的 broker 查询健康状况和登录状态。见[故障排除](troubleshooting.zh-CN.md#先运行-doctor)。
 
-`status` 输出中的 `compatibility` 字段会标明经过测试的版本（`0.167.0` 和 `0.180.0`）。未列出的中间版本、更新版本和符合条件的预发布版本，即使通过了[协议检查](development.zh-CN.md#可选的兼容性检查)，在运行时仍会标为 `untested`。
+`status` 输出中的 `compatibility` 字段会标明经过测试的版本（`0.167.0` 和 `0.180.0`）。未列出的中间版本、更新版本和符合条件的预发布版本，即使通过了[协议检查](development.zh-CN.md#可选的兼容性检查)，在运行时仍会标为 `untested`。`2026-12-29` 经独立核对 GitHub 发布页、npm 与 PyPI，最新稳定版 Codex CLI 为 `0.180.0`（下限 `0.167.0` 不变），最新稳定版 MCP Python SDK 为 `2.4.1`。另请注意，[上游文档](https://learn.chatgpt.com/docs/mcp-server)已明确说明移除第一方 `codex mcp-server` 命令，且 App Server 命令仍属实验性质，不支持生产工作负载。本桥接服务继续使用直连 stdio App Server 协议，不回退到已移除命令。
 
 ## 已验证的范围
 
@@ -263,7 +263,7 @@ python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 | 组合 | 验证级别 | 说明 |
 |---|---|---|
 | MCP 2024-11-05、2025-03-26、2025-06-18、2025-11-25 | 协议 | 通过 stdio 测试。隔离的 `mcp==1.26.0`（`scripts/sdk_check.py`）已在 Linux Python 3.11.18 和 3.14.4 上使用模拟 Codex 覆盖 `full` 和 `core` 配置的 `2025-11-25` 握手、调用和表单。`scripts/check_mcp_schemas.py` 对照固定的上游 Schema 检查了 13 条旧版记录帧 |
-| MCP 2026-07-28（含 Tasks） | 协议 | `scripts/check_mcp_schemas.py` 对照 3 份按提交和哈希固定的官方 JSON Schema 校验了 32 条新版核心与 Tasks 记录帧。隔离的 `mcp==2.4.1`（`scripts/sdk_check_v2.py` 配合仅用于测试的 `scripts/sdk_tasks.py`）以及 `1.26.0`、`1.30.0` 和 `2.4.1` 的 SDK 冒烟检查已在 Linux Python `3.11.18` 和 `3.14.4` 上通过。在 Linux Python `3.14.4` 上，以 Codex CLI `0.180.0` 为客户端、经真实桥接 stdio 连接模拟内部 Codex 及独立的脚本化本地合成提供方（非模型推理，也非真实账户）已验证直接、子代理、混合、被动、无表单（仅在此场景中由测试中继有意移除所通告的表单能力）、无回合、忽略关闭、一次显式取消、零次意外取消，以及直接与子代理两条 `parent_question` 确认路径。另外，[`tests.mcp_client_probe`](development.zh-CN.md#可选的-codex-mcp-客户端探测) 已在 Linux Python `3.11` 和 `3.14` 上针对合成回环 HTTP MCP 服务器（非本桥接服务）测试了 Codex `0.180.0`。终端用户界面与真实账户仍未测试 |
+| MCP 2026-07-28（含 Tasks） | 协议 | `scripts/check_mcp_schemas.py` 对照 3 份按提交和哈希固定的官方 JSON Schema 校验了 32 条新版核心与 Tasks 记录帧。CI 在全部三个操作系统的 Python `3.11` 和 `3.14` 独立虚拟环境中分别运行 `mcp==1.26.0` 和 `mcp==1.30.0` 的 `scripts/sdk_check.py` 以及 `mcp==2.4.1` 的 `scripts/sdk_check_v2.py`（配合仅用于测试的 `scripts/sdk_tasks.py`）（未对未运行提交声明托管 CI 通过）。真实 Codex CLI `0.180.0` MCP 客户端经桥接 stdio 对接独立回环提供方（无真实账户推理）覆盖了十条流程（八条自动流程含目标网络拒绝、两条确认流程、一次忽略关闭和一次显式取消，零次意外取消），其中无表单场景仅刻意移除了客户端能力。另外，[`tests.mcp_client_probe`](development.zh-CN.md#可选的-codex-mcp-客户端探测) 已在 Linux Python `3.11` 和 `3.14` 上针对合成回环 HTTP MCP 服务器（非本桥接服务）测试了 Codex `0.180.0`。终端用户界面与真实账户仍未测试 |
 | Codex CLI 0.167.0 | 协议、真实运行 | 保留了 0.167.0 的历史真实运行记录。服务器消息会对照 Codex 生成的 schema 验证。更旧的版本会被拒绝，未列出的中间版本、更新版本和符合条件的预发布版本会标记为 `untested` |
 | Codex CLI 0.180.0 | 协议 | 已在无真实账号的隔离环境中完成真实启动、配置、权限配置、分叉和审核方检查。尚未针对 0.180.0 运行真实模型提供方测试 |
 | Linux，Python 3.11 和 3.14 | 平台、真实运行 | 真实运行测试使用 ChatGPT 登录 |
@@ -330,6 +330,23 @@ broker 运行时 `prune` 会拒绝执行，它也绝不会自己去停止 broker
 清理之后，旧的事件游标或旧的操作键会得到明确的错误（`cursor_expired`、`operation_expired`），而不是错误的数据。见[工具参考](tools.zh-CN.md#错误代码)。空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后，才符合操作者 `prune` 的清理条件，不可变结果在重启后仍保持固定。
 
 **刚从 0.1.x 升级后**，计划可能会提示有些任务尚未重新检查，并保护所有数据。这时启动一次服务器（`python3 server.py start`），稍等片刻让它向 Codex 核对旧任务，然后停止它，再重新生成计划。
+
+#### 私有备份、清理预览与恢复演练
+
+使用原有兼容二进制文件和原有 `--config FILE` 执行以下非破坏性演练。请限制目录与文件权限（macOS/Linux 上目录设为 `0700`、文件设为 `0600`），绝不覆盖已有备份，并把未加密的 SQLite 备份视为敏感数据加以保护。
+
+```bash
+python3 server.py --config FILE backup --json
+python3 server.py --config FILE stop
+python3 server.py --config FILE prune --older-than 30d --json
+```
+
+1. 确认备份 JSON 报告的 `integrity_check` 为 `ok`，并完好保留原始备份。
+2. 停止旧版 broker 后，审阅离线的 `prune --older-than 30d --json` 预览。演练期间不要应用清理，也不要执行任何破坏性命令。
+3. 将备份副本作为 `state.sqlite3` 放入全新的私有临时状态目录，并准备一份仅指向该临时状态目录的独立受信任配置文件。
+4. 使用原有兼容版本运行 `python3 server.py --config COPY_CONFIG doctor --json`（不要加 `--start-broker`），核验数据库完整性（含受保护状态）并查看 `facts.database.retention_blockers`。
+
+切勿在克隆数据库上启动工作、重放操作效果或执行 `prune`。本演练仅涵盖 SQLite，已附加图片、原生历史与项目文件均独立存放，复制后的数据库中的图片路径仍可能指向原始文件。
 
 ## 更新
 

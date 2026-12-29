@@ -115,8 +115,9 @@ def _guidance(owner):
         return {**item, **propose(item)}
 
     shown = dict(owner)
-    if isinstance(owner.get("next_steps"), list):
-        shown["next_steps"] = [link(step) for step in owner["next_steps"]]
+    for key in ("next_steps", "next_reads"):
+        if isinstance(owner.get(key), list):
+            shown[key] = [link(step) for step in owner[key]]
     for key in ("artifact_ref", "result_ref", "evidence_ref"):
         if key in owner:
             shown[key] = link(owner[key])
@@ -148,6 +149,8 @@ def present(call, value):
         return value
     if name == "codex_check_server":
         return {k: v for k, v in value.items() if not k.startswith("pending_requests") or k == "pending_requests_total"}
+    if name == "codex_discover_options":
+        return _guidance(value)
     if name == "codex_read_requests":
         if "requests" in value:
             return {**value, "requests": [_details(row) for row in value["requests"]]}

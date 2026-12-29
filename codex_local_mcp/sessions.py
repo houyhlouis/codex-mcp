@@ -158,7 +158,10 @@ class Scope:
     profile: str
     reviewer: str
     fork_source: str | None
+    provider: str
     override_turn: str | None = None
+    turn_defaults: tuple | None = None
+    queue_revision: int = 0
 
     def matches(self, settings):
         # 0.167.0 omits environments from ThreadSettings. A partial snapshot
@@ -174,7 +177,7 @@ class Scope:
                 and isinstance(settings.get("collaborationMode"), dict)
                 and isinstance(settings["collaborationMode"].get("settings"), dict)
                 and settings["collaborationMode"].get("mode") in ("default", "plan")
-                and _identity(settings.get("model")) and _identity(settings.get("modelProvider")))
+                and _identity(settings.get("model")) and settings.get("modelProvider") == self.provider)
 
 
 @dataclass(frozen=True)
@@ -218,6 +221,10 @@ class SessionTrust:
         self.discarded = 0
         self.incoming = {}
         self.changing = set()
+        self.changing_models = {}
+        # An active turn can outlive a settings grant. Retain only immutable
+        # model input constraints, never permission or reviewer authority.
+        self.turn_models = {}
         self.restoring = {}
 
     def reset(self):
@@ -227,6 +234,8 @@ class SessionTrust:
         self.discarded = 0
         self.incoming.clear()
         self.changing.clear()
+        self.changing_models.clear()
+        self.turn_models.clear()
         self.restoring.clear()
         self.service.loaded.clear()
         self.service.lifecycle.tool_progress.clear()
@@ -265,6 +274,10 @@ class SessionTrust:
             raise BridgeError("Native thread changed during this operation; resume before continuing",
                               code="state_conflict")
 
+    def _model_key(self, task):
+        return (self.service.backend.generation, self.account_epoch, task["id"], task["thread_id"],
+                task.get("session_id"), task.get("turn_id"), task["native_model_provider"])
+
     def grant(self, task):
         thread_id = task["thread_id"]
         if thread_id not in self.revisions and self.service.lifecycle.expire_requests(task["id"]):
@@ -273,15 +286,19 @@ class SessionTrust:
         revision = self.revisions.setdefault(thread_id, self.unowned.pop(thread_id, self.discarded))
         self.live[thread_id] = Scope(task["id"], task["verified_generation"], revision,
             task["native_cwd"], task["project"], task["access"], task["native_permission_profile"],
-            task["approval_mode"], task.get("native_forked_from_id"))
+            task["approval_mode"], task.get("native_forked_from_id"), task["native_model_provider"],
+            turn_defaults=self.turn_models.get(self._model_key(task)))
         self.service.loaded.add(task["id"])
         self.account_grants.add(task["id"])
         self.account_checks.discard(task["id"])
 
-    def confirm_override(self, task, turn_id):
+    def confirm_override(self, task, turn_id, *, model_changed=False):
         if task.get("turn_id") == turn_id and self.verified(task):
             thread_id = task["thread_id"]
             self.live[thread_id] = replace(self.live[thread_id], override_turn=turn_id)
+            scope = self.live[thread_id]
+            if model_changed or scope.turn_defaults and scope.turn_defaults[0] == turn_id:
+                self.confirm_turn_model(task, turn_id)
 
     def current_settings(self, task):
         scope = self.live.get(task.get("thread_id"))
@@ -290,6 +307,29 @@ class SessionTrust:
                 and task["status"] in ("running", "waiting", "interrupting") and self.verified(task)):
             return active
         return {}
+
+    def confirm_turn_model(self, task, turn_id):
+        """Bind only a successful start or an applied model override to this exact turn."""
+        if (turn_id and turn_id == task.get("turn_id") and task["status"] in ("running", "waiting")
+                and self.verified(task)):
+            scope = self.live[task["thread_id"]]
+            effective = self.active_model(task)
+            active = turn_id, effective["model"], effective["effort"], effective.get("service_tier")
+            self.live[task["thread_id"]] = replace(scope, turn_defaults=active)
+            self.turn_models[self._model_key(task)] = active
+            if len(self.turn_models) > 1024:
+                del self.turn_models[next(iter(self.turn_models))]
+
+    def active_model(self, task, *, require_images=False):
+        scope = self.live.get(task.get("thread_id"))
+        if require_images and (not scope or not scope.turn_defaults or scope.turn_defaults[0] != task.get("turn_id")):
+            raise BridgeError("Cannot verify image support on this resumed turn. Send images in a follow-up "
+                              "after the turn finishes.", code="scope_unverified")
+        if (scope and scope.turn_defaults and scope.turn_defaults[0] == task.get("turn_id")
+                and task["status"] in ("running", "waiting") and self.verified(task)):
+            _, model, effort, tier = scope.turn_defaults
+            task = {**task, "model": model, "effort": effort, "service_tier": tier}
+        return {**task, **self.current_settings(task)}
 
     def verified(self, task):
         service = self.service
@@ -300,23 +340,33 @@ class SessionTrust:
             and service.backend.alive and scope.generation == service.backend.generation == task.get("verified_generation")
             and scope.revision == self.revisions.get(thread_id) and scope.access == task.get("access")
             and scope.profile == task.get("native_permission_profile", scope.profile)
+            and scope.provider == task.get("native_model_provider", scope.provider)
             and scope.reviewer == reviewer_mode(task.get("approvals_reviewer")) == task.get("approval_mode"))
 
     @contextmanager
-    def settings_change(self, task, values):
+    def settings_change(self, task, values, candidate=None):
         # Notifications carry no request id. A snapshot repeating the old
         # reviewer while a change is in flight cannot validate the later ACK.
         key = (self.service.backend.generation, task["thread_id"])
         changing = any(name in values and values[name] != task.get(name) for name in ("access", "approval_mode"))
+        if key in self.changing or key in self.changing_models:
+            raise BridgeError("Another settings change is in progress", code="state_conflict")
         if changing:
-            if key in self.changing:
-                raise BridgeError("Another settings change is in progress", code="state_conflict")
             self.changing.add(key)
+        if candidate and values.keys() & {"model", "effort", "service_tier"}:
+            self.changing_models[key] = {k: candidate.get(k) for k in ("model", "effort", "service_tier")}
         try:
             yield
         finally:
             if changing:
                 self.changing.discard(key)
+            self.changing_models.pop(key, None)
+
+    def _model_matches(self, scope, thread_id, settings):
+        expected = self.changing_models.get((scope.generation, thread_id)) or self.service.store.task_head(scope.task_id)
+        tier = expected.get("service_tier")
+        return (settings["model"] == expected.get("model") and settings.get("effort") in (None, expected.get("effort"))
+                and ("serviceTier" not in settings or settings["serviceTier"] == (None if tier == "default" else tier)))
 
     def invalidate(self, thread_id, reason, *, quarantine=False):
         service = self.service
@@ -347,6 +397,7 @@ class SessionTrust:
     def _account_changed(self):
         service = self.service
         self.account_epoch += 1
+        self.turn_models.clear()
         # A close or reader restart can retire a live grant before the
         # switch. Also protect work surviving a broker restart, including
         # claims awaiting a complete native observation.
@@ -421,10 +472,15 @@ class SessionTrust:
                         return
                 self.incoming[id(message)] = Ingress(thread_id, self.snapshot(), False, account_only=True)
                 return
+            if method == "thread/queue/changed":
+                scope = self.live.get(thread_id)
+                if scope:
+                    self.live[thread_id] = replace(scope, queue_revision=scope.queue_revision + 1)
             if method == "thread/settings/updated":
                 scope = self.live.get(thread_id)
+                settings = params.get("threadSettings")
                 if (not scope or (scope.generation, thread_id) in self.changing
-                        or not scope.matches(params.get("threadSettings"))):
+                        or not scope.matches(settings) or not self._model_matches(scope, thread_id, settings)):
                     self.invalidate(thread_id, "native_settings_changed")
             elif method == "thread/closed" or (method == "thread/status/changed" and (
                     not isinstance(params.get("status"), dict) or params["status"].get("type") == "notLoaded")):
@@ -502,7 +558,7 @@ class SessionTrust:
             return
         if thread["status"]["type"] == "notLoaded":
             self.invalidate(thread_id, "native_thread_closed")
-        elif (not _path(thread.get("cwd"), scope.cwd)
+        elif (thread.get("modelProvider") != scope.provider or not _path(thread.get("cwd"), scope.cwd)
                 or not _environment(thread.get("environments"), scope.cwd, scope.project)):
             self.invalidate(thread_id, "native_settings_changed")
 
@@ -575,7 +631,7 @@ class SessionTrust:
             _require(thread.get("forkedFromId") == self._fork_source(task, metadata_only),
                      "Codex returned an unexpected native fork source")
 
-    def verify(self, task, result, snapshot, *, create=False, fork=None, require_stopped=False):
+    def verify(self, task, result, snapshot, *, create=False, fork=None, require_stopped=False, catalog=None):
         """Return complete trusted fields without changing the task or its owner."""
         thread = result.get("thread") if isinstance(result, dict) else None
         thread_id = thread.get("id") if isinstance(thread, dict) else None
@@ -601,6 +657,13 @@ class SessionTrust:
             _require(_identity(result.get("model")) and _identity(result.get("modelProvider"))
                      and (result.get("reasoningEffort") is None or _identity(result["reasoningEffort"])),
                      "Codex returned incomplete model settings")
+            expected_provider = catalog.provider_id if catalog else task.get("native_model_provider", result["modelProvider"])
+            _require(thread.get("modelProvider") == result["modelProvider"] == expected_provider,
+                     "Codex did not confirm the saved provider. Restore it and inspect the conversation before continuing")
+            _require(result["model"] == task["model"] and thread.get("model") in (None, result["model"])
+                     and result.get("reasoningEffort") in (None, task["effort"])
+                     and result.get("serviceTier") == task.get("service_tier"),
+                     "Codex did not confirm the selected model, effort and service tier")
             cwd, project = task.get("native_cwd", task["project"]), task["project"]
             profile = self.service.backend.profile(task["access"])
             _require(_profile(result.get("activePermissionProfile"), profile),
@@ -617,7 +680,10 @@ class SessionTrust:
             mode = reviewer_mode(result.get("approvalsReviewer"))
             _require(mode and requested_mode(task) in ("inherit", mode),
                      "Codex did not confirm a recognized and permitted approval reviewer")
+            if catalog:
+                catalog.permit(task["access"], mode, result["model"])
             return {"native_cwd": result["cwd"], "verified_generation": snapshot[0],
+                "native_model_provider": result["modelProvider"],
                 "native_permission_profile": profile, "native_approval_policy": result["approvalPolicy"],
                 "approval_mode": mode, "approvals_reviewer": REVIEWERS[mode], "can_accept_direct_input": direct,
                 "native_status": status, "session_id": thread["sessionId"],

@@ -12,7 +12,8 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp import mcp, mcp_modern, mcp_output as output
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
 from codex_local_mcp.profiles import ToolProfile
-from codex_local_mcp.results import encoded_size
+from codex_local_mcp.results import encoded_size, tool_result
+from codex_local_mcp.security import BridgeError
 from tests.helpers import thread_wakeups
 
 META = {mcp_modern.META_VERSION: MCP_MODERN_VERSION,
@@ -164,6 +165,18 @@ class StdioOutputTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([await self.stream.read() for _ in frames], frames)
         self.assertEqual(self.writer.peak_bytes, 2 * size)
 
+    async def test_overflow_fails_before_any_write_and_text_only_fallback_still_fits(self):
+        body = {"text": '雪\n"\\' * 50}
+        text = {"id": 1, "result": tool_result(body, structured=False)}
+        with patch.object(output, "FRAME_LIMIT", encoded_size(text) + 1):
+            with self.assertRaises(BridgeError) as failure:
+                await self.writer.send({"id": 1, "result": tool_result(body)})
+            self.assertEqual(failure.exception.code, "result_too_large")
+            self.assertEqual(self.writer.queued_bytes, 0)
+            self.assertFalse(self.stream.worker_ids)
+            await self.writer.send(text)
+            self.assertEqual(await self.stream.read(), text)
+
     async def test_no_progress_or_broken_flush_aborts_without_attempting_second_reply(self):
         for stage in ("write", "flush"):
             with self.subTest(stage=stage):
@@ -181,6 +194,35 @@ class StdioOutputTest(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(stream.frames.empty())
                     self.assertFalse(writer._thread.is_alive())
 
+    async def test_near_limit_reply_leaves_rejection_room_inside_the_hard_ceiling(self):
+        self.stream.hold()
+        first, second = [{"id": i, "result": "x" * 120} for i in (1, 2)]
+        rejection = {"id": 3, "error": "busy"}
+        frame, reserve = encoded_size(first) + 1, encoded_size(rejection) + 1
+        attempted = asyncio.Event()
+        encode = output._encode
+
+        def observe(message):
+            if message is second:
+                attempted.set()
+            return encode(message)
+
+        with (patch.object(output, "FRAME_LIMIT", frame), patch.object(output, "MAX_BYTES", 2 * frame),
+              patch.object(output, "ERROR_BYTES", reserve), patch.object(output, "REPLY_BYTES", 2 * frame - reserve),
+              patch.object(output, "_encode", observe)):
+            async with asyncio.timeout(5):
+                sent = await self.writer.enqueue(first)
+                await self.stream.entered.wait()
+                waiting = asyncio.create_task(self.writer.send(second))
+                await attempted.wait()
+                self.writer.reject(rejection)
+                self.assertEqual(self.writer.queued_bytes, frame + reserve)
+                self.assertFalse(self.writer.disconnected.done())
+                self.stream.release.set()
+                await asyncio.gather(sent, waiting)
+                self.assertEqual([await self.stream.read() for _ in range(3)], [first, rejection, second])
+                self.assertLessEqual(self.writer.peak_bytes, output.MAX_BYTES)
+
     async def test_live_producers_exceed_aggregate_limit_without_exceeding_queued_bytes(self):
         from scripts.benchmark_frontend import large_replies
         metrics = await large_replies()
@@ -188,6 +230,11 @@ class StdioOutputTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(metrics["delivered_bytes"], output.MAX_BYTES)
         self.assertGreater(metrics["queued_bytes_peak"], output.MAX_BYTES - output.FRAME_LIMIT)
         self.assertLessEqual(metrics["queued_bytes_peak"], output.MAX_BYTES)
+        self.assertEqual(metrics["delivered_bytes"], 100616214)
+        blocked = metrics["blocked"]
+        self.assertEqual(blocked["producers"], 7)
+        self.assertEqual(blocked["wire_bytes"] + blocked["structured_string_bytes"] +
+                         blocked["fallback_string_bytes"], 100615153)
 
     async def test_slow_stream_holds_request_id_and_encoded_frame_only(self):
         class Payload(dict):

@@ -4,7 +4,7 @@ import base64
 import re
 from collections import Counter
 
-from . import evidence_probe, fixture, judging, organize_probe, protocol as v2
+from . import evidence_probe, fixture, judging, organize_probe, protocol as v2, provider_proof
 from .study_actions import normalize
 from .study_fixture import GRANT_METHODS
 from .study_protocol import CASES, digest, surfaces
@@ -252,9 +252,10 @@ def _addition(rule, f, history, final, effects):
     if rule == "health_inbox":
         return first["signed_in"] and answer == "RA1" and methods == ["account/read"]
     if rule == "model_pages":
-        return answer == ["test-model", "small"] and last["nextCursor"] is None and methods == ["model/list"] * 2
+        return (answer == ["test-model", "small"] and last["nextCursor"] is None
+                and methods == [n["method"] for n in provider_proof.catalog(project=False)] * 2)
     if rule == "model_effort":
-        return answer == ["medium", "high"] and methods == ["model/list"]
+        return answer == ["medium", "high"] and methods == [n["method"] for n in provider_proof.catalog(project=False)]
     if rule in ("skills", "preflight", "preflight_start"):
         group, = first["data"]
         if group["cwd"] != fixture.WORKDIR or [s["name"] for s in group["skills"] if s["enabled"]] != ["fixture-skill"]:

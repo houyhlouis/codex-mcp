@@ -30,6 +30,7 @@ CONFIG = """
 model_provider = "offline"
 model = "offline"
 model_providers.offline = {name="offline",base_url="http://127.0.0.1:1",wire_api="responses",requires_openai_auth=false}
+model_providers.other = {name="other",base_url="http://127.0.0.1:1",wire_api="responses",requires_openai_auth=false}
 cli_auth_credentials_store = "file"
 mcp_oauth_credentials_store = "file"
 check_for_update_on_startup = false
@@ -165,6 +166,59 @@ async def ensure_isolated_backend(service, project):
     limit = effective["config"].get("project_doc_max_bytes")
     if type(limit) is not int or limit != 0:
         raise AssertionError("Project instruction discovery must be disabled in the temporary probe home")
+
+
+async def check_provider(service, project):
+    """Probe real option handling without submitting any model input."""
+    await ensure_isolated_backend(service, project)
+    backend = service.backend
+    modern = parse_codex_version(backend.version).version == "0.180.0"
+    if native_supports(backend, "model/list", "modelProvider") is not modern:
+        raise AssertionError("Wrong model-provider negotiation")
+    first = await service.models(limit=1)
+    second = await service.models(cursor=first["nextCursor"], limit=1)
+    if not first["nextCursor"] or first["data"][0]["id"] == second["data"][0]["id"]:
+        raise AssertionError("Native model pagination did not advance")
+    try:
+        missing = await backend.call("model/list", {"limit": 1, "modelProvider": "missing"})
+    except RpcError as exc:
+        if not modern or exc.error.get("data", {}).get("type") != "modelProviderNotConfigured":
+            raise
+    else:
+        if modern or missing["data"] != first["data"]:
+            raise AssertionError("Unexpected unknown-provider behavior")
+    for mode in ("ask", "approve_for_me"):
+        task = {"id": "provider-" + mode, "access": "read", "project": project["path"], "project_id": project["id"],
+                "model": "offline", "effort": "medium", "approval_mode": mode, "native_model_provider": "other"}
+        options = await service.thread_options(task)
+        before = service.trust.snapshot()
+        reply = await backend.call("thread/start", {**options, "modelProvider": "other",
+            "allowProviderModelFallback": False, "ephemeral": False, "historyMode": "paginated"})
+        fields = service.verify_thread(task, reply, before, create=True)
+        if fields["approval_mode"] != mode or fields["native_model_provider"] != "other":
+            raise AssertionError("Effective native reviewer or provider changed")
+    source = service.lifecycle.create({**task, **fields, "status": "idle", "thread_id": reply["thread"]["id"]})
+    service.trust.grant(source)
+    try:
+        scoped = await service.models(task_id=source["id"], limit=1)
+    except BridgeError as exc:
+        if modern or exc.code != "scope_unverified":
+            raise
+    else:
+        if not modern or not scoped.get("nextCursor"):
+            raise AssertionError("The bridge selected an unverified provider catalog")
+        more = await service.models(task_id=source["id"], cursor=scoped["nextCursor"], limit=1)
+        if scoped["data"][0]["id"] == more["data"][0]["id"]:
+            raise AssertionError("Provider-scoped paging did not advance")
+    # No turn was ever submitted. A stale interrupt must never start one.
+    try:
+        await backend.call("turn/interrupt", {"threadId": source["thread_id"], "turnId": TURN})
+    except RpcError as exc:
+        refused = exc.error["code"]
+    else:
+        raise AssertionError("Native server accepted cancellation of a nonexistent turn")
+    return {"explicit_reviewers": ["ask", "approve_for_me"], "paging": True, "provider_scoped": modern,
+            "unknown_provider": "rejected" if modern else "ignored", "inactive_interrupt": refused}
 
 
 async def history_page(service, args, **options):
@@ -388,7 +442,8 @@ async def run(binary):
         send = service.backend.send
 
         async def offline(message, **kwargs):
-            if "method" not in message or message["method"].startswith(("account/", "turn/")):
+            if "method" not in message or (message["method"].startswith(("account/", "turn/"))
+                    and message["method"] != "turn/interrupt"):
                 raise AssertionError("Unexpected account, model turn or server response")
             await send(message, **kwargs)
 
@@ -397,7 +452,9 @@ async def run(binary):
             try:
                 project = service.select_project(str(root / "project"), create=True)
                 profiles = [await probe(service, project, access, home) for access in ("read", "write")]
-                return {"version": service.backend.version, "provider": "offline", "profiles": profiles}
+                catalog = await check_provider(service, project)
+                return {"version": service.backend.version, "provider": "offline", "profiles": profiles,
+                        "model_policy": catalog}
             finally:
                 await service.close()
                 store.close()

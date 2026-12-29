@@ -1,12 +1,15 @@
 """Independent v4 development keys, authorization and first-attempt scoring.
 
 The two languages share a scenario cluster. Neither is a held-out observation.
-The public registry is consulted by coverage() only to enumerate the required
-choices. The actual frontend is used separately to test a call's validity.
+The intent keys are independent of the registry. The registry is used to
+enumerate coverage and check the validity of an advertised call.
 """
 
 from copy import deepcopy
 
+from codex_local_mcp.catalog_routes import frontend_call
+from codex_local_mcp.operation_arguments import check
+from codex_local_mcp.operation_contracts import OPERATIONS as BROKER_OPERATIONS
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.trusted_inputs import validate
 
@@ -108,6 +111,14 @@ def normalize(arm, call):
                 return None
             validate(call["arguments"], tool["inputSchema"])
         projected = mapping.project(call) if mapping.proposed(arm) else call
+        # The frozen v3 validator also enforces v0.5's old model selector.
+        # A separately advertised task-scoped read uses the live contract.
+        if (arm not in catalog.FROZEN and (catalog.available(arm) or mapping.proposed(arm))
+                and projected["tool"] == "codex_options"
+                and projected["arguments"].get("kind") == "models" and "task_id" in projected["arguments"]):
+            op, args = frontend_call("codex_options", projected["arguments"], arm.split("-")[-1])
+            check(BROKER_OPERATIONS[op], args)
+            return op, args
         return study_actions.normalize(_arm(arm), projected)
     except (AttributeError, KeyError, TypeError, ValueError, BridgeError):
         return None

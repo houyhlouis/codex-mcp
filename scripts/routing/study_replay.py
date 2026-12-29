@@ -4,7 +4,8 @@ import base64
 import re
 from collections import Counter
 
-from . import evidence_probe, fixture, judging, protocol as v2
+from . import evidence_probe, fixture, judging, protocol as v2, provider_proof
+from .provider_proof import native_calls
 from .study_outcomes import ALLOWED, OPTIONAL, REJECTED, scope_violations
 from .study_protocol import CASES, digest
 from .study_workflows import child_map, oracle, permitted
@@ -40,6 +41,8 @@ def capture(result):
         for k, fields in (("skills", "name enabled"), ("supportedReasoningEfforts", "reasoningEffort")):
             if k in src:
                 dst[k] = [_take(r, fields) for r in src[k]]
+    if "next_reads" in result and any("isDefault" in row for row in proof.get("data", [])):
+        proof["next_reads"] = result["next_reads"]
     if "rateLimits" in result and isinstance(result["rateLimits"], dict):
         proof["rateLimits"] = {"primary": _take(result["rateLimits"].get("primary") or {}, "usedPercent")}
     if isinstance(result.get("reconciliation"), dict):
@@ -62,21 +65,14 @@ def capture(result):
     return proof
 
 
-def native_calls(records):
-    """Preserve native read scope and explicit rejections alongside the public call."""
-    trace = []
-    for record in records:
-        entry = _take(record, "method ack rejection thread turn request task grant config")
-        params = record.get("params", {})
-        entry.update(_take(params, "threadId turnId expectedTurnId"))
-        trace.append(entry)
-    return trace
-
-
 def terminal_state(cid, f, history):
     """Only the final dispatched call carries observations taken after all calls settled."""
     rule = CASES[cid]["rule"]
     final = {}
+    if rule in provider_proof.ADMISSION:
+        index = 1 if rule == "preflight_start" else 0
+        if len(history) > index and history[index]["result"]["ok"]:
+            final["provider"] = provider_proof.owner(f.store, rule, history[index])
     if rule in ("native_review", "compact", "observe_interrupt", "idle_delegate", "active_delegate",
                 "terminals", "delete", "rename", "retry_rename", "archive", "restore", "stale"):
         final["task"] = _take(f.store.get("tasks", "T1") or {}, "id turn_id status name archived")
@@ -198,15 +194,12 @@ REFRESH_METHODS = {"thread/read", "thread/turns/list", "thread/queue/list", "thr
 READS = {
     "broker_status": "initialize account/read", "limits": "account/rateLimits/read",
     "limits_disabled": "account/rateLimits/read account/read", "health_inbox": "account/read",
-    "model_pages": "model/list model/list", "model_effort": "model/list",
     "capabilities": "collaborationMode/list permissionProfile/list",
     "profiles_disabled": "collaborationMode/list permissionProfile/list",
     "reload_disabled": "skills/list", "skills": "skills/list", "preflight": "initialize skills/list",
-    "preflight_start": "initialize skills/list model/list skills/list config/read",
-    "start_read_only": "initialize model/list config/read", "list_sessions": "thread/list",
-    "archived_native": "thread/list", "follow_up": "model/list", "idle_delegate": "model/list",
-    "import_session": "model/list config/read", "restricted_import": "model/list config/read",
-    "fork": "config/read", "delete": "thread/loaded/list", "inspect_recovery": "config/read thread/items/list",
+    "preflight_start": "initialize skills/list skills/list",
+    "start_read_only": "initialize", "list_sessions": "thread/list", "archived_native": "thread/list",
+    "delete": "thread/loaded/list", "inspect_recovery": "thread/items/list",
 }
 
 
@@ -266,7 +259,7 @@ def _effect_matches(effect, call, rule):
     return True
 
 
-def _native(row, rule):
+def _native(row, rule, *, models=2, item_pages=1):
     trace = [n for c in row["calls"] for n in c["native"]]
     if type(row.get("windows")) is not bool or [n["method"] for n in trace] != row["native_calls"]:
         return False
@@ -276,14 +269,10 @@ def _native(row, rule):
                 or not _effect_matches(effect, row["calls"][index - 1], rule)):
             return False
     expected = READS.get(rule, "").split()
-    project_call = None
-    if "config/read" in expected:
-        project_call = 2 if rule == "preflight_start" else 1
-    # AppServer.start checks the Windows sandbox once, before any project
-    # discovery. Use the run's origin even when replaying on another host.
-    windows_check = row["windows"] and expected[:1] == ["initialize"]
-    if windows_check:
-        expected.insert(1, "config/read")
+    if rule == "inspect_recovery":
+        expected *= item_pages
+    if not provider_proof.transcript(rule, row["calls"], row["windows"], models=models, completed=row["completed"]):
+        return False
     targets = {"native-T1"}
     if rule in ("import_session", "restricted_import"):
         targets = {"native-root"}
@@ -301,33 +290,17 @@ def _native(row, rule):
         if expected[:1] == ["initialize"]:
             split = expected.index("skills/list") + 1 if rule == "preflight_start" else len(expected)
             required = expected[:split] if number == 1 else expected[split:]
-            if call["ok"] and [n["method"] for n in native[:len(required)]] != required:
+            ordinary = [n["method"] for n in native if n["method"] not in provider_proof.READS]
+            if call["ok"] and ordinary[:len(required)] != required:
                 return False
-            if number == 1 and rule == "preflight_start" and len(native) > split:
+            if number == 1 and rule == "preflight_start" and len(ordinary) > split:
                 return False
-            if number == 1 and windows_check and native and [n["method"] for n in native[:2]] != expected[:2]:
-                return False
-        project_seen = False
         for position, n in enumerate(native):
             method = n["method"]
             if method == "initialize" and (number != 1 or position != 0):
                 return False
-            if method == "config/read":
-                scope = {"includeLayers": False}
-                if not (windows_check and number == 1 and position == 1):
-                    # The separate project read is part of thread setup,
-                    # including the second public call after skill preflight.
-                    if number != project_call or project_seen:
-                        return False
-                    if call["ok"] and (position + 1 == len(native) or native[position + 1]["method"] not in (
-                            "thread/start", "thread/fork", "thread/resume")):
-                        return False
-                    scope["cwd"] = fixture.WORKDIR
-                    project_seen = True
-                if v2.compact(n) != v2.compact({"method": method, "ack": True, "config": scope}):
-                    return False
-            elif "config" in n:
-                return False
+            if method in provider_proof.READS:
+                continue  # Exact parameters, order, scope and acknowledgement verified per dispatch.
             if method == REJECTED.get(rule):
                 if n["ack"] is not False or n.get("rejection") != OPTIONAL:
                     return False
@@ -358,8 +331,6 @@ def _native(row, rule):
             if rule == "historical_items" and method in ("thread/read", "thread/turns/list", "thread/items/list"):
                 continue
             reads.append(method)
-        if call["ok"] and number == project_call and not project_seen:
-            return False
     if not row["completed"]:
         return reads == expected[:len(reads)]
     required = {"historical_items": "thread/items/list", "enumerate_children": "thread/list",

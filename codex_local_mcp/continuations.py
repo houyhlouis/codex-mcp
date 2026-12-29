@@ -196,7 +196,7 @@ def _page(name, page, args, profile):
     elif name == "codex_requests":
         selector, fields = None, ("task_id",)
     elif name == "codex_models":
-        selector, fields = None, ()
+        selector, fields = None, ("task_id",)
     elif name == "codex_history":
         selector, fields = args["kind"], ("task_id", "turn_id")
     elif name == "codex_subagents":

@@ -79,8 +79,9 @@ def view(thread):
             "agentNickname": "Fixture child" if thread.get("parent_id") else None,
             "status": {"type": "notLoaded"} if thread["id"] not in loaded else ({"type": "active", "activeFlags": []} if active else {"type": "idle"}), "name": thread.get("name"),
             "cliVersion": "0.167.0", "createdAt": 0, "updatedAt": 0, "ephemeral": False,
-            "modelProvider": "test", "preview": "", "projectId": None, "turns": [],
-            "model": thread["options"].get("model", "test-model"), "reasoningEffort": "medium"}
+            "modelProvider": thread["options"].get("modelProvider", "test"), "preview": "", "projectId": None, "turns": [],
+            "model": thread["options"].get("model", "test-model"),
+            "reasoningEffort": thread["options"].get("config", {}).get("model_reasoning_effort", "medium")}
 
 
 def configuration(thread):
@@ -93,7 +94,9 @@ def configuration(thread):
             "cwd": p["cwd"], "runtimeWorkspaceRoots": p["runtimeWorkspaceRoots"],
             "activePermissionProfile": {"id": p["permissions"]},
             "approvalPolicy": p["approvalPolicy"], "approvalsReviewer": p.get("approvalsReviewer", "user"),
-            "model": p.get("model", "test-model"), "modelProvider": "test", "sandbox": policy}
+            "model": p.get("model", "test-model"), "modelProvider": p.get("modelProvider", "test"),
+            "serviceTier": p.get("serviceTier"), "reasoningEffort": p.get("config", {}).get("model_reasoning_effort"),
+            "sandbox": policy}
 
 
 async def ask(method, params):
@@ -206,8 +209,9 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
             await ask("item/commandExecution/requestApproval", {**common, "itemId": "check",
                 "command": "python -m unittest", "cwd": thread["options"]["cwd"],
                 "availableDecisions": ["accept", "decline", "cancel"]})
-        elif prompt in ("parent", "approval", "file_approval", "question", "permission", "unknown"):
+        elif prompt in ("parent", "approval", "network_approval", "file_approval", "question", "permission", "unknown"):
             methods = {"parent": "item/tool/call", "approval": "item/commandExecution/requestApproval",
+                       "network_approval": "item/commandExecution/requestApproval",
                        "file_approval": "item/fileChange/requestApproval",
                        "question": "item/tool/requestUserInput", "permission": "item/permissions/requestApproval",
                        "unknown": "future/unknownApproval"}
@@ -216,6 +220,9 @@ async def drive(thread, turn, prompt, *, started_turn=None, started=None, start_
                            "arguments": {"question": thread.get("fixture_question", "Which test?")}},
                 "approval": {"itemId": "c1", "command": "printf fixture", "cwd": thread["options"]["cwd"],
                              "availableDecisions": ["accept", "decline", "cancel"]},
+                "network_approval": {"itemId": "net1", "networkApprovalContext": {
+                    "host": "Docs.Example.ORG.", "protocol": "https"},
+                    "availableDecisions": ["accept", "acceptForSession", "decline", "cancel"]},
                 "file_approval": {"itemId": "patch", "availableDecisions": ["accept", "decline", "cancel"]},
                 "question": {"itemId": "q1", "isBlocking": True, "questions": [
                     {"id": "choice", "header": "Choose", "question": "Which option?", "options": None}]},
@@ -401,7 +408,10 @@ async def main():
                 result = {"account": {"type": "chatgpt", "email": "not-exposed@example.invalid",
                                       "planType": "pro", "access_token": "not-exposed"}, "requiresOpenaiAuth": True}
             elif method == "config/read":
-                result = {"config": {"mcp_servers": {"unrelated": {"enabled": True}}}, "origins": {}}
+                result = {"config": {"model_provider": "test", "mcp_servers": {"unrelated": {"enabled": True}}}, "origins": {}}
+            elif method == "configRequirements/read":
+                assert p is None
+                result = {"requirements": None}
             elif method == "account/rateLimits/read":
                 # Opt-in wire controls include rejected and malformed replies.
                 override = DATA.with_name("fixture-rate-limits.json")
@@ -486,10 +496,20 @@ async def main():
             elif method == "thread/name/set":
                 threads[p["threadId"]]["name"] = p["name"]
                 persist()
-            elif method in ("thread/settings/update", "turn/settings/update"):
+            elif method == "thread/settings/update":
                 threads[p["threadId"]]["options"].update(p)
                 persist()
-                result = {"status": "applied"} if method.startswith("turn/") else {}
+            elif method == "turn/settings/update":
+                # Current-turn overrides are not thread defaults. A later
+                # resume confirms only the persistent thread settings.
+                thread = threads[p["threadId"]]
+                current = thread["turns"][-1] if thread["turns"] else {}
+                if current.get("id") == p["turnId"] and current.get("status") == "inProgress":
+                    thread.setdefault("turn_settings", {}).setdefault(p["turnId"], {}).update(p)
+                    persist()
+                    result = {"status": "applied"}
+                else:
+                    result = {"status": "targetUnavailable"}
             elif method in ("thread/archive", "thread/unarchive", "thread/delete"):
                 thread = threads[p["threadId"]]
                 if method == "thread/delete":

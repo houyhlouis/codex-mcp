@@ -28,6 +28,25 @@ from .probe_environment import probe_environment
 from .security import BridgeError, read_config_file, private_dir, private_file, checked_directory, redact, toolchain_path
 from .store import Store, SCHEMA_VERSION, APPLICATION_ID
 
+_BLOCKER_LABELS = {
+    "nonterminal_task_families": "Unfinished task families",
+    "pending_requests": "Pending requests and responses in progress",
+    "unresolved_operations": "Unresolved operations",
+    "workspace_claims": "Active or unverified workspace claims",
+    "active_executions": "Active MCP task handles",
+    "active_reviews": "Active MCP review forms",
+    "retained_executions": "Completed MCP records still retained",
+    "dependency_plans": "Saved dependency plans",
+    "delegation_contracts": "Saved delegation contracts",
+    "retained_results": "Retained result versions",
+    "native_image_history": "Images submitted to Codex",
+    "untracked_legacy_images": "Untracked files in the images folder",
+    "pending_image_cleanup": "Images awaiting cleanup",
+    "unknown_metadata_references": "Other saved references",
+    "operation_tombstones": "Expired operation keys",
+    "plan_tombstones": "Expired plan keys",
+}
+
 STEPS = {
     "bridge_version": "Nothing to do.",
     "python_version": "Install Python 3.11 or newer and start the server with it.",
@@ -238,6 +257,7 @@ def database_health(state, add, facts):
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro" + ("&immutable=1" if immutable else ""), uri=True, timeout=1)
         db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")  # One read-only snapshot for all counts and ages.
         version = database["schema_version"] = db.execute("PRAGMA user_version").fetchone()[0]
         integrity = database["quick_check"] = db.execute("PRAGMA quick_check").fetchone()[0]
         if integrity != "ok":
@@ -261,6 +281,9 @@ def database_health(state, add, facts):
             return
         database["counts"] = {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in ("tasks", "requests", "events")}
         database["counts"]["open_claims"] = db.execute("SELECT count(*) FROM workspace_claims WHERE state!='inactive'").fetchone()[0] if "workspace_claims" in tables else None
+        if version == SCHEMA_VERSION:
+            from .retention import retention_blockers
+            database["retention_blockers"] = retention_blockers(db, state)
         projects = []
         try:
             for row in db.execute("SELECT data FROM projects"):
@@ -797,6 +820,13 @@ def render(report):
     detail("Database backups", len(database["backups"]) if "backups" in database else None)
     for key, label in (("tasks", "Tasks"), ("requests", "Requests"), ("open_claims", "Open workspace claims"), ("events", "Events")):
         detail(label, database.get("counts", {}).get(key))
+    blockers = database.get("retention_blockers", {})
+    for key, label in _BLOCKER_LABELS.items():
+        entry = blockers.get(key, {})
+        count, oldest = entry.get("count"), entry.get("oldest_age_seconds")
+        if type(count) is int and count > 0:
+            age = f"oldest {oldest} s" if type(oldest) is int and oldest >= 0 else "age unknown"
+            detail(label, f"{count} ({age})")
     inputs = facts.get("fingerprint_inputs")
     if inputs:
         for key, label in (("max_tasks", "Maximum simultaneous tasks (max_tasks)"),

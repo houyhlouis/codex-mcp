@@ -23,28 +23,30 @@ TASKS = {"extensions": {Tasks.identifier: {}}}
 FORMS = {"elicitation": {"form": {}}}
 
 
+def reject(model, fields, defect):
+    try:
+        model.model_validate(fields, by_name=False)
+    except ValidationError:
+        return
+    raise AssertionError(f"{model.__name__} accepted {defect}")
+
+
 def check_required_fields(raw):
     """Exercise the test extension's parser on malformed copies of live replies."""
     model = Handle if raw["resultType"] == "task" else Report
     required = ["taskId", "ttlMs", "resultType"]
+    if model is Handle:
+        reject(Handle, {**raw, "status": "input_required"}, "an input round on a handle without forms")
     if model is Report and raw["status"] in ("input_required", "completed"):
         required.append("inputRequests" if raw["status"] == "input_required" else "result")
     if model is Report and raw["status"] == "input_required":
         assert raw["inputRequests"]
-        try:
-            model.model_validate({**raw, "inputRequests": {}}, by_name=False)
-        except ValidationError:
-            pass
-        else:
-            raise AssertionError("Accepted an empty Tasks input round")
+        reject(Report, {**raw, "inputRequests": {}}, "an empty Tasks input round")
+        reject(TaskUpdate, {"taskId": raw["taskId"], "inputResponses": {}}, "an empty Tasks update")
     else:
         assert "inputRequests" not in raw
     for field in required:
-        try:
-            model.model_validate({k: v for k, v in raw.items() if k != field}, by_name=False)
-        except ValidationError:
-            continue
-        raise AssertionError(f"{model.__name__} accepted a response missing {field}")
+        reject(model, {k: v for k, v in raw.items() if k != field}, f"a response missing {field}")
 
 
 class Probe:
@@ -76,7 +78,7 @@ class Probe:
         if raw["resultType"] == "task":
             assert "extensions" in self.capabilities and message.method == "tools/call"
         elif raw["resultType"] == "input_required":
-            assert "elicitation" in self.capabilities and message.method == "tools/call"
+            assert "elicitation" in self.capabilities and message.method == "tools/call" and raw["inputRequests"]
         else:
             assert raw["resultType"] == "complete"
         if raw["resultType"] == "task" or message.method == "tasks/get":

@@ -396,7 +396,9 @@ class ServedCatalogNotesTest(unittest.IsolatedAsyncioTestCase):
             ("codex_review", "branch"): ("Comparison base",),
             ("codex_review", "commit"): ("Revision SHA",),
             ("codex_review", "instructions"): ("Custom focus",),
-            ("codex_options", "task_id"): ("capabilities", "skills"),
+            ("codex_options", "task_id"): ("codex_list id", "Required for capabilities", "skills",
+                                           "models (saved provider)"),
+            ("codex_options", "cursor"): ("Scoped nextCursor",),
             ("codex_options", "kind"): ("one task_id, project_id or workdir",),
             ("codex_delete", "confirm_thread_id"): ("Exact codex_get thread_id", "verified never started"),
             ("codex_organize", "name"): ("Display name", "rename only"),
@@ -423,8 +425,13 @@ class ServedCatalogNotesTest(unittest.IsolatedAsyncioTestCase):
             options = catalog["codex_options"]["inputSchema"]
             self.assertEqual(options["required"], ["kind"])
             validate({"kind": "skills", "task_id": "T"}, options)
-            with self.assertRaises(BridgeError):
-                validate({"kind": "skills"}, options)
+            validate({"kind": "models"}, options)
+            validate({"kind": "models", "task_id": "T"}, options)
+            validate({"kind": "capabilities", "task_id": "T"}, options)
+            for invalid in ({"kind": "skills"}, {"kind": "capabilities"},
+                            {"kind": "models", "modelProvider": "untrusted"}):
+                with self.assertRaises(BridgeError):
+                    validate(invalid, options)
             contract = catalog["codex_send"]["inputSchema"]["properties"]["contract"]
             self.assertEqual(set(contract["required"]), {"version", "id"})
             self.assertEqual(contract["properties"]["version"]["const"], 1)

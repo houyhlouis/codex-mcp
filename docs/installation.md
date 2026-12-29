@@ -247,7 +247,7 @@ None of these runs a model. To run the offline test suite, which needs no Codex 
 
 To check the installation without starting a broker, run `python3 server.py doctor`. It may query a running broker for health and sign-in status. See [troubleshooting](troubleshooting.md#run-the-doctor-first).
 
-The `compatibility` field in `status` identifies the tested versions (`0.167.0` and `0.180.0`). Intermediate unlisted versions, newer versions and eligible prereleases stay `untested` at runtime even if they pass the [protocol checks](development.md#optional-compatibility-checks).
+The `compatibility` field in `status` identifies the tested versions (`0.167.0` and `0.180.0`). Intermediate unlisted versions, newer versions and eligible prereleases stay `untested` at runtime even if they pass the [protocol checks](development.md#optional-compatibility-checks). Rechecked on `2026-12-29` across GitHub releases, npm, and PyPI, the latest stable Codex CLI is `0.180.0` (floor `0.167.0` unchanged) and the latest stable MCP Python SDK is `2.4.1`. Note that [upstream documentation](https://learn.chatgpt.com/docs/mcp-server) marks the first-party `codex mcp-server` command as removed and states that the App Server command is experimental and unsupported for production workloads. This bridge keeps the direct stdio App Server protocol with no fallback to the removed command.
 
 ## What has been verified
 
@@ -263,7 +263,7 @@ The `compatibility` field in `status` identifies the tested versions (`0.167.0` 
 | Combination | Checked at level | Notes |
 |---|---|---|
 | MCP 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25 | Protocol | Tested over stdio. Isolated `mcp==1.26.0` (`scripts/sdk_check.py`) exercises `2025-11-25` handshake, calls and forms on both `full` and `core` profiles with fake Codex on Linux Python 3.11.18 and 3.14.4. `scripts/check_mcp_schemas.py` checks 13 legacy recorded frames against pinned upstream schemas |
-| MCP 2026-07-28 with Tasks | Protocol | `scripts/check_mcp_schemas.py` validates 32 modern core/Tasks recorded frames against 3 commit- and hash-pinned official JSON Schemas. Isolated `mcp==2.4.1` (`scripts/sdk_check_v2.py` with test-only `scripts/sdk_tasks.py`) and SDK smoke checks for `1.26.0`, `1.30.0`, and `2.4.1` passed on Linux Python `3.11.18` and `3.14.4`. On Linux Python `3.14.4`, Codex CLI `0.180.0` as client over real bridge stdio with a fake inner Codex and a separate scripted local synthetic provider (not model inference or a live account) exercised direct, child, mixed, passive, no-form (advertised form capability intentionally removed by the test relay only for this scenario), turnless, dismissal, one explicit cancellation, zero unexpected cancellations, and both direct and child `parent_question` acknowledgment paths. Separately, [`tests.mcp_client_probe`](development.md#optional-codex-mcp-client-probe) exercised Codex `0.180.0` against a synthetic loopback HTTP MCP server (not this bridge) on Linux Python `3.11` and `3.14`. End-user UI and live account remain untested |
+| MCP 2026-07-28 with Tasks | Protocol | `scripts/check_mcp_schemas.py` validates 32 modern core/Tasks recorded frames against 3 commit- and hash-pinned official JSON Schemas. CI runs `scripts/sdk_check.py` with `mcp==1.26.0` and separately with `mcp==1.30.0`, plus `scripts/sdk_check_v2.py` with `mcp==2.4.1` (with test-only `scripts/sdk_tasks.py`), in separate virtual environments on Python `3.11` and `3.14` across all three operating systems (no hosted pass is claimed for unrun commits). The real Codex CLI `0.180.0` MCP consumer over bridge stdio exercises ten flows (eight automatic including destination network denial, two acknowledgment, one dismissal, and one explicit cancellation with zero unexpected) against a separate loopback provider with no live account inference, where the no-form scenario only deliberately removes client capability. Separately, [`tests.mcp_client_probe`](development.md#optional-codex-mcp-client-probe) exercised Codex `0.180.0` against a synthetic loopback HTTP MCP server (not this bridge) on Linux Python `3.11` and `3.14`. End-user UI and live account remain untested |
 | Codex CLI 0.167.0 | Protocol, Live | Historical live checks ran on 0.167.0. Messages are validated against generated Codex schemas. Older versions are refused. Unlisted intermediate versions, newer ones and eligible prereleases are reported as `untested` |
 | Codex CLI 0.180.0 | Protocol | Isolated real startup, configuration, profile, fork and reviewer checks with no real account. No live provider testing has been run for 0.180.0 |
 | Linux, Python 3.11 and 3.14 | Platform, Live | Live tests used a ChatGPT sign-in |
@@ -330,6 +330,23 @@ Cleaning up takes two steps, so that you see what would be removed before anythi
 After a cleanup, an old event cursor or an old operation key gets a clear error (`cursor_expired`, `operation_expired`) instead of wrong data. See the [tool reference](tools.md#error-codes). Idle recovered tasks become eligible for operator `prune` only once the terminal turn ledger matches and all other retention protections clear, while immutable results stay pinned across restarts.
 
 **Right after an update from 0.1.x,** the plan may say that some tasks have not been re-checked since the upgrade, and protect everything. Start the server once (`python3 server.py start`), wait a moment while it checks the old tasks with Codex, stop it, and make a new plan.
+
+#### Private backup, prune preview, and restore drill
+
+Run this non-destructive drill with the original compatible binary and original `--config FILE`. Restrict folder and file permissions (`0700` for folders, `0600` for files on macOS/Linux), never overwrite existing backups, and treat the unencrypted SQLite backup as sensitive.
+
+```bash
+python3 server.py --config FILE backup --json
+python3 server.py --config FILE stop
+python3 server.py --config FILE prune --older-than 30d --json
+```
+
+1. Confirm the backup JSON reports `integrity_check` equal to `ok` and keep the original backup intact.
+2. Review the offline `prune --older-than 30d --json` preview after stopping the old broker. Do not apply cleanup or run destructive commands during this drill.
+3. Copy the backup as `state.sqlite3` into a fresh private disposable state directory, and prepare a separate trusted config pointing only to that disposable state directory.
+4. Run `python3 server.py --config COPY_CONFIG doctor --json` with the original compatible version and without `--start-broker`. Verify database integrity, including protected state, and inspect `facts.database.retention_blockers`.
+
+Never launch work, replay effects, or run `prune` on a cloned database. This covers SQLite only, while attached images, native history, and project files remain separate, and copied database image paths may still reference originals.
 
 ## Updating
 

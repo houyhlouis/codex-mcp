@@ -331,6 +331,22 @@ class ProtocolCheckerTest(unittest.TestCase):
             self.assertEqual(jsonschema.Draft7Validator(schema).is_valid(message),
                              jsonschema.Draft7Validator(pruned).is_valid(message))
 
+    def test_shared_anonymous_fragments_preserve_constraints_and_literal_data(self):
+        from scripts.check_protocol import pinned_schema, schema_subset
+        shape = {"type": "array", "items": {"anyOf": [{"type": "integer", "minimum": 1},
+                                                        {"type": "string", "minLength": 2}]},
+                 "maxItems": 1, "uniqueItems": True}
+        key = "inbound:response:test"
+        original = {"type": "object", "properties": {"a": shape, "b": shape, "literal": {"const": shape}}}
+        subset = schema_subset(SimpleNamespace(wire_schema=lambda _: original), {key}, "codex-cli 0.167.0")
+        fields = subset["schemas"][key]["properties"]
+        self.assertEqual(fields["a"]["$ref"], fields["b"]["$ref"])
+        self.assertEqual(fields["literal"], {"const": shape})
+        checked = jsonschema.Draft7Validator(pinned_schema(subset, key))
+        for value in ({"a": [1], "b": ["ok"]}, {"a": [0]}, {"b": ["x"]}, {"a": [1, 2]},
+                      {"literal": shape}, {"literal": fields["a"]}):
+            self.assertEqual(checked.is_valid(value), jsonschema.Draft7Validator(original).is_valid(value))
+
     def test_unrecorded_contract_shapes_are_reported_explicitly(self):
         from scripts.check_protocol import report_unrecorded
         output = []
@@ -629,9 +645,9 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("tests/fixtures/native-schema-hashes.json", job)
         self.assertIn('.codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest', job)
         self.assertIn('if $pin == "0.167.0" then', job)
-        self.assertIn('.checks.response_contracts == {"required":11,"optional":30}', job)
+        self.assertIn('.checks.response_contracts == {"required":12,"optional":30}', job)
         self.assertIn('.checks.optional_methods_missing == ["thread/images/read","thread/metadata/list"]', job)
-        self.assertIn('$pin == "0.180.0" and .checks.response_contracts == {"required":11,"optional":32}', job)
+        self.assertIn('$pin == "0.180.0" and .checks.response_contracts == {"required":12,"optional":32}', job)
         self.assertIn('.checks.optional_methods_missing == []', job)
         self.assertIn('.checks.samples.total == 45', job)
         self.assertIn(".checks.unexercised_shapes == []", job)
@@ -639,6 +655,7 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn('python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"', job)
         self.assertIn("if: matrix.codex == '0.180.0'", job)
         self.assertIn("tests.test_human_checkpoints", job)
+        self.assertIn("tests.test_provider_admission tests.test_network_reviews", job)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('.drift_class == "pinned"', job)
         self.assertIn('--stdio-smoke', job)
@@ -651,7 +668,9 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("os: [ubuntu-latest, windows-latest, macos-latest]", job)
         self.assertIn("python: ['3.11', '3.14']", job)
         self.assertIn('("mcp==1.26.0", "scripts/sdk_check.py")', job)
+        self.assertIn('("mcp==1.30.0", "scripts/sdk_check.py")', job)
         self.assertIn('("mcp==2.4.1", "scripts/sdk_check_v2.py")', job)
+        self.assertIn('("sdk-" + dependency.split("==")[1])', job)
         self.assertIn('sys.executable, "-m", "venv", root', job)
         self.assertIn('python, "-m", "pip", "install", dependency', job)
         self.assertIn('subprocess.run([python, script], check=True)', job)
@@ -666,13 +685,18 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn("github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.protocol)", job)
         self.assertIn("!inputs.pinned_only", job)
         self.assertIn("continue-on-error: true", job)
+        self.assertIn("ref: ${{ github.sha }}", job)
         self.assertIn("@openai/codex@latest", job)
-        self.assertIn('(.codex_version | startswith("codex-cli "))', job)
-        self.assertIn('(.drift_class == "pinned" or .drift_class == "compatible")', job)
+        self.assertIn('.codex_version == ("codex-cli " + .canary.package_version)', job)
+        self.assertIn('.drift_class == "pinned" and .schema_sha256 == $pins[0][.canary.package_version]', job)
+        self.assertIn('else .drift_class == "compatible" end', job)
         self.assertIn("python scripts/check_protocol.py --report", job)
         self.assertIn('--stdio-smoke', job)
         self.assertIn('.stdio_smoke.status == "passed"', job)
-        self.assertIn("if: always()", job)
+        self.assertIn("Preserve stable CLI canary evidence\n        if: always()", job)
+        self.assertIn("Report canary result\n        if: always()", job)
+        self.assert_report_upload(job, "protocol-canary", ["protocol-canary.json"])
+        self.assertIn("steps.evidence.outputs.artifact-digest", job)
         self.assertIn("steps.schema.outcome", job)
         self.assertIn("GITHUB_STEP_SUMMARY", job)
         self.assertNotIn("needs:", self.job(self.tests, "offline"))

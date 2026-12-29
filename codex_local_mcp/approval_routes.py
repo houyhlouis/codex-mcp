@@ -3,13 +3,12 @@
 from copy import deepcopy
 
 from .catalog_routes import public_route, task_snapshot, without_guidance
+from .operation_contracts import PENDING, REVIEW_OPERATION
 from .profiles import ToolProfile
 from .results import result_size, tool_result
 from .security import BridgeError
 
 
-# The broker and existing SQLite projections use stable operation names.
-_REVIEW = "codex_review_request"
 _PENDING = "codex-local-mcp/pendingRequests"
 TEMPLATES = {
     "parent_question": {"response": {"text": ""}},
@@ -39,13 +38,15 @@ def _response(summary, identity, profile):
     kind = summary.get("kind")
     if not isinstance(kind, str) or kind not in TEMPLATES:
         return {}
-    template = {"pending_request_id": identity, **deepcopy(TEMPLATES[kind])}
-    operation, _ = public_route("codex_respond", None, profile)
+    operation, selector = public_route("codex_respond", None, profile)
+    template = {PENDING: identity, **deepcopy(TEMPLATES[kind])}
+    if selector is not None:
+        template[operation.field] = selector
     return {"response_tool": operation.name, "response_template": template}
 
 
 def _route(mode, profile):
-    operation, selector = public_route(_REVIEW, mode, profile)
+    operation, selector = public_route(REVIEW_OPERATION, mode, profile)
     return operation.name if selector is None else f"{operation.name} {operation.field}={selector}"
 
 
@@ -75,14 +76,15 @@ def link(summary, profile, *, page=False):
     # A detail page was already scrubbed before its validated next read
     # was attached. Nested summaries have no continuation of their own.
     summary = without_guidance(summary, profile, keep_reads=page)
-    if summary.get("detail_tool") != _REVIEW:
+    if summary.get("detail_tool") != REVIEW_OPERATION:
         return summary
     identity = summary.get("pending_request_id", summary.get("id"))
     if (not isinstance(identity, str) or not identity or summary.get("id", identity) != identity
             or summary.get("request_id_kind", "pending_request") != "pending_request"):
         return summary
-    operation, selector = public_route(_REVIEW, "details", profile)
-    args = {operation.field: selector, "pending_request_id": identity}
+    operation, selector = public_route(REVIEW_OPERATION, "details", profile)
+    args = {operation.field: selector} if selector is not None else {}
+    args[PENDING] = identity
     if page and type(summary.get("next_offset")) is int:
         args["offset"] = summary["next_offset"]
     shown = {**summary, **_response(summary, identity, profile),
@@ -97,11 +99,19 @@ def link(summary, profile, *, page=False):
 
 def largest_link(summary):
     """Budget every profile's rendered fields before committing an inbox position."""
-    # Measure just the variable portion, independent of the proposal's size.
-    def overhead(rendered):
-        return result_size({k: rendered[k] for k in
-            ("detail_tool", "detail_arguments", "response_tool", "response_template") if k in rendered})
-    return max((link(summary, profile) for profile in ToolProfile), key=overhead)
+    return largest_rendering(summary, lambda profile: link(summary, profile))
+
+
+def largest_rendering(value, present):
+    """Choose by the encoded size of both MCP bodies, including escaping."""
+    rendered = [present(profile) for profile in ToolProfile]
+    # Avoid re-encoding proposal content. Only discard fields whose exact
+    # objects survive every projection, including old saved guidance.
+    common = {k for k, v in value.items() if all(k in row and row[k] is v for row in rendered)}
+
+    def overhead(row):
+        return result_size({k: v for k, v in row.items() if k not in common})
+    return max(rendered, key=overhead)
 
 
 def _inbox(owner, profile, key="pending_requests"):
@@ -114,7 +124,7 @@ def _inbox(owner, profile, key="pending_requests"):
 def result(name, value, profile, args=None):
     if name == "codex_requests":
         return _inbox(value, profile, "requests")
-    if name == _REVIEW:
+    if name == REVIEW_OPERATION:
         if value.get("status") == "pending" and isinstance(value.get("request"), dict):
             return {**value, "request": link(value["request"], profile)}
         return link(value, profile, page=True)
@@ -158,7 +168,7 @@ def _wrapped(value, profile):
     else:
         shown = without_guidance(body, profile)
     if body.get("ok") is not False:
-        shown = result(_REVIEW, shown, profile) if body.get("request_id_kind") == "pending_request" else _inbox(shown, profile)
+        shown = result(REVIEW_OPERATION, shown, profile) if body.get("request_id_kind") == "pending_request" else _inbox(shown, profile)
     if shown is body:
         return value
     return {**value, "structuredContent": shown, "content": tool_result(shown)["content"]}

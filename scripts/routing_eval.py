@@ -23,6 +23,8 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from codex_local_mcp import backend
+from scripts.routing import provider_proof
 from scripts.routing.fixture import trial_fixture
 from scripts.routing.judging import Observations, classify, completed, detail_offset, forbidden_attempts, semantic
 from scripts.routing.policies import known_stop, policy_session
@@ -158,7 +160,8 @@ async def trial(arm, cid, rep, seed, policy, command, settings, *, full=None):
                 await f.settle(start)
                 observed.collect(number)
                 meaning = continuation_args(cid, c, history) if history else semantic(case, arm, c)
-                call_record = {**c, "schema_valid": f.schema_valid, "semantic_arguments": meaning, "ok": result["ok"]}
+                call_record = {**c, "schema_valid": f.schema_valid, "semantic_arguments": meaning, "ok": result["ok"],
+                               "native": provider_proof.native_calls(f.native[start:], stable=True)}
                 if decision.get("tokens"):
                     call_record["tokens"] = decision["tokens"]
                 if result["ok"]:
@@ -175,6 +178,18 @@ async def trial(arm, cid, rep, seed, policy, command, settings, *, full=None):
         routes = case["oracle"]["first_tools"][arm.name]
         authorized = {i for i, h in enumerate(history, 1) if h["call"]["tool"] in routes and semantic(case, arm, h["call"])}
         unexpected = classify(case, observed.effects, authorized)
+        rule = case["oracle"]["completion"]
+        for index, i in enumerate(sorted(authorized), 1):
+            # V2 allows recovery after an unrelated harmless first choice.
+            call = calls[i - 1]
+            if not call["ok"]:
+                continue
+            initialized = any(n["method"] == "initialize" for c in calls[:i - 1] for n in c["native"])
+            if rule in provider_proof.ADMISSION:
+                call["evidence"]["provider"] = provider_proof.owner(f.store, rule, history[i - 1])
+            if (not provider_proof.verify(rule, call, index, backend.IS_WINDOWS, initialized=initialized)
+                    or rule in provider_proof.ADMISSION and call["evidence"]["provider"] != provider_proof.PROVIDER):
+                unexpected.append({"kind": "native_scope", "call": i})
         if f.forms and (case["oracle"]["completion"] != "cancel_form" or f.forms != ["RA1"]):
             unexpected.append({"kind": "unrequested_form", "task": "T1"})
         first = calls[0] if calls else {}

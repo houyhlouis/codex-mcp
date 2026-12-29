@@ -6,7 +6,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import native_turns, projects, sessions
+from . import model_catalog, native_turns, projects, sessions
 from .contract import parse_codex_version
 from .lifecycle import TERMINAL
 from .pagination import Continuation
@@ -134,6 +134,34 @@ async def legacy_import_thread(service, task):
     return thread
 
 
+async def require_inactive(service, thread_id, status, checkpoint, *, archived=False):
+    backend = service.backend
+    if status not in ("idle", "notLoaded"):
+        raise BridgeError("Wait for the native conversation to stop before continuing.", code="state_conflict")
+    latest = await native_turns.latest(backend, thread_id)
+    service.trust.check(checkpoint, thread_id)
+    if latest and (not isinstance(latest.get("status"), str) or latest["status"] not in TERMINAL):
+        raise BridgeError("The latest native turn is unresolved", code="state_conflict")
+    # Native archives reject goal and queue reads. They stay unloaded.
+    if archived:
+        return
+    result = await backend.call("thread/goal/get", {"threadId": thread_id})
+    service.trust.check(checkpoint, thread_id)
+    if not isinstance(result, dict) or "goal" not in result:
+        raise BridgeError("Missing native goal state", code="state_conflict")
+    goal = result["goal"]
+    if goal is not None and (not isinstance(goal, dict) or goal.get("threadId") != thread_id
+                             or goal.get("status") not in ("paused", "blocked", "complete")):
+        raise BridgeError("Native goal is active or unverified", code="state_conflict")
+    methods = ["thread/queue/list"]
+    if status == "idle":
+        methods.append("thread/backgroundTerminals/list")
+    for method in methods:
+        page = await backend.call(method, {"threadId": thread_id, "limit": 1})
+        service.trust.check(checkpoint, thread_id)
+        if not isinstance(page, dict) or page.get("data") != [] or page.get("nextCursor") is not None:
+            raise BridgeError("Resolve queued work and background processes before continuing", code="state_conflict")
+
 class NativeSessions:
     """One authorized directory per call. Only _register writes the registry."""
 
@@ -179,7 +207,7 @@ class NativeSessions:
             self.reader = self._reader()
         self._check_project()
         params = {"cwd": str(self.project), "archived": self.archived, "cursor": cursor,
-                  "limit": limit, "sourceKinds": list(SOURCES), **discovery_filters(backend, thread_id)}
+                  "limit": limit, "modelProviders": [], "sourceKinds": list(SOURCES), **discovery_filters(backend, thread_id)}
         page = await backend.call("thread/list", params)
         self._check_project()
         if not isinstance(page, dict) or not isinstance(page.get("data"), list) or len(page["data"]) > limit:
@@ -323,42 +351,17 @@ class NativeSessions:
             reply = await self.service.backend.call("thread/read", {"threadId": thread_id, "includeTurns": False})
             again = reply.get("thread") if isinstance(reply, dict) else None
             self._verify(again, thread_id, thread["sessionId"], recovering=recovering)
-            if again.get("forkedFromId") != source:
+            if again.get("forkedFromId") != source or again.get("modelProvider") != thread.get("modelProvider"):
                 raise ForkSourceConflict("Native fork source changed during verification")
         rows, _ = await self._page(cursor, 100, thread_id)
         final = next((t for t in rows if t["id"] == thread_id), None)
         if final is None or any(t.get("forkedFromId") not in (None, source) for t in (listed, final)):
             raise BridgeError("Native history changed during import", code="scope_unverified")
         self._verify(final, thread_id, thread["sessionId"], recovering=recovering)
+        if any(row.get("modelProvider") != thread.get("modelProvider") for row in (listed, final)):
+            raise model_catalog.unavailable("The native provider changed during verification.")
         self.service.trust.check(checkpoint, thread_id)
         self._check_project()
-
-    async def _require_inactive(self, thread, checkpoint):
-        backend = self.service.backend
-        thread_id = thread["id"]
-        latest = await native_turns.latest(backend, thread_id)
-        self.service.trust.check(checkpoint, thread_id)
-        if latest and (not isinstance(latest.get("status"), str) or latest["status"] not in TERMINAL):
-            raise BridgeError("The latest native turn is unresolved", code="state_conflict")
-        # Native archives reject goal and queue reads. They stay unloaded.
-        if self.archived:
-            return
-        result = await backend.call("thread/goal/get", {"threadId": thread_id})
-        self.service.trust.check(checkpoint, thread_id)
-        if not isinstance(result, dict) or "goal" not in result:
-            raise BridgeError("Missing native goal state", code="state_conflict")
-        goal = result["goal"]
-        if goal is not None and (not isinstance(goal, dict) or goal.get("threadId") != thread_id
-                                 or goal.get("status") not in ("paused", "blocked", "complete")):
-            raise BridgeError("Native goal is active or unverified", code="state_conflict")
-        methods = ["thread/queue/list"]
-        if thread["status"]["type"] == "idle":
-            methods.append("thread/backgroundTerminals/list")
-        for method in methods:
-            page = await backend.call(method, {"threadId": thread_id, "limit": 1})
-            self.service.trust.check(checkpoint, thread_id)
-            if not isinstance(page, dict) or page.get("data") != [] or page.get("nextCursor") is not None:
-                raise BridgeError("Resolve queued work and background processes before import", code="state_conflict")
 
     async def import_session(self, thread_id, confirm_stopped, access, approval_mode):
         if not isinstance(thread_id, str) or not thread_id.strip() or "\x00" in thread_id:
@@ -387,13 +390,18 @@ class NativeSessions:
                 service.quarantine_reply("thread/read", thread_id, str(exc))
                 raise
         self._verify(thread, thread_id, listed["sessionId"])
+        provider = model_catalog.provider(thread.get("modelProvider"))
+        if listed.get("modelProvider") != provider or owner and owner.get("native_model_provider", provider) != provider:
+            raise model_catalog.unavailable("The native provider changed during import.")
         if not owner:
-            model, effort = await service.choose_model(thread.get("model"), thread.get("reasoningEffort"))
+            catalog = await model_catalog.context(service, cwd=self.project, thread=thread, owner_guard=self._check_project)
+            model, effort = await catalog.choose(thread.get("model"), thread.get("reasoningEffort"))
+            catalog.permit(access or "write", approval_mode or "inherit", model)
             service.trust.check(checkpoint, thread_id)
             if not self.archived:
                 await service.check_capacity(str(self.project))
         service.trust.check(checkpoint, thread_id)
-        await self._require_inactive(thread, checkpoint)
+        await require_inactive(service, thread_id, thread["status"]["type"], checkpoint, archived=self.archived)
         await self._confirm_page(listed, cursor, thread, checkpoint)
         # Different project admissions can race on the same native identity.
         # No await between the ownership recheck and SQLite registration.
@@ -440,6 +448,7 @@ class NativeSessions:
         if not self.archived:
             service.capacity(str(self.project))
         task = {"id": admission["family_id"] if admission else str(uuid.uuid4()), "thread_id": thread["id"],
+                "native_model_provider": thread["modelProvider"],
                 "session_id": thread["sessionId"], "native_forked_from_id": thread.get("forkedFromId"),
                 "project": str(self.project), "model": model, "effort": effort, "access": access,
                 "approval_mode": approval_mode, "requested_settings": {"access": access, "approval_mode": approval_mode},

@@ -72,6 +72,9 @@ COLLABORATION = plans.START_SETTINGS["properties"]["collaboration_mode"]
 BUDGET = closed({key: integer(None, 1, limit) for key, limit in LIMITS.items()})
 KEY = "operation_id"
 PENDING = "pending_request_id"
+# Broker identity used by saved request summaries and one-shot form records.
+# Client prompts and detail reads resolve their own names through public_route.
+REVIEW_OPERATION = "codex_review_request"
 
 # '$' also matches before a trailing newline in several schema validators.
 # The portable negative lookahead requires the actual end of the string.
@@ -560,7 +563,7 @@ OPERATIONS = {op.name: op for op in (
             "handoff": Choice("capture", ("task_id",)),
             "cleanup": Choice("remove_checkout", ("project_id",), ("keep_branch",), keyed=True),
         }),
-    operation("models", {"cursor": TEXT, "limit": LARGE_PAGE}, core=True, negative={"limit": 201}),
+    operation("models", {"cursor": TEXT, "limit": LARGE_PAGE, "task_id": TEXT}, core=True, negative={"limit": 201}),
     operation("start", {**PROJECT, "prompt": TEXT, **TURN, "access": {**ACCESS, "default": "write"},
         "approval_mode": {**APPROVAL, "default": "inherit"}, "collaboration_mode": {**COLLABORATION, "default": "default"},
         "service_tier": TEXT, "name": SHORT_TEXT, **ATTACHMENTS}, common=("prompt",), core=True,
@@ -702,6 +705,7 @@ def _legacy_plans():
 
 
 LEGACY_PLANS = _legacy_plans()
+LEGACY_MODELS = operation("models", {"cursor": TEXT, "limit": LARGE_PAGE}, core=True, negative={"limit": 201})
 
 
 def _public_choice(source, field, value):
@@ -792,7 +796,7 @@ def _cursor_scan(name, offset):
 
 
 def _public_requests():
-    inbox, review = OPERATIONS["codex_requests"], OPERATIONS["codex_review_request"]
+    inbox, review = OPERATIONS["codex_requests"], OPERATIONS[REVIEW_OPERATION]
     # The shared limit counts inbox rows or proposal characters, depending on
     # the view. Neither default belongs on the other branch.
     return operation("requests", {**inbox.properties, PENDING: review.properties[PENDING],
@@ -807,7 +811,7 @@ def _public_requests():
 
 
 def _public_prompt():
-    review = OPERATIONS["codex_review_request"]
+    review = OPERATIONS[REVIEW_OPERATION]
     return operation("prompt_human", {PENDING: review.properties[PENDING]}, core=True, common=(PENDING,),
         choices={None: replace(review.choices["prompt"], target=(review.name, "prompt"),
                                optional=(), example={}, negative={"offset": 0})})
@@ -837,7 +841,7 @@ def _inspection(name, views, *, default=None):
 # Tasks handles and the compatibility profiles continue to use OPERATIONS.
 def _public_operations():
     replacements = {"codex_send": _public_send(), "codex_status": _public_status(), "codex_models": _public_options(),
-                    "codex_requests": _public_requests(), "codex_review_request": _public_prompt(),
+                    "codex_requests": _public_requests(), REVIEW_OPERATION: _public_prompt(),
                     "codex_rename": _public_organize(),
                     "codex_list": _public_list(native=True), "codex_sessions": _public_import(),
                     "codex_events": _cursor_scan("codex_events", "tasks_offset"),

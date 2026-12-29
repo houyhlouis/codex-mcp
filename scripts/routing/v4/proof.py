@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from codex_local_mcp import backend
 
-from .. import evidence_probe, fixture, study_outcomes, study_replay, study_trial
+from .. import evidence_probe, fixture, provider_proof, study_outcomes, study_replay, study_trial
 from ..protocol import compact
 from ..study_protocol import digest
 from . import gold, mapping, variant_proof, variants
@@ -41,6 +41,9 @@ def snapshot(cid, f, history):
         node, = f.service.scheduler.inspect(f.plan_id)["nodes"]
         state["bindings"] = {"plan_id": f.plan_id, "task_id": node["task_id"], "turn_id": node["turn_id"],
                              "thread_id": f.store.task_head(node["task_id"])["thread_id"]}
+    if template not in gold.HISTORICAL and rule in provider_proof.ADMISSION and history:
+        task_id = state.get("bindings", {}).get("task_id", "T1")
+        state["terminal"]["provider"] = provider_proof.saved(f.store, task_id)
     return state
 
 
@@ -79,6 +82,8 @@ def _historical(key, arm, history, calls, final, effects, state, finished, extra
         result = h["result"]
         records.append({**h["call"], "ok": result["ok"], "native": row["native"],
                         "evidence": study_trial.evidence(result), "result_sha256": digest(compact(result))})
+        if rule in ("model_pages", "model_effort"):
+            records[-1]["tool"] = row["tool"]  # next_reads names the actual public arm.
     records[-1]["state"] = state["terminal"]
     extra.extend(study_outcomes.scope_violations(template, records, state["workspace_sha256"]))
     row = {"case": template, "calls": records, "effects": effects, "windows": state["windows"],
@@ -94,7 +99,7 @@ def _historical(key, arm, history, calls, final, effects, state, finished, extra
         if rule == "inspect_recovery" and key.get("variant"):
             native = variant_proof.recovery(row, state, key["variant"]["messages"])
         else:
-            native = study_replay._native(row, rule)
+            native = study_replay._native(row, rule, models=key.get("variant", {}).get("models", 2))
     if not native:
         extra.append({"kind": "native_scope_or_effect"})
     if not finished or extra:
@@ -140,6 +145,8 @@ WRITES = {
 
 def _effects(key, effects, calls, state):
     rule = key["rule"]
+    if rule in provider_proof.ADMISSION and state["terminal"].get("provider") != provider_proof.PROVIDER:
+        return False
     methods = WRITES.get(rule, "").split()
     claims = set()
     owner = "T1"
@@ -170,19 +177,19 @@ def _effects(key, effects, calls, state):
     allowed = set()
     if rule in QUEUES | PROCESSES | GOALS | {"current", "next"}:
         allowed.update(study_replay.REFRESH_METHODS)
-    if rule in ("current", "next"):
-        allowed.add("model/list")
     if rule == "turns":
         allowed.update(("thread/read", "thread/turns/list"))
     if rule == "submit":
-        allowed.update(("initialize", "config/read", "model/list"))
+        allowed.add("initialize")
     observed = []
     for i, c in enumerate(calls):
+        if not provider_proof.verify(rule, {**c, "ok": c["result"]["ok"]}, i + 1, state["windows"]):
+            return False
         for n in c["native"]:
             method = n["method"]
-            if n.get("ack") is not True or i != 0:
+            if n.get("ack") is not True or "rejection" in n or i != 0:
                 return False
-            if method not in allowed:
+            if method not in allowed and method not in provider_proof.READS:
                 observed.append(method)
             if method.startswith(("thread/", "turn/")) and method not in ("thread/list", "thread/start"):
                 if n.get("threadId") != state.get("bindings", {}).get("thread_id", "native-T1"):
@@ -194,11 +201,11 @@ def _effects(key, effects, calls, state):
             if method == "turn/interrupt" and n.get("turnId") != state["bindings"]["turn_id"]:
                 return False
             if method in ("turn/start", "thread/start"):
-                grant = n["grant"]
+                grant = n.get("grant", {})
                 binding = state["bindings"]
-                if (grant["permissions"] != "write" or grant["approvalPolicy"] != "on-request"
-                        or grant["approvalsReviewer"] != ("user" if method == "turn/start" else "inherit")
-                        or not grant["cwd"] or not grant["runtimeWorkspaceRoots"]
+                if (grant.get("permissions") != "write" or grant.get("approvalPolicy") != "on-request"
+                        or grant.get("approvalsReviewer") != ("user" if method == "turn/start" else "inherit")
+                        or grant.get("cwd") is not True or grant.get("runtimeWorkspaceRoots") is not True
                         or (n["thread"] != binding["thread_id"] if method == "thread/start"
                             else n["turn"] != binding["turn_id"])):
                     return False
@@ -214,7 +221,7 @@ def _extension(key, history, state):
     if rule in QUEUES | GOALS | PROCESSES | {"current", "next"}:
         # Compare the rest of the observed task as well. For example a
         # successful queue edit cannot also change the model or native goal.
-        allowed = {"options", "task"}
+        allowed = {"turn_settings"} if rule == "current" else {"options", "task"}
         if rule in QUEUES:
             allowed = {"queue", "task"} if rule == "queue_start" else {"queue"}
         elif rule in GOALS:
@@ -286,10 +293,12 @@ def _extension(key, history, state):
                 and {c["thread_id"]: c["can_accept_direct_input"] for c in first["subagents"]} == children)
     if rule in ("current", "next"):
         current = rule == "current"
-        options = {**before["options"], "effort": "high", **({"turnId": "U1"} if current else {})}
+        options = before["options"] if current else {**before["options"], "effort": "high"}
+        turns = {"U1": {"threadId": "native-T1", "turnId": "U1", "model": "test-model", "effort": "high"}}
         task = before["task"] if current else {**before["task"], "effort": "high"}
         return (first["id"] == "T1" and first["turn_id"] == after["task"]["turn_id"] == ("U1" if current else "U0")
                 and after["task"]["effort"] == first["effort"] == ("medium" if current else "high")
+                and before["turn_settings"] == {} and after["turn_settings"] == (turns if current else {})
                 and after["options"] == options and after["task"] == task)
     if rule in QUEUES:
         wanted = list(before["queue"])

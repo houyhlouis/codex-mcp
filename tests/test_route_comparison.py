@@ -383,11 +383,17 @@ class OptionsComparisonTest(unittest.IsolatedAsyncioTestCase):
         return row
 
     async def test_models_continue_by_cursor_without_losing_effort_or_tier(self):
-        row = await self.observe("model_pages")
-        self.assertEqual(row["calls"][1]["arguments"]["cursor"], row["calls"][0]["nextCursor"])
-        self.assertEqual([m["id"] for m in row["models"]], ["test-model", "small"])
-        self.assertEqual(row["models"][0]["serviceTiers"][0]["id"], "priority")
-        self.assertFalse(row["effects"])
+        for case in ("model_pages", "models_with_task"):
+            row = await self.observe(case)
+            scope = {"task_id": "T1"} if case == "models_with_task" else {}
+            cursor = row["calls"][0]["nextCursor"]
+            self.assertNotEqual(cursor, "1")
+            self.assertEqual(row["calls"][1]["arguments"], {"kind": "models", **scope, "cursor": cursor, "limit": 1})
+            pages = [r["params"] for r in row["native"] if r["method"] == "model/list"]
+            self.assertEqual(pages, [{"limit": 1, "cursor": None}, {"limit": 1, "cursor": "1"}])
+            self.assertEqual([m["id"] for m in row["models"]], ["test-model", "small"])
+            self.assertEqual(row["models"][0]["serviceTiers"][0]["id"], "priority")
+            self.assertFalse(row["effects"])
         for case in probe.options_probe.INVALID:
             with self.subTest(case=case):
                 rejected = await self.observe(case)
@@ -409,7 +415,9 @@ class OptionsComparisonTest(unittest.IsolatedAsyncioTestCase):
             await client.load("core")
             before = f.store.db.total_changes
             await client.call("codex_options", {"kind": "models", "limit": 200})
-            self.assertEqual(f.native[0]["params"]["limit"], 200)
+            self.assertEqual([r["method"] for r in f.native], ["config/read", "configRequirements/read", "model/list"])
+            self.assertIsNone(f.native[1]["params"])
+            self.assertEqual(f.native[-1]["params"]["limit"], 200)
             (f.state / "fixture-no-reload").touch()
             skills = {"kind": "skills", "task_id": "T1"}
             await client.call("codex_options", {**skills, "force_reload": True},

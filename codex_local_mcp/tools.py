@@ -4,7 +4,7 @@ import hashlib
 
 from . import approval_routes, catalog_guidance, catalog_routes, forms
 from .operation_arguments import arguments, check, legacy_operation_arguments
-from .operation_contracts import LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS, PENDING, compact_schema, integer, string
+from .operation_contracts import LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS, PENDING, REVIEW_OPERATION, compact_schema, integer, string
 from .profiles import ToolProfile
 from .result_contracts import (output_schema, object_schema, TEXT, FLAG, NUMBER, OBJECT, ARRAY,
                                NULLABLE_TEXT, NULLABLE_NUMBER, TASK_RESULT, ERROR_RESULT, SUCCESS_SCHEMAS)
@@ -37,7 +37,7 @@ def request_summary(request):
         preview=params[:512], preview_truncated=len(params) > 512,
         # Stored summaries retain the original operation. Only the frontend
         # chooses the public name and the explicit, passive detail arguments.
-        details_truncated=not small, detail_tool="codex_review_request")
+        details_truncated=not small, detail_tool=REVIEW_OPERATION)
     if request.get("id"):
         summary.update(pending_request_id=request["id"], request_id_kind="pending_request")
     return summary
@@ -222,14 +222,21 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         return _option_result(name, result, args)
     # These owners have already committed a position to the returned rows.
     # Never truncate an opaque token or remove a row after that decision.
-    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request",
+    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", REVIEW_OPERATION,
                  "codex_history", "codex_get", "codex_status")
             or name in ("codex_sessions", "codex_queue", "codex_terminals", "codex_projects", "codex_plans",
                         "codex_worktrees") and args.get("action") in ("list", "inspect")):
-        legacy = child_snapshots or name == "codex_sessions" and not native_discovery
-        measured = catalog_routes.present_result(name, result,
-            ToolProfile.V04_FULL if legacy else ToolProfile.FULL, args)
-        if result_size(measured) > RESULT_BUDGET:
+        def present(profile):
+            return catalog_routes.present_result(name, result, profile, args)
+
+        if name == REVIEW_OPERATION:
+            measured = result_size(approval_routes.largest_rendering(result, present))
+        elif name == "codex_requests":
+            measured = max(result_size(present(profile)) for profile in ToolProfile)
+        else:
+            legacy = child_snapshots or name == "codex_sessions" and not native_discovery
+            measured = result_size(present(ToolProfile.V04_FULL if legacy else ToolProfile.FULL))
+        if measured > RESULT_BUDGET:
             raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
         return result
     return bounded_result(result)
@@ -260,7 +267,7 @@ async def _dispatch(service, op, values, *, human=False, review_source=None, gua
     if name == "codex_respond":
         # An in-process check for issued forms. No tool argument can supply it.
         return await service.respond(**args, human=human, review_source=review_source, **({"guard": guard} if guard else {}))
-    if name == "codex_review_request":
+    if name == REVIEW_OPERATION:
         request = service.public_request(service.review_request(args["request_id"]))
         # MCP frontends handle prompts. Direct calls have no form capability.
         if args.get("mode") == "prompt":

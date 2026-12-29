@@ -25,7 +25,7 @@ REQUIRED, OPTIONAL = "required", "optional"
 
 # Required failures must never trigger a fallback to weaker scope enforcement.
 NATIVE_METHODS = dict.fromkeys((
-    "initialize", "config/read", "model/list", "thread/start", "thread/resume",
+    "initialize", "config/read", "configRequirements/read", "model/list", "thread/start", "thread/resume",
     "thread/read", "thread/turns/list", "thread/items/list", "turn/start",
     "turn/steer", "turn/interrupt",
 ), REQUIRED)
@@ -55,7 +55,7 @@ OPTIONAL_METHOD_GUIDANCE = {
 # Only these calls can be dismissed as observations for operation delivery.
 # Unknown methods, server responses and new controls default to writes.
 NATIVE_OBSERVATIONS = frozenset({
-    "initialize", "initialized", "config/read", "account/read", "account/rateLimits/read",
+    "initialize", "initialized", "config/read", "configRequirements/read", "account/read", "account/rateLimits/read",
     "model/list", "collaborationMode/list", "permissionProfile/list", "skills/list",
     "thread/list", "thread/loaded/list", "thread/read", "thread/turns/list", "thread/items/list",
     "thread/items/read", "thread/images/read", "thread/metadata/list",
@@ -67,6 +67,7 @@ NATIVE_OBSERVATIONS = frozenset({
 _HISTORY_GUIDANCE = "Use a smaller history page or upgrade Codex and restart the broker"
 _SCOPE_GUIDANCE = "Keep the requested scope and upgrade Codex before restarting the broker"
 OPTIONAL_NATIVE_PARAMETERS = {
+    "model/list": {"modelProvider": ("string", "Use Codex 0.180.0 for provider selection and restart the broker")},
     "thread/list": {
         "currentAccountOnly": ("boolean", "Upgrade to Codex 0.180.0 for account filtering and restart the broker"),
         "includedThreadIds": ("array", "Upgrade to Codex 0.180.0 for filtered session verification and restart the broker"),
@@ -100,6 +101,9 @@ OPTIONAL_NATIVE_FIELDS = {
         "threadSettings.environments": ("array", "Resume to reverify scope after a partial settings update")},
     "inbound:notification:account/updated": {
         "reason": ("string", "Refresh account-scoped discovery after every account update")},
+    "inbound:response:configRequirements/read": {
+        "requirements.allowLocal": ("boolean", "Check local-session requirements with an administrator"),
+        "requirements.allowedModelProviders": ("array", "Check provider restrictions with an administrator")},
     "inbound:response:thread/turns/list": {
         "data.*.metadata": ("object", "Read the original items for turns without saved metadata"),
         "data.*.itemsView": ("string", "Read the original items before treating a turn as complete")},
@@ -114,7 +118,9 @@ OPTIONAL_FIELD_GUIDANCE = {f"{key.split(':')[2]}.{field}": advice
 # The checker compares these lists with generated declarations on every
 # pinned run. Observed field refusals are tracked separately per connection.
 REVIEWED_FIELD_LIMITS = {
-    "0.167.0": ("account/updated.reason", "thread/items/list.data.*.outputDeferred", "thread/items/list.deferImages",
+    "0.167.0": ("account/updated.reason", "configRequirements/read.requirements.allowLocal",
+                "configRequirements/read.requirements.allowedModelProviders", "model/list.modelProvider",
+                "thread/items/list.data.*.outputDeferred", "thread/items/list.deferImages",
                 "thread/items/list.deferOutput", "thread/items/read.data.*.outputDeferred", "thread/items/read.deferImages",
                 "thread/items/read.deferOutput", "thread/list.currentAccountOnly", "thread/list.includedThreadIds",
                 "thread/settings/updated.threadSettings.environments", "thread/turns/list.data.*.metadata",
@@ -171,6 +177,7 @@ SERVER_RESPONSE_SCHEMAS = {
 
 NATIVE_RESPONSE_SCHEMAS = {
     "initialize": "InitializeResponse", "config/read": "ConfigReadResponse", "model/list": "ModelListResponse",
+    "configRequirements/read": "ConfigRequirementsReadResponse",
     "account/read": "GetAccountResponse", "account/rateLimits/read": "GetAccountRateLimitsResponse",
     "collaborationMode/list": "CollaborationModeListResponse", "permissionProfile/list": "PermissionProfileListResponse",
     "skills/list": "SkillsListResponse", "thread/start": "ThreadStartResponse", "thread/resume": "ThreadResumeResponse",
@@ -199,6 +206,7 @@ def _nested_fields(prefix, fields):
 
 _THREAD_FIELDS = {
     "id": "string", "sessionId": "string", "cwd": "string", "status.type": "string", "ephemeral": "boolean",
+    "?modelProvider": "string", "?model": "string|null", "?reasoningEffort": "string|null",
     "source": "string|object", "?source.custom": "string", "?source.subAgent": "string|object",
     "?source.subAgent.thread_spawn.parent_thread_id": "string", "?parentThreadId": "string|null",
     "?forkedFromId": "string|null", "?canAcceptDirectInput": "boolean|null", "?name": "string|null",
@@ -234,6 +242,7 @@ INBOUND_FIELDS = {
         "?threadSettings.sandboxPolicy.writableRoots": "array", "?threadSettings.sandboxPolicy.writableRoots.*": "string",
         "?threadSettings.sandboxPolicy.excludeTmpdirEnvVar": "boolean", "?threadSettings.sandboxPolicy.excludeSlashTmp": "boolean",
         "threadSettings.model": "string", "threadSettings.modelProvider": "string",
+        "?threadSettings.serviceTier": "string|null", "?threadSettings.effort": "string|null",
         "threadSettings.collaborationMode.mode": "string", "threadSettings.collaborationMode.settings": "object"},
     "thread/archived": {"threadId": "string"},
     "thread/unarchived": {"threadId": "string"},
@@ -337,7 +346,7 @@ _PAGE_FIELDS = {
     "model/list": {"id": "string", "model": "string", "isDefault": "boolean",
                    "defaultReasoningEffort": "string", "supportedReasoningEfforts": "array",
                    "supportedReasoningEfforts.*.reasoningEffort": "string", "?serviceTiers": "array",
-                   "?serviceTiers.*.id": "string"},
+                   "?serviceTiers.*.id": "string", "?inputModalities": "array", "?inputModalities.*": "string"},
     "thread/items/list": _ITEM_ENTRY_FIELDS,
     "thread/backgroundTerminals/list": {"processId": "string", "?osPid": "integer|null"},
     "skills/list": {"cwd": "string", "skills": "array", "skills.*.name": "string",
@@ -346,7 +355,18 @@ _PAGE_FIELDS = {
 _RESULT_FIELDS = {
     "initialize": {"userAgent": "string", "codexHome": "string", "platformFamily": "string", "platformOs": "string"},
     "config/read": {"config": "object", "?config.mcp_servers": "object", "?config.windows": "object|null",
+                    "?config.model_provider": "string|null", "?config.model": "string|null",
+                    "?config.model_reasoning_effort": "string|null", "?config.service_tier": "string|null",
                     "?config.windows.sandbox": "string|null"},
+    "configRequirements/read": {"requirements": "object|null", "?requirements.modelProvider": "string|null",
+        "?requirements.allowedApprovalsReviewers": "array|null", "?requirements.allowedApprovalsReviewers.*": "string",
+        "?requirements.allowedApprovalPolicies": "array|null", "?requirements.allowedSandboxModes": "array|null",
+        "?requirements.allowedSandboxModes.*": "string", "?requirements.allowedPermissionProfiles": "object|null",
+        "?requirements.autoReview": "object|null", "?requirements.autoReview.requiredOnModels": "array|null",
+        "?requirements.autoReview.requiredOnModels.*": "string",
+        "?requirements.models": "object|null", "?requirements.models.newThread": "object|null",
+        "?requirements.models.newThread.model": "string|null", "?requirements.models.newThread.serviceTier": "string|null",
+        "?requirements.models.newThread.modelReasoningEffort": "string|null"},
     "account/read": {"requiresOpenaiAuth": "boolean", "?account": "object|null", "?account.type": "string"},
     "account/rateLimits/read": {"rateLimits": "object"},
     "turn/settings/update": {"status": "string"},
@@ -362,7 +382,7 @@ _SESSION_FIELDS = {
     "cwd": "string", "runtimeWorkspaceRoots": "array", "runtimeWorkspaceRoots.*": "string",
     "activePermissionProfile.id": "string", "?activePermissionProfile.extends": "string|null",
     "approvalPolicy": "string|object", "approvalsReviewer": "string",
-    "model": "string", "modelProvider": "string", "?reasoningEffort": "string|null",
+    "model": "string", "modelProvider": "string", "?reasoningEffort": "string|null", "?serviceTier": "string|null",
     "sandbox.type": "string", "sandbox.networkAccess": "boolean", "?sandbox.writableRoots": "array",
     "?sandbox.writableRoots.*": "string", "?sandbox.excludeTmpdirEnvVar": "boolean", "?sandbox.excludeSlashTmp": "boolean",
     "thread.environments": "array", "thread.environments.*.environmentId": "string",

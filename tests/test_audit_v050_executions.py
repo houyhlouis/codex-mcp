@@ -3,7 +3,7 @@
 import json
 
 from codex_local_mcp.protocol_tasks import read_execution
-from codex_local_mcp.retention import Retention
+from codex_local_mcp.retention import Retention, retention_blockers
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
 from tests.test_execution_results import ExecutionResultHarness
@@ -99,6 +99,10 @@ class AuditExecutionTest(ExecutionResultHarness):
         self.assertFalse(self.store.claims(task_id=task))
         self.assertIsNotNone(self.store.db.execute("SELECT 1 FROM turn_results WHERE task_id=? AND turn_id=?",
                                                    (task, later["id"])).fetchone())
+        groups = retention_blockers(self.store.db, self.store.directory, now=expiry - .001)
+        self.assertEqual(groups["nonterminal_task_families"]["count"], 0)
+        self.assertEqual(groups["active_executions"]["count"], 0)
+        self.assertEqual(groups["retained_executions"]["count"], 1)
         counts = Retention(self.store, clock=lambda: expiry - .001).plan(1)["counts"]
         self.assertEqual((counts["execution_metadata"], counts["turn_results"]), (0, 0))
         counts = Retention(self.store, clock=lambda: expiry).plan(1)["counts"]

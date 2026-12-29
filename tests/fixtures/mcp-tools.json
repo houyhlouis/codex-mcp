@@ -988,7 +988,7 @@
       "annotations": {
         "readOnlyHint": true
       },
-      "description": "List models, efforts and tiers (kind=models), enabled project skills (skills) or task input, collaboration and permissions (capabilities). Visibility does not guarantee access.",
+      "description": "List models (efforts, tiers), enabled skills or capabilities (task input, collaboration, permissions). No access guarantee.",
       "inputSchema": {
         "additionalProperties": false,
         "else": {
@@ -1038,7 +1038,7 @@
         },
         "properties": {
           "cursor": {
-            "description": "Model nextCursor",
+            "description": "Scoped nextCursor",
             "maxLength": 100000,
             "minLength": 1,
             "type": "string"
@@ -1067,7 +1067,7 @@
           },
           "task_id": {
             "$ref": "#/properties/cursor",
-            "description": "codex_list id for capabilities/skills"
+            "description": "codex_list id for skills or models (saved provider). Required for capabilities."
           },
           "workdir": {
             "description": "Absolute project dir",
@@ -1084,6 +1084,7 @@
             "enum": [
               "cursor",
               "limit",
+              "task_id",
               "kind"
             ]
           }

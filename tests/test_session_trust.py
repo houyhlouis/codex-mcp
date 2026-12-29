@@ -6,6 +6,7 @@ import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
+from codex_local_mcp.contract import codex_compatibility
 from codex_local_mcp.protocol_tasks import ProtocolTasks
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
@@ -151,6 +152,7 @@ class SessionTrustTest(ServiceHarness):
                 await self.service.resume(task["id"])
         for version in PINS:
             self.service.backend.version = "codex-cli " + version
+            self.service.backend.compatibility = codex_compatibility(self.service.backend.version)
             fork = await self.service.fork(task["id"])
             self.assertNotEqual(fork["thread_id"], task["thread_id"])
             self.assertEqual(fork["native_forked_from_id"], task["thread_id"])
@@ -195,6 +197,7 @@ class SessionTrustTest(ServiceHarness):
         task = await self.idle()
         for version in PINS:
             self.service.backend.version = "codex-cli " + version
+            self.service.backend.compatibility = codex_compatibility(self.service.backend.version)
             for native, mode in (("guardian_subagent", "approve_for_me"), ("auto_review", "approve_for_me"),
                                  ("user", "ask")):
                 with self.subTest(version=version, native=native):
@@ -238,6 +241,8 @@ class SessionTrustTest(ServiceHarness):
         for fault in (missing_network, self.settings_event(task, complete=False), {**good, "environments": None},
                       {**good, "environments": other}, {**good, "environments": good["environments"] * 2},
                       {**good, "cwd": str(self.root)}, {**good, "runtimeWorkspaceRoots": [str(self.root)]},
+                      {**good, "modelProvider": "other"}, {**good, "model": "other"},
+                      {**good, "serviceTier": "other"}, {**good, "effort": "low"},
                       {**good, "approvalsReviewer": "auto_review"}, {**good, "approvalsReviewer": "future"},
                       {**good, "activePermissionProfile": {"id": "other"}}, {**good, "approvalPolicy": "never"},
                       {**good, "sandboxPolicy": {"type": "readOnly"}}, {**good, "sandboxPolicy": {"type": "dangerFullAccess"}}):
@@ -362,9 +367,13 @@ class SessionTrustTest(ServiceHarness):
             if message.get("method") == "turn/steer":
                 entered.set()
             return guard
-        async with backend.write_lock:
-            with patch.object(backend, "write_guard", prepare):
-                pending = asyncio.create_task(self.service.send(task["id"], "hold", "steer", task["turn_id"]))
+        # Let the read-only model preflight drain before holding the writer.
+        gate = self.gate_call("model", "model/list")
+        with patch.object(backend, "write_guard", prepare):
+            pending = asyncio.create_task(self.service.send(task["id"], "hold", "steer", task["turn_id"]))
+            await gate.wait()
+            async with backend.write_lock:
+                gate.release.set()
                 await asyncio.wait_for(entered.wait(), 5)
                 notice = {"method": "thread/closed", "params": {"threadId": task["thread_id"]}}
                 backend.on_ingress(notice)

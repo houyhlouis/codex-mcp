@@ -45,6 +45,7 @@ codex app-server           ── backend.py 启动 Codex、发送请求并按�
 | [`approval_routes.py`](../codex_local_mcp/approval_routes.py) | 仅在指定的桥接自有请求摘要位置投影被动的 `codex_requests` `view: "details"` 链接（`detail_tool` 和 `detail_arguments`），适配默认的审核失败建议，保持已存回执、句柄和原生载荷不变 |
 | [`evidence_routes.py`](../codex_local_mcp/evidence_routes.py) | 在当前工具集上将指定的桥接自有证据链接（`evidence_ref`、`result_ref`、`artifact_ref`、`next_steps` 及完整的 `bridge/budget_stop` 记录）投影到 `codex_evidence`，保持不可变采集数据、回执和 `v0.4` 输出不变 |
 | [`skill_catalog.py`](../codex_local_mcp/skill_catalog.py) | 为 `codex_options` `kind: "skills"` 预检（不登记目录）和实际使用时的重新校验捕获单个受检项目 `Scope`，校验元数据路径而不授予新的沙箱读取根目录，并排除已禁用、存在歧义或已脱敏的名称 |
+| [`model_catalog.py`](../codex_local_mcp/model_catalog.py) | 负责按提供方绑定的模型发现、会话准入前提检查（`config/read`、原生参数为 `null` 的 `configRequirements/read` 以及 `model/list`）、限定范围的 `modelProvider` 校验（在 `0.167.0` 上拒绝冲突的非默认提供方且不回退）、broker 本地 `models:` 游标保存，以及推理强度、服务层级与输入模态校验 |
 | [`result_contracts.py`](../codex_local_mcp/result_contracts.py) | 定义在线传输和展开后的输出投影，保留必需的 `result_version`、`ok` 及可恢复错误字段 |
 | [`tools.py`](../codex_local_mcp/tools.py) | 工具参数规范化、broker 分派、旧版重放、错误标注与后端分派允许列表 |
 | [`results.py`](../codex_local_mcp/results.py) | 结果封装（`result_version`、`ok`）、大小计算、截断、紧凑单帧 `tools/list` 封装以及响应大小限制（无关结果预算保持不变） |
@@ -181,10 +182,12 @@ sequenceDiagram
 | 备选方案 | 未采用的原因 |
 |---|---|
 | `codex exec --json` / `exec resume` | 适合批处理任务，但没有交互式审批通道 |
-| Codex 官方 SDK | 技术上可行。TypeScript SDK 封装了 `codex exec`，直接使用协议可以省去第二套运行环境，也便于明确控制请求的转发路径 |
+| [Codex 官方 SDK](https://learn.chatgpt.com/docs/codex-sdk) | 覆盖 Python 和 TypeScript。直接使用 stdio App Server 协议可避免引入运行时依赖并保持请求转发路径明确，任何替换前均须先测试 SDK 一致性 |
 | 共用用户已有的 app-server 守护进程 | 会接管用户可能正在依赖的守护进程，还会暴露它能访问的更多对话线程 |
 | 操控终端界面 | 抓取屏幕内容和模拟按键会丢失请求 ID 和决定的类型信息 |
-| 旧版 `codex mcp-server` | 当前版本的 Codex 已移除该命令 |
+| 旧版 `codex mcp-server` | [上游文档](https://learn.chatgpt.com/docs/mcp-server)已明确说明移除，桥接服务仅使用直连 stdio App Server 协议而不回退到已移除命令 |
+
+上游 [MCP 服务器迁移文档](https://learn.chatgpt.com/docs/mcp-server)还明确指出 App Server 命令仍属实验性质，不支持生产工作负载。`2026-12-29` 经独立核对 GitHub 发布页、npm 与 PyPI，最新稳定版 Codex CLI 为 `0.180.0`（兼容下限 `0.167.0` 不变），最新稳定版 MCP Python SDK 为 `2.4.1`。可选测试套件在独立环境中运行 `1.26.0`（下限）、`1.30.0`（补充）和 `2.4.1` 的真实 SDK 冒烟检查（v2 Tasks 使用测试侧扩展），不增加运行时依赖，也不作任何提供方或计费声明。
 
 `scripts/check_protocol.py` 会对照本机安装的 Codex 生成的 schema 检查请求和响应的结构。测试还会记录桥接服务实际发出的消息，并用相同的方式检查。每次推送、提交拉取请求以及发布前，CI 都会使用已测试的 Codex 版本运行这项检查，并记录所生成的 schema 包的 SHA-256 哈希值。CI 还会每周用最新版 Codex 运行一次检查，这项检查不会阻塞流程。
 

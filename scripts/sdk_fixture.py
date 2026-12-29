@@ -1,4 +1,4 @@
-"""Shared fake-backed stdio environment for the two isolated SDK clients."""
+"""Shared fake-backed stdio environment for the isolated SDK clients."""
 
 import asyncio
 import base64
@@ -288,6 +288,17 @@ async def check_options(client, project, task_id=None):
         assert not body(await client.call_tool("codex_projects", {}))["projects"]
         assert not body(await client.call_tool("codex_list", {}))["tasks"]
     else:
+        saved = await read("models", task_id=task_id, limit=1)
+        assert saved["data"] == first["data"] and saved["nextCursor"] != first["nextCursor"]
+        link, = saved["next_reads"]
+        assert link["tool"] == "codex_options" and link["unit"] == "cursor"
+        assert link["arguments"] == {"kind": "models", "task_id": task_id, "limit": 1, "cursor": saved["nextCursor"]}
+        end = await read(**link["arguments"])
+        assert end["data"] == last["data"] and end["nextCursor"] is None
+        wrong = await client.call_tool("codex_options", {"kind": "models", "limit": 1, "cursor": saved["nextCursor"]})
+        error = body(wrong, "codex_options", failed=True)["error"]
+        assert error["code"] == "cursor_expired" and error["cursor_kind"] == "models"
+        assert error["resume_cursor"] is None and saved["nextCursor"] not in json.dumps(error)
         skills = await read("skills", task_id=task_id)
         assert not skills["force_reload"] and skills["scope"]["task_id"] == task_id
         assert Path(skills["scope"]["workdir"]) == project

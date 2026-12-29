@@ -27,6 +27,8 @@ def command_approval_limitation(params, recorded=None):
     if recorded is not None and (params.get("kind", "command") != recorded.get("kind", "command")
                                  or params.get("approvalId") != recorded.get("approvalId")):
         return f"The native command approval callback changed. {COMMAND_REVIEW_STEP}"
+    if recorded is not None and params.get("networkApprovalContext") != recorded.get("networkApprovalContext"):
+        return f"The network destination changed or was hidden. {COMMAND_REVIEW_STEP}"
     return None
 
 
@@ -43,12 +45,35 @@ def validate_settings_reviewer(mode):
         raise BridgeError("approval_mode inherit applies only when a task is started; choose ask or approve_for_me", code="invalid_arguments")
 
 
+def destination_notice(request):
+    """Explain native grouping without guessing a port or counting bridge callbacks."""
+    if request.get("kind") != "command_approval":
+        return None
+    params = request.get("params") or {}
+    context = params.get("networkApprovalContext")
+    if not isinstance(context, dict):
+        return None
+    # Use only the disclosed request, never the raw callback or normalized host.
+    host = json.dumps(redact(context.get("host")), ensure_ascii=False)
+    protocol = json.dumps(redact(context.get("protocol")), ensure_ascii=False)
+    destination = f"Requested host {host} over {protocol}."
+    # The inbox and denial-only fallback must stay bounded even for a bad peer.
+    # Complete details retain the exact value in networkApprovalContext.
+    if len(destination.encode()) > 2048:
+        destination = "Inspect the full request for the network destination."
+    missing = "" if params.get("command") else " No command was supplied."
+    return (f"{destination}{missing} One approval may release multiple queued connections "
+            "to this destination. It grants no session-wide access.")
+
+
 def review_markers(request):
     required = request.get("kind") == "file_approval" and bool(request.get("content_redacted"))
     count = request.get("redaction_count", 0)
     warning = request.get("review_warning") if request.get("kind") in (*forms.KINDS, "command_approval") else None
     if required:
         warning = f"Values were hidden in this file-change proposal ({count} redacted fields). A person must review it before acceptance."
+    elif not warning:
+        warning = destination_notice(request)
     return {"person_review_required": required, "review_warning": warning}
 
 
@@ -78,7 +103,8 @@ def settings_view(service, task):
     project = service.store.get("projects", task["project_id"]) if hasattr(service, "store") and task.get("project_id") else {}
     requested = task.get("requested_settings") or {k: task.get(k) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
     active = service.trust.current_settings(task)
-    effective = {k: active.get(k, task.get(k)) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
+    running = service.trust.active_model(task)
+    effective = {k: running.get(k) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
     mode = reviewer_mode(task.get("approvals_reviewer"))
     effective["approval_mode"] = active.get("approval_mode", mode)
     effective.update(approvals_reviewer=REVIEWERS.get(effective["approval_mode"]), permission_profile=task.get("native_permission_profile"),
@@ -155,6 +181,8 @@ def permission_view(service, request, params, task):
         host = context.get("host")
         network = {"requested": True, "host": host.strip().lower().rstrip(".") if isinstance(host, str) else None,
                    "requested_host": host, "protocol": context.get("protocol"), "scope": "specified_host"}
+    if request["kind"] == "command_approval" and command_approval_limitation(params, request.get("params")):
+        unknown.append("command_approval_unverified")
     settings = settings_view(service, task)
     if not settings["effective"]["verified"]:
         unknown.append("native_thread_unverified")

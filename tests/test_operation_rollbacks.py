@@ -305,6 +305,18 @@ class ControlRollbackTest(ServiceHarness):
                     "objective": "never sent", "operation_id": "unsupported", "user_requested": True})
             self.assertFalse(error.exception.uncertain)
             self.assertEqual(send.await_count, 1)
+            self.service.loaded.discard(self.task_id)
+            backend.unavailable_methods.add("thread/goal/clear")
+            for action in ("set", "clear"):
+                with self.assertRaises(OptionalCapabilityUnavailable) as unavailable:
+                    await dispatch(self.service, "codex_goal", {"task_id": self.task_id, "action": action,
+                        **({"status": "active"} if action == "set" else {}),
+                        "operation_id": "unloaded-" + action, "user_requested": True})
+                self.assertEqual(unavailable.exception.method, "thread/goal/" + action)
+                self.assertFalse(unavailable.exception.uncertain)
+                self.assertTrue(receipt(self.store, "unloaded-" + action)[1]["operation_rejected"])
+            self.assertNotIn(self.task_id, self.service.loaded)
+            self.assertEqual(send.await_count, 1)
         self.assertTrue(receipt(self.store, "unsupported")[1]["operation_rejected"])
         self.assertEqual(self.usage(), (1, 0))
 
@@ -325,6 +337,13 @@ class ControlRollbackTest(ServiceHarness):
                     with self.assertRaises(BridgeError) as failure:
                         await job
                     self.assertFalse(failure.exception.uncertain)
-                self.assertEqual([c.args[0]["method"] for c in send.await_args_list], ["thread/goal/get"])
+                prefix = [
+                    ("config/read", {"includeLayers": False}),
+                    ("config/read", {"includeLayers": False, "cwd": task["project"]}),
+                    ("configRequirements/read", None),
+                    ("model/list", {"cursor": None, "limit": 100}),
+                ] if "objective" in fields else []
+                self.assertEqual([(c.args[0]["method"], c.args[0]["params"]) for c in send.await_args_list],
+                                 [*prefix, ("thread/goal/get", {"threadId": task["thread_id"]})])
                 self.assertNotIn(task["id"], self.service.loaded)
                 self.assertTrue(receipt(self.store, args["operation_id"])[1]["operation_rejected"])

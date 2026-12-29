@@ -5,6 +5,7 @@ import os
 import sys
 
 from . import __version__, catalog_routes, forms
+from .authority import destination_notice
 from .broker import ensure_broker, rpc, run_broker, stop_broker
 from .config import load_config
 from .mcp import MCP, fetch_review_request
@@ -19,6 +20,8 @@ async def review(config, request_id):
     request = await fetch_review_request(config, request_id, exchange=rpc)
     schema, convert = review_schema(request)
     print(json.dumps(request, indent=2, ensure_ascii=False))
+    if notice := destination_notice(request):
+        print(notice)
     content = {}
     if request["kind"] == "user_input":
         for question in request["params"]["questions"]:

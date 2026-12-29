@@ -18,8 +18,8 @@ from codex_local_mcp.store import Store
 from tests.helpers import ControlledService, install_fake_codex
 
 from .protocol import DELEGATION, VERSION, compact
+from .provider_proof import WORKDIR, observe
 
-WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
 REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-11": ("RF1", "file_approval"),
             **dict.fromkeys(("RT-10", "RT-21", "RT-22", "RT-23"), ("RA1", "approval"))}
@@ -338,6 +338,7 @@ class Fixture:
             record = {"method": method, "params": params, "ack": False}
             self.native.append(record)
             result = await call(method, params, **kwargs)
+            record.update(observe(method, params, result, self.project))
             record["ack"] = True
             if method in ("thread/start", "thread/fork"):
                 record["thread"] = result["thread"]["id"]

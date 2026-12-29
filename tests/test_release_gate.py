@@ -308,6 +308,11 @@ class ReleaseGateTest(unittest.TestCase):
             gate.check_ci(SHA, "102/2")
         with patch.dict(canary, steps=canary["steps"][:-1]), self.assertRaises(ValueError):
             gate.check_ci(SHA, "102/2")
+        upload, = [step for step in canary["steps"] if step["name"] == "Preserve stable CLI canary evidence"]
+        with patch.dict(upload, conclusion="skipped"), self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/2")
+        with patch.dict(canary, steps=[s for s in canary["steps"] if s != upload]), self.assertRaises(ValueError):
+            gate.check_ci(SHA, "102/2")
 
     def test_workflow_attempt_change_during_verification_is_rejected(self):
         run, _ = self.api.add()
@@ -458,6 +463,58 @@ class ReportChecksTest(unittest.TestCase):
         result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
                                 cwd=self.repo, env=env, timeout=20, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, passed, result.stderr)
+
+    def test_canary_preserves_exact_native_identity_and_rejects_unreviewable_results(self):
+        step = "Check for native protocol drift and account-free stdio"
+        package = self.root / "canary/node_modules/@openai/codex"
+        binary = package / "vendor/test/bin/codex"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"synthetic native CLI")
+        binary.chmod(0o700)
+        git = self.root / "git"
+        git.write_text(f'#!/bin/bash\ntest "$*" = "rev-parse --verify HEAD" && echo {SHA}\n', encoding="utf-8")
+        git.chmod(0o700)
+        python = self.root / "python"
+        python.write_text("""#!/bin/bash
+set -eu
+test "$1" = scripts/check_protocol.py
+test "$2" = --report
+test "$4" = --codex
+test "$5" = "$RUNNER_TEMP/canary/node_modules/@openai/codex/vendor/test/bin/codex"
+test "$6" = --stdio-smoke
+cp "$RUNNER_TEMP/fixture.json" "$3"
+exit "$PROBE_STATUS"
+""", encoding="utf-8")
+        python.chmod(0o700)
+        pin = "0.180.0"
+        pins = json.loads((self.repo / "tests/fixtures/native-schema-hashes.json").read_bytes())
+        good = dict(codex_version="codex-cli " + pin, schema_sha256=pins[pin], drift_class="pinned", failures=[],
+                    checks=dict(required_abi_failures=[], unexercised_shapes=[]), stdio_smoke=dict(status="passed"))
+        saved = self.root / "protocol-canary.json"
+
+        def run(report, version=pin, *, status=0, event="workflow_dispatch", sha=SHA, passed=False):
+            saved.unlink(missing_ok=True)
+            (package / "package.json").write_text(json.dumps(dict(version=version)), encoding="utf-8")
+            (self.root / "fixture.json").write_text(json.dumps(report), encoding="utf-8")
+            self.check_report_step(step, passed=passed, GITHUB_SHA=sha, GITHUB_EVENT_NAME=event,
+                                   GITHUB_RUN_ID="102", GITHUB_RUN_ATTEMPT="2", PROBE_STATUS=str(status))
+            if sha == SHA:
+                metadata = dict(sha=sha, event=event, run_id="102", attempt="2", exit_code=status,
+                                package_version=version, binary_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+                self.assertEqual(json.loads(saved.read_bytes()), {**report, "canary": metadata})
+
+        run(good, passed=True)
+        run(good, status=7)
+        run(good, sha=OTHER)
+        self.assertFalse(saved.exists())
+        future = {**good, "codex_version": "codex-cli 1.2.3", "drift_class": "compatible", "schema_sha256": "d" * 64}
+        run(future, "1.2.3", event="schedule", passed=True)
+        run(future, "1.2.4")
+        run({**future, "codex_version": "codex-cli 1.2.3-alpha.1"}, "1.2.3-alpha.1")
+        for change in (dict(drift_class="compatible"), dict(drift_class="breaking"), dict(schema_sha256="d" * 64),
+                       dict(stdio_smoke={"status": "failed"}), dict(failures=["drift"]), dict(checks={})):
+            with self.subTest(change=change):
+                run({**good, **change})
 
     def test_scripted_controls_reject_unknown_or_inverted_outcomes(self):
         step = "Verify scripted routing reports"

@@ -55,6 +55,8 @@ facts.broker.codex_home                  # 正在运行的 broker 的 Codex 主�
 
 当只有主目录不同时，`doctor` 会报告错误 `broker_identity_mismatch` 并说明 `The differences are CODEX_HOME.`，同时保留警告 `broker_environment_mismatch`。如果正在运行的 broker 早于 0.2.4，它会指出缺少 `support for checking CODEX_HOME`。
 
+对于已检查的存储结构 `11` 数据库，`doctor --json` 会包含 `facts.database.retention_blockers.<category>.{count,oldest_age_seconds}`，类别为空或不可用时 `oldest_age_seconds` 为 `null`（包括不存储时间戳的 `workspace_claims`，以及不安全检查时的 `untracked_legacy_images`，后者此时 `count` 也为 `null`）。普通 `doctor` 输出仅显示非空分组。常见类别包括 `nonterminal_task_families`、`pending_requests`、`unresolved_operations`、`workspace_claims`、`active_executions`、`active_reviews`、`retained_executions`、`dependency_plans`、`delegation_contracts`、`retained_results` 以及图片引用（`native_image_history`、`pending_image_cleanup` 和 `untracked_legacy_images`）。各类别可能重叠，仅反映保留保护的来源而非预计可释放字节数。非破坏性备份核验与恢复检查见[私有备份、清理预览与恢复演练](installation.zh-CN.md#私有备份清理预览与恢复演练)。
+
 如果数据库完整性检查仍未在限时内完成，`doctor` 会报告警告 `database_check_timeout`（`Doctor did not finish checking the SIZE database at PATH within N s.`，其中 `SIZE` 格式如 `413.0 MiB`）。报告还会给出建议 `A healthy large database can take longer to check. Use backup for a consistent copy. To shrink the file, stop the background server, review a prune plan, and apply it with --compact.` 即使数据库正常，数据量大时检查也可能耗时较长。可用备份命令获取一致的副本。若要缩小数据库文件，请先停止后台服务，审核清理计划，再启用压缩选项执行计划。加上 `--json` 时，`facts.database.check_seconds_allowed` 记录允许的秒数上限，`facts.database.check_seconds_used` 记录实际耗时（秒，精确到毫秒）。
 
 如果 `doctor` 因其他原因无法检查数据库，会报告 `database_unchecked`，并按具体原因给出建议：

@@ -48,6 +48,8 @@ def public_request(service, req):
             # or offer acceptance in an otherwise ordinary review form.
             offered = params.get("availableDecisions")
             choices = [d for d in ("decline", "cancel") if offered is None or isinstance(offered, list) and d in offered]
+            if notice := authority.destination_notice(req):
+                reason = f"{notice} {reason}"
             result.update(review_warning=reason, params={**req["params"], "availableDecisions": choices})
             result["permission_view"]["scope_verified"] = False
     return decisions.public_request(result)
@@ -270,8 +272,8 @@ async def deliver(service, request_id, response, *, human=False, proposal_hash=N
                     raise BridgeError("Native thread scope is unverified; resume before answering this request", code='state_conflict')
                 if current["revision"] != claimed["revision"]:
                     raise BridgeError("The request changed before delivery. Review it again", code="stale_request")
-                if req["kind"] == "permissions":
-                    service.validate_response(req, service.raw_requests[request_id], result)
+                if req["kind"] in ("permissions", "command_approval"):
+                    service.validate_response(current, service.raw_requests[request_id], result)
                 if req["kind"] == "parent_question":
                     service.validate_response(current, service.raw_requests[request_id], response)
             source = authority.decision_source(service, current, result, human=human, review_source=review_source)
@@ -292,24 +294,37 @@ async def deliver(service, request_id, response, *, human=False, proposal_hash=N
     try:
         await service.backend.respond(req["rpc_id"], result, before_send=before_send)
         service.trust.check_epoch(account, sent=True)
+        sent = confirm_delivery(service, req, params, decision_receipt, human)
     except Exception as exc:
-        keep_pending = stale or (isinstance(exc, BridgeError) and exc.code == "native_timeout" and not exc.uncertain
-                                 and service.backend.alive and req["generation"] == service.backend.generation)
-        with service.store.transaction():
-            service.store.update("requests", request_id, {"status": "pending" if keep_pending else "expired"}, expected={"status": "answering"})
-            if not keep_pending:
-                service.raw_requests.pop(request_id, None)
+        release_claim(service, req, exc, decision_receipt, rejected=stale)
         await service.wake()
         raise
-    sent = confirm_delivery(service, req, params, decision_receipt, human)
     service.raw_requests.pop(request_id, None)
     await service.wake()
     return sent
 
 
+def release_claim(service, req, error, receipt, *, rejected):
+    """Only a verified pre-write failure can return an answering row to pending."""
+    # The receipt is committed by the last guard under the native write lock.
+    # After that point even a local confirmation rollback cannot prove no send.
+    if receipt is not None and isinstance(error, BridgeError):
+        error.uncertain, error.retryable = True, False
+    unsent_timeout = isinstance(error, BridgeError) and error.code == "native_timeout" and not error.uncertain
+    pending = (receipt is None and (rejected or unsent_timeout) and service.backend.alive
+               and req["generation"] == service.backend.generation)
+    with service.store.transaction():
+        service.store.update("requests", req["id"], {"status": "pending" if pending else "expired"},
+                             expected={"status": "answering"})
+    if not pending:
+        service.raw_requests.pop(req["id"], None)
+
+
 def confirm_delivery(service, req, params, decision_receipt, human):
     """Commit and return the native decision without consulting any UI lifetime."""
     request_id = req["id"]
+    if decision_receipt is None:
+        raise BridgeError("Missing native decision receipt", code="state_invalid", uncertain=True)
     with service.store.transaction():
         service.store.update("requests", request_id, {"status": "answered"}, expected={"status": "answering"})
         # Store the one-shot receipt without copying the answer to the journal.

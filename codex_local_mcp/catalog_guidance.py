@@ -20,8 +20,8 @@ _DESCRIPTIONS = {
         "Active goals may start more work and spend quota. Family caps via {settings}."
     ),
     "options": (
-        "List models, efforts and tiers (kind=models), enabled project skills (skills) "
-        "or task input, collaboration and permissions (capabilities). Visibility does not guarantee access."
+        "List models (efforts, tiers), enabled skills or capabilities "
+        "(task input, collaboration, permissions). No access guarantee."
     ),
     "terminals": (
         "List a task's background processes. Terminate one process_id or clean all on explicit request. "
@@ -175,8 +175,8 @@ _FIELDS = {
                       project_id="Cleanup or replace repo/path", base="Local ref", plan_id="Repeat plan to create",
                       path="Absolute checkout", task_id="Finished task id", keep_branch="Preserve on cleanup",
                       offset="Skip tasks/claims", limit="Tasks/claims/page"),
-    "options": dict(kind="Skills need one task_id, project_id or workdir", cursor="Model nextCursor",
-                    limit="Models/page", task_id="{list} id for capabilities/skills",
+    "options": dict(kind="Skills need one task_id, project_id or workdir", cursor="Scoped nextCursor",
+                    limit="Models/page", task_id="{list} id for skills or models (saved provider). Required for capabilities.",
                     force_reload="Refresh skills"),
     "start": dict(prompt="First instruction"),
     "list": dict(source="Bridge tasks or native roots", view="Bridge default or compact summary",

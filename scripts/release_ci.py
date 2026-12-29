@@ -73,5 +73,6 @@ REQUIRED["upgrade"] = Job(
 CANARY_JOB = Job(
     "latest", "Latest CLI canary", "ubuntu-latest",
     SETUP + ("Schema validator dependency", "Install current Codex CLI",
-             "Check for native protocol drift and account-free stdio", "Report canary result"),
+             "Check for native protocol drift and account-free stdio", "Preserve stable CLI canary evidence",
+             "Report canary result"),
 )

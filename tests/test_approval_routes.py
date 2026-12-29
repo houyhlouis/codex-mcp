@@ -5,9 +5,10 @@ import hashlib
 import json
 import unittest
 from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp import catalog_routes, mcp, mcp_modern, queries, tools
+from codex_local_mcp import approval_routes, catalog_routes, mcp, mcp_call, mcp_modern, queries, results, tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
@@ -32,6 +33,38 @@ def link(profile, identity, **extra):
 
 
 class ApprovalReferencesTest(unittest.TestCase):
+    def test_rendered_budget_includes_each_profiles_preserved_fields(self):
+        for kind in approval_routes.TEMPLATES:
+            for fields in ({}, {"next_reads": [{"unit": "characters", "arguments": {"offset": 1}}] * 12}):
+                summary = tools.request_summary({"id": 'R"界', "task_id": "T", "kind": kind, "params": {}})
+                summary.update(fields)
+                before = deepcopy(summary)
+                rendered = [approval_routes.link(summary, profile) for profile in ToolProfile]
+                self.assertEqual(tools.result_size(approval_routes.largest_link(summary)),
+                                 max(map(tools.result_size, rendered)))
+                self.assertEqual(summary, before)
+
+    def test_any_profile_can_own_the_longest_route_without_changing_a_stored_identity(self):
+        summary = tools.request_summary({"id": "R", "kind": "command_approval", "params": {}})
+        original = deepcopy(summary)
+        for longest in ToolProfile:
+            def route(name, mode, profile):
+                operation, selector = catalog_routes.public_route(name, mode, profile)
+                if profile == longest and mode == "details":
+                    # A dedicated read has no selector and can have a longer
+                    # rendered name than a combined inbox and prompt.
+                    return replace(operation, name="codex_" + "x" * 400, field=None), None
+                return operation, selector
+
+            with patch.object(approval_routes, "public_route", route):
+                expected = approval_routes.link(summary, longest)
+                self.assertEqual(expected["detail_arguments"], {"pending_request_id": "R"})
+                self.assertEqual(approval_routes.largest_link(summary), expected)
+            self.assertEqual(summary, original)
+            self.assertEqual(summary["detail_tool"], REVIEW)
+            prompt, _ = catalog_routes.public_route(REVIEW, "prompt", longest)
+            self.assertIn(prompt.name, mcp_call.PROMPTS)
+
     def test_only_owned_slots_change_in_snapshots_plans_and_protocol_replies(self):
         opaque = {"detail_tool": REVIEW, "id": "not-a-link", "pending_request_id": "not-a-link",
                   "pending_requests": [{"id": "not-a-request", "detail_tool": REVIEW}],
@@ -229,7 +262,8 @@ class LiveApprovalReferencesTest(ServiceHarness):
         # Timestamps can have different lengths. Every adjacent pair fits
         # before rendering, and even the shortest pair exceeds the limit after.
         pairs = [{"requests": initial[i:i + 2]} for i in range(len(initial) - 1)]
-        budget = min(tools.result_size(catalog_routes.present_result(INBOX, pair, "v0.4-full")) for pair in pairs) - 1
+        budget = min(tools.result_size(catalog_routes.present_result(INBOX, pair, profile))
+                     for pair in pairs for profile in ToolProfile) - 1
         self.assertLess(max(map(tools.result_size, pairs)), budget)
         for profile in ToolProfile:
             received, args = [], {}
@@ -244,3 +278,85 @@ class LiveApprovalReferencesTest(ServiceHarness):
                     args = {"cursor": page["next_cursor"]}
             self.assertEqual(received, [row["id"] for row in initial])
             self.assertFalse(page["has_more"])
+
+    async def test_broker_checks_every_public_detail_route_before_returning_the_page(self):
+        task = await self.start_task("hold")
+        request = await self.proposal(task, "+ editable")
+        args = {"request_id": request["id"], "mode": "details", "offset": 0, "limit": 32}
+        page = await tools.dispatch(self.service, REVIEW, args)
+        before = self.store.db.total_changes
+        sizes = [tools.result_size(catalog_routes.present_result(REVIEW, page, profile, args)) for profile in ToolProfile]
+        actual = catalog_routes.present_result
+        for longest in ToolProfile:
+            def present(name, result, profile, values):
+                shown = actual(name, result, profile, values)
+                return {**shown, "detail_tool": "codex_" + "x" * 4096} if longest == profile else shown
+
+            with (patch.object(catalog_routes, "present_result", present),
+                  patch.object(tools, "RESULT_BUDGET", max(sizes) + 1)):
+                with self.assertRaises(BridgeError) as rejected:
+                    await tools.dispatch(self.service, REVIEW, args)
+                self.assertEqual(rejected.exception.code, "result_too_large")
+        self.assertEqual(self.store.db.total_changes, before)
+
+    async def test_exact_escaped_inbox_boundary_and_single_encoding_of_shared_detail(self):
+        task = await self.start_task("hold")
+        for index in range(4):
+            await self.proposal(task, '+ 界"\\\n' * 3000, item=str(index), rpc_id=9700 + index)
+        entries = self.service.request_page()["requests"]
+        budget = tools.result_size({"requests": [approval_routes.largest_link(row) for row in entries[:3]]})
+        for allowed, count in ((budget, 3), (budget - 1, 2)):
+            with (patch.object(queries, "REQUEST_PAGE_BUDGET", allowed),
+                  patch.object(queries, "appended_size", wraps=queries.appended_size) as size):
+                page = self.service.request_page()
+                self.assertEqual(size.call_count, count + 1)
+                self.assertEqual(page["requests"], entries[:count])
+                self.assertTrue(page["has_more"])
+            remaining = self.service.request_page(cursor=page["next_cursor"])
+            self.assertEqual(remaining["requests"], entries[count:])
+        with patch.object(results, "tool_result", wraps=results.tool_result) as encoded:
+            page = await tools.dispatch(self.service, REVIEW, {"request_id": entries[0]["id"], "mode": "details"})
+        self.assertGreater(len(page["detail"]), 10000)
+        copies = [call.args[0]["detail"] for call in encoded.call_args_list if "detail" in call.args[0]]
+        self.assertEqual(copies, [page["detail"]])
+
+    async def test_first_oversized_rendered_request_rejects_without_advancing_any_cursor(self):
+        task = await self.start_task("hold")
+        for index in range(2):
+            await self.proposal(task, "+ editable", item=str(index), rpc_id=9800 + index)
+        rows = self.service.request_page()["requests"]
+        self.assertEqual(len(rows), 2)
+        cursor = None
+        before = self.store.db.total_changes
+        for row in rows:
+            size = tools.result_size({"requests": [approval_routes.largest_link(row)]})
+            self.assertLess(tools.result_size({"requests": [row]}), size)
+            with patch.object(queries, "REQUEST_PAGE_BUDGET", size - 1):
+                for checkpoint in (False, True):
+                    with self.assertRaises(BridgeError) as rejected:
+                        self.service.request_page(cursor=cursor, checkpoint=checkpoint)
+                    self.assertEqual(rejected.exception.code, "result_too_large")
+                    self.assertNotIn("next_cursor", rejected.exception.as_dict())
+            # Retrying the exact same position at the boundary recovers the skipped row.
+            with patch.object(queries, "REQUEST_PAGE_BUDGET", size):
+                page = self.service.request_page(cursor=cursor)
+            self.assertEqual(page["requests"], [row])
+            cursor = page["next_cursor"]
+        self.assertIsNone(cursor)
+        self.assertEqual(self.store.db.total_changes, before)
+
+    async def test_no_form_keys_issued_if_even_the_fallback_routes_cannot_fit(self):
+        project = self.service.projects("create", str(self.root / "bounded-review"))
+        handle = (await self.manager.create("codex_start", {"project_id": project["id"], "prompt": "approval",
+                                                            "operation_id": "bounded-review"}))["taskId"]
+        record = read_execution(self.store, handle)
+        await self.until(record["bridge_task_id"], ("waiting",))
+        before = read_execution(self.store, handle)
+        with (patch("codex_local_mcp.protocol_tasks.RESULT_BUDGET", 2048),
+              self.assertRaises(BridgeError) as rejected):
+            await self.manager.get(handle, form=True)
+        self.assertEqual(rejected.exception.code, "result_too_large")
+        self.assertEqual(read_execution(self.store, handle), before)
+        shown = await self.manager.get(handle, form=True)
+        self.assertEqual(shown["status"], "input_required")
+        self.assertEqual(len(shown["inputRequests"]), 1)

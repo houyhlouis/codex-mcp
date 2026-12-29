@@ -30,6 +30,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 try:
@@ -400,7 +401,8 @@ def check_response_contract(key, message, schema):
     for name, (kind, _) in OPTIONAL_NATIVE_FIELDS.get(key, {}).items():
         field = "result." + name
         if any(value is not MISSING for value in field_values(message, field.split("."))):
-            paths["?" + field] = "object|null" if name == "data.*.metadata" else kind
+            nullable = name in ("data.*.metadata", "requirements.allowedModelProviders")
+            paths["?" + field] = kind + "|null" if nullable else kind
     check_fields(message, schema, paths, guarded={"?result." + name[1:] for name in guarded})
 
 
@@ -648,6 +650,48 @@ def validate_wire(fixture, schema_for, label, output=print, *, unavailable=(), v
             "fake_schema_omissions": sorted(omissions), "fake_extensions": sorted(extensions)}
 
 
+def share_schema_fragments(schemas, definitions):
+    """Keep all declarations in the fixture, including configuration requirements.
+
+    The generated wire repeats many anonymous scalar, array and single-field
+    schemas. Intern exact copies with Draft 7 local references. Retain named
+    roots, larger objects and literal data (including object-valued enums).
+    """
+    counts, shared = Counter(), {}
+
+    def visit(node, *, replace, root=False):
+        if not isinstance(node, dict):
+            return node
+        if not root and "$ref" not in node and len(node.get("required", [])) <= 1:
+            key = json.dumps(node, separators=(",", ":"), sort_keys=True)
+            # A short local reference costs roughly 29 bytes. Leave the
+            # fragment inline unless sharing also pays for the new entry.
+            if not replace:
+                counts[key] += 1
+            elif (len(key) - 29) * (counts[key] - 1) > 40:
+                if key not in shared:
+                    name = f"S{len(shared)}"
+                    if name in definitions:
+                        raise SchemaProblem("Generated schema name conflicts with shared fixture definition")
+                    shared[key] = name
+                    definitions[name] = node
+                return {"$ref": "#/definitions/" + shared[key]}
+        for field, value in node.items():
+            if field in ("properties", "patternProperties", "definitions"):
+                for name, child in value.items():
+                    value[name] = visit(child, replace=replace)
+            elif field in ("anyOf", "oneOf", "allOf"):
+                node[field] = [visit(child, replace=replace) for child in value]
+            elif field in ("items", "additionalProperties", "not", "if", "then", "else", "contains"):
+                node[field] = visit(value, replace=replace)
+        return node
+
+    roots = [*schemas.values(), *definitions.values()]
+    for replace in (False, True):
+        for node in roots:
+            visit(node, replace=replace, root=True)
+
+
 def schema_subset(index, keys, version):
     definitions, schemas = {}, {}
 
@@ -690,6 +734,7 @@ def schema_subset(index, keys, version):
         local = schema.pop("definitions", {})
         collect(schema, local)
         schemas[key] = schema
+    share_schema_fragments(schemas, definitions)
     return {"format": 1, "codex_version": version,
             "generated_by": "codex app-server generate-json-schema --experimental",
             "scope": "Captured and supplemental wire shapes with transitive definitions, excluding schema descriptions and titles",
