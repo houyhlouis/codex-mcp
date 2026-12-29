@@ -22,6 +22,11 @@ from scripts.routing.study_protocol import (
 from scripts.routing.study_workflows import negative, oracle, permitted
 
 
+def _outside_discovery_source(path):
+    before, source = path.read_bytes().split(b"    frozen = v2.load_arms()")
+    return before, source.split(b"    for name, arm in arms.items():")[1]
+
+
 class StudyDesignTests(unittest.TestCase):
     def test_preserve_history_and_cover_every_public_tool_with_a_callable_primary(self):
         self.assertEqual((len(CASES), len(v2.CASES), v2.ARMS), (72, 29, ("A", "B", "C", "D")))
@@ -111,7 +116,14 @@ class StudyDesignTests(unittest.TestCase):
     def test_pilot_is_frozen_blind_paired_and_not_a_model_measurement(self):
         pinned = read_json((v2.DATA / "pilot-v3.json").read_bytes())
         for name, sha in pinned["source_sha256"].items():
-            self.assertEqual(digest((v2.DATA / name).read_bytes()), sha, name)
+            source = v2.DATA / name
+            if name == "study_protocol.py":
+                # Only the discovery loader changed after release. Retain
+                # the original pilot source and check the rest byte for byte.
+                archived = v2.RELEASE.with_name("routing-v3") / (name + ".txt")
+                self.assertEqual(_outside_discovery_source(source), _outside_discovery_source(archived))
+                source = archived
+            self.assertEqual(digest(source.read_bytes()), sha, name)
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             index = first_action.exchange(directory, export=True)

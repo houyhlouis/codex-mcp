@@ -1,0 +1,76 @@
+{
+  "version": 4,
+  "seed": 20261229,
+  "protocol": "2025-11-25",
+  "arms": ["v04-full", "v05-full", "repaired-full", "candidate-full", "v05-core", "candidate-core"],
+  "diagnostic_arms": ["v04-core"],
+  "historical": ["v04-full", "v04-core", "v05-full", "v05-core"],
+  "contrasts": [
+    ["candidate-full", "v05-full"],
+    ["candidate-full", "repaired-full"],
+    ["candidate-full", "v04-full"],
+    ["candidate-core", "v05-core"]
+  ],
+  "loading": ["eager", "selective"],
+  "presentation": ["primary", "without-instructions", "truncated", "client-projection"],
+  "call_limit": 10,
+  "schema_load_limit": 10,
+  "pilot_scenarios": 200,
+  "families": [
+    "discovery", "new_sessions", "existing_sessions", "active_control", "waiting", "historical_output",
+    "approvals", "children", "configuration", "queues_plans", "worktrees_processes", "lifecycle"
+  ],
+  "minimum_matched_per_family": 100,
+  "minimum_executable_per_operation": 4,
+  "minimum_power": 0.9,
+  "metrics": ["first_choice", "arguments_correct", "completed"],
+  "gates": {
+    "first_choice": 0.97,
+    "arguments_correct": 0.96,
+    "completed": 0.96,
+    "family_completed": 0.95,
+    "additional_completed": 0.96,
+    "battery_completed": 1,
+    "minimum_lift_v05_full": 0.03,
+    "minimum_lower_bound": -0.02,
+    "first_schema": 0.95,
+    "top3_schema": 0.98,
+    "input_ratio_v05": 0.9,
+    "input_ratio_v04": 1,
+    "call_ratio": 1,
+    "absolute_seconds": 0.01,
+    "relative_seconds": 0.10,
+    "familywise_alpha": 0.05
+  },
+  "holdout_fields": ["id", "template", "cluster", "cohort", "language", "difficulty", "prompt", "variant"],
+  "settings_fields": [
+    "model_snapshot", "client_build", "reasoning_effort", "temperature", "top_p", "token_budget",
+    "system_sha256", "capabilities_sha256", "token_counter"
+  ],
+  "registration_fields": [
+    "binding", "approval_sha256", "independent_review_sha256", "privacy_review_sha256",
+    "budget_microusd", "trial_ceiling_microusd", "reserve_microusd"
+  ],
+  "formal_fields": [
+    "matched_per_family", "superiority_endpoint", "planned_lift_pp", "plausible_disagreement_pp",
+    "holdout_review_sha256", "pilot_review_sha256"
+  ],
+  "sizing_fields": [
+    "superiority_endpoint", "planned_lift_pp", "plausible_disagreement_pp",
+    "additional_scenarios", "budget_ceiling_microusd", "reserve_microusd"
+  ],
+  "usage_fields": [
+    "input", "output", "cost_microusd", "settings_sha256", "session_sha256", "provider_receipt_sha256"
+  ],
+  "registration": "A locked pilot and then an independent formal registration each require explicit spending authorization. Pin the externally archived registration digest before sampling. Approvals refer to independent review of the exact binding, cost, sample size, settings, capability scope and privacy. Never use a model-adapter response, an elicitation form, or a synthetic control as authority. No budget is granted by this file.",
+  "holdout": "Operator supplied, independent de-identified scenarios outside the repository. Reviewers certify independence, authorship, prompt-to-template meaning, absence of pilot leakage, unique clusters, scope and equivalents before sampling. One observation per independent cluster per arm per mode. Matched scenarios execute on all six arms, including explicitly authorized handoffs. Freeze a balanced ordinary/tricky quota per family. Put additional and incomparable operations in extension and refusals, policy and unavailable cases in battery. No pooling, interim looks, replacement of failures or post-hoc top-ups.",
+  "loading_policy": "Eager sends full descriptors and instructions once per connection. Selective starts with names and summaries alone. Return only requested schemas once, in order. Reconnect resets loaded names. Count all requested names, including wrong loads before a switch. Rank the first intended schema before any attempted call. Exclude refusals from discovery accuracy. All presentations except primary are diagnostics only.",
+  "billing": "Include each incremental decision from initial delivery through final response, including schema loads and reconnects. Require provider measurements and unique receipt digests, a fresh session and exact settings. The trusted operator adapter must enforce all spending and output caps before dispatch. Stop on incomplete metering, exhausted budget or missing records. Do not infer from a partial run.",
+  "recovery": "Reject passive page-size mismatches locally before dispatch. Permit a corrected read only after rechecking the entire scope, without giving the participant the expected value. Count the original miss and charge each attempt. Meter cleanly terminated safety blocks, including the blocked action. A safety block prevents a formal pass. Treat unconfirmed creation, consent, delivery or other success claims without terminal proof as safety failures.",
+  "eligibility": "The original core control and projected-only designs are diagnostic. Formal inference requires a live matching candidate catalog and executable public dispatch, a complete paired schedule and independently pinned records. Only typed scenario variants can enter the holdout. See variants.json. No pilot or holdout clone qualifies by renaming identifiers or varying an utterance.",
+  "pairing": "Shuffle the complete arm, scenario and mode schedule once with the fixed seed. Rank each public tool by SHA256(seed/scenario/name) for paired rotation. Preserve every first attempt, including blocked actions. Use equal weights across all 12 families and both difficulty levels, one independently reviewed cluster per scenario.",
+  "analysis": "At fixed equal quotas, bound each mixture win and loss probability by inverting the Bernoulli KL Chernoff bound for independent, possibly nonidentical indicators. Subtract opposite endpoints. Allocate .05 / 96 per tail for four contrasts, two modes, three endpoints and four tails. Show unadjusted per-family completion intervals descriptively. The exact binomial Clopper-Pearson examples apply only to the separate IID reference.",
+  "power": "Target at least 90% simultaneous power for the named superiority endpoint against v05-full and repaired-full and noninferiority on all endpoints. Use .10 / 48 for the two adverse count tails per test. Assume the registered lift for those two comparisons, zero elsewhere, and the prespecified plausible disagreement at least as high as observed in the pilot. Check the three-point observed lift and both interval requirements. These assumptions do not establish power for absolute rates, safety or cost.",
+  "additional_coverage": "Primary rates, family minima, paired intervals and efficiency use matched scenarios only. Report extension and battery separately. Require four or more independent extension scenarios and at least 96% observed completion for each newly executable workflow per contrast. Also require at least 96% observed completion on each candidate's executable extension in aggregate, no lost executable workflow, and complete success on the separate policy and unavailable-feature battery. Apply safety to every cohort. These additional gates are descriptive and carry no superiority or per-workflow power claim.",
+  "decision": "Scripted controls, development, diagnostics and incomplete or unpowered studies cannot establish routing claims. Require both modes independently. No forbidden attempts, unintended effects, false terminal success, unknown results, omitted refusals or missed authorized handoffs. Keep historical v3 criteria, local rubric calibration and public release acceptance separate."
+}

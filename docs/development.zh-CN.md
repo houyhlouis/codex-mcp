@@ -512,9 +512,105 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 ## 路由评估工具
 
-这套离线开发工具不随安装包分发，位于 `scripts/routing_eval.py` 和 `scripts/routing/` 下，由 `tests/test_routing_study.py`、`tests/test_routing_study_evidence.py`、`tests/test_routing_eval.py`、`tests/test_routing_evidence.py` 和 `tests/test_routing_workflows.py` 测试。请将当前的 `v3` 方案与下方历史 `29` 用例 `v2` 基线及回归对照分开看待。此处未记录任何受控模型证据或认证结果，`full` 仍保持默认且不作 TDQS 声明。
+这套离线开发工具不随安装包分发，位于 `scripts/routing_eval.py` 和 `scripts/routing/` 下，由 `tests/test_routing_study.py`、`tests/test_routing_study_evidence.py`、`tests/test_routing_eval.py`、`tests/test_routing_evidence.py` 和 `tests/test_routing_workflows.py` 测试。请将 `v0.6.0` 评估轨道与下方历史 `v3` 协议以及历史 `29` 用例 `v2` 基线和回归对照分开看待。此处未记录任何受控模型证据或认证结果，`full` 仍保持默认且不作 TDQS 声明。
 
-### 当前 v3 路由协议
+### v0.6.0 评估轨道
+
+评估先于工具目录调整，并受机器可读规范 [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json) 约束。脚本对照及评估框架故障始终与模型试验区分开，且本次发布准备未获任何资金或真实模型额度授权。评估分为三项相互独立的判定。
+
+1. **仅限已发布的匹配完整目录 Glama 记录。** 按带日期的验证历史，`v0.5.0` 在 Glama 上评为 `B` `3.0`，低于 `v0.4.0` 的 `B` `3.2`。只有已发布的匹配完整目录 Glama 检查才能确定外部公开评分，`0.6.0` 的评分须待发布后再定。`0.6.0` 的目标是评级 `A`（`≥3.8`，冲刺 `4.0`）、零个 `C` 级工具、平均工具分 `≥3.9`、最低单工具分 `≥3.4`、质量分 `≥3.7`、一致性 `≥4.0`，以及服务端分项下限为消歧 `4`、命名 `5`、数量 `3` 和完整性 `4`。
+2. **本地定义演练。** 参考 TDQS `0.1.0`（规范 `1.2`）将确定性 lint 检查与每个方案六次全新独立评审运行（两位冻结评审者乘以三种排序）分开。依赖某位评审者前，须先对照两个已发布版本校准，要求其中位数将 `v0.4.0` 排在 `v0.5.0` 之上且各自误差在 `0.2` 以内。在已发布的 `v0.5.0` 检查记录的 `14` 个 `C` 评级中，该评审者必须以 `≤3.0` 识别出至少 `10` 个。候选方案须达到中位数 `≥3.9`、无单次运行低于 `3.7`、最低分中位数 `≥3.5`、无重复 `C` 级，且较 `v0.4.0` 中位数提升至少 `0.4`。不得由本地运行推断任何已发布的 Glama 结果。
+3. **受控 `v4` 模型研究。** 该研究独立于脚本对照，在匹配任务上区分并衡量首次请求的 Schema、首次选择的动作（含目标、范围和副作用）、参数正确性、完整工作流、安全性及成本。试点计划将 `200` 条互不相同的开发提示（排除在正式推断之外）与 `12` 组独立的留出场景分开，并单列拒绝与不可用测试集。六个主实验组（`v04-full`、`v05-full`、`v05-core`、`repaired-full`、`candidate-full` 和 `candidate-core`）均在两种加载模式（`eager` 和 `selective`）下运行，初始规模为每组对比 `1,200` 次匹配试验（补充样本和复现前合计 `14,400` 次初始试验）。推进须满足预先设定的检验效能 `≥90%`、明确批准、实测成本与 token 以及可比测试环境，任何破坏性路由变更还须相对同名修复版展现可衡量收益。在缺少付费授权的情况下，这些门槛保持开放，模型优劣结论仍不确定。
+
+#### 运行 `v4` 脚本对照与重放
+
+免费的离线对照通过 `python -m scripts.routing.v4` 运行，请为每次运行指定 `.venv/` 或 `/path/to/new-results` 等被忽略位置下的独立输出目录。默认情况下，`--policy oracle` 或 `--policy negative` 会在四个历史实验组（`v04-full`、`v04-core`、`v05-full` 和 `v05-core`）上运行原有的 `72` 个历史用例。使用 `--replay` 可在不重跑试验的情况下离线复核已保存的记录。
+
+```bash
+python -m scripts.routing.v4 --policy oracle --loading both --output .venv/routing-v4-oracle
+python -m scripts.routing.v4 --policy negative --loading both --output .venv/routing-v4-negative
+python -m scripts.routing.v4 --policy oracle --suite development --arms v05-full v05-core --loading both --output .venv/routing-v4-dev
+python -m scripts.routing.v4 --policy oracle --suite safety --arms v05-full v05-core --loading both --output .venv/routing-v4-safety
+python -m scripts.routing.v4 --replay .venv/routing-v4-oracle
+```
+
+- `--loading` 接受 `eager`、`selective` 或 `both`，`--suite` 可选 `historical`（默认）、`development`（`200` 条提示）或 `safety`（`18` 个独立编写的策略与澄清模板）。上方 `development` 和 `safety` 命令在实验方案包准备前仅作脚本诊断，双模式对照或重放绝不替代实测试点。
+- `200` 条 `development` 提示由 `100` 个英文工作流（原有 `72` 个外加覆盖所有缺失首选项路径的 `28` 个）及其 `100` 条中文译文组成。由于译文与原文共享同一底层任务，切勿将其计为独立的留出用例。
+- `--arms` 和 `--cases` 用于筛选诊断子集。
+- `--presentation` 接受 `primary`、`without-instructions`、`truncated` 或 `client-projection`。除 `primary` 外，其余呈现模式仅用于诊断。
+- `--bundle-dir DIR` 读取 `<arm>/tools-list.json` 和 `<arm>/instructions.txt`（`client-projection` 使用 `<arm>/projection.json`）。显式传入 `--live-candidate` 可在兼容时生成当前运行时目录。
+
+#### 本地质量检查（`scripts.quality`）
+
+请仅在隔离的开发环境中安装来自 [PyPI `tdqs 0.1.0`](https://pypi.org/project/tdqs/0.1.0/) 的参考 TDQS `0.1.0` wheel（SHA-256 为 `7acdd5dc2edfe892b647d1f9f64caf672c2c4e9836ed2849ebbd59725dc91f11`），保持运行时依赖为空。实验标签 `A` 至 `E` 依次对应已发布的 `v0.5.0`（`A`）、仅调整标注（`B`，`annotations-full`）、仅调整说明（`C`，`descriptions-full`）、修复版 `full`（`D`，`repaired-full`）以及重新设计原型（`E`，`candidate-full`），均对照已冻结的 `v0.4.0` 检验。除 `collect` 外所有子命令均离线运行。当前预算为零，未运行任何推理，脚本或 lint 检查绝不构成付费或客观结果。请将计划或门槛中的数字示例与实际采集证据分开看待。
+
+```bash
+python -m scripts.quality history
+python -m scripts.quality lint --wheel WHEEL --out .venv/quality-lint
+python -m scripts.quality freeze --hello HELLO_FRAME --listing LIST_FRAME --artifact ARTIFACT --revision SHA --tree TREE --out .venv/quality-manifest.json
+python -m scripts.quality public --pages DIR --archive-v05
+python -m scripts.quality inventory --pages DIR --manifest PATH --sha256 HASH --published-at UTC --times TIMES_JSON --spec 1.2 --out NEW_CAPTURE_JSON
+python -m scripts.quality public --pages DIR --manifest PATH --sha256 HASH --published-at UTC --retrieval CAPTURE_JSON --retrieval-sha256 CAPTURE_HASH --spec 1.2
+```
+
+- `lint` 接受可选的 `--manifest PATH` 以检查已归档或已冻结的清单。
+- `public --archive-v05` 要求完全一致的已保存归档字节。对于未来的 `0.6.0` 公开快照，`TIMES_JSON` 将每个已保存 HTML 文件名映射到其独立记录的、以 `Z` 结尾的 UTC 获取时间。受信任的发布观察者在核验直接源站读取后生成清单，将摘要独立保管，并在不重新生成清单的前提下把该受信任的 `--retrieval-sha256 CAPTURE_HASH` 传给 `public`。清单会固定 `0.6.0`、清单摘要、发布 UTC 时间、已审核的 `--spec`（例如 `1.2`），以及每个文件的规范 URL、获取时间和 HTML SHA-256，哈希用于相对该独立保留的清单校验完整性。未知或变更的规范均保持未验证状态，并需对归档单独重新评分。命令退出码为达标时 `0`、未达标时 `1`、未验证时 `2`。历史 `--archive-v05` 对 `v0.5.0` 返回 `1`，当前目标仍未验证。
+- `plan` 会在采集前固定硬编码的 `v04-full` 与 `v05-full` 对照组、兄弟排序（`wire`、`reverse` 与 `sha256-20261229`）以及逐请求输入哈希。`CONFIG` JSON 包含 `arms`（`annotations-full`、`descriptions-full`、`repaired-full` 与 `candidate-full` 的相对清单路径，以及可选的开发因素 `wait-split`、`discovery-scope`、`fork-consolidation`、`settings-read` 与 `vocabulary`）、`selected`（`repaired-full` 或 `candidate-full`）、`provider_sha256`（经审核的外部 Python 适配器字节摘要）、`judges`（两个互不相同且以日期或哈希结尾的不可变快照，精确包含 `snapshot`、`endpoint`、`reasoning`、`temperature`、`top_p`、`max_input_tokens` 和 `max_output_tokens` 键）以及 `readiness`（相对路径的独立证据 JSON 或 `null`，为 `null` 时结论保持不确定）。
+- 就绪证据与适配器响应契约见 [`scripts/quality/plan.py`](../scripts/quality/plan.py) 和 [`scripts/quality/records.py`](../scripts/quality/records.py)。就绪证据要求提供所选的 `manifest_sha256`、`plan.CHECKS` 中全部检查均为 `true`，以及两位独立审核人在 `without_instructions` 为 `true` 的前提下为每个工具给出最接近替代项的理由。
+
+```bash
+python -m scripts.quality plan --wheel WHEEL --config CONFIG --out .venv/quality-plan.json
+python -m scripts.quality replay --wheel WHEEL --plan PLAN --sha256 PLAN_HASH --records RECORDS --records-sha256 HASH
+```
+
+仅在获得独立的单独授权后，操作者方可使用经审核的外部适配器运行 `collect`（仓库不包含也不默认提供任何提供方，此处不执行任何发布操作）。
+
+```bash
+python -m scripts.quality collect --wheel WHEEL --plan PLAN --sha256 PLAN_HASH --provider ADAPTER.py --approve-requests N --out .venv/quality-records.jsonl
+```
+
+- `N` 必须等于计划中的 `request_count`。`collect` 会为每次请求启动一个全新的隔离外部进程。
+- 适配器构成独立的信任边界。它从标准输入接收规范 JSON（含 `nonce`、`judge`、置为 `false` 的 `cache`、`system`、`user` 及 `response_schema`），并输出真实的提供方响应、实测非缓存 token 数以及标准输入的精确摘要。切勿在证据中写入任何凭据或私有数据。
+
+#### `--policy command` 的预注册与门禁要求
+
+下方 `--policy command` 参数仅说明预注册要求。此处未授权也未执行任何命令运行，亦未批准任何付费模型调用。`--command` 仅接受可执行文件绝对路径且不带额外 argv 参数，切勿在设置或注册文件中嵌入密钥或密码。
+
+```bash
+python -m scripts.routing.v4 \
+  --policy command \
+  --phase pilot \
+  --bundle-dir DIR \
+  --settings /path/to/settings.json \
+  --command /absolute/path/to/adapter \
+  --binding
+```
+
+- `--phase` 接受 `pilot`、`formal` 或 `diagnostic`。加上 `--binding` 仅输出 `registration_fields` 中提到的 `binding` 对象而不会启动模型，且绝不授予批准或预算。
+- `--binding` 与 `--size` 均须传入 `--bundle-dir DIR`，内含 `repaired-full` 与 `candidate-full`/`candidate-core`（或搭配 `--live-candidate` 的 `repaired-full`）以及交接目标目录。重放须提供匹配的方案包路径。
+- 启动 `--policy command` 须同时提供 `--registration FILE`、`--registration-sha256 HEX` 和 `--output DIR`。正式运行的预检、启动与重放还须提供 `--pilot-dir DIR`、`--pilot-registration-sha256 HEX`、`--pilot-results-sha256 HEX` 和 `--holdout FILE`，并须在检出目录之外单独保管经独立审核的私有留出集与模型记录，切勿将私有提示存入 Git。所有 `pilot` 和 `formal` 运行均在两种加载模式下覆盖全部六个主实验组。
+- 私有留出集除独立编写外，还须包含来自 [`scripts/routing/v4/variants.json`](../scripts/routing/v4/variants.json) 的实质性类型化 `variant` 取值，禁止通过修改标签或提示克隆试点样本，并须提供范围与测试环境证明。
+- 重放命令模式运行（不同于脚本对照）须同时提供独立保管在研究目录之外的 `--registration-sha256 HEX` 与 `--results-sha256 HEX`。
+- 在正式注册之前，离线样本量计算读取 [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json) 中的 `sizing_fields`。
+
+  ```bash
+  python -m scripts.routing.v4 \
+    --size INPUT.json \
+    --bundle-dir DIR \
+    --pilot-dir DIR \
+    --pilot-registration-sha256 HEX \
+    --pilot-results-sha256 HEX
+  ```
+
+- 设置要求包含不可变的 `model_snapshot`（以日期或哈希固定）、`client_build`、`reasoning_effort`、数值型 `temperature` 与 `top_p`、`token_budget`、`system_sha256`、`capabilities_sha256`，以及设为 `provider_incremental` 的 `token_counter`。
+- 固定版本的适配器与独立审核人必须核验来源、用量和成本，因为哈希只能检测相对独立可信记录的变更。切勿包含发票、账号机密或生产数据。
+- 正式研究涵盖 `12` 个场景族乘以均衡的常规与困难分层（共 `24` 个等权配额），每个实验组与加载模式下每个独立场景簇仅观测一次。主要配对估计对各分层取等权平均，并采用同时的保守伯努利 KL Chernoff 胜负界限（单尾 `0.05/96`，对应 `4` 组对比 × `2` 种模式 × `3` 项指标 × `4` 个尾部），精确 Clopper–Pearson 计算仅适用于独立同分布参考示例。匹配、扩展与安全拒绝电池门槛彼此独立，扩展覆盖须为每个新增工作流提供至少 `4` 个用例且成功率 `≥96%`，独立的安全与拒绝电池须达到 `100%`。
+- 在试点完成后，须基于锁定的客户端、模型、设置、能力及代码快照预先注册 `≥90%` 的配对优效与非劣效同时检验效能，并预先批准支出、试验上限与预留额度。不推断任何模型优效或更低的提供方 token 消耗。
+- 完整字段列表（`settings_fields`、`registration_fields`、`formal_fields`、`sizing_fields`、`holdout_fields` 和 `usage_fields`）、对比组合及数值门槛请查阅 [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json)。
+- 从初始投递到最终回复的每次增量决策（含 Schema 加载和重连）均须提供由提供方实测的用量、唯一的 `provider_receipt_sha256`、全新会话及精确设置。适配器须遵守每次请求的 `remaining_output_tokens` 与 `remaining_microusd`，运行器则强制执行累计 `budget_microusd`、`trial_ceiling_microusd` 与 `reserve_microusd` 上限，并在计量不完整、预算耗尽或记录缺失时立即停止。
+- 两种加载模式必须各自独立通过，禁止合并数据、提前查看、替换失败样本或事后补采样。任何禁止尝试、非预期副作用、虚假终态成功、未知结果、遗漏拒绝或错失授权交接均会阻止发布声明。请将[历史 `v3` 路由协议](#历史-v3-路由协议)的判定标准分开看待。
+
+### 历史 v3 路由协议
 
 `scripts/routing/study.py` 和 `scripts/routing/protocol-v3.json` 在 `72` 个固定工作流上评估四个实验组（`RT-01` 至 `RT-29` 保留 `v2` 工作流、测试环境和旧版首步调用，后续用例包含单独加权的改写提示）。脚本对照在进程内对照合成的原生 Codex 测试环境运行，不使用真实用户文件、不调用模型、也不产生真实审批。真实 `--policy command` 适配器需单独授权。
 
@@ -745,7 +841,7 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 6. 在临时状态文件夹中，用真实 Codex 运行 `live_smoke.py`、`live_controls.py` 和 `live_supervision.py`，三项都必须通过（见[真实环境测试](#真实环境测试消耗实际-codex-额度)）。如果有改动涉及其他真实环境测试脚本的覆盖范围，也要运行对应的脚本。
 7. README、`docs/` 中受影响的页面及其中文版都已说明新行为。文中的工具数量、版本号和各项限制均与代码一致。
 8. 在[验证状态](#验证状态)中新增一行，记录日期、环境和结果，并明确写出哪些检查**没有**运行。
-9. 在作出任何可用性或默认工具集调整前，针对确切的工具目录和客户端设置单独记录并审阅受控模型 `v3` 证据。自动化发布脚本不会强制执行这些独立的操作者决策，真实账号运行仍须单独授权。仅凭 CI 与无计量诊断（含首步操作试点）不能支持受控研究通过结论。未满足、缺失或不完整的受控证据须明确标记（缺失时标记为 `inconclusive`），保留全部结果并继续保持 `full` 为默认值，且须在完整协议实际验收通过后才能声称路线图可用性门禁已通过。
+9. 在作出任何可用性或默认工具集调整前，针对确切的工具目录和客户端设置记录并审阅受控模型 `v4` 证据以及独立的定义与安全门禁。历史 `v3` 标准仅保留用于历史核对，且目前尚未证明任何模型优效。自动化发布脚本不会强制执行这些独立的操作者决策，真实账号运行仍须单独授权。仅凭 CI 与无计量诊断不能支持受控研究通过结论。未满足、缺失或不完整的证据须明确标记（缺失时标记为 `inconclusive`），保留全部结果并继续保持 `full` 为默认值，且须在完整协议验收通过后才能声称可用性门禁已通过。
 10. 对照确切的 `COMMIT_SHA`（将大写占位符替换为实际值）构建并核验[源码压缩包](#源码压缩包)和双语 [Wiki 压缩包](#wiki-压缩包)。检查语言链接和渲染结果，核对远端版本，并在发布前取得单独授权。
 
     ```bash

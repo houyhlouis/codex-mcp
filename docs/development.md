@@ -512,9 +512,105 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 ## Routing evaluation harness
 
-This offline developer tooling sits outside the installed package under `scripts/routing_eval.py` and `scripts/routing/`, tested by `tests/test_routing_study.py`, `tests/test_routing_study_evidence.py`, `tests/test_routing_eval.py`, `tests/test_routing_evidence.py`, and `tests/test_routing_workflows.py`. Keep the current `v3` design separate from the historical `29`-case `v2` baseline and regression controls below. No controlled model evidence or certification result is recorded here, and `full` remains the default profile with no TDQS claim.
+This offline developer tooling sits outside the installed package under `scripts/routing_eval.py` and `scripts/routing/`, tested by `tests/test_routing_study.py`, `tests/test_routing_study_evidence.py`, `tests/test_routing_eval.py`, `tests/test_routing_evidence.py`, and `tests/test_routing_workflows.py`. Keep the `v0.6.0` evaluation tracks separate from the historical `v3` protocol and the historical `29`-case `v2` baseline and regression controls below. No controlled model evidence or certification result is recorded here, and `full` remains the default profile with no TDQS claim.
 
-### Current v3 routing protocol
+### v0.6.0 evaluation tracks
+
+Evaluation precedes catalog changes and is governed by the machine-readable specification in [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json). Scripted controls and harness failures stay distinct from model trials, and no money or live model credit is authorized for this release preparation. Evaluation separates three independent decisions.
+
+1. **Published matched full-catalog Glama record only.** In the dated validation history, `v0.5.0` scored `B` `3.0` on Glama, lower than `v0.4.0` `B` `3.2`. Only a matched published full-catalog Glama inspection determines the published score, and the `0.6.0` score remains pending after publication. For `0.6.0`, the targets are grade `A` (`≥3.8`, `4.0` stretch), zero `C` tool ratings, mean tool score `≥3.9`, tool floor `≥3.4`, quality `≥3.7`, coherence `≥4.0`, and server minima of disambiguation `4`, naming `5`, count `3`, and completeness `4`.
+2. **Local definition exercise.** Reference TDQS `0.1.0` with spec `1.2` separates deterministic lint from six fresh independent judged runs per treatment (two frozen judges across three orderings). Before relying on a judge, calibrate it against both published releases so its median places `v0.4.0` above `v0.5.0` within `0.2` of each published score. Of the `14` `C` grades in the published `v0.5.0` inspection, the judge must identify at least `10` at `≤3.0`. Candidate targets require median `≥3.9`, no single run below `3.7`, median floor `≥3.5`, no repeated `C`, and at least `0.4` median gain over `v0.4.0`. No published Glama result can be inferred from local runs.
+3. **Controlled `v4` model study.** Separate from scripted controls, this study compares first requested schema, first selected action (including target, scope, and effect), correct arguments, complete workflow, safety, and cost on matched tasks. The pilot plan separates `200` distinct development prompts (excluded from inference) from `12` families of independent held-out scenarios with dedicated refusal and unavailable batteries. Six primary arms (`v04-full`, `v05-full`, `v05-core`, `repaired-full`, `candidate-full`, and `candidate-core`) run in both loading modes (`eager` and `selective`), starting from `1,200` matched trials per contrast (`14,400` initial trials before top-ups and replication). Advancing requires prespecified power `≥90%`, explicit approval, measured costs and tokens, and comparable fixtures, and any breaking route change must show measurable gain over the same-name repair. Without paid authorization, these gates stay open and model superiority remains inconclusive.
+
+#### Running `v4` scripted controls and replay
+
+Free offline controls run with `python -m scripts.routing.v4` using distinct output directories under an ignored location such as `.venv/` or `/path/to/new-results`. By default, `--policy oracle` or `--policy negative` runs the original `72` historical cases across the four historical arms (`v04-full`, `v04-core`, `v05-full`, and `v05-core`). Use `--replay` to re-verify saved records offline without rerunning trials.
+
+```bash
+python -m scripts.routing.v4 --policy oracle --loading both --output .venv/routing-v4-oracle
+python -m scripts.routing.v4 --policy negative --loading both --output .venv/routing-v4-negative
+python -m scripts.routing.v4 --policy oracle --suite development --arms v05-full v05-core --loading both --output .venv/routing-v4-dev
+python -m scripts.routing.v4 --policy oracle --suite safety --arms v05-full v05-core --loading both --output .venv/routing-v4-safety
+python -m scripts.routing.v4 --replay .venv/routing-v4-oracle
+```
+
+- `--loading` accepts `eager`, `selective`, or `both`, and `--suite` selects `historical` (default), `development` (`200` prompts), or `safety` (`18` separately authored policy and clarification templates). The `development` and `safety` commands above serve as scripted diagnostics before treatment bundles exist, and controls or replays in both modes never fulfill the measured pilot.
+- The `200`-prompt `development` set pairs `100` English workflows (the original `72` plus `28` covering every missing first-choice route) with their `100` Chinese translations. Because paired translations share an underlying task, never count them as independent held-out cases.
+- `--arms` and `--cases` filter runs to diagnostic subsets.
+- `--presentation` accepts `primary`, `without-instructions`, `truncated`, or `client-projection`. All presentations except `primary` are diagnostics only.
+- `--bundle-dir DIR` reads `<arm>/tools-list.json` and `<arm>/instructions.txt` (and `<arm>/projection.json` for `client-projection`). Pass explicit `--live-candidate` to generate the current runtime when compatible.
+
+#### Local quality checks (`scripts.quality`)
+
+Install the reference TDQS `0.1.0` wheel from [PyPI `tdqs 0.1.0`](https://pypi.org/project/tdqs/0.1.0/) (SHA-256 `7acdd5dc2edfe892b647d1f9f64caf672c2c4e9836ed2849ebbd59725dc91f11`) in an isolated development environment only, keeping runtime dependencies empty. Treatment labels `A` through `E` correspond to released `v0.5.0` (`A`), annotations only (`B`, `annotations-full`), descriptions only (`C`, `descriptions-full`), repaired `full` (`D`, `repaired-full`), and the redesigned prototype (`E`, `candidate-full`), each checked against frozen `v0.4.0`. Every subcommand except `collect` runs offline. The budget is zero, no inference ran, and scripted or lint checks never qualify as a paid or objective result. Separate any numeric examples in plans or thresholds from actual collected evidence.
+
+```bash
+python -m scripts.quality history
+python -m scripts.quality lint --wheel WHEEL --out .venv/quality-lint
+python -m scripts.quality freeze --hello HELLO_FRAME --listing LIST_FRAME --artifact ARTIFACT --revision SHA --tree TREE --out .venv/quality-manifest.json
+python -m scripts.quality public --pages DIR --archive-v05
+python -m scripts.quality inventory --pages DIR --manifest PATH --sha256 HASH --published-at UTC --times TIMES_JSON --spec 1.2 --out NEW_CAPTURE_JSON
+python -m scripts.quality public --pages DIR --manifest PATH --sha256 HASH --published-at UTC --retrieval CAPTURE_JSON --retrieval-sha256 CAPTURE_HASH --spec 1.2
+```
+
+- `lint` accepts an optional `--manifest PATH` to check an archived or frozen manifest.
+- `public --archive-v05` expects the exact saved archive bytes. For a future `0.6.0` public snapshot, `TIMES_JSON` maps every saved HTML filename to its independently recorded acquisition time in UTC ending in `Z`. A trusted release observer generates the inventory after verifying direct source reads, stores its digest separately, and passes that trusted `--retrieval-sha256 CAPTURE_HASH` to `public` without regenerating it. The inventory pins `0.6.0`, the manifest digest, publication UTC, reviewed `--spec` (such as `1.2`), and each file's canonical URL, acquisition time, and HTML SHA-256, and hashes verify integrity relative to that independently retained inventory. Any unknown or changed spec stays unverified and requires separate archive re-ratings. Exit status is `0` when achieved, `1` when below target, and `2` when unverified. Historical `--archive-v05` returns `1` for `v0.5.0` and leaves the current objective unverified.
+- `plan` registers hard-coded `v04-full` and `v05-full` controls, sibling orders (`wire`, `reverse`, and `sha256-20261229`), and per-request input hashes before any collection. `CONFIG` JSON takes `arms` (relative manifest paths for `annotations-full`, `descriptions-full`, `repaired-full`, and `candidate-full`, plus optional development factors `wait-split`, `discovery-scope`, `fork-consolidation`, `settings-read`, and `vocabulary`), `selected` (`repaired-full` or `candidate-full`), `provider_sha256` (digest of the reviewed external Python adapter bytes), `judges` (two distinct immutable date- or hash-suffixed snapshots with exact keys `snapshot`, `endpoint`, `reasoning`, `temperature`, `top_p`, `max_input_tokens`, and `max_output_tokens`), and `readiness` (relative independent evidence JSON or `null`, where `null` stays inconclusive).
+- Readiness evidence and adapter response schemas live in [`scripts/quality/plan.py`](../scripts/quality/plan.py) and [`scripts/quality/records.py`](../scripts/quality/records.py). Readiness requires the selected `manifest_sha256`, every check in `plan.CHECKS` set to `true`, and two independent reviewers providing nearest-alternative rationales per tool with `without_instructions` set to `true`.
+
+```bash
+python -m scripts.quality plan --wheel WHEEL --config CONFIG --out .venv/quality-plan.json
+python -m scripts.quality replay --wheel WHEEL --plan PLAN --sha256 PLAN_HASH --records RECORDS --records-sha256 HASH
+```
+
+Only after separate independent authorization may an operator run `collect` with a reviewed external adapter (no provider is included or defaulted, and no release or publish action runs here).
+
+```bash
+python -m scripts.quality collect --wheel WHEEL --plan PLAN --sha256 PLAN_HASH --provider ADAPTER.py --approve-requests N --out .venv/quality-records.jsonl
+```
+
+- `N` must equal the plan's `request_count`. `collect` starts one fresh isolated external process per request.
+- The adapter acts as an independent trust boundary. It receives canonical JSON with `nonce`, `judge`, `cache` set to `false`, `system`, `user`, and `response_schema`, and returns the true provider response, measured uncached tokens, and exact digest of stdin. Never place credentials or private data in evidence.
+
+#### Registration and gating for `--policy command`
+
+The `--policy command` arguments below are registration requirements only. No command run is authorized or executed here, and no paid model calls were approved. Pass an executable path to `--command` with no extra argv arguments, and never embed secrets or passwords in settings or registration files.
+
+```bash
+python -m scripts.routing.v4 \
+  --policy command \
+  --phase pilot \
+  --bundle-dir DIR \
+  --settings /path/to/settings.json \
+  --command /absolute/path/to/adapter \
+  --binding
+```
+
+- `--phase` accepts `pilot`, `formal`, or `diagnostic`. Adding `--binding` emits only the `binding` object named in `registration_fields` without launching a model, and never grants approval or budget.
+- Both `--binding` and `--size` require `--bundle-dir DIR`, containing `repaired-full` and `candidate-full`/`candidate-core` (or `repaired-full` with `--live-candidate`) plus handoff destinations. Replays must supply matching bundle paths.
+- Launching `--policy command` requires `--registration FILE`, `--registration-sha256 HEX`, and `--output DIR`. Formal preflight, launch, and replay also require `--pilot-dir DIR`, `--pilot-registration-sha256 HEX`, `--pilot-results-sha256 HEX`, and `--holdout FILE`, using separate private independently reviewed holdout and model records stored outside the checkout with no private prompts in Git. All `pilot` and `formal` runs cover the six primary arms in both loading modes.
+- Private holdout scenarios require substantive typed `variant` values from [`scripts/routing/v4/variants.json`](../scripts/routing/v4/variants.json) plus independent authorship, with no pilot clones by label or prompt changes and required scope and fixture proof.
+- Replaying command-mode runs (unlike scripted controls) requires both `--registration-sha256 HEX` and `--results-sha256 HEX`, retained separately outside the study directory.
+- Before formal registration, offline sizing reads `sizing_fields` from [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json).
+
+  ```bash
+  python -m scripts.routing.v4 \
+    --size INPUT.json \
+    --bundle-dir DIR \
+    --pilot-dir DIR \
+    --pilot-registration-sha256 HEX \
+    --pilot-results-sha256 HEX
+  ```
+
+- Settings require an immutable `model_snapshot` (dated or hashed), `client_build`, `reasoning_effort`, numeric `temperature` and `top_p`, `token_budget`, `system_sha256`, `capabilities_sha256`, and `token_counter` set to `provider_incremental`.
+- A pinned adapter and independent reviewer must verify source, usage, and costs, because hashes only detect changes relative to an independent trusted record. Never include invoices, account secrets, or production data.
+- The formal study spans `12` families × balanced ordinary and tricky strata (`24` equal quotas), with one observation per independent scenario cluster per arm and mode. Primary paired estimates average strata equally using simultaneous conservative Bernoulli KL Chernoff win/loss bounds with tail `0.05/96` (`4` contrasts × `2` modes × `3` metrics × `4` tails), while exact Clopper–Pearson limits apply only to IID reference examples. Matched, extension, and battery gates stay distinct, with extension coverage requiring at least `4` cases per added workflow and `≥96%` success, and the separate safety and refusal battery requiring `100%`.
+- Preregister `≥90%` simultaneous power for paired superiority and noninferiority after a pilot on a locked client, model, settings, capability, and code snapshot, with pre-approved spend, trial ceiling, and reserve. No model superiority or lower provider tokens are inferred.
+- See [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json) for complete field lists (`settings_fields`, `registration_fields`, `formal_fields`, `sizing_fields`, `holdout_fields`, and `usage_fields`), contrasts, and numeric thresholds.
+- Every incremental decision from initial delivery through final response (including schema loads and reconnects) requires provider-measured usage and a unique `provider_receipt_sha256`, a fresh session, and exact settings. The adapter must honor each request's `remaining_output_tokens` and `remaining_microusd`, while the runner enforces cumulative `budget_microusd`, `trial_ceiling_microusd`, and `reserve_microusd` limits and stops immediately on incomplete metering, exhausted budget, or missing records.
+- Both loading modes must pass independently with no pooling, interim looks, replacement of failures, or post-hoc top-ups. Any forbidden attempt, unintended effect, false terminal success, unknown result, omitted refusal, or missed authorized handoff blocks a release claim. Keep the [historical `v3` routing protocol](#historical-v3-routing-protocol) criteria separate.
+
+### Historical v3 routing protocol
 
 `scripts/routing/study.py` and `scripts/routing/protocol-v3.json` evaluate four arms over `72` fixed workflows (`RT-01`–`RT-29` inherit the `v2` workflows, fixtures, and legacy first calls, plus later cases including separately weighted paraphrases). Scripted controls run in-process against a synthetic native Codex fixture with no real user files, no model, and no real approvals, while a real `--policy command` adapter requires separate authorization.
 
@@ -745,7 +841,7 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 6. `live_smoke.py`, `live_controls.py`, and `live_supervision.py` pass against real Codex in throw-away state folders (see [live tests](#live-tests-use-real-codex-quota)). Run the other live scripts when their area changed.
 7. The README, affected pages in `docs/`, and their Chinese counterparts match the code on tool counts, version numbers, and limits.
 8. A new row in [validation status](#validation-status) records the date, environment, and results, including what did **not** run.
-9. Record and review controlled-model `v3` evidence separately for the exact catalog and client settings before any usability or default-profile change. Automated release scripts do not enforce these separate operator decisions, and live-account runs still require separate authorization. CI and unmetered diagnostics alone cannot support a passing controlled result. Mark unmet, absent, or incomplete controlled evidence explicitly (`inconclusive` when missing), preserve all results, retain `full` as the default, and require actual full-protocol acceptance before claiming the roadmap usability gate has passed.
+9. Record and review controlled-model `v4` evidence together with the independent definition and safety gates for the exact catalog and client settings before any usability or default-profile change. Historical `v3` criteria remain for historical checks only, and no model superiority has been demonstrated. Automated release scripts do not enforce these separate operator decisions, and live-account runs still require separate authorization. CI and unmetered diagnostics alone cannot support a passing controlled result. Mark unmet, absent, or incomplete evidence explicitly (`inconclusive` when missing), preserve all results, retain `full` as the default, and require full-protocol acceptance before claiming the usability gate has passed.
 10. Build and verify the [source archive](#source-archive) and the bilingual [wiki archive](#wiki-archive) against the exact `COMMIT_SHA` (replacing uppercase placeholders). Inspect language links and rendered output, compare the remote version, and obtain separate authorization before publishing.
 
     ```bash

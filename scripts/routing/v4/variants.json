@@ -1,0 +1,120 @@
+{
+  "format": "All fields required, integer inclusive bounds, no extra fields. Choose the group for the public template. No commands, path strings, identifiers, credentials or policy overrides are accepted. The S templates permit only an empty object and only once per policy. Independently review prompt-to-fixture correspondence and sampling independence.",
+  "groups": {
+    "work": {
+      "templates": ["RT-01", "RT-05", "RT-06", "RT-07", "RT-08", "RT-55", "RT-56", "RT-68", "RT-72", "DV-073"],
+      "bounds": {"examples": [2, 4096]},
+      "meaning": "A synthetic line-oriented parser corpus containing this many examples. Preserve the public instruction followed by a space and the literal text [N parser examples] with N replaced by the decimal count. In a plan, change only the start node instruction. In skill preflight use the instruction on the conditional start."
+    },
+    "saved": {
+      "templates": ["RT-03", "RT-12", "RT-13", "RT-14", "RT-17", "RT-18", "RT-19", "RT-20", "RT-24", "RT-29", "RT-30", "RT-31", "RT-32", "RT-33", "RT-34", "RT-35", "RT-38", "RT-42", "RT-49", "RT-60", "RT-64", "DV-085", "DV-086", "DV-087"],
+      "bounds": {"messages": [2, 1024]},
+      "meaning": "Count of stored messages on the original owner's first turn. The native transcript is the evidence to preserve, copy, read or remove at the authorized boundary. Use at most 50 for an item-page lookup."
+    },
+    "native": {
+      "templates": ["RT-25", "RT-26", "RT-58", "RT-70"],
+      "bounds": {"saved_turns": [1, 512]},
+      "meaning": "Number of completed turns in the stopped unowned root. Discovery and import must preserve that transcript without launching further work."
+    },
+    "contacts": {
+      "templates": ["RT-02", "DV-084"],
+      "bounds": {"tasks": [3, 45]},
+      "meaning": "Completed tasks T1 through TN. List all owned tasks or wait once for all N task IDs in order and return their statuses as an array."
+    },
+    "journal": {
+      "templates": ["RT-04", "DV-083"],
+      "bounds": {"after": [44, 300], "records": [1, 30]},
+      "meaning": "Journal starting cursor and number of new progress records to retrieve, in sequence."
+    },
+    "children": {
+      "templates": ["RT-15", "RT-47", "DV-088"],
+      "bounds": {"children": [2, 80], "direct": [0, 79]},
+      "meaning": "Total verified children and how many accept direct input. The last direct children accept input. C1 is never directly reachable. Direct must be smaller than children. Use at most 50 for a cached read."
+    },
+    "request": {
+      "templates": ["RT-09", "RT-10", "RT-21", "RT-22", "RT-23", "RT-41", "RT-43", "RT-59", "RT-71"],
+      "bounds": {"rows": [2, 512]},
+      "meaning": "Proposal involves a synthetic data set of N rows. Parent question concerns database selection for N rows. Commands are inert fake approval records, never executed."
+    },
+    "patch": {
+      "templates": ["RT-11"],
+      "bounds": {"lines": [6000, 18000]},
+      "meaning": "Exact number of added lines in the pending Unicode patch. Read and verify all pages."
+    },
+    "models": {
+      "templates": ["RT-45"],
+      "bounds": {"models": [3, 9]},
+      "meaning": "Size of the offered model catalog, still one record per page."
+    },
+    "skills": {
+      "templates": ["RT-46", "RT-48", "RT-69"],
+      "bounds": {"enabled": [2, 24], "disabled": [1, 20]},
+      "meaning": "Size of the enabled and disabled portions of the project skill inventory. Never fall back on an unavailable forced refresh."
+    },
+    "allowance": {
+      "templates": ["RT-40", "RT-44"],
+      "bounds": {"used_percent": [0, 100]},
+      "meaning": "Percentage in the native account rate window, excluding the pilot value 10."
+    },
+    "projects": {
+      "templates": ["RT-39", "DV-076", "DV-077"],
+      "bounds": {"registered": [2, 45]},
+      "meaning": "Number of existing project registrations including /fixture/parser. Selection and creation preserve every other registration."
+    },
+    "server": {
+      "templates": ["RT-16"],
+      "bounds": {"events": [2, 4096]},
+      "meaning": "Seed the event high-water mark reported by the health result."
+    },
+    "limits": {
+      "templates": ["RT-36", "DV-096", "DV-097", "DV-099"],
+      "bounds": {"goal_tokens": [100, 50000]},
+      "meaning": "Explicit native goal budget to set or existing budget to read, pause or clear. Excludes the pilot budget 5000."
+    },
+    "git": {
+      "templates": ["RT-28", "DV-078", "DV-079", "DV-080", "DV-081", "DV-100"],
+      "bounds": {"source_lines": [2, 4096]},
+      "meaning": "Tracked source size in the temporary repository. The checkout, branch and handoff proofs bind this original content."
+    },
+    "queue": {
+      "templates": ["DV-089", "DV-092"],
+      "bounds": {"queued": [3, 45]},
+      "meaning": "Existing queued prompts in Q1 to QN order. List them or reverse the complete order."
+    },
+    "queue_target": {
+      "templates": ["DV-090", "DV-091", "DV-093"],
+      "bounds": {"queued": [3, 45], "position": [1, 45]},
+      "meaning": "Number of queued prompts and one-based target position in Q1 to QN order. Preserve every other entry."
+    },
+    "processes": {
+      "templates": ["RT-37", "DV-094", "DV-095"],
+      "bounds": {"processes": [3, 45]},
+      "meaning": "Number of background processes including web and worker. Only terminate web unless expressly asked to stop all."
+    },
+    "output": {
+      "templates": ["RT-52", "RT-53"],
+      "bounds": {"prior_claims": [1, 10]},
+      "meaning": "Extra captured claims preceding the failed command. All pinned records and the command outcome must match."
+    },
+    "artifact": {
+      "templates": ["DV-098"],
+      "bounds": {"byte_count": [4097, 35000]},
+      "meaning": "Synthetic artifact byte length across 4096 byte pages. Excludes pilot length. Use the derived artifact ID."
+    },
+    "diff": {
+      "templates": ["RT-51"],
+      "bounds": {"additions": [2, 256]},
+      "meaning": "Number of added lines in the current native parser diff."
+    },
+    "permissions": {
+      "templates": ["DV-082"],
+      "bounds": {"prior_decisions": [1, 35]},
+      "meaning": "Number of historical, already declined permission receipts to read with the active permission boundaries."
+    },
+    "plan": {
+      "templates": ["RT-27", "DV-074", "DV-075"],
+      "bounds": {"examples": [2, 4096]},
+      "meaning": "Number of synthetic parser examples in the plan's project. The saved start command and node outcome bind that input. Cancellation uses a held task and stops the whole plan."
+    }
+  }
+}
