@@ -70,9 +70,11 @@ class SendRouteTest(unittest.IsolatedAsyncioTestCase):
                             validate({**BASE, "mode": "delegate"}, schema)
                         continue
                     self.assertIn("mode=delegate", catalog["codex_subagents"]["description"])
-                    guidance = schema["properties"]["contract"]["description"]
-                    for phrase in ("no authority", "ttl_seconds", "60", "604800", "seconds"):
-                        self.assertIn(phrase, guidance)
+                    guidance = schema["properties"]["contract"]
+                    self.assertIn("Guidance only", guidance["description"])
+                    self.assertIn("32768 UTF-8 bytes", guidance["description"])
+                    for phrase in ("60", "604800", "seconds"):
+                        self.assertIn(phrase, guidance["properties"]["ttl_seconds"]["description"])
                     example, = (a for n, a in instruction_calls(instructions_for(profile))
                                 if n == "codex_send" and a.get("mode") == "delegate")
                     validate(example, schema)

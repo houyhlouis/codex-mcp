@@ -14,8 +14,13 @@ MCP_LEGACY_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 MCP_MODERN_VERSION = "2026-07-28"
 MCP_VERSIONS = (*MCP_LEGACY_VERSIONS, MCP_MODERN_VERSION)
 MCP_TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
-MCP_LEGACY_CATALOG_BUDGET = 40000  # Revisions without outputSchema
-MCP_MODERN_CATALOG_BUDGET = 54000
+# One compact tools/list result. Tests keep 400 bytes free after modern
+# metadata and check complete frames against a 64 KiB client reader.
+# The 0.6 repair increased local o200k_base estimates for Codex 0.180.0
+# tools + instructions from 7565 to 7847 (full) and 4348 to 4427 (core).
+# Real workflow token costs require separate provider measurements.
+MCP_LEGACY_CATALOG_BUDGET = 45056  # Revisions without outputSchema
+MCP_MODERN_CATALOG_BUDGET = 61440
 REQUIRED, OPTIONAL = "required", "optional"
 
 # Required failures must never trigger a fallback to weaker scope enforcement.

@@ -173,6 +173,7 @@ def present_failure(failure, profile):
     from .profiles import ToolProfile
 
     profile = ToolProfile(profile)
+    failure = without_guidance(failure, profile)
     error = failure["error"]
     code = error["code"]
     archive = organize_routes.failure(error, profile)
@@ -240,6 +241,19 @@ def task_snapshot(name, value, args):
             and (name != "codex_queue" or args is not None and args.get("action") == "start"))
 
 
+_PRIVATE_FIELDS = frozenset({"_requests_tail"})
+_RESPONSE_FIELDS = _PRIVATE_FIELDS | {"response_tool", "response_template"}
+_PROJECTION_FIELDS = _RESPONSE_FIELDS | {"next_reads", "continuation_warning"}
+
+
+def without_guidance(value, profile, *, keep_reads=False):
+    """Reserve only the current projection's own slots. Never descend into native payloads."""
+    hidden = _PRIVATE_FIELDS if profile.legacy else _RESPONSE_FIELDS if keep_reads else _PROJECTION_FIELDS
+    if hidden.isdisjoint(value):
+        return value
+    return {key: item for key, item in value.items() if key not in hidden}
+
+
 def native_listing(value):
     """Label native identities without changing the owner's original fields."""
     return {**{k: v for k, v in value.items() if k != "nextCursor"}, "source": "native",
@@ -253,10 +267,13 @@ def present_result(name, result, profile, args=None):
     Evidence, past operation arguments, native text and even stored claim errors
     can contain tool-shaped data. None of them is an instruction to the caller.
     """
-    from . import approval_routes, evidence_routes, organize_routes
+    from . import approval_routes, continuations, evidence_routes, organize_routes
     from .profiles import ToolProfile
 
     profile = ToolProfile(profile)
+    result = continuations.present(name, result, profile, args)
+    if result.get("ok") is False:
+        return result
     if (name in _OPTIONS and (isinstance(result.get("native_methods"), dict) if name == "codex_capabilities"
                              else isinstance(result.get("data"), list))):
         if not profile.legacy:

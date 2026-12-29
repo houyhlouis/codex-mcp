@@ -2,7 +2,7 @@
 
 import hashlib
 
-from . import catalog_guidance, catalog_routes, forms
+from . import approval_routes, catalog_guidance, catalog_routes, forms
 from .operation_arguments import arguments, check, legacy_operation_arguments
 from .operation_contracts import LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS, PENDING, compact_schema, integer, string
 from .profiles import ToolProfile
@@ -27,6 +27,10 @@ def request_summary(request):
             "proposal_revision", "proposal_hash", "status", "created_at", "revision", "content_redacted", "redaction_count",
             "person_review_required", "review_warning", "permission_summary", "decision_summary")
     summary = dict(request) if small else {k: request.get(k) for k in keys}
+    if not small and approval_routes.unverified_scope(request) and not approval_routes.unverified_scope(summary):
+        # The complete permission_view may be too large for the inbox. Keep
+        # its failed scope check even if an earlier summary said verified.
+        summary["scope_verified"] = False
     params = json_text(request.get("params", {}))
     summary.update(content_bytes=len(text.encode("utf-8")),
         proposal_bytes=len(json_text(request.get("params", {}).get("proposedChanges", [])).encode("utf-8")),
@@ -65,20 +69,23 @@ def request_detail(request, offset=None, limit=DETAIL_CHARS):
 def _descriptor(op, profile):
     name = op.name
     schema = compact_schema(op)
+    # Determine the scope of defaults once for all labels in this descriptor.
+    defaults = op.branch_defaults
+
+    def guidance(field):
+        return catalog_guidance.parameter(name, field, profile, branch_defaults=defaults)
+
     props = schema["properties"]
     for key, prop in props.items():
-        guidance = catalog_guidance.parameter(name, key, profile)
-        if guidance:
-            props[key] = {**prop, "description": guidance}
+        if text := guidance(key):
+            props[key] = {**prop, "description": text}
     if name == "codex_respond":
-        props["response"]["properties"]["decision"]["description"] = catalog_guidance.parameter(
-            name, "response.decision", profile)
+        props["response"]["properties"]["decision"]["description"] = guidance("response.decision")
     if name == "codex_events":
-        props["task_ids"]["items"] = {**props["task_ids"]["items"],
-            "description": catalog_guidance.parameter(name, "task_ids[]", profile)}
-    hints = op.annotations()
+        props["task_ids"]["items"] = {**props["task_ids"]["items"], "description": guidance("task_ids[]")}
     return {"name": name, "description": catalog_guidance.describe(name, profile),
-            "inputSchema": schema, **({"annotations": hints} if hints else {}), "outputSchema": output_schema(name, profile=profile)}
+            "inputSchema": schema, "annotations": op.annotations(),
+            "outputSchema": output_schema(name, profile=profile)}
 
 
 TOOLS = [_descriptor(op, "full") for op in PUBLIC_OPERATIONS.values()]
@@ -131,12 +138,12 @@ def tool_failure(exc, name, args):
     return failure
 
 
-def _option_result(name, result):
+def _option_result(name, result, args):
     """Never shorten a selectable value or drop a row behind a native cursor."""
     def fits(value):
         # Both current profiles add a discriminator. The v0.4 replies omit
         # it and the additional skill scope metadata.
-        return result_size(catalog_routes.present_result(name, value, ToolProfile.FULL)) <= RESULT_BUDGET
+        return result_size(catalog_routes.present_result(name, value, ToolProfile.FULL, args)) <= RESULT_BUDGET
 
     if fits(result):
         return result
@@ -212,12 +219,16 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         identity = {"pending_request_id" if pending else "operation_id": args["request_id"], "request_id_kind": "pending_request" if pending else "operation"}
     result = result_envelope(result, **identity)
     if name in ("codex_models", "codex_skills", "codex_capabilities"):
-        return _option_result(name, result)
+        return _option_result(name, result, args)
     # These owners have already committed a position to the returned rows.
     # Never truncate an opaque token or remove a row after that decision.
-    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request", "codex_history")
-            or name == "codex_sessions" and args.get("action") == "list"):
-        measured = catalog_routes.native_listing(result) if native_discovery else result
+    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request",
+                 "codex_history", "codex_get", "codex_status")
+            or name in ("codex_sessions", "codex_queue", "codex_terminals", "codex_projects", "codex_plans",
+                        "codex_worktrees") and args.get("action") in ("list", "inspect")):
+        legacy = child_snapshots or name == "codex_sessions" and not native_discovery
+        measured = catalog_routes.present_result(name, result,
+            ToolProfile.V04_FULL if legacy else ToolProfile.FULL, args)
         if result_size(measured) > RESULT_BUDGET:
             raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
         return result

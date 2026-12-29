@@ -12,6 +12,7 @@ from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.tools import TOOLS, result_envelope, tool_catalog
 from tests.mcp_wire import CATALOG_FIXTURE, capture_mcp_wire, message_shape, revision_fixture
+from tests.test_catalog_delivery import catalog_limit
 
 FIXTURES = Path(__file__).with_name("fixtures")
 
@@ -19,7 +20,7 @@ FIXTURES = Path(__file__).with_name("fixtures")
 class LegacyMCPContractTest(unittest.IsolatedAsyncioTestCase):
     def test_catalog_stays_within_revision_budgets(self):
         for version in MCP_VERSIONS:
-            budget = 54000 if version >= "2025-06-18" else 40000
+            budget = catalog_limit(version)
             with self.subTest(version=version):
                 self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog(version)})), budget)
 

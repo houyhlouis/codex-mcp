@@ -25,7 +25,7 @@ from codex_local_mcp.tools import BY_NAME, dispatch, validate
 from tests.contract_clients import route
 from tests.helpers import ControlledService
 from tests.native_wire import RecordingAppServer, wait_for
-from tests.test_catalog_delivery import listing
+from tests.test_catalog_delivery import field_schema, listing
 from tests.test_service import ServiceHarness
 
 try:
@@ -357,7 +357,7 @@ class AuditWorkflowTest(ServiceHarness):
                 self.assertEqual({k: old[3][k] for k in new[3]}, new[3])
         for _, _, name, _, schema in live:
             if name == "codex_events":
-                cursor = schema["properties"]["tasks_cursor"]
+                cursor = field_schema(schema, "tasks_cursor")
                 self.assertEqual((cursor["type"], cursor["minLength"], cursor["maxLength"]), ("string", 1, 2048))
                 self.assertIn("tasks_next_cursor", cursor["description"])
         self.assertEqual(rejected, {p: expected["cases_per_revision"][p.base] * len(MCP_VERSIONS)

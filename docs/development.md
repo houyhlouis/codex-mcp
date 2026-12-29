@@ -55,6 +55,38 @@ Restricted sandboxes must allow local Unix sockets and subprocesses for the IPC 
 
 To reproduce the offline `v0.5.0` freeze, run `python -m scripts.audit_v050 --output NEW_DIRECTORY --controls --codex /absolute/path/to/codex --glama DIRECTORY_OF_SAVED_HTML` on Python `3.11+` with `jsonschema>=4.20,<5` from a current checkout that contains `scripts/audit_v050` and pinned commit `b8c5ae97be146649605d107f898bb7dc01de24ae` in its history, because the script extracts the old source tree internally and a detached `v0.5.0` checkout alone lacks this new script. Optional `--controls` repeats the historical `v3` scripted controls, `--codex` uses `0.180.0` with a synthetic loopback provider to capture client projections, and `--glama` reads previously saved `schema.html` and `29` `codex_*.html` pages. The command does not run model inference or request a registry rescan. Compare the output with `tests/fixtures/audit-v0.5.0`, noting that timestamps and raw page digests can change.
 
+### 2026-12-29 `0.6.0` same-name repair checkpoint
+
+This archived checkpoint records the verified transport measurements for the `2026-12-29` `0.6.0` same-name repair (`full` `29` tools, `core` `16` tools) against historical `v0.5.0`, and may be compared with later release snapshots. Historical `v0.5.0` tables below remain bound to their original dates and labels. Payloads grew to preserve dependencies, improve effect and branch guidance, and add scope-safe `next_reads`, while server instructions shrank. Delivery remains one deterministic `tools/list` page before login, with limits raised from `40,000` (text-only) and `54,000` (modern) to `45,056` and `61,440` to retain at least `400` modern reserve bytes (`404` bytes spare on `full`).
+
+| Metric | Historical `v0.5.0` | `0.6.0` repair checkpoint |
+|---|---:|---:|
+| Text-only `tools/list` bytes (`2024-11-05, 2025-03-26`, `full` / `core`) | `36,928` / `19,256` | `42,414` / `21,869` |
+| Standard `tools/list` bytes (`2025-06-18, 2025-11-25`, `full` / `core`) | `53,414` / `29,564` | `60,887` / `33,784` |
+| Modern `tools/list` bytes incl. metadata (`2026-07-28`, `full` / `core`) | `53,563` / `29,713` | `61,036` / `33,933` |
+| Separate server instructions bytes (`full` / `core`) | `6,093` / `4,446` | `2,529` / `2,074` |
+| Local `tiktoken` `0.12.0` `o200k_base` Codex `0.180.0` projection (`full`, tools + instructions) | `7,565` | `7,848` (`+283`, `7,253` + `595`) |
+| Local `tiktoken` `0.12.0` `o200k_base` Codex `0.180.0` projection (`core`, tools + instructions) | `4,348` | `4,428` (`+80`, `3,946` + `482`) |
+| Modern `full` peak Python allocation (bytes) / p50 / p95 (ms) | `481,313` / `3.630` / `5.081` | `456,510` / `3.499` / `5.443` |
+| Modern `core` peak Python allocation (bytes) / p50 / p95 (ms) | `383,290` / `3.725` / `4.690` | `374,714` / `4.474` / `5.748` |
+| Reference TDQS `0.1.0` lint missing annotations / overlap warnings (`full` / `core`) | `20/8` / `4/2` | `0/0` / `4/2` |
+
+- Byte counts are compact `tools/list` results before the JSON-RPC envelope. Top-level input descriptions cover `187/187` (`full`) and `100/100` (`core`), with `full` nested descriptions covering `23` plan, `16` delegation, and `5` budget fields. Visible `readOnlyHint` appears on every tool and `destructiveHint` on writers, with closed-world hints for local-only tools and conservative default `false` idempotent and open-world `true` otherwise. Hints never grant authority.
+- Both profiles were exercised with real Codex CLI `0.180.0`, MCP Python SDK `1.26.0`, `1.30.0`, and `2.4.1` (test extension for `v2`), a loopback synthetic provider, and the fake inner backend. Local `tiktoken` counts carry no provider or billing measurement.
+- Timing and memory come from `101` paired samples per profile and revision on the same Linux Python `3.11.18` host (shared-host observation). Both peaks are lower, `full` median is lower, both p95s are slightly higher, and all `10` paired profiles and revisions stayed within planned margins, so no optimization claim is made. An earlier concurrent run missed the `2024-11-05` `core` p95 allowance (`+14.035` ms), so avoidable repeated per-field work was removed without caching before the quieter rerun (`+1.566` ms), with no speedup claim.
+- Two independent reviews evaluated tool choice from summaries alone, with no claim of measured model routing, and concerns were fixed. Glama browser Inspector `1.0.0` (Chromium `161.0.8219.4` via Playwright `1.66.1`) ran `8` local `2025-11-25` sessions covering simulated direct and proxy request shapes across both profiles and both versions. Every name and summary rendered, and both `tools/list` responses and initialization matched wire data. No live service transport claim or hosted registry check exists for `0.6.0`.
+- Reference TDQS `0.1.0` lint reported no hard flags or errors. No paid calls ran, and no published score or selection claim is made.
+
+To build offline, release-ineligible diagnostic treatment bundles (`v0.4`, `v0.5`, annotations-only, descriptions-only, and repaired `full` and `core`, with no inferred scores, no model, and no live provider), run `scripts.quality.treatments` with `jsonschema>=4.20,<5` and the optional pinned reference development dependencies described in [`scripts/quality/reference.py`](../scripts/quality/reference.py), where `NEW_DIRECTORY` is the preceding `scripts/benchmark_catalog.py` output. A lexical benchmark over `name` and `description` only using fixed BM25 (`k1=1.5`, `b=0.75`) on the `62` common executable historical prompts recorded rank 1 / top 3 / top 5 and MRR (mean reciprocal rank) of `31/46/52` (`0.644`) for `v0.4`, `28/40/46` (`0.586`) for `v0.5` and annotations-only, and `31/47/51` (`0.656`) for descriptions-only and the same-name repair. Improved search retrieval does not establish model selection accuracy, and these lexical figures stay independent of paid evidence.
+
+Optional developer reproduction commands download public Inspector UI assets only, make no remote server connections, and use no credentials. `check_inspector.py` requires Python Playwright and Chromium installed in an optional development environment and runs public asset GETs against a local fixture with no account.
+
+```bash
+python scripts/benchmark_catalog.py --baseline TRUSTED_V050_DIRECTORY --candidate . --samples 101 --codex ABSOLUTE_CODEX_0_180_0 --output NEW_DIRECTORY
+python scripts/check_inspector.py --v05 TRUSTED_V050_DIRECTORY --out NEW_DIRECTORY
+python -m scripts.quality.treatments --benchmark NEW_DIRECTORY --wheel WHEEL --out TREATMENTS_DIR
+```
+
 ### 2026-12-24 synthetic evidence-index and paging probe comparison
 
 These measurements come from isolated synthetic Linux probes on `2026-12-24` with no model inference and no production latency claim. They compare released `v0.4.0` (`55498873463dc6eb97123da183c8c443ac9b612a`) with the unreleased `0.5.0` candidate measured at Stage 4 commit `4df065d5f6303f6fa80f78882b88f24ce9f34943`. Shared-host timings are observational. Keep these figures separate from earlier baseline comparisons, external Glama records, and model evaluations.

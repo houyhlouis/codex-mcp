@@ -17,6 +17,7 @@ from codex_local_mcp.contract import MCP_MODERN_VERSION
 from codex_local_mcp.operation_arguments import check
 from codex_local_mcp.operation_contracts import OPERATIONS, PUBLIC_ROUTES
 from codex_local_mcp.profiles import ToolProfile, catalog_for
+from codex_local_mcp.result_contracts import SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import ERROR_RESULT, RESULT_VERSION, TOOLS, validate
 from tests.helpers import temp_root
@@ -125,6 +126,24 @@ def descriptors(profile):
 def example_shape(value, profile=ToolProfile.FULL):
     """Explicit non-argument shapes; no general JSON-object exemption."""
     if isinstance(value, dict):
+        if set(value) == {"next_reads"} and not ToolProfile(profile).legacy:
+            # The usage guide shows part of one default journal page. The
+            # fragment must preserve that task, cursor, filters and limits.
+            args = {"task_id": PLACEHOLDERS["TASK"], "after": 12, "view": "default",
+                    "include_descendants": True, "limit": 100, "requests_limit": 50}
+            reads = value["next_reads"]
+            if reads != [{"tool": "codex_events", "arguments": args, "unit": "sequence"}]:
+                return None
+            try:
+                schema = output_schema("codex_events", profile=profile, expanded=True)
+                validate(reads, schema["anyOf"][0]["properties"]["next_reads"], "next_reads")
+                actual = reads[0]["arguments"]
+                validate(actual, descriptors(profile)["codex_events"]["inputSchema"])
+                operation, values = frontend_call("codex_events", actual, profile)
+                check(OPERATIONS[operation], values)
+            except BridgeError:
+                return None
+            return "journal continuation"
         if set(value) == {"mcpServers"} and isinstance(value["mcpServers"], dict) and value["mcpServers"]:
             for name, config in value["mcpServers"].items():
                 if (not name or not isinstance(config, dict) or set(config) - {"command", "args", "env"}
@@ -158,8 +177,14 @@ def check_json(body, profile=ToolProfile.FULL, *, name=None):
     def reject_constant(value):
         raise ValueError(f"Non-finite JSON value {value}")
 
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Duplicate JSON field")
+        return fields
+
     try:
-        value = json.loads(body, parse_constant=reject_constant)
+        value = json.loads(body, parse_constant=reject_constant, object_pairs_hook=unique_fields)
     except ValueError as exc:
         return f"Invalid JSON: {exc}"
     value = replace_placeholders(value)
@@ -384,6 +409,9 @@ ROLE = re.compile(
 INVENTORY = re.compile(
     r"\s*(?:alone\s+)?(?:also\s+)?(?:retains?|retaining|exposes|lists?|仅?保留|公开|提供)?"
     r"\s*(?:standalone|独立的)?[\s(（:：]*(?:codex_\w+\s*(?:,\s*(?:and\s*)?|and|、|和|与)\s*)*", re.I)
+HEALTH_FIELDS = re.compile(
+    r'`view:\s*"health"`[^`]*?(?:\breturns?\b|返回)\s*'
+    r'(?:`\w+`\s*(?:\([^)]*\)|（[^）]*）)?\s*(?:[,，、]\s*(?:and\s+)?|和\s*))*$', re.I)
 
 
 def reference_known(name, line, start, profile):
@@ -400,7 +428,14 @@ def reference_known(name, line, start, profile):
             if labels and column in (1, 3) and len(cells) == 6:
                 return all(name in descriptors(label) for label in labels)
     boundary = r"(?<=\.)\s+|[。；;|]"
-    before = re.split(boundary, line[:start])[-1].replace("`", "").replace("--tool-profile ", "")
+    clause = re.split(boundary, line[:start])[-1]
+    # Only standalone field names in a health result list can use the
+    # status output vocabulary. Tool inventories and calls stay separate.
+    if (name in SUCCESS_SCHEMAS["codex_status"]["properties"] and not ToolProfile(profile).legacy
+            and line.startswith(f"`{name}`", start) and HEALTH_FIELDS.search(clause)
+            and not (set(TOOL.findall(clause)) - {"codex_status"})):
+        return True
+    before = clause.replace("`", "").replace("--tool-profile ", "")
     roles = list(ROLE.finditer(before))
     role = roles[-1] if roles else None
     if role and role["current"]:
@@ -686,6 +721,21 @@ class DocumentationContractTest(unittest.TestCase):
                 self.assertEqual(invalid(source), [])
                 self.assertEqual(invalid(source.replace(correct, wrong)), [wrong])
 
+    def test_health_version_field_does_not_become_a_tool(self):
+        for profile in ToolProfile:
+            for source in ('`codex_status` `view: "health"` returns `bridge_version` (package), `codex_version`.',
+                           '使用 `view: "health"`（默认），它会返回 `bridge_version`（当前版本）、`codex_version`。'):
+                with self.subTest(profile=profile, source=source):
+                    start = source.index("`codex_version`")
+                    self.assertEqual(reference_known("codex_version", source, start, profile), not profile.legacy)
+                    self.assertFalse(reference_known("codex_typo", source.replace("codex_version", "codex_typo"),
+                                                     start, profile))
+            for prefix in ("Call ", '`view: "limits"` returns ', '`codex_get` `view: "health"` returns ',
+                           '`view: "health"` returns `bridge_version`. Call '):
+                self.assertFalse(reference_known("codex_version", prefix + "`codex_version`", len(prefix), profile))
+            call = '{"name":"codex_version","arguments":{}}'
+            self.assertEqual(check_json(call, profile), f"Unknown tool `codex_version` on {profile}")
+
     def test_plan_examples_use_the_selected_broker_contract(self):
         node = {"id": "a", "action": "start", "target": {"project_id": "P"}, "prompt": "Inspect"}
         spec = {"version": 1, "name": "review", "nodes": [node]}
@@ -780,6 +830,29 @@ class DocumentationContractTest(unittest.TestCase):
                 {"result_version": 1, "ok": False, "error": {}}, {"result_version": 99, "ok": True}, {"example": "..."}):
             with self.subTest(value=value):
                 self.assertIsNotNone(check_json(json.dumps(value)))
+
+    def test_journal_fragment_rejects_changed_scope_units_and_embedded_authority(self):
+        args = {"task_id": "TASK", "after": 12, "view": "default",
+                "include_descendants": True, "limit": 100, "requests_limit": 50}
+        read = {"tool": "codex_events", "arguments": args, "unit": "sequence"}
+        body = json.dumps({"next_reads": [read]})
+        for profile in ToolProfile:
+            with self.subTest(profile=profile):
+                self.assertEqual(check_json(body, profile) is None, not profile.legacy)
+                self.assertIsNotNone(check_json(body, profile, name="codex_events"))
+        for change in ({"task_id": "other"}, {"after": 11}, {"after": 12.0}, {"event_offset": 0},
+                       {"include_descendants": False}, {"include_descendants": 1}, {"view": "outcome"},
+                       {"limit": 200}, {"requests_limit": 51}, {"response": {"decision": "accept"}}):
+            with self.subTest(change=change):
+                bad = {**read, "arguments": {**args, **change}}
+                self.assertIsNotNone(check_json(json.dumps({"next_reads": [bad]})))
+        for reads in ([], [read, read], [None], [dict(read, tool="codex_respond")],
+                      [dict(read, grant=True)], [dict(read, unit="characters")],
+                      [dict(read, arguments={"task_id": "TASK", "after": 12})]):
+            with self.subTest(reads=reads):
+                self.assertIsNotNone(check_json(json.dumps({"next_reads": reads})))
+        self.assertIsNotNone(check_json(json.dumps({"next_reads": [read], "approve": True})))
+        self.assertIsNotNone(check_json(body.replace('"tool":', '"tool": "codex_respond", "tool":')))
 
     def test_fences_comments_and_inline_code_do_not_create_links(self):
         source = '<!-- [bad](absent) -->\n```text\n[bad](absent)\n```\n   ```json\n{"task_id":"TASK"}\n   ```\n`[bad](absent)`\n[good](README.md)\n'

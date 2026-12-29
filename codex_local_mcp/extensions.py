@@ -1670,7 +1670,7 @@ class ExtendedControls:
                                   "force_reload": force_reload})
 
     async def usage(self):
-        await self.ensure_backend()
+        await self.ensure_backend(passive=True)
         return self.safe_payload(await self.backend.call("account/rateLimits/read", {}))
 
     async def diff(self, task_id):

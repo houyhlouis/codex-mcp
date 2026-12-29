@@ -9,6 +9,11 @@
 ### 新增功能
 
 - 为 `server.py serve` 新增 `--task-mode {auto,acknowledgment}`（默认 `auto`）。当调用方代理需要立即获得桥接任务 `id` 并亲自回答 `ask_parent`，而不能被自动创建的 MCP Tasks 句柄阻塞等待时，请使用 `python3 server.py serve --task-mode acknowledgment`。该选项仅影响新受理的调用，已有 Tasks 句柄仍可继续使用。
+- 在受支持的标准 `full` 和 `core` 响应上新增桥接服务生成的续查与审批投影。部分已完成的分页页面可能附带可选的 `next_reads`（含 `tool`、`arguments` 和 `unit`，`unit` 取自 `cursor`、`records`、`sequence`、`characters`、`bytes` 或 `outcome`）。返回条目本身既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_worktrees` `action: "inspect"` 可能核对本地状态，`codex_evidence` `view: "result"` 可能触发预算记账），执行精确返回参数前须先核对原始范围、效果与授权。页面不完整时会改为返回 `continuation_warning` 而绝不猜测。已核验的待处理摘要除被动 `detail_tool` 和 `detail_arguments` 外（末页 `details` 会省略 `detail_arguments`），还会按请求类型附带 `response_tool`（`codex_respond`）以及刻意包含无效空占位符的 `response_template`，差异响应会返回 `view: "diff"`。
+
+### 变更内容
+
+- 更新标准 `full`（`29` 个工具）与 `core`（`16` 个工具）的工具描述、嵌套字段指引和仅限分支的默认值，并将启动指令缩短为 `full` `2,529` 字节和 `core` `2,074` 字节。登录前仍采用单个确定性 `tools/list` 页面交付，上限由 `40,000` 和 `54,000` 提升至 `45,056`（纯文本）和 `61,440`（新版，`full` 为 `61,036` 字节，预留 `404` 字节），以保留依赖关系、完善效果与分支指引并新增保持作用域安全的 `next_reads`。标准调用拒绝其他分支的显式字段（即使取值等于默认值），`codex_events` `view: "outcome"` 拒绝传入 `after`、`event_seq` 和 `event_offset`（即使为零，并在 `details.omit_fields` 中列出）。计划提示词与紧凑 JSON 规范上限仍按含转义的 UTF-8 字节计量。历史 `0.5.x` 兼容工具集保持不变。
 
 ### 问题修复
 

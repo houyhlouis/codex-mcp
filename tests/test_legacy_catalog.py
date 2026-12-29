@@ -19,7 +19,7 @@ from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
 from tests.helpers import install_fake_codex, read_fake_history, stop_test_broker, temp_root, write_config
-from tests.test_catalog_delivery import compact
+from tests.test_catalog_delivery import catalog_limit, compact
 from tests.test_mcp_errors import call
 from tests.test_mcp_modern import FORM_CAPS
 
@@ -55,18 +55,21 @@ class ProfileTransportTest(unittest.IsolatedAsyncioTestCase):
         process = await self.launch("serve", "--tool-profile", profile)
         modern = version == MCP_MODERN_VERSION
 
-        async def request(method, **params):
+        async def request(method, *, request_id=None, **params):
             if modern:
                 params.update(_meta={META_VERSION: version, META_CAPABILITIES: FORM_CAPS})
-            message = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
+            message = {"jsonrpc": "2.0", "id": request_id or method, "method": method, "params": params}
             process.stdin.write(compact(message) + b"\n")
             await process.stdin.drain()
             raw = await process.stdout.readline()
             self.assertTrue(raw)
             frame = json.loads(raw)
-            self.assertEqual(frame["id"], method)
+            self.assertEqual(frame["id"], message["id"])
             if method == "tools/list":
-                self.assertEqual(raw, compact(frame) + b"\n")
+                # The single-page result uses compact encoding. A rejected
+                # cursor still receives an ordinary JSON-RPC error.
+                expected = compact(frame) if "result" in frame else json.dumps(frame, ensure_ascii=False).encode()
+                self.assertEqual(raw, expected + b"\n")
                 self.assertLessEqual(len(raw), 64 * 1024)
             return frame
 
@@ -83,6 +86,12 @@ class ProfileTransportTest(unittest.IsolatedAsyncioTestCase):
                     process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
                 self.assertEqual(server, {"name": "codex-local-mcp", "version": __version__})
                 listing = await request("tools/list")
+                refused = await request("tools/list", request_id="cursor", cursor="no-second-page")
+                self.assertEqual(refused["error"]["code"], -32602)
+                self.assertEqual(error_code(refused), "invalid_arguments")
+                self.assertNotIn("result", refused)
+                repeated = await request("tools/list", request_id="repeat")
+                self.assertEqual(repeated, {**listing, "id": "repeat"})
                 if profile.endswith("core"):
                     hidden = await request("tools/call", name="codex_review", arguments={"task_id": "T", "operation_id": "K"})
                     self.assertEqual(error_code(hidden), "tool_not_in_profile")
@@ -116,7 +125,9 @@ class ProfileTransportTest(unittest.IsolatedAsyncioTestCase):
                     instructions, result = await self.stdio(version, profile)
                     self.assertFalse(self.state.exists())
                     self.assertNotIn("nextCursor", result)
-                    capacity = 40000 if version < "2025-06-18" else 54000
+                    capacity = catalog_limit(version)
+                    if profile in LEGACY:
+                        capacity = 40000 if version < "2025-06-18" else 54000
                     self.assertLessEqual(len(compact(result)), capacity)
                     if version == MCP_MODERN_VERSION:
                         self.assertGreaterEqual(capacity - len(compact(result)), 400)

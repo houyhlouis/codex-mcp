@@ -12,6 +12,7 @@ from . import approval_routes, approvals, authority, decisions, execution_recove
 from .execution_results import acknowledged_turn, check_receipt, terminal_projection
 from .lifecycle import TERMINAL
 from .mcp_presentation import review_form, review_notice
+from .profiles import ToolProfile
 from .security import BridgeError
 from .tools import (arguments, dispatch, result_envelope, error_envelope, tool_result, encoded_size, RESULT_BUDGET,
                     pending_review, request_summary)
@@ -468,7 +469,8 @@ class ProtocolTasks:
                 result["inputRequests"] = issued
             result["statusMessage"] = self.waiting_message(record, details, issued, more)
             # Reserve the longest public proposal links plus server metadata.
-            if encoded_size(approval_routes.protocol(result, approval_routes.BUDGET_PROFILE)) <= RESULT_BUDGET - 2048:
+            if all(encoded_size(approval_routes.protocol(result, profile)) <= RESULT_BUDGET - 2048
+                   for profile in ToolProfile):
                 break
         if bindings != record["inputs"] or status != record["state"]:
             record = update_execution(self.store, record["id"], {"state": status, "inputs": bindings},

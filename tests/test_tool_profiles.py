@@ -67,11 +67,15 @@ def compare_profiles(test, full, core):
             test.assertEqual(descriptor["inputSchema"]["properties"]["source"]["enum"], ["bridge", "native"])
             test.assertIs(other["annotations"]["openWorldHint"], False)
             test.assertIs(other["annotations"]["readOnlyHint"], True)
-            for key in ("view", "limit"):
-                test.assertEqual(props[key], descriptor["inputSchema"]["properties"][key])
+            full_props = descriptor["inputSchema"]["properties"]
+            test.assertEqual(props["limit"], full_props["limit"])
+            # Bridge-only core can safely publish a default view. In full
+            # the same annotation would be invalid on a native listing.
+            test.assertNotIn("default", full_props["view"])
+            test.assertEqual(props["view"], {**full_props["view"], "default": "default"})
             if "outputSchema" in descriptor:
                 bridge = other["outputSchema"]["anyOf"][0]
-                test.assertEqual(set(bridge["properties"]), {"source", "tasks", "next_cursor", "ok"})
+                test.assertEqual(set(bridge["properties"]), {"source", "tasks", "next_cursor", "next_reads", "ok"})
                 test.assertEqual(bridge["not"], {"required": ["sessions"]})
                 test.assertIn("sessions", descriptor["outputSchema"]["anyOf"][0]["properties"])
                 # The error envelope and version fields are unchanged. The
@@ -79,12 +83,14 @@ def compare_profiles(test, full, core):
                 descriptor["outputSchema"]["anyOf"][0] = {
                     "required": ["source", "tasks", "next_cursor"],
                     "properties": {"ok": {"const": True}, "source": {"const": "bridge"},
-                                   "tasks": {"type": "array"}, "next_cursor": {"type": ["string", "null"]}},
+                                   "tasks": {"type": "array"}, "next_cursor": {"type": ["string", "null"]},
+                                   "next_reads": {"type": "array", "items": {"type": "object",
+                                                  "required": ["tool", "arguments", "unit"]}}},
                     "not": {"required": ["sessions"]}}
             descriptor["annotations"] = {"readOnlyHint": True, "openWorldHint": False}
             descriptor["inputSchema"] = {"type": "object", "additionalProperties": False,
                 "properties": {"source": {"enum": ["bridge"], "default": "bridge", "description": "Bridge tasks"},
-                               "view": descriptor["inputSchema"]["properties"]["view"],
+                               "view": {**full_props["view"], "default": "default"},
                                "cursor": {"type": "string", "minLength": 1, "maxLength": 2048,
                                           "description": "Same scope next_cursor"},
                                "limit": descriptor["inputSchema"]["properties"]["limit"]}}

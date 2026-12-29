@@ -110,12 +110,18 @@ async def main():
             return ElicitResult(action="accept", content={"decision": "accept"})
 
         timeout = timedelta(seconds=30)
+        core = params.model_copy(update={"args": [*params.args, "--tool-profile", "core"]})
+        async with stdio_client(core) as (read, write):
+            async with ClientSession(read, write, timeout) as session:
+                init = await session.initialize()
+                assert init.protocolVersion == "2025-11-25"
+                check_catalog(await session.list_tools(), init.protocolVersion, "core", init.instructions)
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write, timeout, elicitation_callback=elicit) as session:
                 init = await session.initialize()
                 assert init.protocolVersion == "2025-11-25"
                 assert init.serverInfo.name == "codex-local-mcp" and init.capabilities.tools.listChanged is False
-                check_catalog(await session.list_tools(), init.protocolVersion, "full")
+                check_catalog(await session.list_tools(), init.protocolVersion, "full", init.instructions)
                 await check_lazy_start(session, config)
                 await check_tool_errors(session, "codex_unknown", "invalid_arguments")
                 skills = await prepare_project(session, project)
@@ -131,9 +137,16 @@ async def main():
                         assert not {"kind", "enabled_skills", "scope", "force_reload"} & old_skills.keys()
                         assert old_skills["data"][0]["skills"][0]["name"] == skills[0]
                         replay = body(await legacy.call_tool("codex_start", {**start, "request_id": "sdk-start"}), "codex_start")
-                        pending = [{**row, "detail_tool": "codex_review_request", "detail_arguments": {
-                            "mode": "details", "pending_request_id": row["pending_request_id"]}}
-                            for row in task["pending_requests"]]
+                        pending = []
+                        for summary in task["pending_requests"]:
+                            row = summary.copy()
+                            identity = row["pending_request_id"]
+                            assert row["kind"] == "command_approval"
+                            assert row.pop("response_tool") == "codex_respond"
+                            assert row.pop("response_template") == {
+                                "pending_request_id": identity, "response": {"decision": None}}
+                            pending.append({**row, "detail_tool": "codex_review_request", "detail_arguments": {
+                                "mode": "details", "pending_request_id": identity}})
                         assert replay == {**task, "pending_requests": pending}
                         await check_review(legacy, task["id"], reviewed, explicit=False)
                         await check_saved_history(session, config, task, reader=legacy, deferred=False)
@@ -150,11 +163,11 @@ async def main():
                 await check_organization(session, task)
                 ids = {"task_id": task["id"], "operation_id": "sdk-invalid-review"}
                 await check_invalid_arguments(session, "codex_review", {**ids, "commit": "a" * 40}, "commit", ids)
-        core = params.model_copy(update={"args": [*params.args, "--tool-profile", "core"]})
         async with stdio_client(core) as (read, write):
             async with ClientSession(read, write, timeout) as session:
-                assert (await session.initialize()).protocolVersion == init.protocolVersion
-                check_catalog(await session.list_tools(), init.protocolVersion, "core")
+                resumed = await session.initialize()
+                assert resumed.protocolVersion == init.protocolVersion
+                check_catalog(await session.list_tools(), init.protocolVersion, "core", resumed.instructions)
                 await check_options(session, project, task["id"])
                 await check_tool_errors(session, "codex_review", "tool_not_in_profile")
                 await check_tool_errors(session, "codex_organize", "tool_not_in_profile")

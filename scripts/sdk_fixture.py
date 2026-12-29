@@ -18,6 +18,7 @@ from mcp import StdioServerParameters
 from mcp.client.stdio import get_default_environment
 
 from codex_local_mcp.config import load_config
+from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_contracts import effective_hints
 from codex_local_mcp.profiles import CORE_TOOLS, ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import ERROR_RESULT, output_schema
@@ -25,6 +26,7 @@ from codex_local_mcp.security import private_dir
 from codex_local_mcp.tools import BY_NAME
 from tests.helpers import install_fake_codex, read_fake_history, write_config, stop_test_broker, temp_root
 from tests.test_history_reads import command, image, pictures
+from tests.test_input_guidance import rich
 
 
 EVIDENCE_BYTES = "# 雪\nprint('fixture')\n".encode()
@@ -83,13 +85,15 @@ async def start_shared_broker(server):
     return json.loads(result.stdout)["pid"]
 
 
-def check_catalog(response, protocol, profile):
+def check_catalog(response, protocol, profile, instructions):
+    assert instructions == instructions_for(profile)
+    assert "nextCursor" not in response.model_dump(by_alias=True, exclude_unset=True)
     tools = [tool.model_dump(by_alias=True, mode="json", exclude_unset=True) for tool in response.tools]
+    assert len(tools) == (16 if profile == "core" else 29)
     assert {tool["name"] for tool in tools} == set(CORE_TOOLS if profile == "core" else BY_NAME)
     assert tools == catalog_for(protocol, profile)
     for tool in tools:
-        # Keep the expected policy independent of the generator. Only the
-        # all-default combination can omit annotations on the SDK wire.
+        # Explicit effects must survive the actual SDK wire/model round trip.
         short = tool["name"].removeprefix("codex_")
         passive = short in ("status", "options", "list", "get", "events", "history", "requests")
         destructive = short not in ("projects", "fork")
@@ -97,7 +101,9 @@ def check_catalog(response, protocol, profile):
         assert effective_hints(tool.get("annotations")) == {
             "readOnlyHint": passive, "destructiveHint": destructive,
             "openWorldHint": open_world, "idempotentHint": False}, short
-        assert ("annotations" in tool) == (passive or not destructive or not open_world), short
+        assert tool["annotations"]["readOnlyHint"] is passive, short
+        if not passive:
+            assert tool["annotations"]["destructiveHint"] is destructive, short
         schema = tool["inputSchema"]
         assert "request_id" not in schema["properties"]
         Draft202012Validator.check_schema(schema)
@@ -105,8 +111,11 @@ def check_catalog(response, protocol, profile):
         # Validate the schema after the real SDK's wire/model round trip.
         # Every branch, including local references, must still be usable.
         inputs = Draft202012Validator(schema)
-        for selector, choice in ToolProfile(profile).operations[tool["name"]].choices.items():
+        op = ToolProfile(profile).operations[tool["name"]]
+        for selector, choice in op.choices.items():
             inputs.validate(choice.example)
+            for args in rich(op, choice):
+                inputs.validate(args)
             assert not inputs.is_valid(choice.negative), (tool["name"], selector, choice.negative)
         if short == "events":
             for args in ({"event_offset": 1}, {"event_offset": 1, "event_seq": 0}):

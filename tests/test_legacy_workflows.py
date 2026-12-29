@@ -75,6 +75,10 @@ class LegacyWorkflowTest(unittest.IsolatedAsyncioTestCase):
                             expected = examples[name]
                             if name == "codex_send":
                                 request, = expected["pending_requests"]
+                                if not legacy:
+                                    request = {**request, "response_tool": "codex_respond", "response_template": {
+                                        "pending_request_id": request["pending_request_id"],
+                                        "response": {"answers": {"<each question ID>": {"answers": []}}}}}
                                 expected = {**expected, "pending_requests": [{**request,
                                     "detail_tool": "codex_review_request" if legacy else "codex_requests",
                                     "detail_arguments": {"mode" if legacy else "view": "details",

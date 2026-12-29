@@ -31,7 +31,8 @@ class EvidenceVariantTest(unittest.TestCase):
         page = {"id": "T", "status": "completed"}
         common = {"task_id": "T", "turn_id": "U", "next_offset": None}
         replies = {
-            "diff": {"task_id": "T", "turn_id": "U", "diff_turn_id": "U", "diff": "", "files": [], "source": "events"},
+            "diff": {"view": "diff", "task_id": "T", "turn_id": "U", "diff_turn_id": "U",
+                     "diff": "", "files": [], "source": "events"},
             "result": {**page, "view": "result", "result": {**common, "result_id": "R",
                         "evidence_completeness": {"complete": True, "gaps": []}}},
             "artifact": {**page, "view": "artifact", "artifact": {**common, "artifact_id": "A", "offset": 0}},
@@ -40,7 +41,7 @@ class EvidenceVariantTest(unittest.TestCase):
             valid = result_envelope({**fields, "future_extension": ["allowed"]})
             check_result(name, valid)
             invalid = [{**valid, "view": view} for view in ("diff", "result", "artifact", "permissions", False, None)
-                       if kind == "diff" or view != kind]
+                       if view != kind]
             if "view" in valid:
                 invalid.append({k: v for k, v in valid.items() if k != "view"})
             # Each conflicting payload is well formed on its own.

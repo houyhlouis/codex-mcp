@@ -23,21 +23,22 @@ from tests.test_tool_profiles import CORE_NAMES, FULL_NAMES, compare_profiles
 FIXTURES = Path(__file__).with_name("fixtures")
 ARCHIVE = FIXTURES / "audit-v0.4.0"
 
-# Production result bytes with the current compact writer, including modern
-# metadata. Historical default-separator measurements stay in the audit tests.
-RESULT_BYTES = {
-    "full": (36928, 53414, 53563),
-    "core": (19256, 29564, 29713),
-    "v0.4-full": (34615, 49177, 49326),
-    "v0.4-core": (17550, 25440, 25589),
-}
-# Tools, inputs, described inputs, UTF-8 instruction bytes.
+# Independent delivery policy. Count only the result toward the catalog
+# budget, including the modern metadata. Also constrain the complete frame.
+TEXT_LIMIT, STRUCTURED_LIMIT = 45056, 61440
+INSTRUCTION_LIMITS = {"full": 3000, "core": 2200}
+
+# Tools, inputs, described inputs. The archived profiles retain their text.
 DISCOVERY = {
-    "full": (29, 187, 187, 6093),
-    "core": (16, 100, 100, 4446),
-    "v0.4-full": (34, 206, 124, 3246),
-    "v0.4-core": (17, 102, 60, 1841),
+    "full": (29, 187, 187),
+    "core": (16, 100, 100),
+    "v0.4-full": (34, 206, 124),
+    "v0.4-core": (17, 102, 60),
 }
+
+
+def catalog_limit(version):
+    return TEXT_LIMIT if version < "2025-06-18" else STRUCTURED_LIMIT
 
 
 def compact(value):
@@ -136,10 +137,12 @@ def retained_fields(archive, current):
 class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
     async def test_one_complete_frame_preserves_frozen_shapes_except_optional_review_mode(self):
         # The immutable audit references this test by name.
-        self.assertEqual(set(RESULT_BYTES), set(ToolProfile))
+        self.assertEqual(set(DISCOVERY), set(ToolProfile))
         for profile in ToolProfile:
             fixture = ARCHIVE / f"tools-list-{profile.base}.json" if profile.legacy else FIXTURES / CATALOG_FIXTURE
             pinned = json.loads(fixture.read_bytes())["tools"]
+            if not profile.legacy:
+                self.assertLessEqual(len(instructions_for(profile).encode("utf-8")), INSTRUCTION_LIMITS[profile])
             for version in MCP_VERSIONS:
                 with self.subTest(profile=profile, version=version):
                     frame, raw = await listing(profile, version, raw=True)
@@ -149,16 +152,14 @@ class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(frame, {"jsonrpc": "2.0", "id": "tools", "result": result})
                     self.assertNotIn("nextCursor", result)
                     self.assertEqual(result["tools"], catalog_for(version, profile))
-                    oldest, structured, modern = RESULT_BYTES[profile]
-                    size = modern if version == MCP_MODERN_VERSION else structured if version >= "2025-06-18" else oldest
-                    self.assertEqual(len(compact(result)), size)
-                    self.assertEqual(len(raw), size + 41)  # JSON-RPC envelope with id "tools" and newline
+                    self.assertLessEqual(len(compact(result)), catalog_limit(version))
                     if version == MCP_MODERN_VERSION:
                         self.assertIn(mcp_modern.META_SERVER, result["_meta"])
                         self.assertEqual(result["resultType"], "complete")
-                        self.assertGreaterEqual(MCP_MODERN_CATALOG_BUDGET - len(compact(result)), 400)
+                        self.assertEqual((result["ttlMs"], result["cacheScope"]), (0, "private"))
+                        self.assertGreaterEqual(STRUCTURED_LIMIT - len(compact(result)), 400)
                     else:
-                        self.assertLessEqual(len(compact(result)), 40000 if version < "2025-06-18" else 54000)
+                        self.assertEqual(set(result), {"tools"})
                     expected = pinned if version >= "2025-06-18" else [
                         {k: v for k, v in tool.items() if k != "outputSchema"} for tool in pinned]
                     if profile is ToolProfile.CORE:
@@ -166,8 +167,8 @@ class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertEqual(result["tools"], expected)
                     fields = [field for tool in result["tools"] for field in tool["inputSchema"]["properties"].values()]
-                    self.assertEqual((len(result["tools"]), len(fields), sum(bool(f.get("description")) for f in fields),
-                                      len(instructions_for(profile).encode("utf-8"))), DISCOVERY[profile])
+                    self.assertEqual((len(result["tools"]), len(fields), sum(bool(f.get("description")) for f in fields)),
+                                     DISCOVERY[profile])
                     for tool in result["tools"]:
                         self.assertEqual("outputSchema" in tool, version >= "2025-06-18")
                         # Validate the actual decoded frame. Exercise the
@@ -232,7 +233,18 @@ class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
                             args = {"view": view, **({"pending_request_id": "R"} if view == "details" else {})}
                             self.assertEqual(frontend_call(name, args, profile)[1][key], old["default"])
                         elif "default" in old:
-                            self.assertEqual(new["default"], old["default"])
+                            operation = profile.operations[name]
+                            allowed = [c for c in operation.choices.values() if key in operation.allowed(c)]
+                            if len(allowed) == len(operation.choices):
+                                self.assertEqual(new["default"], old["default"])
+                            else:
+                                # The same default still applies on its own
+                                # branches. Eager hosts must not add it globally.
+                                self.assertNotIn("default", new)
+                                self.assertTrue(allowed)
+                                for branch in allowed:
+                                    args = {k: v for k, v in branch.example.items() if k != key}
+                                    self.assertEqual(frontend_call(name, args, profile)[1][key], old["default"])
                 for name, key in (("codex_list", "cursor"), ("codex_events", "tasks_cursor")):
                     schema = catalog[name]
                     prop = field_schema(schema, key)
@@ -288,13 +300,13 @@ class CatalogDeliveryTest(unittest.IsolatedAsyncioTestCase):
                 tools.validate(choice, bounded)
 
     async def test_both_profiles_fit_at_cap_and_refuse_the_next_byte_without_partial_listing(self):
-        self.assertEqual((MCP_LEGACY_CATALOG_BUDGET, MCP_MODERN_CATALOG_BUDGET), (40000, 54000))
+        self.assertEqual((MCP_LEGACY_CATALOG_BUDGET, MCP_MODERN_CATALOG_BUDGET), (TEXT_LIMIT, STRUCTURED_LIMIT))
         for profile in ToolProfile:
             for version in MCP_VERSIONS:
                 with self.subTest(profile=profile, version=version):
                     frame, _ = await listing(profile, version)
                     padded = copy.deepcopy(frame["result"])
-                    budget = 40000 if version < "2025-06-18" else 54000
+                    budget = catalog_limit(version)
                     extra = budget - len(compact(padded))
                     # Split UTF-8 cost from Python's character count.
                     padded["tools"][0]["description"] += "雪" + "x" * (extra - 3)

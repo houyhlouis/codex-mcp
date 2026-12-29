@@ -106,7 +106,7 @@ def list_tasks(service, offset=0, limit=50, view="default", cursor=None):
             "next_cursor": scan.advance(last, consumed) if more else None}
 
 
-def request_page(service, task_id=None, cursor=None, limit=50, *, include_descendants=True):
+def request_page(service, task_id=None, cursor=None, limit=50, *, include_descendants=True, checkpoint=False):
     if task_id:
         service.task(task_id, allow_deleted=True, light=True)
     exact = task_id is not None and not include_descendants
@@ -143,14 +143,15 @@ def request_page(service, task_id=None, cursor=None, limit=50, *, include_descen
     for seq, request in pending[:limit]:
         # Commit the cursor only after the largest served link fits. Never
         # store the profile-specific arguments on a request or a receipt.
-        served.append(approval_routes.link(request, approval_routes.BUDGET_PROFILE))
+        served.append(approval_routes.largest_link(request))
         if summaries and result_size({"requests": served}) > REQUEST_PAGE_BUDGET:
             break
         summaries.append(request)
         last = seq
     more = any(seq > last for seq, _ in pending)
     return {"requests": summaries, "next_cursor": prefix + str(last) if more else None,
-            "has_more": more, "total": service.store.request_count(**scope)}
+            "has_more": more, "total": service.store.request_count(**scope),
+            **({"_requests_tail": prefix + str(last)} if checkpoint and summaries and not more else {})}
 
 
 async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, include_descendants=True,
@@ -172,7 +173,8 @@ async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, incl
     async with service.changed:
         while True:
             result = service.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-            page = service.request_page(task_id, requests_cursor, requests_limit, include_descendants=include_descendants)
+            page = service.request_page(task_id, requests_cursor, requests_limit,
+                                        include_descendants=include_descendants, checkpoint=result["has_more"])
             remaining = deadline - clock()
             if result["events"] or page["total"] or remaining <= 0:
                 break

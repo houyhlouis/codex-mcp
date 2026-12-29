@@ -361,10 +361,10 @@ class OperationContractTest(unittest.TestCase):
                         for other in {"operation_id", "pending_request_id"} - supplied.keys():
                             with self.assertRaises(BridgeError):
                                 broker_check(profile, name, {**supplied, other: "unused"})
-                        # Host-injected defaults from a different operation
-                        # cannot be silently consumed by a translated route.
+                        # Intentionally inject the old registry defaults, even
+                        # where they no longer appear in current discovery.
                         injected = {**op.defaults, **supplied}
-                        if choice.target and injected.keys() - op.allowed(choice):
+                        if not profile.legacy and injected.keys() - op.allowed(choice):
                             with self.assertRaises(BridgeError):
                                 frontend_call(name, injected, profile)
                         else:

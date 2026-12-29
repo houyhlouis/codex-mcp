@@ -44,6 +44,9 @@ class ApprovalReferencesTest(unittest.TestCase):
         original = deepcopy((snapshot, plan))
         for profile in ToolProfile:
             shown = {**summary, **link(profile, "R")}
+            if not profile.legacy:
+                shown.update(response_tool="codex_respond",
+                             response_template={"pending_request_id": "R", "response": {"text": ""}})
             for operation in ("codex_start", "codex_send", "codex_delegate", "codex_resume", "codex_interrupt",
                               "codex_get", "codex_review", "codex_rename", "codex_archive", "codex_settings",
                               "codex_fork", "codex_compact", "codex_sessions"):

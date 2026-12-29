@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+from . import __version__
 from . import approvals, event_processor, operations, projects, sessions, native_sessions, skill_catalog, tool_progress
 from .operations import WorkspaceBusy
 from .backend import AppServer, RpcError, OptionalCapabilityUnavailable, NativeCompatibilityError
@@ -528,12 +529,14 @@ class Service(ExtendedControls):
     def blocking_requests(self, task_id):
         return any(r.get("blocking", True) for _, r in self.store.records("requests", statuses=("pending",), family_id=task_id, light=True))
 
-    def request_page(self, task_id=None, cursor=None, limit=50, *, include_descendants=True):
-        return queries.request_page(self, task_id, cursor, limit, include_descendants=include_descendants)
+    def request_page(self, task_id=None, cursor=None, limit=50, *, include_descendants=True, checkpoint=False):
+        return queries.request_page(self, task_id, cursor, limit, include_descendants=include_descendants,
+                                    checkpoint=checkpoint)
 
     @staticmethod
     def pending_fields(page):
         return {"pending_requests": page["requests"], "pending_requests_next_cursor": page["next_cursor"],
+                **({"_requests_tail": page["_requests_tail"]} if "_requests_tail" in page else {}),
                 "pending_requests_has_more": page["has_more"], "pending_requests_total": page["total"]}
 
     def get(self, task_id, requests_cursor=None, requests_limit=50, subagents_offset=0, subagents_limit=50,
@@ -565,12 +568,16 @@ class Service(ExtendedControls):
             task.pop("process_scan", None)
         total, active = self.store.family_stats(task_id)
         children = [t for _, t in self.store.records("tasks", family_id=task_id, light=True, exclude_id=task_id, offset=subagents_offset, limit=subagents_limit)]
-        page = self.request_page(task_id, requests_cursor, requests_limit)
-        if task.get("deleted"):
-            page = {"requests": [], "next_cursor": None, "has_more": False, "total": 0}
         family = task.get("root_task_id", task_id)
         claims_total = self.store.claim_count(family)
         claims = self.store.claims(family_id=family, offset=claims_offset, limit=claims_limit)
+        more_children = subagents_offset + subagents_limit < total - 1
+        more_claims = claims_offset + claims_limit < claims_total
+        # Store the consumed inbox position with mixed-page acknowledgements.
+        # Replay must not recompute it from newer requests or read page one again.
+        page = self.request_page(task_id, requests_cursor, requests_limit, checkpoint=more_children or more_claims)
+        if task.get("deleted"):
+            page = {"requests": [], "next_cursor": None, "has_more": False, "total": 0}
         task["process_state"] = self.process_view(task)
         task["family_usage"] = self.resources.usage(task_id, compact=view == "compact")
         task["budget"], task["budget_stop"] = self.resources.policy(family)
@@ -584,9 +591,9 @@ class Service(ExtendedControls):
                 "family_status": "active" if active else "idle",
                 "subagents": [bounded_result({k: t.get(k) for k in ("id", "thread_id", "parent_task_id", "nickname", "status", "can_accept_direct_input")}, 8192)
                               for t in children],
-                "subagents_next_offset": subagents_offset + subagents_limit if subagents_offset + subagents_limit < total - 1 else None,
+                "subagents_next_offset": subagents_offset + subagents_limit if more_children else None,
                 "workspace_claims": [bounded_result({**c, **({"message": workspace_processes.message(c)} if workspace_processes.held(c) else {})}, 8192) for c in claims],
-                "workspace_claims_next_offset": claims_offset + claims_limit if claims_offset + claims_limit < claims_total else None,
+                "workspace_claims_next_offset": claims_offset + claims_limit if more_claims else None,
                 "workspace_claims_total": claims_total, "workspace_reserved": bool(claims_total),
                 "event_cursor": self.store.highwater()}
 
@@ -713,13 +720,13 @@ class Service(ExtendedControls):
         return selected["model"], selected_effort
 
     async def status(self, requests_cursor=None, requests_limit=50):
-        await self.ensure_backend()
+        await self.ensure_backend(passive=True)
         account_error = None
         try:
             account = await self.backend.call("account/read", {"refreshToken": False})
         except OptionalCapabilityUnavailable as exc:
             account, account_error = {}, exc.as_dict()
-        status = {"codex_version": self.backend.version, "backend": "app-server/stdio",
+        status = {"bridge_version": __version__, "codex_version": self.backend.version, "backend": "app-server/stdio",
                 "signed_in": bool(account.get("account")) if account_error is None else None,
                 "authentication_type": (account.get("account") or {}).get("type"),
                 "requires_openai_auth": account.get("requiresOpenaiAuth"),

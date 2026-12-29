@@ -4,7 +4,8 @@ import asyncio
 import hashlib
 import json
 
-from . import approval_routes, evidence_routes, tool_progress
+from . import approval_routes, continuations, evidence_routes, tool_progress
+from .profiles import ToolProfile
 from .catalog_routes import step
 from .lifecycle import TERMINAL
 from .pagination import Continuation, TaskScan, signed, verified
@@ -117,7 +118,7 @@ def request_page(service, heads, *, global_scope, descendants, cursor_value, lim
     result, positions, served = [], [], []
     for row in rows[:limit]:
         summary = service.store._projection("requests", row)
-        served.append(approval_routes.link(summary, approval_routes.BUDGET_PROFILE))
+        served.append(approval_routes.largest_link(summary))
         if result_size({"pending_requests": served}) > REQUEST_PAGE_BUDGET:
             if not result:
                 raise BridgeError("Pending request metadata exceeds its budget", code="result_too_large")
@@ -125,8 +126,9 @@ def request_page(service, heads, *, global_scope, descendants, cursor_value, lim
         result.append(summary)
         positions.append(position.issue(row["seq"]))
     more = len(rows) > len(result)
-    return {"pending_requests": result, "pending_requests_total": total,
-            "pending_requests_has_more": more, "pending_requests_next_cursor": positions[-1] if more else None}, positions
+    return ({"pending_requests": result, "pending_requests_total": total,
+             "pending_requests_has_more": more, "pending_requests_next_cursor": positions[-1] if more else None},
+            positions, served[:len(result)])
 
 
 def task_window(service, ids, tasks_offset, projects, scan, window):
@@ -243,8 +245,9 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
     partial = ids is None and (len(cursors) > CARRY_LIMIT or any(len(key) > CURSOR_LIMIT for key in cursors))
     if forward_start is not None and cursors and not partial:
         next_cursors.update(forward_cursors(service, cursors, details, forward_start, identity, descendants, projects))
-    page, request_positions = request_page(service, heads, global_scope=explicit is None, descendants=descendants,
-                                           cursor_value=requests_cursor, limit=requests_limit, projects=projects)
+    page, request_positions, rendered_requests = request_page(
+        service, heads, global_scope=explicit is None, descendants=descendants,
+        cursor_value=requests_cursor, limit=requests_limit, projects=projects)
     expired_through = service.store.db.execute("SELECT COALESCE(MAX(last_seq),0) FROM expired_event_ranges").fetchone()[0]
     value = {"view": "outcome", "events": [], "outcomes": selected, "cursors": next_cursors,
         "cursor": 0, "journal_highwater": service.store.highwater(),
@@ -265,10 +268,24 @@ def snapshot(service, task_ids, task_id, cursors, descendants, tasks_offset, lim
         if value["tasks_next_offset"] is not None:
             last = (selected or heads)[-1]["id"]
             value["tasks_next_cursor"] = scan.advance(details[last]["position"], positions[last] + 1)
-        # Budget the longer current evidence links and the longer legacy
-        # request links before committing either continuation.
-        served = approval_routes.result("codex_events", {**value, "outcomes": sized[:len(selected)]},
-                                        approval_routes.BUDGET_PROFILE)
+        # Keep the inbox exhausted while advancing the task stream. Retain
+        # its exact signed position, including descendant and owner scope.
+        if request_positions and not value["pending_requests_has_more"] and value["has_more"]:
+            value["_requests_tail"] = request_positions[-1]
+        else:
+            value.pop("_requests_tail", None)
+        # Account for the largest profile-specific request fields and for
+        # both continuations, including any bounded per-task token echo.
+        served = {**value, "outcomes": sized[:len(selected)], "pending_requests": rendered_requests[:len(request_positions)]}
+        if value["has_more"]:
+            controls = {"task_id": task_id, "task_ids": task_ids, "view": "outcome",
+                        "include_descendants": descendants, "limit": limit, "requests_limit": requests_limit,
+                        "requests_cursor": requests_cursor, "tasks_cursor": tasks_cursor, "cursors": cursors}
+            served = continuations.present("codex_events", served, ToolProfile.FULL,
+                                           {k: v for k, v in controls.items() if v is not None})
+            if "_requests_tail" in value:
+                # Reserve the broker-only checkpoint as well as its rendering.
+                served["_requests_tail"] = value["_requests_tail"]
         if result_size(result_envelope(served)) <= OUTCOME_BUDGET:
             return value
         if ids is None and not partial and len(next_cursors) > len(selected):

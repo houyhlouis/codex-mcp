@@ -152,7 +152,15 @@ class ReleaseExamplesTest(ProfileHarness):
 
     async def test_pending_id_and_operation_key_have_distinct_roles(self):
         for suffix in EDITIONS:
-            answer = examples(suffix)[3]
+            # The worked example later in the guide also contains a text
+            # answer. Select the single answer from the approvals section.
+            section, = (part for part in guide("usage", suffix).split("\n## ")
+                        if part.splitlines()[0] in ("Questions and approvals", "问题与审批"))
+            _, blocks, _ = markdown(section)
+            answer, = (item for _, raw in blocks if isinstance(item := json.loads(raw), dict)
+                       and isinstance(item.get("response"), dict) and "text" in item["response"])
+            self.assertEqual(set(answer), {"pending_request_id", "response"})
+            self.assertEqual(set(answer["response"]), {"text"})
             self.assertEqual(answer["pending_request_id"], "PENDING_ID")
             task = await self.start_task("parent", path="question" + suffix, key="start" + suffix)
             await self.until(task["id"], ("waiting",))
@@ -180,6 +188,30 @@ class ReleaseExamplesTest(ProfileHarness):
             sent = await self.invoke(ToolProfile.FULL, MCP_MODERN_VERSION, "codex_respond", values)
             self.assertEqual(sent["pending_request_id"], identity)
             await self.until(task["id"], ("completed",))
+
+    async def test_documented_journal_continuation_matches_and_reads_the_exact_next_page(self):
+        task = await self.start_task()
+        await self.until(task["id"], ("completed",))
+        start = self.store.highwater()
+        seqs = [self.store.event(task["id"], "sample", {"n": n}) for n in range(101)]
+        for suffix in EDITIONS:
+            samples = examples(suffix)
+            first, = (item for item in samples if set(item) == {"task_id", "after", "wait_seconds"})
+            example, = (item for item in samples if "next_reads" in item)
+            read, = example["next_reads"]
+            self.assertEqual((read["tool"], read["unit"]), ("codex_events", "sequence"))
+            self.assertEqual((read["arguments"]["task_id"], read["arguments"]["after"]), ("TASK", 12))
+            for profile in (ToolProfile.FULL, ToolProfile.CORE):
+                with self.subTest(guide=suffix, profile=profile):
+                    page = await self.invoke(profile, MCP_MODERN_VERSION, "codex_events",
+                                             dict(first, task_id=task["id"], after=start))
+                    self.assertEqual([event["seq"] for event in page["events"]], seqs[:100])
+                    args = dict(read["arguments"], task_id=task["id"], after=page["cursor"])
+                    self.assertEqual(page["next_reads"], [dict(read, arguments=args)])
+                    tail = await self.invoke(profile, MCP_MODERN_VERSION, read["tool"], args)
+                    self.assertEqual([event["seq"] for event in tail["events"]], seqs[100:])
+                    self.assertFalse(tail["has_more"])
+                    self.assertNotIn("next_reads", tail)
 
 
 class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):

@@ -8,6 +8,7 @@ from scripts.audit_v050.public import require
 from .public import check_manifest
 from .reference import CONTROLS, control, preparations
 from .scores import canonical, digest, parse, read
+from .treatments import EXPERIMENT, check_experiment
 
 REPAIR = "repaired-full"
 CANDIDATE = "candidate-full"
@@ -75,9 +76,16 @@ def catalogs(config):
     require(config["selected"] in (REPAIR, CANDIDATE), "Preregister the final candidate")
     data = {name: control(v) for name, v in CONTROLS.items()}
     for name, manifest in arms.items():
-        tools, _ = check_manifest(manifest)
+        identity = {"manifest_sha256": digest(canonical(manifest))}
+        if manifest.get("format") == EXPERIMENT:
+            require(name in TREATMENTS[:3] and name != config["selected"],
+                    "Only unselected development controls may use experimental manifests")
+            tools = check_experiment(name, manifest, arms[REPAIR])
+            identity.update(kind=EXPERIMENT, release_eligible=False)
+        else:
+            tools, _ = check_manifest(manifest)
         # Match the frozen controls' sorted object keys. Preserve every array order.
-        data[name] = parse(canonical(tools)), {"manifest_sha256": digest(canonical(manifest))}
+        data[name] = parse(canonical(tools)), identity
     baseline = data["v05-full"][0]
     for name in TREATMENTS[:3]:
         tools = data[name][0]

@@ -70,9 +70,14 @@ class PlanSchemaTest(unittest.TestCase):
                         reject(self, preview, schema)
                         continue
                     self.assertFalse(effective_hints(descriptor.get("annotations"))["readOnlyHint"])
-                    self.assertIn("without running or saving", schema["properties"]["action"]["description"])
-                    self.assertIn("Only start takes settings", schema["properties"]["spec"]["description"])
-                    self.assertIn("start/send need a nonempty prompt", schema["properties"]["spec"]["description"])
+                    self.assertIn("without saving or running", descriptor["description"])
+                    self.assertIn("conflicts", schema["properties"]["action"]["description"])
+                    spec = schema["properties"]["spec"]
+                    self.assertIn("65536 UTF-8 bytes", spec["description"])
+                    fields = spec["properties"]["nodes"]["items"]["properties"]
+                    self.assertIn("Start only", fields["settings"]["description"])
+                    self.assertIn("Nonempty for start/send", fields["prompt"]["description"])
+                    self.assertIn("16384 UTF-8 bytes", fields["prompt"]["description"])
                     check_schema(preview, schema)
                     self.assertEqual(frontend_call(NAME, preview, profile), (NAME, preview))
                     for bad in ({"action": "validate"}, {**preview, "operation_id": "unused"},
@@ -186,6 +191,30 @@ class PlanRouteTest(ServiceHarness):
                             reject(self, {**data, "nodes": [node]}, output_schema(NAME, expanded=True))
             operation.assert_not_called()
         self.assertEqual(self.store.db.total_changes, before)
+
+    async def test_prompt_byte_refusals_include_counts_and_node_without_echoing_text(self):
+        schema = tools.BY_NAME[NAME]["inputSchema"]
+        with patch.object(self.service.backend, "call") as native:
+            for index, prompt in enumerate(("A" * 16385, "雪" * 6000, "界" * 21846, '"' * 16385)):
+                for action in ("validate", "submit"):
+                    with self.subTest(action=action, characters=len(prompt)):
+                        node = {**START, "id": "oversize", "prompt": prompt}
+                        args = {"action": action, "spec": graph(node)}
+                        if action == "submit":
+                            args["operation_id"] = f"oversize-{index}"
+                        if len(prompt) <= plans.PROMPT_BYTES:
+                            check_schema(args, schema)
+                        else:
+                            reject(self, args, schema)
+                        result = await self.invoke(MCP_MODERN_VERSION, "full", args)
+                        error = result["error"]
+                        self.assertEqual((error["code"], error["plan_error"]), ("invalid_arguments", "too_large"))
+                        self.assertEqual(error["node_id"], "oversize")
+                        count = len(prompt.encode("utf-8"))
+                        self.assertEqual((error["observed_bytes"], error["allowed_bytes"]), (count, plans.PROMPT_BYTES))
+                        self.assertIn(f"{count} UTF-8 bytes", error["message"])
+                        self.assertNotIn(prompt[:100], error["message"])
+            native.assert_not_called()
 
     async def test_release_rejections_conflicts_and_tombstones_win_before_new_settings_checks(self):
         db = self.store.db

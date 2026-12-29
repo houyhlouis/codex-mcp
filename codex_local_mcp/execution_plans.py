@@ -22,7 +22,7 @@ FINAL = plans.TERMINAL - {"uncertain"}
 RETRY = frozenset(("workspace_busy", "max_tasks"))
 REQUEST_FIELDS = ("id", "pending_request_id", "request_id_kind", "task_id", "kind", "status", "blocking", "requires_human",
     "proposal_revision", "proposal_hash", "content_redacted", "redaction_count", "person_review_required", "review_warning",
-    "permission_summary", "content_bytes", "proposal_bytes", "preview", "preview_truncated", "detail_tool")
+    "permission_summary", "scope_verified", "content_bytes", "proposal_bytes", "preview", "preview_truncated", "detail_tool")
 
 
 def migrate(db):
@@ -38,7 +38,7 @@ def migrate(db):
 
 
 def invalid(error):
-    return BridgeError(str(error), code="invalid_arguments", details={"plan_error": error.code})
+    return BridgeError(str(error), code="invalid_arguments", details=error.details)
 
 
 @dataclass(frozen=True)

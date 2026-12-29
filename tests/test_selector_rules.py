@@ -95,7 +95,16 @@ class SelectorDispatchTest(ServiceHarness):
                         args = {"action": action, "path": str(path)}
                         if action not in saved:
                             saved[action] = await project(version, profile, **args)
-                        result = await project(version, profile, **args, offset=0, limit=100)
+                        # Explicit list fields are inapplicable even at their
+                        # literal defaults. Repeating just the selection or
+                        # creation remains a deterministic keyless action.
+                        invalid = {"name": "codex_projects", "arguments": {**args, "offset": 0, "limit": 100}}
+                        frame, starts, calls = await call(version, invalid, profile=profile, exchange=exchange)
+                        self.assertEqual((starts, calls), (0, 0))
+                        error = (frame["error"]["data"] if "error" in frame
+                                 else json.loads(frame["result"]["content"][0]["text"]))
+                        self.assertEqual(error["error"]["code"], "invalid_arguments")
+                        result = await project(version, profile, **args)
                         self.assertEqual(result, saved[action])
                         self.assertEqual((result["path"], result["project_id"]), (str(path), result["id"]))
                     page = await project(version, profile, limit=1)

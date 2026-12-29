@@ -143,7 +143,7 @@ class OptionRoutesTest(unittest.IsolatedAsyncioTestCase):
             backend = AsyncMock(return_value=fields)
             service = SimpleNamespace(**{kind: backend})
             original = result_envelope(fields)
-            budget = result_size(present_result(name, original, "full"))
+            budget = result_size(present_result(name, original, "full", tools.arguments(name, args)))
             with self.subTest(kind=kind), patch.object(tools, "RESULT_BUDGET", budget):
                 self.assertEqual(await tools.dispatch(service, name, args), original)
                 # The internal response fits, but the new kind must also fit.
@@ -243,7 +243,9 @@ class OptionCliTest(ServiceHarness):
             for profile in ("v0.4-core", "v0.4-full"):
                 previous = await run(profile, MODELS, limit=1)
                 self.assertNotIn("kind", previous)
-                self.assertEqual(current, {**previous, "kind": "models"})
+                self.assertEqual(current, {**previous, "kind": "models", "next_reads": [{
+                    "tool": OPTIONS, "unit": "cursor",
+                    "arguments": {"kind": "models", "cursor": previous["nextCursor"], "limit": 1}}]})
             self.assertEqual(self.service.projects()["projects"], [])
             self.assertEqual(self.service.list_tasks()["tasks"], [])
             self.assertEqual(list(self.root.iterdir()), [])

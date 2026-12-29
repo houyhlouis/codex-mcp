@@ -219,6 +219,7 @@
 | `codex_send` 使用 `mode: "follow_up"` 时传入 `expected_turn_id` | `invalid_arguments` | `codex_send mode=follow_up: argument expected_turn_id does not apply` |
 | `codex_send` 使用 `mode: "delegate"` 时传入 `model`、`effort`、`output_schema`、`images`、`context_files` 或 `skills` | `invalid_arguments` | `codex_send mode=delegate: argument <field> does not apply` |
 | 在 `full` 或 `core` 的工具输入中传入 `request_id` | `invalid_arguments` | `Use operation_id instead of request_id` / `Use pending_request_id instead of request_id` / `arguments: unknown field` |
+| `codex_events` 使用 `view: "outcome"` 时传入 `after`、`event_seq` 或 `event_offset`（即使值为 `0`） | `invalid_arguments` | `For codex_events view=outcome omit after, event_seq and event_offset, even when zero. Reuse per-task tokens in cursors.`（含 `details.omit_fields`） |
 | `codex_events` 使用 `view: "outcome"` 时同时传入 `task_id` 和 `task_ids` | `invalid_arguments` | `Use task_id or between 1 and 50 task_ids for outcome observation` |
 | `codex_events` 使用 `view: "outcome"` 时既传入 `task_id`/`task_ids`，又传入非零的 `tasks_offset`（仅 `v0.4-full`/`v0.4-core`） | `invalid_arguments` | `tasks_offset applies only to outcome observation without task_id or task_ids` |
 | `codex_events` 使用 `view: "outcome"` 时，`cursors` 中包含未选中的任务 | `invalid_arguments` | `Outcome cursors must name only the selected task_ids` |
@@ -234,7 +235,7 @@
 | `codex_review` 使用新的 `operation_id`，同时传入属于其他 `target` 的字段 | `invalid_arguments` | `codex_review target=<target>: argument <field> does not apply` |
 | `codex_queue` 的 `action: "reorder"` 操作中，`ordered_ids` 为空或含有重复 ID | `invalid_arguments` | `Provide a nonempty list of unique ordered_ids` |
 
-这类新调用在校验参数时就被拒绝，因此不会记在它的 `operation_id` 下。修正后可以复用该标识。如果该标识已在此前的调用中登记，仍会返回已保存的结果、冲突或拒绝信息。如果一次调用存在多个问题，与任务不存在等后续检查发现的错误相比，上述参数错误可能会优先报告。
+这类新调用在校验参数时就被拒绝，因此不会记在它的 `operation_id` 下。修正后可以复用该标识。标准公开 Schema 仅公布当前分支适用的默认值，并拒绝其他分支的显式字段（即使取值等于默认值）。如果该标识已在此前的调用中登记，仍会返回已保存的结果、冲突或拒绝信息。如果一次调用存在多个问题，与任务不存在等后续检查发现的错误相比，上述参数错误可能会优先报告。
 
 ## 工具集配置
 
@@ -290,7 +291,7 @@
 
 工具集在单次连接期间固定不变。在 `v0.4-*` 与标准工具集之间切换，或从 `core` 切至 `full` 时，必须先获得明确许可再以选定的 `--tool-profile` 重启 MCP 服务器、重新连接客户端并刷新缓存的工具 schema，然后才能调用新名称。已下发的审批和表单绑定单个提案修订版及单个 `requestState`，只能使用一次且不可重放。旧版省略 `mode` 的表单只能在 `v0.4` 工具集上沿用原始省略 `mode` 路径继续。
 
-**服务器指令。** 客户端连接时（`initialize` 和 `server/discover`），服务器会发送与所选工具集相符的指令。`core` 的指令较短，不会点名隐藏工具。遇到不可用工作时，它会保留请求操作处于待处理状态，给出切换到 `full` 的交接提示，并说明如何用 `--tool-profile full`（或不带 `--tool-profile`）重启 MCP 服务器、重新连接客户端并刷新缓存的 schema。在 `core` 中，两种工具集共有的工具说明不会给出调用隐藏工具的方式。在 `core` 连接上，服务器自有的失败指引（`budget_exceeded`、`worktree_plan_mismatch`、`worktree_interrupted` 以及由 broker 标记的 `recovery_profile: "full"`）以及 `codex_get` 和 `codex_resume` 的 `reconciliation.next_steps` 会将仅限 `full` 的操作（包括需先调用 `codex_organize` `action: "restore"` 的归档任务 `codex_resume`，在 `v0.4-full` 上为 `codex_archive`）收束为附带重启指引的 `full` 交接提示，且不会改写任意原生数据、证据或错误文本。两组指令的安全规则相同，均要求客户端绝不能把沉默或超时当作批准，仅在安全且原样重试时复用 `operation_id`，并在重启后先调用 `codex_resume` 和读取 `codex_history`，再发送新的工作。
+**服务器指令。** 客户端连接时（`initialize` 和 `server/discover`），服务器会发送与所选工具集相符的指令，`0.6.0` 通过将分支专属细节移入工具说明、嵌套字段指引和这些文档来缩短启动指令。`core` 的指令较短，不会点名隐藏工具。遇到不可用工作时，它会保留请求操作处于待处理状态，给出切换到 `full` 的交接提示，并说明如何用 `--tool-profile full`（或不带 `--tool-profile`）重启 MCP 服务器、重新连接客户端并刷新缓存的 schema。在 `core` 中，两种工具集共有的工具说明不会给出调用隐藏工具的方式。在 `core` 连接上，服务器自有的失败指引（`budget_exceeded`、`worktree_plan_mismatch`、`worktree_interrupted` 以及由 broker 标记的 `recovery_profile: "full"`）以及 `codex_get` 和 `codex_resume` 的 `reconciliation.next_steps` 会将仅限 `full` 的操作（包括需先调用 `codex_organize` `action: "restore"` 的归档任务 `codex_resume`，在 `v0.4-full` 上为 `codex_archive`）收束为附带重启指引的 `full` 交接提示，且不会改写任意原生数据、证据或错误文本。两组指令的安全规则相同，均要求客户端绝不能把沉默或超时当作批准，仅在安全且原样重试时复用 `operation_id`，并在重启后先调用 `codex_resume` 和读取 `codex_history`，再发送新的工作。
 
 **调用隐藏的工具。** 如果在 `core` 服务器上调用 `13` 个仅限 `full` 的工具之一（或在 `codex_list` 上传入 `source: "native"`），服务器会**在向 broker 或 Codex 发送任何内容之前**拒绝调用，返回 JSON-RPC 错误代码 `-32602`（与工具名未知时相同）。错误数据中 `error.code` 的值为 `tool_not_in_profile`，还包含 `retryable: false`、`uncertain: false`。`next_steps` 的值为 `["Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."]`。以下是消息示例。
 
@@ -306,19 +307,21 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 **工具集在一次连接期间固定不变，也不构成安全边界。** 工具集只是筛选器，并不具备独立授权。连接期间无法切换工具集。要切换，请更新客户端配置，让客户端重启 MCP 服务器，重新连接并刷新客户端缓存的工具列表。所选工具集不会写入设置文件，也不会改变 broker 的身份标识。在这一边界之后，broker 按原有的稳定内部标识存储和分派，因此设置相同的 `core` 前端和 `full` 前端会共享同一个 broker，并看到相同的任务。
 
-**当前工具目录大小表（`29` 个 `full` 工具和 `16` 个 `core` 工具，UTF-8 字节数，第 7 阶段，`2026-12-26`）**
+**工具目录大小与交付（`29` 个 `full` 工具和 `16` 个 `core` 工具，UTF-8 字节数，`2026-12-29` 同名修复检查点对比历史 `v0.5.0`）**
 
-仅 `tools/list` 使用紧凑 JSON 分隔符，其余 JSON 封装保持不变。标准输入结构较第 6 阶段未变，新增的作用域历史说明使当前两个工具集的工具列表各增加 `4` 个 UTF-8 字节。第 5 阶段合并前的历史字节数仍保留在[开发](development.zh-CN.md#2026-12-25-第-5-阶段同条件对比)中，第 6 阶段 F23 测量结果仍保留在[开发](development.zh-CN.md#2026-12-26-第-6-阶段-f16-目录与投影测量)中。
+`tools/list` 在登录前返回单个确定性的紧凑 JSON 页面。下表字节数统计 JSON-RPC 封包前的紧凑 `tools/list` 结果（新版 `2026-07-28` 列包含响应元数据）。为保留依赖关系、完善效果与分支指引并新增保持作用域安全的 `next_reads`，单页上限由 `40,000`（纯文本）和 `54,000`（新版）提升至 `45,056` 和 `61,440`，并至少保留 `400` 字节新版余量（`full` 预留 `404` 字节）。详细测量与对比运行归档于[开发指南](development.zh-CN.md#2026-12-29-060-同名修复检查点)。
 
-| MCP 版本 | `full` 规范化紧凑格式 | `core` 规范化紧凑格式 | `full` 的 `tools/list` 结果 | `core` 的 `tools/list` 结果 |
+| MCP 版本 | `0.6.0` `full` / `core` | 历史 `v0.5.0` `full` / `core` | 差值（`full` / `core`） | 单页上限 |
 |---|---:|---:|---:|---:|
-| `2024-11-05, 2025-03-26` | 36,928 | 19,256 | 36,928 | 19,256 |
-| `2025-06-18, 2025-11-25` | 53,414 | 29,564 | 53,414 | 29,564 |
-| `2026-07-28` | 53,414 | 29,564 | 53,563 | 29,713 |
+| `2024-11-05, 2025-03-26` | 42,414 / 21,869 | 36,928 / 19,256 | +5,486 / +2,613 | 45,056 |
+| `2025-06-18, 2025-11-25` | 60,887 / 33,784 | 53,414 / 29,564 | +7,473 / +4,220 | 61,440 |
+| `2026-07-28` | 61,036 / 33,933 | 53,563 / 29,713 | +7,473 / +4,220 | 61,440 |
 
-`2026-07-28` 的结果列包含响应元数据。`full` 距 `54,000` 字节硬上限仍保留 `437` 字节余量（要求预留 `400` 字节），两个工具集均未声称达到 `48,000` / `27,000` 软目标。按 `2025-11-25` 计算，紧凑 `core` 规范化工具目录字节数比 `full` 少 `44.7%`。服务器指令在所有受支持版本上单独计量，`full` 占 `6,093` UTF-8 字节，`core` 占 `4,446` UTF-8 字节。两个已发布的旧版兼容工具集描述符（`v0.4-full` 和 `v0.4-core`）仍与 `v0.4.0` 逐字节一致。
+服务器指令单独计量，`full` 为 `2,529` 个 UTF-8 字节，`core` 为 `2,074` 字节（历史 `v0.5.0` 为 `6,093` 和 `4,446`）。两个已发布的旧版兼容工具集描述符（`v0.4-full` 和 `v0.4-core`）仍与 `v0.4.0` 逐字节一致。顶层输入字段说明覆盖 `full` `187/187` 和 `core` `100/100`，`full` 嵌套字段说明覆盖 `23` 个计划、`16` 个委派和 `5` 个预算字段。每个工具均显示 `readOnlyHint`，写入工具显示 `destructiveHint`，仅限本地的工具带 closed-world 提示，其余采用保守默认（非幂等 `false` 与开放世界 `true`）。这些提示绝不授予任何权限。
 
-顶层输入字段说明覆盖率为 `full` `187/187` 和 `core` `100/100`（已发布的 `v0.4.0` 含别名时为 `124/206` 和 `60/102`）。[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上最新完成检查的 `full` 工具目录为包含 `29` 个工具的 `v0.5.0`，于 `2026-12-28` 评分为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。此处不推断任何 `0.6.0` TDQS 结果。字节数变化与模型评测相互独立，只有使用真实模型进行配对评估，才能衡量工具选择的质量。
+基于本地 `tiktoken` `0.12.0`（`o200k_base`）对 Codex `0.180.0` 投影工具数组加独立指令的计数，`full` 由 `7,565` 升至 `7,848`（`+283`，`7,253` + `595`），`core` 由 `4,348` 升至 `4,428`（`+80`，`3,946` + `482`），不含提供方或计费实测。在 Linux Python `3.11.18` 同宿主 `101` 组配对样本中，新版 `full` 峰值 Python 内存分配由 `481,313` 降至 `456,510` 字节、p50/p95 由 `3.630 / 5.081` 变为 `3.499 / 5.443` ms，较小的 `core` 峰值由 `383,290` 降至 `374,714` 字节、p50/p95 由 `3.725 / 4.690` 变为 `4.474 / 5.748` ms（两者峰值均下降，`full` 中位数下降，两者 p95 均略高，全部十组均在计划容差内），因此不作性能优化声明。参考 TDQS `0.1.0` lint 无硬性标记或错误，缺失标注警告由 `20/8` 降至 `0/0`，潜在重叠警告保持 `4/2`。
+
+[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上最新完成检查的 `full` 工具目录为包含 `29` 个工具的 `v0.5.0`，于 `2026-12-28` 评分为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。不推断任何 `0.6.0` TDQS 结果。`0.6.0` 的真实在线服务传输与付费模型路由结果仍未验证。
 
 ## 项目、状态与模型
 
@@ -328,7 +331,7 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 | `codex_projects` | `path`（用于 `select`/`create`） | `action`（`list`）、`offset`（0）、`limit`（100） | 之前选过的项目，或本次选择或创建的项目及其 `project_id` |
 | `codex_options` | `kind`（`models`、`skills` 或 `capabilities`），`capabilities` 需传 `task_id`，`skills` 需在 `task_id`、`project_id` 或已有绝对路径 `workdir` 中恰好传一项 | `cursor` 和 `limit`（100，`1–200`，仅 `models`）、`force_reload`（`false`，仅 `skills`） | `kind: "models"` 返回模型目录页（模型 ID、推理强度、服务层级、默认值和 `nextCursor`，可见不代表账户有权使用）。`kind: "capabilities"` 返回协作模式、权限配置、兼容性与可用性、任务专属设置，以及子代理是否接受直接输入（`can_accept_direct_input`，若为 `false`，请对其父代理调用 `codex_send` 并指定 `mode: "delegate"`）。`kind: "skills"` 可在启动任务或登记目录前发现技能，除原生数据外还返回 `kind`、`enabled_skills`（唯一精确名称）、`scope`（`{workdir, task_id?, project_id?}`）和 `force_reload` |
 
-读取 broker 健康状况和待处理请求分页时使用 `view: "health"`（默认）。要继续读取 `codex_status` 返回的待处理请求，请调用 `codex_requests`，把 `pending_requests_next_cursor` 作为 `cursor` 传入（不传 `task_id`）。读取可选的账户级速率限制时传入 `view: "limits"`，不要同时传入 `requests_cursor` 或 `requests_limit`。任务和任务组用量仍通过 `codex_get`（`usage` 和 `family_usage`）查看，与本地任务组预算（`codex_settings` 的 `budget`）和账户限制彼此独立，不会产生任何计费变更。
+读取 broker 健康状况和待处理请求分页时使用 `view: "health"`（默认），它会返回 `bridge_version`（当前 broker 包版本）、`codex_version`（原生 CLI 版本）和 `state_schema_version`。要继续读取 `codex_status` 返回的待处理请求，请调用 `codex_requests`，把 `pending_requests_next_cursor` 作为 `cursor` 传入（不传 `task_id`）。读取可选的账户级速率限制时传入 `view: "limits"`，不要同时传入 `requests_cursor` 或 `requests_limit`。两种视图都可能启动原生连接，但会推迟占用核对，占用核对仍须通过显式恢复或活跃操作完成。任务和任务组用量仍通过 `codex_get`（`usage` 和 `family_usage`）查看，与本地任务组预算（`codex_settings` 的 `budget`）和账户限制彼此独立，不会产生任何计费变更。
 
 ```json
 {"view": "health", "requests_limit": 50}
@@ -451,7 +454,7 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 返回结果中有一个 `artifact` 对象，包含 `data`（base64）、`sha256`、`size_bytes` 和 `next_offset`。将 `offset` 设为 `next_offset`，反复调用直到后者为 `null`。这里 `offset` 和 `limit` 按**字节**计（默认 65,536 字节，最多 262,144 字节）。请先拼接各页解码后的字节并校验 SHA-256，再解码文本或 JSON。缺少 `artifact_id` 时会失败并返回 `invalid_arguments`（`codex_evidence view=artifact: argument artifact_id is required`）。`view: "result"` 的 `limit` 大于 200 或 `view: "artifact"` 的 `limit` 大于 262,144 时，会返回 `invalid_arguments`（`arguments.limit: number outside bounds`）。
 
-**最新原生差异（`view: "diff"`）。** 显式传入 `view: "diff"` 可读取最新原生回合报告的差异与文件列表，并附带 `diff_turn_id`。
+**最新原生差异（`view: "diff"`）。** 显式传入 `view: "diff"` 可读取最新原生回合报告的差异与文件列表，附带 `diff_turn_id` 并返回 `view: "diff"`。
 
 ```json
 {"task_id": "TASK", "view": "diff"}
@@ -596,7 +599,8 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 - **大规模重复巡检（避免触发 1 MiB stdio 帧上限）。** 面对 `10,000` 个任务等规模时，切勿通过 stdio 提交庞大的 `cursors` 映射。请在本地维护按任务 ID 索引的游标映射，仅合并本页已投递的游标，即使响应返回空的 `outcomes` 也保留原有记录不变。如需可重复的大规模巡检，请先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 配合 `next_cursor` 传回 `cursor` 分页枚举任务，并跳过空的 `codex_list` 页面（切勿发送 `task_ids: []`）。然后对每个非空窗口调用 `codex_events` `view: "outcome"`，传入显式 `task_ids` 以及仅适用于这些 ID 的已存 `cursors`（切勿同时传入全局 `tasks_cursor` 和显式 `task_ids`）。在每个批次内，只要 `pending_requests_has_more` 为 `true` 就推进 `requests_cursor`，继续读取更多变化时保留最后一个非空 `pending_requests_next_cursor`，在批次内及跨窗口按 ID 对待处理请求去重（祖先任务与后代任务的请求可能重叠），在 `has_more` 为 `false` 时结束当前批次（即使仍有未解决的待处理请求），并在开始下一批次时重置 `requests_cursor`。
 - 条目中的 `result_ref` 是可直接使用的 `codex_evidence`（`view: "result"`）调用，用来取回[回合结果](#回合结果与产物)。请跟随返回的工具集感知链接，不要自行猜测操作名。
 - `suggested_wait_seconds` 给出下次调用前的建议等待时间。有待处理请求时为 0 秒，任务运行中为 1 秒，其他情况为 5 秒。
-- 流式文本和命令输出不算变化。仍可通过常规事件重放读取它们，重放有自己独立的数字游标 `after`。本视图不使用 `after`、`event_seq` 和 `event_offset`。
+- 流式文本和命令输出不算变化。仍可通过常规事件重放读取它们，重放有自己独立的数字游标 `after`（日志分段仍保留 `event_seq` 和 `event_offset`）。使用 `view: "outcome"` 时，即使为零也须完全省略 `after`、`event_seq` 和 `event_offset`。
+- **桥接续查投影（`next_reads`）。** 标准工具集的部分已完成页面可能附带可选的 `next_reads` 数组，每项包含 `tool`、`arguments` 和 `unit`（`unit` 取自 `cursor`、`records`、`sequence`、`characters`、`bytes` 或 `outcome`）。工具发现在分页工具上声明这一包含必填 `tool`、`arguments` 和 `unit` 的紧凑 `next_reads` 属性，部分变更操作快照也可能返回经核验的链接，且所有链接在发出前都会经过完整的针对性类型、目标、作用域与选择器校验。返回条目本身既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_worktrees` `action: "inspect"` 可能核对本地状态，`codex_evidence` `view: "result"` 可能触发预算记账），被动查看提案也仍不授予任何权限。请保持原始范围、效果与授权，绝不续执行调用方未授权的效果，核对后仅原样执行返回参数而不修改不透明令牌、偏移、固定的 `turn_id` 或 `result_id`、页面范围或默认值，并保持各条续查独立（`codex_events` `view: "outcome"` 在 `cursors_partial: true` 时会省略 `next_reads`）。页面不完整并返回 `continuation_warning` 时（包括缺少已消费游标的旧版已存任务快照），绝不猜测或执行盲目、不安全的重试。
 - 游标还涵盖任务组对项目的占用情况。当本任务或关联任务新增、变更或解除占用时，下一次调用会立即返回。
 - 结果视图的每个游标都只适用于一个任务、一种 `include_descendants` 范围和一个数据库。数据[清理](installation.zh-CN.md#备份与清理)后、换用其他任务时或更改 `include_descendants` 后，沿用原有游标会导致调用失败并返回 `cursor_expired`。请去掉不兼容的结果视图游标或 `requests_cursor`，重新开始。
 
@@ -663,7 +667,7 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 
 `codex_requests` 的 `view: "details"` 用于被动读取已有的待审批提案，`codex_prompt_human` 用于在受信任客户端中请求人工决定，`codex_review` 用于发起独立的原生代码审查。
 
-- **被动读取详情（`codex_requests` `view: "details"`）。** 调用 `codex_requests {"view":"details","pending_request_id":"R"}`。`offset` 默认为 `0`，即使省略 `offset` 且客户端支持表单，此路径也绝不会弹出提示框。`details` 调用不能用来回答提示表单。每页最多返回 `limit` 个字符（默认 65,536，最多 262,144），包含 `detail`、`next_offset`、`detail_total_chars`、`detail_sha256` 和 `detail_complete`。按 `next_offset` 翻页，直到它为 `null`。依次拼接 `detail` 片段，核对总字符数是否与 `detail_total_chars` 一致，再核对按 UTF-8 编码计算出的 SHA-256 是否与 `detail_sha256` 一致。只有单页容纳了整个请求时，`detail_complete` 才为 `true`，因此遇到更长的请求时不要等待它变为真。待处理任务摘要提供现成的 `detail_tool` 和 `detail_arguments` 链接（含被动 `view: "details"` 和 `pending_request_id`）。旧版客户端引用仍显式保持被动，与先前的值一致，并在可用时额外提供安全的 `detail_arguments`。
+- **被动读取详情（`codex_requests` `view: "details"`）。** 调用 `codex_requests {"view":"details","pending_request_id":"R"}`。`offset` 默认为 `0`，即使省略 `offset` 且客户端支持表单，此路径也绝不会弹出提示框。`details` 调用不能用来回答提示表单。每页最多返回 `limit` 个字符（默认 65,536，最多 262,144），包含 `detail`、`next_offset`、`detail_total_chars`、`detail_sha256` 和 `detail_complete`。按 `next_offset` 翻页，直到它为 `null`。依次拼接 `detail` 片段，核对总字符数是否与 `detail_total_chars` 一致，再核对按 UTF-8 编码计算出的 SHA-256 是否与 `detail_sha256` 一致。只有单页容纳了整个请求时，`detail_complete` 才为 `true`，因此遇到更长的请求时不要等待它变为真。待处理任务摘要提供现成的 `detail_tool` 和 `detail_arguments` 链接（含被动 `view: "details"` 和 `pending_request_id`），标准 `details` 在末页（`next_offset` 为 `null`）会省略 `detail_arguments`，以免把重新读取伪装成续页。对于标准工具集下已核验的待处理摘要，桥接服务还会补充 `response_tool`（`codex_respond`）以及按类型匹配的 `response_template`，内含刻意设为无效的空占位符（`parent_question` 为 `{"text": ""}`，审批类为 `{"decision": null}` 且 `file_approval` 附带 `proposal_hash` 占位符，`permissions` 为 `{"permissions": "<requested subset or {}>", "scope": "turn"}`，`user_input` 为 `{"answers": {"<each question ID>": {"answers": []}}}`，`elicitation` 为 `{"action": null, "content": {}}`）。这些模板绝不授予接受权或权限，也绝不复制实时提案或表单值，当权限作用域明确未核验（`scope_verified` 为 `false`）时，桥接服务会隐藏 `response_tool` 和 `response_template`，同时保留被动的 `detail_tool` 和 `detail_arguments` 供查阅。旧版客户端引用仍显式保持被动，与先前的值一致，并在可用时额外提供安全的 `detail_arguments`。
 - **人工审核（`codex_prompt_human`）。** 调用 `codex_prompt_human {"pending_request_id":"R"}`。它不接受交互式回答、`offset`、调用方 `mode` 或授权字段。在旧版客户端中，只有支持表单的 `2025-06-18` 和 `2025-11-25` 客户端会显示 `elicitation/create` 表单，更早的客户端会让请求保持 `pending`。支持表单的 MCP `2026-07-28` 客户端收到的 `resultType` 为 `"input_required"`，还会带上服务器下发的状态。批准请求必须经过人工决定或启用 `approval_relay`，不能绕过审批或重放决定。若客户端不支持表单，请求会保持 `pending`，等待通过 `server.py review PENDING_ID` 审核，或通过 `codex_respond` 拒绝。
 - **迁移说明（`v0.4-full` / `v0.4-core`）。** 显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 在 `0.5.x` 期间保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
@@ -890,7 +894,7 @@ Worktree changes need the main checkout to be idle. Blocking tasks: TASK_ID.
 | `list` | `offset`（0）、`limit`（20） | 计划列表，最新计划排在前面 |
 | `cancel` | `plan_id`、`operation_id` | 阻止新步骤启动，并要求中断正在运行的步骤。`cancel` 返回时，运行中的步骤可能还在收尾 |
 
-计划（`spec`）必须包含 `version: 1`、`name`（最多 64 个字符）和 1 至 16 个 `nodes`，另可指定 `max_parallel`（1 至 4，默认 2）。规范化计划总大小不得超过 65,536 个 UTF-8 字节。
+计划（`spec`）必须包含 `version: 1`、`name`（最多 64 个字符）和 1 至 16 个 `nodes`，另可指定 `max_parallel`（1 至 4，默认 2）和可选的 `needs_resolution`（省略，或原样回显计算出的无序节点 ID 对）。规范化计划总大小不得超过 65,536 个 UTF-8 字节（按含转义的紧凑 JSON 计量）。
 
 建议先用无需操作键的 `validate` 预览，并在 `action: "start"` 节点上显式传入只读且需人工审核的 `settings`。
 
@@ -933,7 +937,7 @@ Worktree changes need the main checkout to be idle. Blocking tasks: TASK_ID.
 | `id` | 必填。简短的名称，可用字母、数字、`.`、`_` 或 `-`，最多 32 个字符 |
 | `action` | 必填。取值为 `start`（新任务）、`send`（后续指令）或 `review`（代码审查） |
 | `target` | 必填。对于 `start`，使用 `{"project_id": ...}` 或绝对路径 `{"workdir": ...}`。对于 `send` 和 `review`，使用 `{"node": ID}` 指向经 `after` 链条到达的直接或间接前置 `start` 节点 |
-| `prompt` | 新建的 `start` 和 `send` 节点必填且不得为空（仅 `review` 可省略 `prompt` 或传入空字符串，已保存的旧版空提示仅在身份核验时可读），最多 16,384 个 UTF-8 字节。保存至执行前，因此提示词和 `settings` 均不得包含任何看起来像密码、令牌或密钥的内容 |
+| `prompt` | 新建的 `start` 和 `send` 节点必填且不得为空（仅 `review` 可省略 `prompt` 或传入空字符串，已保存的旧版空提示仅在身份核验时可读），最多 16,384 个 UTF-8 字节（按字节而非字符计算，例如 `6,000` 个汉字可能占 `18,000` 字节并超过上限）。保存至执行前，因此提示词和 `settings` 均不得包含任何看起来像密码、令牌或密钥的内容 |
 | `settings` | 仅 `start` 节点可选（`access`、`approval_mode`、`collaboration_mode`、`model`、`effort`、`service_tier`）。`send`、`review` 和 `v0.4-full` 均拒绝 |
 | `after` | 可选，列出本步骤直接依赖且必须先成功完成的其他步骤 `id`。仅直接依赖会参与 `handoff` 引用 |
 | `priority` | 整数 `-10` 至 `10`（默认 `0`）。优先级较高的步骤先启动，等待时间较长的步骤会自动提权以免饥饿 |

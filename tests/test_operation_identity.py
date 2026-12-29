@@ -255,13 +255,17 @@ class StoredOperationTest(ServiceHarness):
             with (patch.object(self.service, "_admit", side_effect=AssertionError("replay admitted")),
                   patch.object(self.service, "queue", side_effect=AssertionError("queue write repeated"))):
                 for profile, supplied in (("full", values), ("v0.4-full", {**old, "request_id": "retry"}),
-                                          ("v0.4-full", {**values, "request_id": "retry"})):
+                                          ("v0.4-full", {**values, "request_id": "retry"}),
+                                          ("v0.4-full", {**old, "request_id": "retry", "limit": 50})):
                     target, private = frontend_call(name, supplied, profile)
                     self.assertEqual(await tools.dispatch(self.service, target, private), replay)
+                    changed, other = frontend_call(name, {**supplied, "prompt": "Different"}, profile)
                     with self.assertRaises(BridgeError) as mismatch:
-                        await tools.dispatch(self.service, target, {**private, "prompt": "Different"})
+                        await tools.dispatch(self.service, changed, other)
                     self.assertEqual(mismatch.exception.code, "operation_conflict")
                     self.assertEqual(mismatch.exception.ids, conflict.exception.ids)
+                with self.assertRaises(BridgeError):
+                    frontend_call(name, {**values, "limit": 50}, "full")
             self.assertEqual(self.store.db.total_changes, changes)
             self.assertIsNone(self.store.db.execute("SELECT 1 FROM admissions").fetchone())
             self.assertFalse(self.service.operation_tasks)

@@ -191,20 +191,20 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 2. **预先检查选项（可选）。** 调用 `codex_options` 查询可见模型（`kind: "models"`）和项目已启用技能（`kind: "skills"`，传入 `workdir`、`project_id` 或 `task_id`）。预检不会启动工作。
 3. **启动任务。** 携带新的 `operation_id` 调用 `codex_start`。执行敏感检查时请传入 `access: "read"` 和 `approval_mode: "ask"`。普通调用成功后，返回的任务记录包含 `id`。在 MCP `2025-06-18` 及更新版本中，请读取成功 JSON-RPC 响应中的 `result.structuredContent.id`。在仅返回文本的旧版本中，请将 `result.content[0].text` 解析为 JSON 后读取其 `id`。`server.py call` 会直接打印包含顶层 `id` 的纯 JSON 对象。后续调用请将该值作为 `task_id` 传入，切勿使用裸 `result.id` 或 JSON-RPC 的 `id`。
 4. **区分各类 ID。** 已登记任务使用 `codex_list`（`source: "bridge"`）返回的 `tasks[].id`，并区分原生 `sessions[].thread_id`、当前 `turn_id` 与 `expected_turn_id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不是 `task_id`。在默认的 `--task-mode auto` 下，符合条件的调用可能返回 Tasks 句柄并使部分客户端等待终态输出，因此当等待中的代理需要立即拿到 `id` 并亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment` 启动（仅影响新受理的调用，已有 Tasks 句柄仍可继续使用）。`--task-mode` 参数仅适用于尚未发布的 `0.6.0`，在已发布的 `v0.5.0` 上不可用。
-5. **跟踪进度与读取证据。** 轮询 `codex_events` 直到回合结束。用 `codex_get` 查看状态、`workspace_claims`、权限记录和 `reconciliation`。用 `codex_evidence` 读取回合结果（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的原生差异（`view: "diff"`）。
-6. **处理待处理请求。** 将收件箱返回的 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond`。标准 `full` 和 `core` 拒绝在工具输入中传入 `request_id`（仅旧版 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 接受 `request_id`）。
+5. **跟踪进度与读取证据。** 轮询 `codex_events` 直到回合结束。用 `codex_get` 查看状态、`workspace_claims`、权限记录和 `reconciliation`。用 `codex_evidence` 读取回合结果（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的原生差异（`view: "diff"`）。页面返回可选的 `next_reads` 时，须知该条目既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_evidence` `view: "result"` 可能触发预算记账）。请先核对原始范围、效果与授权，再原样执行返回的参数而不改写令牌、偏移或固定标识，遇到 `continuation_warning` 时绝不猜测或盲目写入。
+6. **处理待处理请求。** 将收件箱返回的 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond`。标准 `full` 和 `core` 拒绝在工具输入中传入 `request_id`（仅旧版 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 接受 `request_id`）。已核验的待处理摘要可能附带 `response_tool` 及按类型匹配的 `response_template`，其中的无效空占位符绝不授予接受权或权限。
 
-仅在安全且参数未变时复用同一 `operation_id` 重试。投递结果不确定时，先检查 `codex_get` 和 `codex_history`，绝不能自动发起新工作。客户端需要同时处理 `isError: true` 工具结果和 JSON-RPC 错误。详见 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)和[使用指南](docs/usage.zh-CN.md)。
+仅在安全且参数未变时复用同一 `operation_id` 重试。投递结果不确定时，先检查 `codex_get` 和 `codex_history`，绝不能自动发起新工作。客户端需要同时处理 `isError: true` 工具结果和 JSON-RPC 错误。切勿传入其他分支的字段，即使其值等于默认值。详见 [`request_id` 的两种含义](docs/tools.zh-CN.md#request_id-的两种含义)和[使用指南](docs/usage.zh-CN.md)。
 
 ### 同时观察多个任务
 
 - 跟踪单个任务时，调用 `codex_events` 并传入 `task_id` 和 `include_descendants: false`。
-- 全局轮询 `codex_events` 并指定 `view: "outcome"` 时，将 `tasks_next_cursor` 作为 `tasks_cursor` 传入直到变为 `null`。保持 `tasks_cursor`、各任务 `cursors` 和收件箱 `requests_cursor` 相互独立。
+- 全局轮询 `codex_events` 并指定 `view: "outcome"` 时，将 `tasks_next_cursor` 作为 `tasks_cursor` 传入直到变为 `null`。保持 `tasks_cursor`、各任务 `cursors` 和收件箱 `requests_cursor` 相互独立，并完全省略 `after`、`event_seq` 和 `event_offset`（即使为零）。
 - 进行大规模重复巡检时，先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 分页枚举（将 `next_cursor` 作为 `cursor` 传入），跳过空页，再对每个窗口调用 `codex_events` 的 `view: "outcome"` 并显式传入 `task_ids`。每个窗口只发送适用于这些 ID 的已存 `cursors`，再按任务 ID 合并返回值。详见[同时观察多个任务](docs/tools.zh-CN.md#同时观察多个任务)。
 
 ### 计划（仅限标准 `full`）
 
-在标准 `full` 上，`codex_plans` 支持无需操作键的 `action: "validate"` 预览，并支持直接在 `action: "start"` 节点上配置可选 `settings`（例如 `access: "read"` 和 `approval_mode: "ask"`）。`submit` 可能立即启动付费工作，因此仅应在获得明确授权后提交。计划 `handoff` 仅限同项目有界引用，Codex 通过 `ask_parent` 请求获准摘录。
+在标准 `full` 上，`codex_plans` 支持无需操作键的 `action: "validate"` 预览，并支持直接在 `action: "start"` 节点上配置可选 `settings`（例如 `access: "read"` 和 `approval_mode: "ask"`）。`submit` 可能立即启动付费工作，因此仅应在获得明确授权后提交。计划提示词上限（`16,384` 字节）和紧凑 JSON 规范上限（`65,536` 字节）按包含 JSON 转义的 UTF-8 字节计量，例如 `6,000` 个汉字可能占 `18,000` 字节并超过提示词上限。计划 `handoff` 仅限同项目有界引用，Codex 通过 `ask_parent` 请求获准摘录。
 
 从 `core` 切换到 `full` 须经明确授权、重启并使用 `--tool-profile full` 重连。在旧版 `v0.4-core` 上，使用旧版计划操作须切换至 `--tool-profile v0.4-full`，如需使用 `validate` 或起始节点的 `settings` 则须显式选择 `--tool-profile full`。`v0.4-full` 拒绝 `validate`，并在新提交的 `action: "start"` 节点上拒绝 `settings`。详见[计划](docs/tools.zh-CN.md#计划)。
 

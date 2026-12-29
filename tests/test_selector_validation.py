@@ -5,8 +5,12 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+from codex_local_mcp.contract import MCP_VERSIONS
+from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch
+from tests.test_mcp_errors import call
+from tests.test_result_contract import Draft202012Validator, check_schema
 from tests.test_service import ServiceHarness
 
 
@@ -77,6 +81,53 @@ class SelectorValidationTest(ServiceHarness):
                               ("permissions", "Permission receipt limit must be between 1 and 200")):
             with self.subTest(view=view):
                 await self.check_refusal("codex_get", {"task_id": identity, "view": view, "limit": 201}, message)
+
+    async def test_outcome_retry_omits_even_zero_journal_fields_and_reuses_each_task_token(self):
+        name = "codex_events"
+        task_id = (await self.start_task("hold"))["id"]
+        selection = {"view": "outcome", "task_id": task_id, "include_descendants": False}
+        first = await dispatch(self.service, name, selection)
+        self.assertEqual(set(first["cursors"]), {task_id})
+        fields = ("after", "event_seq", "event_offset")
+
+        async def execute(config, method, *, name, args):
+            self.assertFalse(set(fields) & args.keys())
+            return await dispatch(self.service, name, args)
+
+        for profile in ("full", "core"):
+            for version in MCP_VERSIONS:
+                schema = next(t["inputSchema"] for t in catalog_for(version, profile) if t["name"] == name)
+                validator = Draft202012Validator(schema) if Draft202012Validator else None
+                for field in fields:
+                    for value in (None, 0, 1):
+                        with self.subTest(profile=profile, version=version, field=field, value=value):
+                            valid = {**selection, "cursors": first["cursors"]}
+                            args = dict(valid)
+                            if value is not None:
+                                args[field] = value
+                                if validator:
+                                    self.assertFalse(validator.is_valid(args))
+                                frame, starts, calls = await call(version, {"name": name, "arguments": args},
+                                                                  profile=profile, exchange=execute)
+                                self.assertEqual((starts, calls), (0, 0))
+                                failure = (frame["error"]["data"] if "error" in frame
+                                           else json.loads(frame["result"]["content"][0]["text"]))
+                                error = failure["error"]
+                                self.assertEqual(error["code"], "invalid_arguments")
+                                self.assertIn("omit after, event_seq and event_offset", error["message"])
+                                self.assertIn("per-task tokens in cursors", error["message"])
+                                self.assertEqual(error["omit_fields"], list(fields))
+                                self.assertNotIn(first["cursors"][task_id], json.dumps(error))
+                                args = {k: v for k, v in args.items() if k not in error["omit_fields"]}
+                            self.assertEqual(args, valid)
+                            check_schema(args, schema)
+                            frame, starts, calls = await call(version, {"name": name, "arguments": args},
+                                                              profile=profile, exchange=execute)
+                            self.assertEqual((starts, calls), (1, 1))
+                            page = json.loads(frame["result"]["content"][0]["text"])
+                            self.assertTrue(page["ok"])
+                            self.assertEqual(page["view"], "outcome")
+                            self.assertEqual(set(page["cursors"]), {task_id})
 
     async def test_review_targets_and_reorder_validate_before_loading_conversation(self):
         task = await self.until((await self.start_task())["id"], ("completed",))

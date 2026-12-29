@@ -43,7 +43,13 @@ This guide explains how a main agent (for example Claude Code) works with Codex 
    {"task_id": "TASK", "after": 0, "wait_seconds": 25}
    ```
 
-   Process the page, save the returned `cursor`, and call again. If `has_more` is true, fetch the next page right away. Every page also lists `pending_requests`.
+   Process the page, save the returned `cursor`, and call again. If `has_more` is true, fetch the next page right away. Every page also lists `pending_requests`. When a supported canonical bridge page includes optional `next_reads` (entries with `tool`, `arguments`, and `unit` in `cursor`, `records`, `sequence`, `characters`, `bytes`, or `outcome`), remember that a returned entry does not itself authorize a call or make every continuation passive. For example, `codex_subagents` with `refresh: true` may adopt or resume children, `codex_worktrees` with `action: "inspect"` may reconcile local state, and `codex_evidence` with `view: "result"` can trigger budget accounting, while passive proposal reading still grants nothing. Keep the original scope, effect, and authorization, never continue an effect the caller did not authorize, and run only exact returned arguments after checking them without changing opaque tokens, offsets, pinned `turn_id` or `result_id`, page scope, or defaults. Keep each continuation independent, and stop without guessing or writing blindly when `continuation_warning` appears.
+
+   ```json
+   {"next_reads": [{"tool": "codex_events", "arguments": {"task_id": "TASK", "include_descendants": true, "limit": 100, "requests_limit": 50, "after": 12, "view": "default"}, "unit": "sequence"}]}
+   ```
+
+   For `codex_events` with `view: "outcome"`, omit `after`, `event_seq`, and `event_offset` entirely even when zero and reuse per-task tokens in `cursors`, while journal fragments retain `event_seq` and `event_offset`.
 
    To save context while waiting, add `"view": "compact"`. The [compact view](tools.md#compact-view) omits event bodies but keeps the status and a page of pending requests. [Page through requests](tools.md#progress-and-history) independently of events. While `pending_requests_has_more` is true, pass `pending_requests_next_cursor` as `requests_cursor` on the next call. Verified running native MCP tool calls may also surface an optional, broker-sanitized `progress_message` on `codex_get`, `codex_events`, and working MCP `tasks/get` `statusMessage` (and legacy `codex_events` `progressToken` polls), kept separate from outcomes, wait states, and live approvals.
 
@@ -70,7 +76,7 @@ Pending requests appear in `codex_events`, `codex_get` and `codex_requests`. Eac
 | `user_input` | Answers to questions meant for the user | A human |
 | `elicitation` | A form from an external MCP tool | A human; the main agent may decline |
 
-To inspect a pending request passively, call `codex_requests` with `view: "details"` and `pending_request_id`. To ask a human in a trusted client, call `codex_prompt_human` with `pending_request_id`. To answer, deny or relay an authorized decision under existing live checks, call `codex_respond` with `pending_request_id`. None of these three accepts `operation_id`, which is reserved for keyed state-changing tools. Current `full` and `core` profiles accept only `pending_request_id` and refuse `request_id` with `invalid_arguments`. Use `--tool-profile v0.4-full` or `--tool-profile v0.4-core` on `serve` or `call` when a client still sends `request_id`. See [the two meanings of `request_id`](tools.md#two-kinds-of-request_id).
+To inspect a pending request passively, call `codex_requests` with `view: "details"` and `pending_request_id`. To ask a human in a trusted client, call `codex_prompt_human` with `pending_request_id`. To answer, deny or relay an authorized decision under existing live checks, call `codex_respond` with `pending_request_id`. Canonical verified pending summaries expose passive `detail_tool` and `detail_arguments` alongside `response_tool` (`codex_respond`) and a kind-matched `response_template` with deliberately invalid blank placeholders that never grant acceptance or authority (and `detail_arguments` is omitted on the final `details` page). None of these three accepts `operation_id`, which is reserved for keyed state-changing tools. Current `full` and `core` profiles accept only `pending_request_id` and refuse `request_id` with `invalid_arguments`. Use `--tool-profile v0.4-full` or `--tool-profile v0.4-core` on `serve` or `call` when a client still sends `request_id`. See [the two meanings of `request_id`](tools.md#two-kinds-of-request_id).
 
 **Answering a parent question** (`codex_respond`):
 

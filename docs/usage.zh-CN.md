@@ -43,7 +43,13 @@
    {"task_id": "TASK", "after": 0, "wait_seconds": 25}
    ```
 
-   处理完这一页后保存返回的 `cursor`，再次调用。如果 `has_more` 为 true，立即获取下一页。每一页都会列出 `pending_requests`。
+   处理完这一页后保存返回的 `cursor`，再次调用。如果 `has_more` 为 true，立即获取下一页。每一页都会列出 `pending_requests`。受支持的标准桥接页面附带可选的 `next_reads` 时（包含 `tool`、`arguments` 和 `unit`，`unit` 取自 `cursor`、`records`、`sequence`、`characters`、`bytes` 或 `outcome`），须知返回条目本身既不授予调用授权，也不代表所有续查均为被动只读。例如，`codex_subagents` 的 `refresh: true` 可能接管或恢复子代理，`codex_worktrees` 的 `action: "inspect"` 可能核对本地状态，`codex_evidence` 的 `view: "result"` 可能触发预算记账，而被动查看提案仍不授予任何权限。请保持原始范围、效果与授权，绝不续执行调用方未授权的效果，核对后仅原样执行返回参数，切勿修改不透明令牌、偏移、固定的 `turn_id` 或 `result_id`、页面范围或默认值。各条续查须保持独立，出现 `continuation_warning` 时切勿猜测或盲目写入。
+
+   ```json
+   {"next_reads": [{"tool": "codex_events", "arguments": {"task_id": "TASK", "include_descendants": true, "limit": 100, "requests_limit": 50, "after": 12, "view": "default"}, "unit": "sequence"}]}
+   ```
+
+   使用 `codex_events` 的 `view: "outcome"` 时，即使为零也须完全省略 `after`、`event_seq` 和 `event_offset`，改为复用 `cursors` 中的单任务令牌。日志分段仍保留 `event_seq` 和 `event_offset`。
 
    等待时可以加上 `"view": "compact"` 来节省上下文。[精简视图](tools.zh-CN.md#精简视图)省略事件正文，保留任务状态和一页待处理请求。[待处理请求的分页](tools.zh-CN.md#进度与历史记录)与事件分页相互独立。只要 `pending_requests_has_more` 为 true，就在下次调用时将 `pending_requests_next_cursor` 的值作为 `requests_cursor` 传入。已核验且正在运行的原生 MCP 工具调用还可能在 `codex_get`、`codex_events` 以及工作态 MCP `tasks/get` 的 `statusMessage`（和旧版 `codex_events` `progressToken` 轮询）中提供可选的、经桥接服务净化的 `progress_message`，与结果证据、等待状态和实时审批相互独立。
 
@@ -70,7 +76,7 @@
 | `user_input` | 需要用户回答的问题 | 人工 |
 | `elicitation` | 外部 MCP 工具的表单 | 人工；主代理可以拒绝 |
 
-被动查看待处理请求时，请将请求的 `id` 作为 `pending_request_id` 传给 `codex_requests`（`view: "details"`）。请求受信任客户端中的人工决定时，请传给 `codex_prompt_human`。回答、拒绝或经授权转交决定时，请传给 `codex_respond`。这三个工具都不接受 `operation_id`，后者仅用于需要操作标识的状态变更工具。当前的 `full` 和 `core` 工具集只接受 `pending_request_id`，传入 `request_id` 会返回 `invalid_arguments`。客户端仍发送 `request_id` 时，请在 `serve` 或 `call` 上使用 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core`。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)。
+被动查看待处理请求时，请将请求的 `id` 作为 `pending_request_id` 传给 `codex_requests`（`view: "details"`）。请求受信任客户端中的人工决定时，请传给 `codex_prompt_human`。回答、拒绝或经授权转交决定时，请传给 `codex_respond`。标准工具集下已核验的待处理摘要会附带被动的 `detail_tool` 和 `detail_arguments`（末页 `details` 会省略 `detail_arguments`），以及 `response_tool`（`codex_respond`）和按类型匹配的 `response_template`，其中的无效空占位符绝不授予接受权或权限。这三个工具都不接受 `operation_id`，后者仅用于需要操作标识的状态变更工具。当前的 `full` 和 `core` 工具集只接受 `pending_request_id`，传入 `request_id` 会返回 `invalid_arguments`。客户端仍发送 `request_id` 时，请在 `serve` 或 `call` 上使用 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core`。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)。
 
 **主代理用 `codex_respond` 回答 Codex 的提问。**
 

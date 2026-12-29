@@ -109,7 +109,7 @@ async def discovery(client, probe, profile):
     assert info.capabilities.extensions == TASKS["extensions"]
     assert info.ttl_ms == 0 and info.cache_scope == "private"
     listing = await client.list_tools()
-    check_catalog(listing, PROTOCOL, profile)
+    check_catalog(listing, PROTOCOL, profile, info.instructions)
     assert listing.ttl_ms == 0 and listing.cache_scope == "private" and listing.next_cursor is None
 
 
@@ -333,6 +333,10 @@ async def descendant_inputs():
 
 async def main():
     async with sdk_bridge("2.4.1") as (project, config, server):
+        core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
+        initial_core = Probe()
+        async with initial_core.client(core) as client:
+            await discovery(client, initial_core, "core")
         first = Probe()
         async with first.client(server) as client:
             await discovery(client, first, "full")
@@ -342,7 +346,6 @@ async def main():
             pid = await start_shared_broker(server)
             handle, key = await begin(client, first, project)
         second = Probe()
-        core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
         async with second.client(server, mode=PROTOCOL) as client:
             task, done = await finish(client, second, handle, key)
             # Saved reads stay ordinary tool results even with Tasks and

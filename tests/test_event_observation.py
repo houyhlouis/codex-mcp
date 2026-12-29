@@ -145,14 +145,16 @@ class GlobalOutcomeTest(EventHarness):
         one = await self.events(limit=1, requests_limit=1)
         # Keep exactly the same margin above one served result, including
         # the passive detail link and both serialized body representations.
-        budget = result_size(present_result("codex_events", one, "full")) + 128
+        controls = {"view": "outcome", "include_descendants": True, "limit": 1, "requests_limit": 1}
+        budget = result_size(present_result("codex_events", one, "full", controls)) + 128
         seen, requests, follow = [], [], {}
         with patch.object(outcomes, "OUTCOME_BUDGET", budget):
             for _ in range(6):
                 page = await self.events(limit=50, requests_limit=6, **follow)
                 self.assertLessEqual(result_size(page), budget)
                 for profile in ("full", "core", "v0.4-full", "v0.4-core"):
-                    self.assertLessEqual(result_size(present_result("codex_events", page, profile)), budget)
+                    self.assertLessEqual(result_size(present_result("codex_events", page, profile,
+                        {**controls, "limit": 50, "requests_limit": 6, **follow})), budget)
                 self.assertEqual(page["pending_requests_total"], 6)
                 seen.extend(t["id"] for t in page["outcomes"])
                 requests.extend(r["pending_request_id"] for r in page["pending_requests"])
