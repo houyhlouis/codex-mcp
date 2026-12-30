@@ -4,7 +4,17 @@
 
 大多数人只需按 [README](../README.zh-CN.md#安装) 中的分步指南安装。本页介绍其他选项。
 
-最新正式发布的 GitHub 版本为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。本页适用于尚未发布的 `0.6.0`。`2026-12-29` 查询 PyPI 上 `codex-local-mcp` 的项目 JSON 端点和 `0.5.0` 版本 JSON 端点均返回 HTTP `404`，因此安装指南使用 GitHub 源码。未运行付费账户检查。停留在 `v0.5.0` 的用户请使用 `git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git` 获取代码，[`v0.5.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 可能包含过时的标签与示例。版本 `0.5.0` 使用带 `kind: "models"` 的 `codex_options`。
+<!-- release-status:start -->
+- 本检出目录包含版本 `0.6.0`（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
+- `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
+- `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
+- `0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- `0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- `0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。
+<!-- release-status:end -->
+
+停留在 `v0.5.0` 的用户请使用 `git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git` 获取代码，[`v0.5.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 可能包含过时的标签与示例。版本 `0.5.0` 使用带 `kind: "models"` 的 `codex_options`。
 
 - [服务器如何启动](#服务器如何启动)
 - [MCP 客户端配置](#mcp-客户端配置)
@@ -26,7 +36,7 @@ MCP 客户端启动 `server.py serve`，并通过 stdin/stdout 与之通信。�
 
 | 命令 | 用途 |
 |---|---|
-| `server.py serve` | 供客户端配置使用的 MCP 服务器。接受可选的 `--tool-profile`（默认 `full`，或 `core`），以及仅适用于尚未发布的 `0.6.0` 的 `--task-mode`（默认 `auto`，或 `acknowledgment`，在已发布的 `v0.5.0` 上不可用） |
+| `server.py serve` | 供客户端配置使用的 MCP 服务器。接受可选的 `--tool-profile`（默认 `full`，或 `core`），以及仅适用于 `0.6.0` 的 `--task-mode`（默认 `auto`，或 `acknowledgment`，在 `v0.5.0` 上不可用） |
 | `server.py status` | 必要时启动 broker，并显示 Codex 版本和登录状态 |
 | `server.py start` | 必要时启动 broker，并输出其进程 ID |
 | `server.py stop` | 停止 broker，并等待它完全退出 |
@@ -100,7 +110,7 @@ Windows 上请使用以下配置。
 - **命令** `python3`（Windows `py`）
 - **参数** `/absolute/path/to/codex-mcp/server.py serve`（Windows `-3 C:\path\to\codex-mcp\server.py serve`）
 
-**支持的 MCP 版本**包括 2024-11-05、2025-03-26、2025-06-18、2025-11-25 和 2026-07-28。在 2026-07-28 版本上只支持 stdio 传输，并可使用可选的 Tasks 扩展。在默认的 `--task-mode auto` 下，符合条件的调用可能返回 Tasks 句柄并使部分客户端自动等待终态输出，因此当调用方代理需要亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment`（仅影响新受理的调用，已有 Tasks 句柄仍可继续使用）。`--task-mode` 参数仅适用于尚未发布的 `0.6.0`，在已发布的 `v0.5.0` 上不可用。详见[工具参考](tools.zh-CN.md#mcp-2026-07-28-与-tasks)。
+**支持的 MCP 版本**包括 2024-11-05、2025-03-26、2025-06-18、2025-11-25 和 2026-07-28。在 2026-07-28 版本上只支持 stdio 传输，并可使用可选的 Tasks 扩展。在默认的 `--task-mode auto` 下，符合条件的调用可能返回 Tasks 句柄并使部分客户端自动等待终态输出，因此当调用方代理需要亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment`（仅影响新受理的调用，已有 Tasks 句柄仍可继续使用）。`--task-mode` 参数仅适用于 `0.6.0`，在 `v0.5.0` 上不可用。详见[工具参考](tools.zh-CN.md#mcp-2026-07-28-与-tasks)。
 
 只有支持*表单交互*（form elicitation，MCP 2025-06-18 或更新版本）的客户端才能显示**审批提示框**。使用其他客户端时，请在终端运行 `python3 server.py review REQUEST_ID` 来批准请求，其余功能不受影响。
 
@@ -210,7 +220,7 @@ py -3 server.py --version
 py -3 server.py status
 ```
 
-请只运行与你检出版本匹配的那一条模型列表检查。在 GitHub 发布的 `v0.5.0` 和尚未发布的 `0.6.0` 均使用带 `kind: "models"` 的 `codex_options`。
+请只运行与你检出版本匹配的那一条模型列表检查。`v0.5.0` 和 `0.6.0` 均使用带 `kind: "models"` 的 `codex_options`。
 
 **已发布的 `v0.5.0`（macOS / Linux）**
 
@@ -272,7 +282,7 @@ python3 server.py call codex_options --args '{"kind": "models", "limit": 3}'
 
 这些检查覆盖特定的消息和流程。客户端如何显示提示框或处理长时间的等待，需要另行测试。带日期的测试结果和跳过真实环境测试的版本见[验证状态](development.zh-CN.md#验证状态)。
 
-[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上最新完成检查的 `full` 工具目录为包含 `29` 个工具的 `v0.5.0`。`2026-12-28` 的检查报告评级为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。版本 `0.6.0` 没有经过验证的 TDQS，也不作任何模型性能声明，README 徽章不代表当前 CI 状态或 `0.6.0` 评分。
+[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上针对 `v0.5.0`（`29` 个工具的 `full` 目录）的历史记录于 `2026-12-28` 评为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。README 中的注册表徽章不代表当前检出提交的 CI 状态。
 
 ## 备份与清理
 

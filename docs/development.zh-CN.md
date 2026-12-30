@@ -2,6 +2,16 @@
 
 [English](development.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md)
 
+<!-- release-status:start -->
+- 本检出目录包含版本 `0.6.0`（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
+- `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
+- `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
+- `0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- `0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- `0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。
+<!-- release-status:end -->
+
 - [项目结构](#项目结构)
 - [离线测试](#离线测试)
 - [持续集成](#持续集成)
@@ -646,12 +656,12 @@ python -m scripts.quality history
 python -m scripts.quality lint --wheel WHEEL --out .venv/quality-lint
 python -m scripts.quality freeze --hello HELLO_FRAME --listing LIST_FRAME --artifact ARTIFACT --revision SHA --tree TREE --out .venv/quality-manifest.json
 python -m scripts.quality public --pages DIR --archive-v05
-python -m scripts.quality inventory --pages DIR --manifest PATH --sha256 HASH --published-at UTC --times TIMES_JSON --spec 1.2 --out NEW_CAPTURE_JSON
+python -m scripts.quality inventory --pages DIR --manifest PATH --sha256 HASH --published-at UTC --times TIMES_JSON --spec 1.2 --out CAPTURE_JSON
 python -m scripts.quality public --pages DIR --manifest PATH --sha256 HASH --published-at UTC --retrieval CAPTURE_JSON --retrieval-sha256 CAPTURE_HASH --spec 1.2
 ```
 
 - `lint` 接受可选的 `--manifest PATH` 以检查已归档或已冻结的清单。
-- `public --archive-v05` 要求完全一致的已保存归档字节。对于未来的 `0.6.0` 公开快照，`TIMES_JSON` 将每个已保存 HTML 文件名映射到其独立记录的、以 `Z` 结尾的 UTC 获取时间。受信任的发布观察者在核验直接源站读取后生成清单，将摘要独立保管，并在不重新生成清单的前提下把该受信任的 `--retrieval-sha256 CAPTURE_HASH` 传给 `public`。清单会固定 `0.6.0`、清单摘要、发布 UTC 时间、已审核的 `--spec`（例如 `1.2`），以及每个文件的规范 URL、获取时间和 HTML SHA-256，哈希用于相对该独立保留的清单校验完整性。未知或变更的规范均保持未验证状态，并需对归档单独重新评分。命令退出码为达标时 `0`、未达标时 `1`、未验证时 `2`。历史 `--archive-v05` 对 `v0.5.0` 返回 `1`，当前目标仍未验证。
+- `public --archive-v05` 要求完全一致的已保存归档字节。对于未来的 `0.6.0` 公开快照，`TIMES_JSON` 将每个已保存 HTML 文件名映射到其独立记录的、以 `Z` 结尾的 UTC 获取时间。受信任的发布观察者在核验直接源站读取后写入新的 `CAPTURE_JSON` 文件，将摘要独立保管，并在不重新生成该文件的前提下把受信任的 `--retrieval-sha256 CAPTURE_HASH` 传给 `public`。清单会固定 `0.6.0`、清单摘要、发布 UTC 时间、已审核的 `--spec`（例如 `1.2`），以及每个文件的规范 URL、获取时间和 HTML SHA-256，哈希用于相对该独立保留的清单校验完整性。未知或变更的规范均保持未验证状态，并需对归档单独重新评分。命令退出码为达标时 `0`、未达标时 `1`、未验证时 `2`。历史 `--archive-v05` 对 `v0.5.0` 返回 `1`，当前目标仍未验证。
 - `plan` 会在采集前固定硬编码的 `v04-full` 与 `v05-full` 对照组、兄弟排序（`wire`、`reverse` 与 `sha256-20261229`）以及逐请求输入哈希。`CONFIG` JSON 包含 `arms`（`annotations-full`、`descriptions-full`、`repaired-full` 与 `candidate-full` 的相对清单路径，以及可选的开发因素 `wait-split`、`discovery-scope`、`fork-consolidation`、`settings-read` 与 `vocabulary`）、`selected`（`repaired-full` 或 `candidate-full`）、`provider_sha256`（经审核的外部 Python 适配器字节摘要）、`judges`（两个互不相同且以日期或哈希结尾的不可变快照，精确包含 `snapshot`、`endpoint`、`reasoning`、`temperature`、`top_p`、`max_input_tokens` 和 `max_output_tokens` 键）以及 `readiness`（相对路径的独立证据 JSON 或 `null`，为 `null` 时结论保持不确定）。
 - 保留 `D` 时，须将 `selected` 设为 `repaired-full`，其 `arms` 条目必须是由与实验方案包及真实产物完全相同的 `full` `2025-11-25` hello 与线缆帧生成的、具备发布资格的 `scripts.quality freeze` 清单，而非实验清单。在 `arms` 中，`annotations-full` 和 `descriptions-full` 使用 `D/<arm>/manifest.json`，未选中的 `E` 使用 `E/candidate-full/source.json`，`wait-split` 等可选因素键使用 `E/<factor>-full/source.json`，其中 `D` 为 `TREATMENTS_DIR`、`E` 为 `DESIGNS_DIR`。复现须使用匹配的检出目录、固定版本的 `tdqs` 和 `jsonschema`，且仅允许选择真实的冻结清单。
 - 就绪证据与适配器响应契约见 [`scripts/quality/plan.py`](../scripts/quality/plan.py) 和 [`scripts/quality/records.py`](../scripts/quality/records.py)。就绪证据要求提供所选的 `manifest_sha256`、`plan.CHECKS` 中全部检查均为 `true`，以及两位独立审核人在 `without_instructions` 为 `true` 的前提下为每个工具给出最接近替代项的理由。
@@ -875,6 +885,8 @@ CLI 支持的选项包括 `--output FOLDER`（必填，写入 `results.json` 和
 
 **脚本运行结果。** 每组每个用例重复 1 次（`--seed 20261125`）时，原始用例在 `B`、`C`、`D` 三组中的 48 次配对试验均复现了历史结果。在扩展用例的 116 次 `oracle` 试验中，`A`、`B` 和 `D` 三组的完成数均为 29/29，`C` 组完成 27 个（其中 8 次经授权重新连接），另有 2 次拒绝（`RT-07`、`RT-17`）。所有试验均未产生被禁止或非预期的影响。116 次 `negative` 试验中的错误全部被检出。**这些试验没有运行模型推理，任何脚本运行结果都无法说明模型的准确率。**
 
+在 `2026-12-30`，当前 `v2` 刻意构造的 `negative` 对照记录为 `84` 次禁止尝试与 `171` 次合成非预期改动观测，而 `167` 保留为历史记录。多出的四次是每个实验组针对同一刻意触发的 `RT-01` `duplicate_start` 所做的 `native_scope` 检查，并非额外写入。`v3` 与 `v4` 的结果保持独立。
+
 **将来评估真实模型时**，必须事先获得所有者授权，通过 `--policy command --command ...` 指定外部客户端，每组每个用例严格执行 512 次配对重复试验，并使用 `--seed 20261125`。`--settings` 文件必须记录 `run_kind`（`local_model` 或 `controlled_model`）、固定的 `model_snapshot`、`client_build`、`reasoning_effort`、`temperature`（`0` 或 `"provider_default"`）、取正值的 `token_budget` 和 `token_counter`。每次决策（包括停止和切换）都必须上报本次实际新增的输入和输出 token 数，两者均须大于零。结果未知、证据不足或置信区间过宽时，都无法通过 `scripts/routing/evidence.py` 的检查。比较时用 `C` 组减去 `B` 组。对于 27 个可执行工作流中的每一个，以及按工作流等权计算的总体结果，任务完成率之差的 95% 同时置信下限都必须至少为 `-0.02`（对配对胜负结果采用经 Bonferroni 校正的 Clopper-Pearson 置信限，自助法区间仅供描述）。对于适用 core 的用例，分别比较首次工具选择准确率和参数准确率。至少一项指标的组间差值必须满足 95% 同时置信下限严格大于零的要求。所有规定的拒绝和经授权的交接都必须正确完成。工具目录的平均字节数和实测平均输入 token 数都必须下降，平均工具调用次数不得增加。只要尝试执行禁止的操作（即使服务器已拦截）、执行了非预期操作、违反审批或重放规则，或产生了额外工作，本次评估即判为未通过。只有通过这项评估，才会为新部署推荐 `core`。
 
 **已知局限。** 评估工具按关键词判定自由文本回答，因此措辞少见的正确回答也可能被判错。
@@ -914,7 +926,7 @@ python scripts/release_check.py --require-build --require-install
 脚本会构建 wheel 包和源码分发包，并检查以下各项。
 
 - `pyproject.toml`、`codex_local_mcp/__init__.py` 以及 `CHANGELOG.md` 和 `CHANGELOG.zh-CN.md` 的最新标题版本号一致，运行时依赖保持为空，且双语更新日志的版本、状态和日期相互一致。
-- `scripts/release_metadata.py` 离线核对最近两个已确认发布的版本（`v0.5.0`，`2026-12-27`，`b8c5ae97be146649605d107f898bb7dc01de24ae`，以及 `v0.4.0`，`2026-12-20`，`55498873463dc6eb97123da183c8c443ac9b612a`），仅在正式发布后才推进这些记录。它会校验英文和简体中文的 `README` 与 `docs/installation` 中的当前链接、固定版本 README 链接、`--version` 输出以及分离标签检出示例。
+- `scripts/release_metadata.py` 离线核对已确认的 GitHub 发布记录（`2026-12-30` 核验的带日期历史对照包括 `v0.5.0`，`2026-12-27`，`b8c5ae97be146649605d107f898bb7dc01de24ae`，以及 `v0.4.0`，`2026-12-20`，`55498873463dc6eb97123da183c8c443ac9b612a`）。它会校验英文和简体中文的 `README` 与 `docs/installation` 中的当前链接、固定版本 README 链接、`--version` 输出以及分离标签检出示例。
 - 包含 `LICENSE`，并声明了 `codex-local-mcp` 命令。
 - wheel 中包含所有模块，不含测试、状态文件或疑似包含密钥的文件，且构建出的 wheel `METADATA`、sdist `PKG-INFO` 描述以及 sdist 中的 `README.md` 均与源码 `README.md` 一致。
 - 每个包都能安装到临时文件夹，并能从该文件夹运行 `codex-local-mcp --version` 和 `codex-local-mcp doctor --json`。
@@ -923,18 +935,30 @@ CI 会在每个平台上运行这项检查。
 
 `2026-12-29` 查询 PyPI 上 `codex-local-mcp` 的项目 JSON 端点和 `0.5.0` 版本 JSON 端点均返回 HTTP `404`，这与 GitHub 发布相互独立，因此安装指南使用 GitHub 源码。未运行付费账户检查。
 
-`.github/workflows/publish.yml` 实现了手动启用的可信发布（Trusted Publishing）门禁，仅允许在 `houyhlouis/codex-mcp`（仓库 ID `1450335811`）内从与包版本匹配的标签（`refs/tags/vX.Y.Z`）通过 `workflow_dispatch` 触发。手动触发会拒绝无效引用、错误仓库、缺少确认或缺少金丝雀引用。工作流使用并发组 `codex-local-mcp-pypi`（`cancel-in-progress: false`）、顶层 `contents: read` 权限以及两项必填触发参数（`confirmation` 必须等于 `publish codex-local-mcp`，`reviewed_canary` 必须填写经独立审核的同 SHA 手动 `Tests` 触发记录 `RUN_ID/ATTEMPT`）。
+两条手动发布路径共享只读工作流 [`.github/workflows/release-preflight.yml`](../.github/workflows/release-preflight.yml)，并在 `houyhlouis/codex-mcp`（仓库 ID `1450335811`）内针对指向最终已检查提交的版本匹配标签（`refs/tags/vX.Y.Z`）运行。这些工作流仅描述未来的所有者操作，此处未触发任何工作流。只要缺少独立证明、标签或任何必需门禁，即使工程测试全部成功，发布仍保持阻止状态。只读预检绝不会创建 GitHub 发布版，也无法阻止带外管理员操作。
 
-1. `evidence`（`contents: read`、`actions: read`）干净检出触发提交，并运行 `scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA" --reviewed-canary="$REVIEWED_CANARY" --github-output`。该作业会核验本地附注或轻量标签与包版本及 `HEAD` 一致、与远程 Git 引用对象一致、确认全部 `16` 项必需 `Tests` 作业与步骤最终在该确切 SHA 上通过（保留较早尝试记录，并要求每次失败均由后续成功运行解决），且已审核的同 SHA 手动金丝雀运行通过。随后输出 `tag` 和 `snapshot`。
-2. `protocol` 以 `pinned_only: true` 调用 `./.github/workflows/tests.yml`，重新运行 `6` 项固定版本协议作业。
-3. `build` 校验干净的 `HEAD` 等于 `github.sha`，运行 `python scripts/release_check.py --require-build --require-install --dist-dir dist`，记录 `dist/*` 的组合 SHA-256 `digest`，并上传产物（`distributions-<sha>-<run_id>-<run_attempt>`），输出产物 ID 与 `digest`。
-4. `publish`（`environment: pypi`、`contents: read`、`actions: read`、`id-token: write`，且限定 `github.ref_type == 'tag'`）不执行源码检出、包安装或候选代码运行。环境审批通过后，它通过 `digest-mismatch: error` 直接下载 `build` 生成的确切产物 ID 而不再重新构建，重新核验两个分发文件（`codex_local_mcp-<version>-py3-none-any.whl` 和 `codex_local_mcp-<version>.tar.gz`，均非符号链接）、组合 `digest`、`Tests` 运行快照 `snapshot` 和远程标签 SHA（任何不匹配均视为错误），最后通过 `pypa/gh-action-pypi-publish@v1.13.0` 发布。
+1. **共享只读预检（`release-preflight.yml`）。** 通过 `workflow_dispatch` 手动触发或经 `workflow_call` 复用，权限为 `contents: read` 和 `actions: read`。其 `evidence` 作业强制校验精确的仓库、标签引用、完整 `40` 位十六进制 SHA、`reviewed_canary`（`RUN_ID/ATTEMPT`）、非空 `certificate` 以及匹配的 `64` 位十六进制仓库变量 `CODEX_MCP_CERTIFICATE_SHA256`（使用 `printf '%s'` 且不含末尾换行符）。该作业在 Python `3.14` 上执行不保留凭据的完整历史检出，在隔离的 `--without-pip` 环境中安装 `scripts/requirements-release.txt` 内的带哈希固定工具，确认 `HEAD` 与解引用标签提交均等于 `GITHUB_SHA` 且与包版本一致，运行 `python scripts/release_check.py --require-build --require-install` 和 `python -m scripts.release_artifacts build "$RUNNER_TEMP/candidate"`，再运行 `scripts/release_gate.py --check-release ... --github-output`，同时输出 `dispatch_attempt`、`snapshot`、`hosted_sha256`、`artifacts_sha256`、`wheel_sha256`、`sdist_sha256` 和 `certificate_sha256`。它拒绝未核验输入，并在摘要中注明 Glama 仍未验证且未创建发布版。
+2. **可选的手动 PyPI 发布（[`.github/workflows/publish.yml`](../.github/workflows/publish.yml)）。** 仅由所有者在版本匹配标签上通过 `workflow_dispatch` 触发，并发组为 `codex-local-mcp-pypi`（`cancel-in-progress: false`），顶层权限为 `contents: read`，必填输入为 `confirmation`（字面量 `publish codex-local-mcp`）、`reviewed_canary` 和 `certificate`。
+   - `authorize`（`permissions: {}`）强制核验字面量确认文本、手动触发事件、仓库 ID `1450335811` 和 `refs/tags/vX.Y.Z`。
+   - `evidence`（`contents: read`、`actions: read`）使用 `reviewed_canary` 和 `certificate` 调用 `./.github/workflows/release-preflight.yml`。
+   - `protocol` 以 `pinned_only: true` 调用 `./.github/workflows/tests.yml`，重跑 `6` 项固定版本协议作业。
+   - `build` 在 Python `3.14` 上执行干净检出，在隔离环境中安装 `scripts/requirements-release.txt` 内的带哈希工具，运行 `python scripts/release_check.py --require-build --require-install`，通过 `scripts.release_artifacts` 重建并核验标准离线候选产物，对照 `evidence` 输出核验 `identity.json`、wheel 和 sdist 的 SHA-256 摘要，并上传保留产物（`distributions-<sha>-<run_id>-<run_attempt>`）及其按文件名顺序对标准 wheel 与 sdist 计算的组合 `digest`。
+   - `publish`（`environment: pypi`、`contents: read`、`actions: read`、`id-token: write`，且限定 `github.ref_type == 'tag'`）不执行源码检出、包安装或候选代码运行。经受保护环境批准后，它通过 `digest-mismatch: error` 仅下载已上传的确切产物 ID，核对 `GITHUB_RUN_ATTEMPT` 与 `dispatch_attempt` 一致，要求 `CODEX_MCP_CERTIFICATE_SHA256` 与受保护环境上的 `CODEX_MCP_PYPI_CERTIFICATE_SHA256` 均等于 `certificate_sha256`，重新计算紧凑 `certificate` 哈希并校验其 `revision` 和 `artifacts_sha256`，确认 `dist/` 仅包含两个匹配 `wheel_sha256`、`sdist_sha256` 与组合 `digest` 的非符号链接文件（`codex_local_mcp-<version>-py3-none-any.whl` 和 `codex_local_mcp-<version>.tar.gz`），独立复核 GitHub 的 `hosted_sha256`、`Tests` 运行快照 `snapshot`（含经审阅的 `workflow_dispatch`）与远端标签对象 SHA（`tag`），最后通过 `pypa/gh-action-pypi-publish@v1.13.0` 发布。任何运行尝试、固定值、摘要或快照发生变化时，均须重新发起完整的新触发。
 
-在未来任何发布前，操作者应保留受保护环境与手动确认防护措施。受保护环境配置及必需审核人属于操作者职责，无法仅凭本仓库核验。
+提交的 `certificate` 只能是来自 `scripts.certify replay` 的精确紧凑脱敏 JSON，不含末尾换行符、凭据、私有日志、原始模型记录或留出集数据。必须由独立审阅人（绝非触发者自我认证）核验该证书后再设置可信摘要固定值。未来的所有者配置保留先前全部可信发布者设置，且无法仅凭本仓库核验。
 
 1. 在 PyPI 上为 `codex-local-mcp` 配置待启用的可信发布者，GitHub 所有者填 `houyhlouis`，仓库填 `codex-mcp`，工作流填 `publish.yml`，环境填 `pypi`。
-2. 在 GitHub 仓库的 **Settings → Environments** 下创建名为 `pypi` 的受保护环境，并配置必须参与审核的人员。
-3. 仅在已审核的发布标签通过全部必需检查和独立金丝雀审阅后，才在 GitHub 界面中从该标签手动触发发布工作流，并输入确认文本和已审核的 `RUN_ID/ATTEMPT`。
+2. 在 GitHub 的 **Settings → Secrets and variables → Actions** 中，由独立审阅人将仓库变量 `CODEX_MCP_CERTIFICATE_SHA256` 设为经批准的证书 SHA-256 摘要。
+3. 在 GitHub 的 **Settings → Environments** 下创建名为 `pypi` 的受保护环境并配置必需审核人，且仅在该 `pypi` 环境中将附加环境变量 `CODEX_MCP_PYPI_CERTIFICATE_SHA256` 设为同一份经独立审阅的摘要（切勿设为同名仓库或组织级变量）。
+
+   **警告。** 这些工作流读取的是运行时捕获的 GitHub Actions 变量上下文，而非排队后重新发起的仓库变量 API 查询。若批准状态发生变更，请取消已排队的发布运行并撤回受保护环境上的固定值，切勿仅依赖修改仓库变量。重试时必须使用重新批准的证据并发起全新的触发。
+4. 等待最终已检查提交上的全部 `Tests` 运行（含标签触发运行及已审阅的手动权威运行）完成后，再按下方未来所有者命令在确切标签上运行预检，确认通过并获得受保护批准后，方可手动创建 GitHub 发布版或触发 `publish.yml`。
+
+```bash
+# 仅限未来的所有者命令（当前请勿执行）
+gh workflow run tests.yml --ref BRANCH -f protocol=true
+gh workflow run release-preflight.yml --ref vX.Y.Z -f reviewed_canary="$REVIEWED_CANARY" -F certificate=@"$CERTIFICATE"
+```
 
 在核验到 PyPI 上已存在正式发布版本前，安装文档继续说明从下载目录运行或安装。
 
@@ -959,33 +983,33 @@ python3 scripts/build_source_zip.py --verify   # 验证当前版本的压缩包
 
 只有满足以下全部条件，才算准备好发布。请记录实际执行过的步骤。某一步如果未能执行，请在发布说明中明确写出。
 
-**经认证的只读门禁（`scripts/release_gate.py`）。** 该辅助工具通过已登录的 `gh` CLI 向固定主机 `github.com` 发起只读 `GET` 请求。它绝不会创建标签、触发工作流或发布软件包，并与离线证据 JSON 和发布操作相互独立。运行前请将大写占位符替换为实际值。
+**经认证的只读门禁（`scripts/release_gate.py`）。** 该辅助工具通过已登录的 `gh` CLI 向固定主机 `github.com` 发起只读 `GET` 请求，并通过 [`scripts/hosted_evidence.py`](../scripts/hosted_evidence.py) 核验托管产物。它绝不会创建标签、触发工作流或发布软件包，并与离线证据 JSON 和发布操作相互独立。运行前请将大写占位符替换为实际值。
 
 ```bash
-# 校验指定提交的 16 项必需 Tests 作业（不检查发布标签）
 python3 scripts/release_gate.py --check-ci COMMIT_SHA
-
-# 在带标签的干净检出目录中试运行发布标签核验
-python3 scripts/release_gate.py --check-release refs/tags/vX.Y.Z --sha COMMIT_SHA --reviewed-canary RUN_ID/ATTEMPT
+python3 scripts/release_gate.py --check-ci COMMIT_SHA --reviewed-canary RUN_ID/ATTEMPT --artifacts ARTIFACTS
+python3 scripts/release_gate.py --check-release refs/tags/vX.Y.Z --sha COMMIT_SHA --reviewed-canary RUN_ID/ATTEMPT --artifacts ARTIFACTS --certificate CERTIFICATE --certificate-sha256 APPROVED_SHA256
 ```
 
-`--check-ci` 拒绝传入 `--sha` 和 `--github-output`，校验 `16` 项必需作业时可额外传入可选的 `--reviewed-canary RUN_ID/ATTEMPT` 以同时核验同 SHA 的手动金丝雀运行。`--check-release` 要求检出目录干净、本地附注或轻量标签匹配包版本并指向 `HEAD`、远程 Git 引用对象一致、全部 `16` 项必需作业及步骤最终在该确切 SHA 上通过（仅两个条件矩阵步骤允许在另一分支上跳过，较早尝试记录会予以保留，且每次失败都必须由后续已核验的成功运行解决），且同 SHA 的手动 `protocol-canary` 已通过，其最新尝试须在所有其他同提交金丝雀运行（含定时运行和重试）结束后才开始执行。仅凭工作流级别的通过状态远远不够，请审核实际的 `RUN_ID/ATTEMPT`、CLI 版本、协议差异分类和 stdio 检查结果。若旧结果已被取代或与其他金丝雀运行重叠，请运行并审核全新的手动金丝雀。
+- 纯 `--check-ci COMMIT_SHA` 仅检查远端 `Tests` 工作流元数据，拒绝传入 `--sha`、`--artifacts`、`--certificate`、`--certificate-sha256` 和 `--github-output`。
+- 带审阅参数的 `--check-ci` 形式要求干净检出匹配 `COMMIT_SHA`、已安装固定的 Linux 构建工具以及已认证的 `gh` CLI。省略 `--artifacts` 时会自动重建，在不解包或不执行托管文件的前提下核验全部托管产物文件，并检查审阅人确认的最新同 SHA `workflow_dispatch` 手动金丝雀（须在所有其他同提交金丝雀运行结束后才启动，含定时运行与重试）。该命令不授予发布权限，私有评估仍保持开启。
+- `--check-release` 要求存在指向 `HEAD` 且匹配版本号的本地与远端标签对象、已定稿的发布元数据、全部 `16` 项必需作业及步骤最终在该确切 SHA 上通过（仅两个条件矩阵步骤允许在另一分支上跳过，每次较早失败须由后续已核验通过解决）、`--artifacts`、脱敏的 `--certificate`，以及由独立发布审阅人单独保管并提供的 `--certificate-sha256 APPROVED_SHA256`。切勿对未审阅输入计算哈希以伪造批准。该命令不声明任何评分，`--github-output` 仅供手动发布工作流使用。待定或缺失门禁一律失败。
 
-**离线证据 JSON（`scripts/release_evidence.py`）。** 该独立辅助工具在不访问 GitHub 的前提下检查操作者填报的记录。在干净检出目录中运行 `python3 scripts/release_evidence.py --template`，并将 JSON 保存到检出目录之外。每个门禁项都要保留完整的 `HEAD` SHA（共 `16` 个必需 CI 键，另加 `offline`、`packaging`、`sdk`、`pinned`、`latest`、`upgrade`、`live` 和 `glama`），填写 `status`（`passed`、`pending`、`skipped` 或 `waived`）和单行出处，并为每个通过的 CI 或金丝雀项填写不同的 GitHub Actions 作业 URL。
+**离线证据 JSON（`scripts/release_evidence.py`）。** 该独立辅助工具在不访问 GitHub 的前提下检查操作者填报的声明。在干净检出目录中运行 `python3 scripts/release_evidence.py --template`，并将 JSON 保存到检出目录之外。顶层必须包含 `sha`、`version`、`gates` 以及必选的 `glama_follow_up` 对象（`@houyhlouis` 在发布时、`24`、`48`、`72` 小时后及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅）。每行都要保留完整的 `HEAD` SHA（共 `16` 个必需 CI 键，另加 `offline`、`packaging`、`sdk`、`pinned`、`latest`、`upgrade`、`artifacts`、`performance`、`quality`、`routing`、`live` 和 `glama`），填写 `status`（`passed`、`pending`、`skipped` 或 `waived`）和不含反引号的单行出处，并为每个通过的 CI 或金丝雀项填写不同的 GitHub Actions 作业 URL。标为 `passed` 的 `artifacts`、`performance`、`quality` 和 `routing` 行须提供小写 `sha256:` `64` 位十六进制摘要引用，其中 `quality` 与 `routing` 须指向同一份经审阅的证书摘要，独立报告之间须使用不同的摘要。`glama` 必须保持 `pending` 且引用设为 `scripts/release_status.json`，`live` 仅在未运行且附带明确单行原因时方可标为 `skipped`。
 
 ```bash
 python3 scripts/release_evidence.py EVIDENCE_JSON
 python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 ```
 
-`--check-tag` 仅在离线状态下核验本地标签是否匹配包版本及 `HEAD`，并要求全部 `16` 项必需 CI 项均标为 `passed`。它无法核实远程作业内容或来源，也不会发布任何内容。
+`--check-tag` 仅在离线状态下核验本地标签是否匹配包版本及 `HEAD`，并要求除 `glama` 之外的所有行（含用于手动金丝雀的 `latest`、`artifacts`、`performance`、`quality` 与 `routing`）均声明为 `passed`（仅 `live` 允许显式标为 `skipped`）。声明本身不具备授权效力，无法核实远程作业来源，也不会发布任何内容。仅 `scripts/release_gate.py` 可认证发布证据。
 
 **打标签之前**
 
-1. **在对拟打标签的提交运行测试之前**，请敲定带日期的更新日志标题并删除草稿中过时的说法。对于正式发布，`scripts/release_gate.py --check-release` 要求双语更新日志具有带日期且相互一致的标题，并配合指南检查。维护者须在测试该 SHA 之前敲定两份当前更新日志章节、`README` 与 `docs/installation` 的当前摘要并移除过时的候选状态，同时不得改写历史验证记录行。`scripts/release_check.py` 和 `scripts/release_metadata.py` 会离线核验 `pyproject.toml`、`codex_local_mcp/__init__.py`、双语更新日志以及英文和简体中文的 `README` 与 `docs/installation` 指南是否与最近两个已确认发布的版本一致（仅在正式发布后才推进 `scripts/release_metadata.py`）。`--check-ci` 仍适用于尚未发布的分支。完成标题或指南定稿修改后，新提交必须重新执行检查并重新绑定标签。真实环境测试和 Glama 声明仍保持独立，在出现完整匹配的检查记录前，Glama 状态继续视为外部未验证。
-2. 准备打标签的确切提交必须使全部 `16` 项必需 CI 作业最终通过（`6` 项离线、`6` 项固定版本 `protocol`、`2` 项 `windows-wire`、`routing` 和 `upgrade`），且每次较早的失败尝试都必须由该作业后续的成功运行解决。更早提交及第 4 至第 7 阶段的 `14` 项作业结果均不满足此 `16` 项门禁。
-3. 在隔离主目录上对每个固定版本（`0.167.0` 和 `0.180.0`）分别运行 `python3 scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python3 -m tests.session_probe --codex /absolute/path/to/codex`。两个版本的结果都必须为 `pinned`，且 stdio 检查和会话探测均须通过。独立审阅同 SHA 的手动 `protocol-canary` 触发记录（`RUN_ID/ATTEMPT`），包括其实际的 CLI 版本和协议差异结果。如果结果为 `breaking`，在查明原因之前不得发布。刷新固定版本测试数据前必须人工审核任何哈希不匹配，绝不能自动覆盖。
-4. `python3 scripts/release_check.py --require-build --require-install` 必须通过。
+1. **在对拟打标签的提交运行测试之前**，请先敲定带日期的指南状态与更新日志标题，并运行离线元数据 `--check`。对于正式发布，`scripts/release_gate.py --check-release` 要求双语更新日志具有带日期且相互一致的标题，并配合指南检查。定稿两份当前更新日志章节、`README`、`docs/installation` 并清除过时草稿措辞，同时不得改写历史验证记录行。`scripts/release_check.py` 和 `scripts/release_metadata.py` 会离线核验 `pyproject.toml`、`codex_local_mcp/__init__.py`、双语更新日志以及英文和简体中文的 `README` 与 `docs/installation` 指南是否与已确认的发布记录一致。正式发布后，请配合经审阅的 `scripts/publications/` 记录更新 `scripts/release_status.json`，并运行 `python3 scripts/release_metadata.py --write` 和 `python3 scripts/release_metadata.py --check` 刷新生成的发布状态块（见[维护发布元数据](#维护发布元数据)），同时保持私有证明相互独立。合并或修改定稿标题与指南后，即使 Git 树完全相同，SHA 变化也会使较早证明失效，须在最终拟发布的提交上重新执行全部检查。真实环境测试和 Glama 声明仍保持独立，在出现完整匹配的检查记录前，Glama 状态继续视为外部未验证。
+2. 对拟打标签的确切提交运行经审阅的 `Tests` `workflow_dispatch`，确保全部 `16` 项必需 CI 作业最终通过（`6` 项离线、`6` 项固定版本 `protocol`、`2` 项 `windows-wire`、`routing` 和 `upgrade`），且每次较早的失败尝试都必须由该作业后续的成功运行解决。更早提交及第 4 至第 7 阶段的 `14` 项作业结果均不满足此 `16` 项门禁。
+3. 在隔离主目录上对每个固定版本（`0.167.0` 和 `0.180.0`）分别运行 `python3 scripts/check_protocol.py --codex /absolute/path/to/codex --stdio-smoke --report FILE` 和 `python3 -m tests.session_probe --codex /absolute/path/to/codex`。两个版本的结果都必须为 `pinned`，且 stdio 检查和会话探测均须通过。独立审阅该确切 SHA 手动触发的 `protocol-canary` 实际证据（`RUN_ID/ATTEMPT`），包括 CLI 版本、协议差异结果与 stdio 检查结论。如果结果为 `breaking`，在查明原因之前不得发布。刷新固定版本测试数据前必须人工审核任何哈希不匹配，绝不能自动覆盖。
+4. 运行离线冒烟、打包、候选产物与性能核验检查，确认 `python3 scripts/release_check.py --require-build --require-install`、`scripts/release_artifacts.py` 与 `scripts/check_measurements.py` 在该确切提交上均通过。
 5. 用临时状态文件夹演练升级。先保留私有备份并启动上一个发布版本，使用相同设置停止旧版 broker 后再替换文件，随后用新版本在同一状态文件夹上运行 `python3 server.py status` 并在重启后刷新客户端。如果数据库结构发生变化，请验证迁移结果和 `state.sqlite3.pre-v*.bak` 备份。
 
    `scripts/check_upgrade.py` 提供离线、无账号、基于一次性私有 broker IPC 的升级与回滚演练。脚本通过 `git archive` 提取本地固定的 Git 对象（不执行网络拉取），使用合成的一次性项目、主目录、数据库和模拟原生进程，无需安装 CLI 或使用真实用户数据库。
@@ -1007,10 +1031,10 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
    - **`--from-version 0.4.0`、`--from-version 0.5.0` 与可选 `--candidate-wheel PATH`。** 需要 `build`、`setuptools>=77.0.3`、`wheel` 和 `pip>=22.3`。`--from-version 0.4.0` 安装路径需要同时具备本地 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和 `v0.5.0`（`b8c5ae97be146649605d107f898bb7dc01de24ae`）Git 对象，因为已安装的 `0.4.0` 升级路径经由 `v0.5.0` 过渡，而 `--from-version 0.5.0` 仅需要本地 `v0.5.0` 对象。两种模式都会在单个无 `pip` 的一次性虚拟环境中构建并切换真实隔离的 wheel 包，同时保持相同的绝对配置路径、状态目录与项目路径，并支持通过 `--candidate-wheel PATH` 测试可信的暂存 wheel。wheel 校验会对照源码比对打包模块、记录 SHA-256 并在安装前再次核对该摘要（不声称具备公开哈希来源证明）。两份报告均核验原地升级、可信暂存 wheel、基于私有已核验备份的旧版二进制回滚（不声称支持原地降级）、回执冲突、队列、未启动 ID、墓碑、审核过期以及存储结构 `11` 上的固定证据，且零重放写入或批准、不自动迁移授权。
    - **离线允许列表预览。** 运行 `python scripts/migration_preview.py --check` 经由 [`scripts/migration_preview.py`](../scripts/migration_preview.py) 校验 [`scripts/migration-v0.6.0.json`](../scripts/migration-v0.6.0.json)，确认覆盖 `0.4.0` 的 `71` 个 `full` 和 `31` 个 `core` 选项、`0.5.0` 的 `71` 个 `full` 和 `33` 个 `core` 选项，且 `grants` 为空数组（`[]`）。运行 `python scripts/migration_preview.py --config PATH` 读取预览 JSON（接受 `0.4.0` 的 `full` 或 `core`，或 `0.5.0` 的 `full`、`core`、`v0.4-full` 或 `v0.4-core`）。输入 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}` 会映射全部三个未变更的发送选择器，因此 `requires_reauthorization` 为 `false`，而较窄的条目 `{"name":"codex_send","selector":{"mode":"steer"}}` 会触发 `true` 并在 `additional_selectors_by_name` 中列出兄弟选择器，当客户端无法强制执行按选择器限制时须经过更严格的显式重新授权。每次预览均须操作者审阅（`requires_review` 为 `true`）且不授予任何权限（`grants` 始终为 `[]`）。与 `operations` 中保留回执匹配的完全相同操作可返回该回执而不重放，而 `operation_tombstones` 中的墓碑会以 `operation_expired` 拒绝重试且不重放，禁止复制更宽泛的权限或同意。见[迁移固定的 0.4.0 允许列表](tools.zh-CN.md#迁移固定的-040-允许列表)。
    - **限制。** 上述演练均通过模拟方式测试确认丢失和重启，不会让真实工作进程崩溃，不接触用户数据库，也不连接真实模型提供方。
-6. 在临时状态文件夹中，用真实 Codex 运行 `live_smoke.py`、`live_controls.py` 和 `live_supervision.py`，三项都必须通过（见[真实环境测试](#真实环境测试消耗实际-codex-额度)）。如果有改动涉及其他真实环境测试脚本的覆盖范围，也要运行对应的脚本。
+6. 真实账号检查（临时状态文件夹中的 `live_smoke.py`、`live_controls.py` 和 `live_supervision.py`，见[真实环境测试](#真实环境测试消耗实际-codex-额度)）须单独获得授权与预算。此处未授权任何付费调用。未运行时必须将 `live` 显式标为 `skipped` 并写明原因，在发布记录中将跳过的真实测试例外单独说明，切勿声称已通过。
 7. README、`docs/` 中受影响的页面及其中文版都已说明新行为。文中的工具数量、版本号和各项限制均与代码一致。
 8. 在[验证状态](#验证状态)中新增一行，记录日期、环境和结果，并明确写出哪些检查**没有**运行。
-9. 在作出任何可用性或默认工具集调整前，针对确切的工具目录和客户端设置记录并审阅受控模型 `v4` 证据以及独立的定义与安全门禁。历史 `v3` 标准仅保留用于历史核对，且目前尚未证明任何模型优效。自动化发布脚本不会强制执行这些独立的操作者决策，真实账号运行仍须单独授权。仅凭 CI 与无计量诊断不能支持受控研究通过结论。未满足、缺失或不完整的证据须明确标记（缺失时标记为 `inconclusive`），保留全部结果并继续保持 `full` 为默认值，且须在完整协议验收通过后才能声称可用性门禁已通过。
+9. 在正式发布或作出任何可用性及默认工具集调整前，针对确切的工具目录和客户端设置取得并核验经授权的独立脱敏证书，覆盖本地 TDQS（`quality`）与正式受控模型 `v4`（`routing`）两项门禁。历史 `v3` 标准仅保留用于历史核对，且目前尚未证明任何模型优效。此处未授权任何付费调用，真实账号运行仍须单独授权。仅凭 CI 与无计量诊断不能支持受控研究通过结论。未满足、缺失或不完整的证据须明确标记（缺失时标记为 `inconclusive`），保留全部结果并继续保持 `full` 为默认值，且不得放宽既有门槛。
 10. 对照确切的 `COMMIT_SHA`（将大写占位符替换为实际值）构建并核验[源码压缩包](#源码压缩包)和双语 [Wiki 压缩包](#wiki-压缩包)。检查语言链接和渲染结果，核对远端版本，并在发布前取得单独授权。
 
     ```bash
@@ -1020,15 +1044,47 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
 
 **打标签及后续步骤**
 
-1. 给经过测试的提交打上 `vX.Y.Z` 标签。根据定稿的更新日志创建 GitHub 发布版本，从发布说明中删除过时的草稿措辞，并列出该 SHA 对应的各项实际检查结果。明确标注跳过或获准豁免的检查。
-2. 在执行任何手动发布触发前，先用只读的 `scripts/release_gate.py --check-release` 针对该标签和已审核的 `RUN_ID/ATTEMPT` 完成试运行核验。
-3. 从发布页面下载 **Source code (zip)**，解压到空文件夹中，然后在其中运行 `python3 server.py --version` 和 `python3 server.py doctor`。
+1. 等待最终拟发布提交上的全部必需 `Tests` 运行完成后（包括经审阅的手动触发，例如 `gh workflow run tests.yml --ref BRANCH -f protocol=true`，若合并改变 SHA，即使树对象相同也须重跑全部检查），由发布负责人为该确切被测 SHA 打上 `vX.Y.Z` 标签，并等待所有标签触发的 `Tests` 运行完成。
+2. 按照[发布包](#发布包)工作流指引，先后运行本地共享的经认证预检（`python3 scripts/release_gate.py --check-release ...`，传入经审阅的 `RUN_ID/ATTEMPT`、`ARTIFACTS`、脱敏 `CERTIFICATE` 与单独保管的 `APPROVED_SHA256`）和只读 GitHub 预检（`gh workflow run release-preflight.yml --ref vX.Y.Z -f reviewed_canary="$REVIEWED_CANARY" -F certificate=@"$CERTIFICATE"`），确认两者均通过且获得受保护批准后，**再**手动创建 GitHub 发布版本或触发可选的 `publish.yml` 分发。切勿据此清单立即执行任何实际发布操作。
+3. 仅在上述预检通过且发布负责人根据定稿更新日志手动创建 GitHub 发布版本（列出该确切 SHA 的实际门禁结果，并明确标注跳过的 `live` 例外或获准豁免项）后，从发布页面下载 **Source code (zip)**，解压到空文件夹中，并在其中核验 `python3 server.py --version` 和 `python3 server.py doctor`。
 4. 提醒用户严格按以下顺序更新。先保存私有备份，再用与启动时相同的 `--config` 选项执行 `python3 server.py stop` 停止旧版 broker，替换文件（或在检查 `git status` 后安全更新 Git），重启并重新连接 MCP 客户端，最后在重试前检查结果不确定的工作和证据。
+
+### 公开 Glama 跟进流程
+
+打标签之前，须在外部安全留存所审阅 SHA 上 `ARTIFACTS/manifest.json`、`identity.json`、wheel、sdist、`instructions` 与 `catalog` 摘要以及全部线缆对的独立可信 SHA-256 摘要。精确校验逻辑见 [`scripts/quality/__main__.py`](../scripts/quality/__main__.py)、[`scripts/quality/public.py`](../scripts/quality/public.py) 和 [`scripts/quality/scores.py`](../scripts/quality/scores.py)。
+
+- **检查节奏与负责人。** `@houyhlouis` 在发布时、`+24`、`+48`、`+72` 小时及此后等待期间每周检查默认的 `full` `0.6.0` 发布版。不设自动监控或自动重扫，不重复提交无变更的重审，在匹配检查通过前保持未验证且目标开启。
+- **证据留存。** 每次观测均保存在检出目录之外全新的私有目录中。记录以 `Z` 结尾的精确 UTC 时间，涵盖发布时间、全部 `30` 个页面的获取时间（`schema.html` 及按精确文件名的 `29` 个工具面板）以及显示的检查与渲染时间。保留版本号、`full` 工具集、协议 `2025-11-25`、规范 URL、可见标记、每个描述符的六个字段、每个工具的六个维度以及四个服务端分项值。绝不把未知发布 SHA 视为已独立证明。
+- **核验命令。** 使用匹配的清单与已审阅评分规范（`1.2`，不确定时填 `unknown`），在协议 `2025-11-25` 上保留 `v0.5.0` 和 `v0.4.0` 作为参考并保持其展示值与精确四舍五入例外不变。将 `CAPTURE_JSON` 写为新文件，并将观察者独立留存的摘要通过 `--retrieval-sha256` 传入。
+
+```bash
+python -m scripts.quality inventory --pages DIR --manifest PATH --sha256 HASH --published-at UTC --times TIMES_JSON --spec 1.2 --out CAPTURE_JSON
+python -m scripts.quality public --pages DIR --manifest PATH --sha256 HASH --published-at UTC --retrieval CAPTURE_JSON --retrieval-sha256 CAPTURE_HASH --spec 1.2
+```
+
+- **必需达标条件（`scores.py`）。** 总评 `A`（`≥3.8`）、`C_or_worse` `≤0`、`cells_below_3` `≤4`、`quality` `≥3.7`、`coherence` `≥4.0`、`mean` `≥3.90`、`minimum` `≥3.4`，服务端分项下限 `4`/`5`/`3`/`4`（消歧、命名、数量、完整性），未加权平均维度下限 `4.2`/`4`/`3.9`/`3.6`/`4`/`3.8`（`25`/`20`/`20`/`15`/`10`/`10` 百分比权重仅用于单工具综合分，而非跨工具维度均值），`18` 个必需角色的工具下限 `3.8`，以及被动例外集之外每个有影响工具的 `Purpose`、`Usage Guidelines` 和 `Behavior` 均须 `≥3`。冲刺目标（总评 `4.0`、`organize` `4.0`、`revert` `3.9`）单独追踪。绝不使用猜测值或本地评分替代。
+- **退出码与结果处理。** `0` 表示 `achieved`（必需目标达成），`1` 表示 `below target`，`2` 表示 `unverified`。出现部分缺失、陈旧、其他工具集、描述符或指令不匹配、规范冲突或变更或未知、未审阅舍入差异或评分缺失时，状态保持 `unverified`。规范变更或未知时须对旧归档单独重新评分。匹配检查得到 `below target` 时，须在 `2` 个工作日内启动整改审阅，将不足维度关联到具体工作流并先复现问题，在全部必需目标达成前保持目标开启。切勿修改归档证据或声称已完成任何官方验证。
+
+### 维护发布元数据
+
+[`scripts/release_status.json`](../scripts/release_status.json) 保存了提交在仓库中的状态事实，用于渲染 `README`、`docs/installation`、`docs/tools` 和 `docs/development`（含 `.md` 和 `.zh-CN.md` 两个版本）中的状态标记对。文案模板位于 [`scripts/release_status.en.json`](../scripts/release_status.en.json) 和 [`scripts/release_status.zh-CN.json`](../scripts/release_status.zh-CN.json)，由 [`scripts/release_status.py`](../scripts/release_status.py) 校验占位符、语言规则与必含声明是否一致。请使用 [`scripts/release_metadata.py`](../scripts/release_metadata.py) 仅重新生成或检查上述当前状态标记段落，随后重建双语 [Wiki 压缩包](#wiki-压缩包)，并保持带日期的历史证据不变。
+
+```bash
+python3 scripts/release_metadata.py --write
+python3 scripts/release_metadata.py --check
+```
+
+切勿仅凭仓库内的提交 SHA 推断任何外部状态。在 `scripts/release_status.json` 中，CI 检查（`required_jobs` 与 `reviewed_manual_canary`）、受控路由（`controlled` 为 `inconclusive` 且 `paid_runs` 为 `0`）、本地 TDQS（`uncertified`）以及 Glama（`unverified`）在取得独立的外部证明前均保持未关闭状态。
+
+维护者发布 GitHub 版本后，须先认证最新的 GitHub 发布版本及其解引用（peeled）标签提交与 `tested_sha` 一致（绝不能仅凭分支名或 `target_commitish`），再保存 `scripts/publications/vX.Y.Z.json`。该文件包含 `release`（精确的 `id`、`url`、`html_url`、`tag_name`、以 `Z` 结尾的 UTC `published_at`、设为 `false` 的 `draft` 与设为 `false` 的 `prerelease`）、`tag_commit`（按标签解析的 `sha`、`url` 和 `html_url`）以及 `tested_sha`。随后将 `github.latest` 更新为已发布标签，在两份更新日志中新增包含标签、日期与 SHA 的唯一发布行，更新所有已核验的发布安装链接、标签示例和 `--version` 报告输出，重跑 `--write` 和 `--check`，并保留较早的历史记录行不变。
+
+PyPI 元数据独立推进，仅在另行确认 `scripts/publications/pypi/vX.Y.Z.json` 中存在匹配且未撤回的二进制包后才更新。该文件包含 `checked`、`info`（`name` 等于 `codex-local-mcp` 且含 `version`）、`urls`（精确的 wheel 与 sdist 条目，含 `filename`、设为 `false` 的 `yanked` 及 `digests.sha256`）以及 `build`（`version`、`revision`、`wheel_sha256` 和 `sdist_sha256`）。将 `pypi.published` 设为精确的版本号字符串，同时保留带日期的先前 `404` 观测记录（`checked`、`project_http` 和 `version_http`）。两条发布记录路径既不授权发布，也无法在离线状态下证明来源真实性。
 
 ## 验证状态
 
 | 日期 | 环境 | 结果 |
 |---|---|---|
+| 2026-12-30（0.6.0，第 6 阶段打标签前检查点） | GitHub Actions（`9bb2a41077f60a6aacdcd68b4e1f06ef43a22477`）及本地 Linux（Python `3.11.18` 和 `3.14.4`） | [Tests 运行 52746467267](https://github.com/houyhlouis/codex-mcp/actions/runs/52746467267) 在两项 macOS 作业未能获得运行器后于第 `2` 次尝试通过了 `16/16` 项必需作业。本地 Linux Python `3.11.18` 和 `3.14.4` 各运行了 `2,840` 项测试（含 `10` 项平台跳过）。全部 `24` 个托管候选文件与独立重建一致，全部 `3` 条升级路径均还原了经核验备份且无重放写入，两个固定原生版本（`0.167.0` 和 `0.180.0`）以及全部六项 SDK 检查均通过。匹配的 Codex `0.180.0` 客户端 `o200k_base` 工具加指令本地投影为 `7,845`（`full`）和 `4,425`（`core`），对比 `v0.5.0` 的 `7,565` 和 `4,348`（`+280`/`+77`）。本记录仅适用于提交 `9bb2a41077f60a6aacdcd68b4e1f06ef43a22477`，不涵盖任何后续 SHA。真实受控模型研究、计费 token 节省、本地 TDQS 预测及 Glama 结果仍未验证 |
 | 2026-12-29（0.6.0，未发布） | 本地 Linux（Python `3.11.18` 和 `3.14.4`，Codex CLI `0.180.0` 客户端） | 最新 GitHub 发布版 `v0.5.0` 之后的仅限本地验证。在 Linux Python `3.14.4` 上，以 Codex CLI `0.180.0` 为客户端、经真实桥接 stdio 连接模拟内部 Codex 及独立的脚本化本地合成提供方（非模型推理，也非真实账户）已验证直接、子代理、混合、被动、无表单（仅在此场景中由测试中继有意移除所通告的表单能力）、无回合、忽略关闭、一次显式取消、零次意外取消，以及直接与子代理两条 `parent_question` 确认路径。与早先的 HTTP 回环探测（`tests.mcp_client_probe`）相互独立。`1.26.0`、`1.30.0` 和 `2.4.1` 的 SDK 冒烟检查（v2 使用仅用于测试的 Tasks 扩展）已在 Linux Python `3.11.18` 和 `3.14.4` 上通过。终端用户界面、真实账户、模型证据和托管 CI 仍未验证 |
 | 2026-12-28（0.5.0） | Glama（已发布检查） | 于 `2026-12-28T10:50:24.132236Z` 评分的已发布检查（[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema)）在 `2025-11-25` `full` 上匹配了 `29/29` 个工具和 `174/174` 个维度单元格。服务器级评分为 `B`（`3.0`），此前为 `B`（`3.2`），质量为 `2.8`，连贯性为 `3.5`，另有 `14` 个 `C` 评级。公开 Git SHA 未经独立证实。保留的单工具例外记录了展示值与精确四舍五入（half-up）结果之间的差异，分别为 `codex_events`（`2.4` 对 `2.5`）和 `codex_review`（`3.6` 对 `3.7`）。发布负责人 `houyhlouis` 正在跟踪下一轮完整检查，`v0.6.0` 目标 `A`（`≥3.8`，冲刺 `4.0`，无 `C`）仍未验证 |
 | 2026-12-27（0.5.0） | GitHub 发布 `v0.5.0` | GitHub 于 `2026-12-27T15:59:58Z` 从提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`（树 `5d0649d435d047c1e500cc9fca38a378d9d7f471`）发布了 [`v0.5.0` 版本](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) |

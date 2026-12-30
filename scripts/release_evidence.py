@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Render a release evidence table offline from a clean checkout.
 
-Run with --template and save the JSON outside the checkout. Fill every reference
-with a job, log or decision record and use passed, pending, skipped or waived.
-CI and canary passes require distinct GitHub Actions job URLs. Run with the completed JSON
-path to print Markdown. --check-tag refs/tags/vX.Y.Z also checks a local tag and
-requires passing CI records. Use scripts/release_gate.py for authenticated checks.
+Save --template outside the checkout. Fill every reference with a job, log,
+digest or decision record and use passed, pending, skipped or waived. Run with
+the completed JSON path to print Markdown. --check-tag refs/tags/vX.Y.Z checks
+the local tag and requires complete declarations. Public inspection remains
+unverified. Only scripts/release_gate.py authenticates release evidence.
 """
 
 import argparse
@@ -19,6 +19,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts import release_metadata, release_status
 from scripts.release_check import REPO, release_version
 from scripts.release_ci import CANARY_JOB, REQUIRED
 
@@ -31,10 +32,15 @@ GATES = {
     "pinned": "Local pinned CLI",
     CANARY_JOB.key: CANARY_JOB.label,
     "upgrade": "Upgrade and rollback",
+    "artifacts": "Canonical release inventory (identity.json)",
+    "performance": "Local performance replay (summary.json)",
+    "quality": "Independent definition review (certificate)",
+    "routing": "Controlled pilot and held-out routing (certificate)",
     "live": "Live account tests",
     "glama": "Official Glama inspection",
 }
 JOB = re.compile(r"https://github\.com/houyhlouis/codex-mcp/actions/runs/[1-9][0-9]*/job/([1-9][0-9]*)")
+PIN = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def git(*args):
@@ -48,9 +54,9 @@ def git(*args):
 
 
 def template(sha, version):
-    return {"sha": sha, "version": version, "gates": {
-        name: {"sha": sha, "status": "pending", "reference": ""} for name in GATES
-    }}
+    gates = {name: {"sha": sha, "status": "pending", "reference": ""} for name in GATES}
+    gates["glama"]["reference"] = release_status.STATUS
+    return {"sha": sha, "version": version, "gates": gates, "glama_follow_up": release_metadata.pending_glama(version)}
 
 
 def unique_fields(pairs):
@@ -61,10 +67,12 @@ def unique_fields(pairs):
 
 
 def report(data, sha, version, tag=None):
-    if not isinstance(data, dict) or set(data) != {"sha", "version", "gates"}:
-        raise ValueError("Expected sha, version and gates")
+    if not isinstance(data, dict) or set(data) != {"sha", "version", "gates", "glama_follow_up"}:
+        raise ValueError("Expected sha, version, gates and glama_follow_up")
     if data["sha"] != sha or data["version"] != version:
         raise ValueError("Evidence must match the full HEAD SHA and package version")
+    follow_up = data["glama_follow_up"]
+    release_metadata.validate_glama(follow_up, version)
     gates = data["gates"]
     if not isinstance(gates, dict) or gates.keys() != GATES.keys():
         raise ValueError("Missing or unknown gates. Check --template for the complete list")
@@ -81,9 +89,12 @@ def report(data, sha, version, tag=None):
         f"## {title}", "", f"Package version `{version}` at `{sha}`.", "",
         "Offline consistency check only. Operator-supplied references and CI results "
         "are unverified. This report does not establish release readiness.", "",
-        "| Gate | Status | Job, log or decision reference |", "|---|---|---|",
+        f"Glama is unverified. {follow_up['owner']} checks at publication, after 24, 48 and 72 hours, "
+        "then weekly. Open a corrective review within two business days of a miss.", "",
+        "| Gate | Declared status | Job, log, digest or decision reference |", "|---|---|---|",
     ]
     jobs = set()
+    pins = {}
     for name, label in GATES.items():
         row = gates[name]
         if not isinstance(row, dict) or set(row) != {"sha", "status", "reference"} or row["sha"] != sha:
@@ -93,17 +104,27 @@ def report(data, sha, version, tag=None):
             raise ValueError(f"{name} has an invalid status")
         if not isinstance(reference, str) or not reference.strip() or not reference.isprintable() or "`" in reference:
             raise ValueError(f"{name} needs a single-line reference without backticks")
-        if name in CI or name == CANARY_JOB.key:
-            if status == "passed":
-                job = JOB.fullmatch(reference)
-                if not job or job[1] in jobs:
-                    raise ValueError(f"{name} needs a distinct GitHub Actions job URL for this repository")
-                jobs.add(job[1])
-            elif name in CI and tag is not None:
-                raise ValueError(f"{name} requires passing CI evidence for the tag dry run")
+        if name == "glama":
+            if status != "pending" or reference != release_status.STATUS:
+                raise ValueError("Glama must remain pending in the pre-publication record")
+        elif tag is not None and status != "passed" and not (name == "live" and status == "skipped"):
+            raise ValueError(f"{name} requires passing evidence for the tag dry run")
+        if status == "passed" and (name in CI or name == CANARY_JOB.key):
+            job = JOB.fullmatch(reference)
+            if not job or job[1] in jobs:
+                raise ValueError(f"{name} needs a distinct GitHub Actions job URL for this repository")
+            jobs.add(job[1])
+        if status == "passed" and name in ("artifacts", "performance", "quality", "routing"):
+            if not PIN.fullmatch(reference):
+                raise ValueError(f"{name} needs a sha256: digest reference")
+            report = "certificate" if name in ("quality", "routing") else name
+            if pins.setdefault(report, reference) != reference:
+                raise ValueError("Quality and routing must reference the same reviewed certificate")
         status = "explicitly waived" if status == "waived" else status
         reference = reference.replace("|", r"\|")
         lines.append(f"| {label} | {status} | `{reference}` |")
+    if len(set(pins.values())) != len(pins):
+        raise ValueError("Independent reports need distinct digest references")
     return "\n".join(lines)
 
 
@@ -111,7 +132,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path, nargs="?", help="Completed JSON evidence file")
     parser.add_argument("--template", action="store_true", help="Print an unfilled JSON template for HEAD")
-    parser.add_argument("--check-tag", metavar="REF", help="Dry-run local tag and required CI evidence checks")
+    parser.add_argument("--check-tag", metavar="REF", help="Check local tag and declarations without approving release")
     args = parser.parse_args(argv)
     if args.template == bool(args.evidence) or (args.template and args.check_tag is not None):
         parser.error("Use --template alone or provide a JSON file with optional --check-tag REF")

@@ -5,7 +5,7 @@ English | [简体中文](README.zh-CN.md)
 [![houyhlouis/codex-mcp MCP server](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/badges/score.svg)](https://glama.ai/mcp/servers/houyhlouis/codex-mcp)
 [![Tests](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#requirements)
-[![MIT License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![MIT License](https://img.shields.io/badge/License-MIT-green)](https://github.com/houyhlouis/codex-mcp/blob/main/LICENSE)
 
 ![Windows](https://img.shields.io/badge/Windows-supported-0078D4)
 ![macOS](https://img.shields.io/badge/macOS-supported-000000?logo=apple&logoColor=white)
@@ -76,7 +76,17 @@ The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older
 
 ### Step 3: Download Codex MCP
 
-This guide covers unreleased [`0.6.0`](CHANGELOG.md). The latest published GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published on `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`. On `2026-12-29`, the PyPI project JSON endpoint and `0.5.0` version JSON endpoint for `codex-local-mcp` each returned HTTP `404`, so installation guidance uses the GitHub source. No paid account checks ran.
+<!-- release-status:start -->
+- This checkout holds version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
+- The latest GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`.
+- On `2026-12-30`, PyPI returned HTTP `404` for `codex-local-mcp` project JSON and both `0.6.0` and `0.5.0` version endpoints, so no package publication is verified.
+- CI for `0.6.0` must pass on the exact commit, including a reviewed manual CLI canary.
+- Controlled model routing for `0.6.0` is inconclusive, with no paid study run.
+- Local TDQS for `0.6.0` is not certified, and linting alone does not establish a score.
+- Glama TDQS for `0.6.0` is unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss.
+<!-- release-status:end -->
+
+See the [changelog](CHANGELOG.md) for version notes, and download source directly from GitHub below.
 
 Keep the folder in a permanent location (such as `~/tools/codex-mcp` or `C:\Tools\codex-mcp`), because your MCP client runs the server from there. The repository is public, so no GitHub account is needed.
 
@@ -190,7 +200,7 @@ Continue the same Codex conversation: add a --json flag and run the tests again.
 1. **Select a project.** Call keyless `codex_projects` and use the returned `projects[].id` (or `id` and `project_id` from `select` and `create`).
 2. **Preflight options (optional).** Call `codex_options` to list visible models (`kind: "models"`) and enabled project skills (`kind: "skills"` with `workdir`, `project_id`, or `task_id`). Preflight starts no work.
 3. **Start the task.** Call `codex_start` with a fresh `operation_id`. For sensitive inspection, pass `access: "read"` and `approval_mode: "ask"`. For an ordinary successful call, the returned task record contains `id`. On MCP `2025-06-18` and newer, read `result.structuredContent.id` on the successful JSON-RPC reply. On earlier text-only revisions, parse `result.content[0].text` as JSON and read its `id`. `server.py call` prints that plain object with top-level `id`. Pass that value as `task_id` on later calls, and never use raw `result.id` or the JSON-RPC `id`.
-4. **Keep IDs distinct.** Use `tasks[].id` from `codex_list` (`source: "bridge"`) for already registered tasks. Keep native `sessions[].thread_id`, current `turn_id`, and `expected_turn_id` distinct. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is not `task_id`. Under default `--task-mode auto`, eligible calls may return a Tasks handle that holds clients waiting for terminal output, so launch `python3 server.py serve --task-mode acknowledgment` when the waiting agent must receive `id` immediately and answer `ask_parent` itself (new admissions only, existing Tasks handles still work). The `--task-mode` flag applies to unreleased `0.6.0` only and is unavailable on published `v0.5.0`.
+4. **Keep IDs distinct.** Use `tasks[].id` from `codex_list` (`source: "bridge"`) for already registered tasks. Keep native `sessions[].thread_id`, current `turn_id`, and `expected_turn_id` distinct. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is not `task_id`. Under default `--task-mode auto`, eligible calls may return a Tasks handle that holds clients waiting for terminal output, so launch `python3 server.py serve --task-mode acknowledgment` when the waiting agent must receive `id` immediately and answer `ask_parent` itself (new admissions only, existing Tasks handles still work). The `--task-mode` flag applies to `0.6.0` only and is unavailable on `v0.5.0`.
 5. **Follow progress and read evidence.** Poll `codex_events` until the turn ends. Use `codex_get` for state, `workspace_claims`, permission records, and `reconciliation`. Read turn results (`view: "result"`), artifact bytes (`view: "artifact"`), and the latest reported native diff (`view: "diff"`) with `codex_evidence`. When a page returns optional `next_reads`, remember that the entry neither grants authorization nor makes every continuation passive (`codex_subagents` `refresh: true` may adopt or resume, and `codex_evidence` `view: "result"` can trigger budget accounting). Check the original scope, effect, and authorization first, run only the exact returned arguments without editing tokens, offsets, or pins, and stop on `continuation_warning` without guessing or writing blindly.
 6. **Handle pending requests.** Use the server-issued `pending_request_id` from the inbox for `codex_requests` (`view: "details"`), `codex_prompt_human`, and `codex_respond`. Canonical `full` and `core` profiles reject `request_id` on tool inputs (legacy `request_id` input belonged to `v0.5.x` and earlier). Verified pending summaries may add `response_tool` and a kind-matched `response_template` with deliberately invalid blank placeholders that never grant acceptance or authority.
 
@@ -319,8 +329,8 @@ python3 scripts/run_tests.py
 
 The offline suite uses a simulated Codex process and uses no model quota. `python3 -m unittest discover -v` remains available as an optional manual unit run. [CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) runs `python3 scripts/run_tests.py` on Windows, macOS and Linux with Python 3.11 and 3.14 after every push, and also checks the native protocol against the pinned Codex versions (`0.167.0` and `0.180.0`). See [docs/development.md](docs/development.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The latest inspected `full` catalog on [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) is `v0.5.0` with `29` tools. The `2026-12-28` inspection reported grade `B 3.0` (prior `v0.4.0` was `B 3.2`) without independently attesting the inspected Git SHA. Version `0.6.0` has no verified TDQS and no model performance claims, and the badge at the top of this page does not reflect current CI status or a `0.6.0` score.
+Historical [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) record for `v0.5.0` (`29`-tool `full` catalog) reported grade `B 3.0` on `2026-12-28` (prior `v0.4.0` was `B 3.2`) without independently attesting the inspected Git SHA. The registry badge at the top of this page is not evidence of CI on the checked-out commit.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/houyhlouis/codex-mcp/blob/main/LICENSE)

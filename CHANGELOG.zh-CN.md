@@ -2,9 +2,15 @@
 
 [English](CHANGELOG.md) | 简体中文
 
-## 0.6.0（未发布）
+## 0.6.0 — 2026-12-30
 
-未发布的 `0.6.0` 保留完整的 `29` 工具 `full` 默认配置与 `16` 工具可选 `core` 配置，沿用 `v0.5.0` 的标准操作名称、选择器与默认值（含 `follow_up` 和 `refresh`），并提升包版本号以确保运行中的 `0.5.x` broker 必须停止并重启。由于缺少改变路由所需的合格模型证据，此前提出的 `29`/`17` 拆分与重命名方案仅属于开发实验，生产版不包含独立的等待工具，不作独立的获取操作合并，也不放宽授权范围。公开的 `--tool-profile v0.4-full`（`34` 个工具）与 `--tool-profile v0.4-core`（`17` 个工具）启动选项（`serve` 与 `call`）及旧版工具拼写仅适用于 `v0.5.x`，并已在 `0.6.0` 退役。标准公开输入使用 `operation_id` 标识需要操作键的变更操作，使用 `pending_request_id` 标识请求，并拒绝旧名 `request_id`。已存回执、历史、墓碑记录、固定标识、任务、排队条目和部分审核继续保留在存储结构 `11` 上，不会自动重放，也不迁移用户同意状态，过期或未核验的表单须经全新的人工审核。升级前请用 `python scripts/migration_preview.py --config PATH` 盘点工具集与允许列表（`--check` 校验 `scripts/migration-v0.6.0.json`，不应用任何修改也不授予权限），暂停新任务受理，处理活跃审核或记录待处理 ID，保存经核验的私有备份，使用原有 `--config` 停止旧版 broker，替换文件后重启客户端并刷新缓存的 `tools/list`，最后在发起新操作键前用 `codex_get` 和 `codex_history` 核对不确定工作。`v0.4.0` 用户请先排空旧会话并经由 `v0.5.x` 迁移，回滚时须使用与原始备份匹配的旧版二进制文件和原配置恢复经校验的原始备份。详见[迁移固定的 0.4.0 允许列表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
+日期 `2026-12-30` 仅表示变更记录日期，不声明已创建 Git 标签、发布 GitHub 版本、发布软件包或取得评分。
+
+版本 `0.6.0` 保留默认 `full` 工具集（`29` 个工具）与可选 `core` 工具集（`16` 个工具），沿用 `v0.5.0` 的标准操作名称、选择器与默认值（含 `follow_up` 和 `refresh`），并提升包版本号以确保运行中的 `0.5.x` broker 必须停止并重启。由于缺少改变路由所需的合格模型证据，此前提出的 `29`/`17` 拆分与重命名方案仅属于开发实验，生产版不包含独立的等待工具，保留相互独立的会话发现、导入与启动，也不放宽授权范围。
+
+公开的 `--tool-profile v0.4-full`（`34` 个工具）与 `--tool-profile v0.4-core`（`17` 个工具）启动选项（`serve` 与 `call`）及旧版工具拼写仅适用于 `v0.5.x`，并已在 `0.6.0` 退役。标准公开输入使用 `operation_id` 标识需要操作键的变更操作，使用 `pending_request_id` 标识请求，并拒绝旧名 `request_id`。已存回执、历史、墓碑记录、固定标识、任务、排队条目和部分审核继续保留在存储结构 `11` 上，不会自动重放，也不迁移用户同意状态，过期或未核验的表单须经全新的人工审核。
+
+升级时，请先用 `python scripts/migration_preview.py --config PATH` 盘点工具集与允许列表（`--check` 校验 `scripts/migration-v0.6.0.json`，不应用任何修改也不授予权限），暂停新任务受理，处理活跃审核或记录待处理 ID，并保存经核验的私有备份。随后使用原有 `--config` 停止旧版 broker，替换文件，重启客户端并刷新缓存的 `tools/list`，在发起新操作键前用 `codex_get` 和 `codex_history` 核对不确定工作。`v0.4.0` 用户请先排空旧会话并经由 `v0.5.x` 迁移。回滚时，请使用与原始备份匹配的旧版二进制文件和原配置恢复经校验的原始备份。详见[迁移固定的 0.4.0 允许列表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
 
 ### 新增功能
 
@@ -14,10 +20,14 @@
 - 为涉及网络目标的命令审批在被动详情和摘要的 `review_warning` 中新增提示，与人工表单和终端提示一致。提示保留所请求的主机与协议而不凭空补造端口，一次决定可能放行多个排队连向该目标的连接，绝非会话级授权，绝不把缺失命令或展示提示当作同意，拒绝也不授予任何权限。
 - 更新 `2026-12-29` 上游策略说明（最新稳定版 CLI `0.180.0` 与兼容下限 `0.167.0`、MCP Python SDK `2.4.1`、已移除的 `codex mcp-server`、实验性 App Server 提示以及涵盖 Python 与 TypeScript 的 Codex SDK 说明），并记录按提供方限定范围的 `codex_options` `kind: "models"` 规则（可选 `task_id`、`0.167.0` 拒绝备用提供方、范围游标规则、保留服务层级校验以及纯文本模型拒绝图片输入）。
 - 新增 `scripts/benchmark_paired.py` 与 `scripts/benchmark_pending.py`，用于对照可信 `v0.5.0` 目录运行离线配对合成比较（每项探测 `101` 组交替 AB/BA 样本，区分实时回复缓冲、排队线缆字节与跟踪的 Python 内存分配，在 `64 MiB` 排队上限内保持 FIFO 与控制预留区，新增每次轮询复核访问范围的密集多项目与不可用作用域收件箱检查、精确转义后 UTF-8 计数、冷与热 `evidence_offsets` 重建以及必需不变量校验，`2026-12-29` 配对检查点结果已记录于 `docs/development.zh-CN.md`）。
+- 新增可复现候选打包（`scripts/release_artifacts.py` 与带哈希固定的 `scripts/requirements-release.txt`）、本地性能测量核验（`scripts/check_measurements.py`）、六组 `v4` 脚本诊断（`scripts/check_routing_v4.py`）、独立私有评估重放（`scripts/certify.py`）、共享发布状态元数据模板（`scripts/release_status.en.json` 与 `scripts/release_status.zh-CN.json`），以及复用同一 wheel 的已安装升级与回滚演练（`scripts/check_upgrade.py` 及 CI 诊断产物 `candidate-<sha>-<run_id>-<run_attempt>`）。这些工具仅支持核验与预检，受控模型路由研究、本地 TDQS 认证与已发布 Glama TDQS 仍处于待定状态。
 
 ### 变更内容
 
 - 更新标准 `full`（`29` 个工具）与 `core`（`16` 个工具）的工具描述、嵌套字段指引和仅限分支的默认值，并将启动指令缩短为 `full` `2,529` 字节和 `core` `2,074` 字节。登录前仍采用单个确定性 `tools/list` 页面交付，上限由 `40,000` 和 `54,000` 提升至 `45,056`（纯文本）和 `61,440`（新版，`full` 为 `61,036` 字节，预留 `404` 字节），以保留依赖关系、完善效果与分支指引并新增保持作用域安全的 `next_reads`。标准调用拒绝其他分支的显式字段（即使取值等于默认值），`codex_events` `view: "outcome"` 拒绝传入 `after`、`event_seq` 和 `event_offset`（即使为零，并在 `details.omit_fields` 中列出）。计划提示词与紧凑 JSON 规范上限仍按含转义的 UTF-8 字节计量。历史 `v0.5.x` 兼容工具集已在 `0.6.0` 退役。
+- 澄清了 `full` 与 `core` 上面向用户的指引与工具摘要，涵盖无需操作键的 `codex_projects` 与 `fragment_complete`。代理可以直接拒绝审批，而肯定性授权仍须由人工或符合既有检查要求的已启用中继完成。直接的 `user_input` 回答与审批拒绝保持相互独立。面对宽泛的停止请求时，须先确认活动回合、后台终端、排队工作、计划与目标各自的范围，绝不假定一揽子终止。执行 `codex_resume` 前，须人工核验残留的宿主机进程，在两种工具集上均查阅 `process_state` 与 `reconciliation`，保守对待 Linux 沙箱扫描时间戳，将 `codex_terminals` 限定为仅限 `full` 覆盖的原生后台终端，且绝不自动终止进程。
+- 明确成功的 `codex_evidence` `view: "result"` 读取（含固定历史读取）绝不启动新回合，但可能调度一次任务组软预算检查并对整个任务组正在运行的回合发送协作中断（`max_active_seconds` 达到 `>=`、无 token 缺口时可靠的 `tokens.total` 严格超过 `>` `max_tokens`、`output_bytes.total` 严格超过 `>` `max_output_bytes`），而 `view: "artifact"` 分页不触发该结果视图检查。
+- 在有界数据库归属快照中共享相邻相同的项目 ID 与路径字符串而不缓存任何授权决策（仍统计全部行并在每次轮询重检条件），并在 `result_size`（`codex_local_mcp/results.py`）中复用同一次序列化以同时计量结构化回复与转义回退文本，实际输出格式保持不变。
 
 ### 问题修复
 

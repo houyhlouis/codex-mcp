@@ -2,6 +2,16 @@
 
 English | [简体中文](tools.zh-CN.md) · [Back to README](../README.md) · [Usage guide](usage.md)
 
+<!-- release-status:start -->
+- This checkout holds version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
+- The latest GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`.
+- On `2026-12-30`, PyPI returned HTTP `404` for `codex-local-mcp` project JSON and both `0.6.0` and `0.5.0` version endpoints, so no package publication is verified.
+- CI for `0.6.0` must pass on the exact commit, including a reviewed manual CLI canary.
+- Controlled model routing for `0.6.0` is inconclusive, with no paid study run.
+- Local TDQS for `0.6.0` is not certified, and linting alone does not establish a score.
+- Glama TDQS for `0.6.0` is unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss.
+<!-- release-status:end -->
+
 The default `full` profile exposes `29` tools. The optional `core` profile exposes `16` overlapping tools with a narrower `codex_list` (`source: "bridge"` only). See [Tool profiles](#tool-profiles). All arguments are JSON objects, and unknown fields are rejected. JSON Schema accepts integral floats such as `1.0` for integer fields, whereas bridge arguments and plan integer fields require actual JSON integer syntax such as `1` instead of `1.0` or `true`. Use decimal integer tokens for paging limits, priority, and other integer fields, because versioned operation fingerprints can depend on exact JSON types. Results are returned as JSON text. On MCP 2025-06-18 and newer they are also returned as `structuredContent`, and each tool publishes an output schema. Failures have a stable `code`. See [Results and errors](#results-and-errors).
 
 There is deliberately no tool for arbitrary shell commands, file reads, configuration changes, login/logout, tokens or raw Codex protocol calls.
@@ -336,7 +346,7 @@ Server instructions are measured separately at `2,529` UTF-8 bytes for `full` an
 
 Local `tiktoken` `0.12.0` (`o200k_base`) counts of Codex `0.180.0` projected tool arrays plus separate instructions rose from `7,565` to `7,848` (`+283`, `7,253` + `595`) on `full` and from `4,348` to `4,428` (`+80`, `3,946` + `482`) on `core`, with no provider or billing measurement. In `101` paired same-host samples on Linux Python `3.11.18`, modern `full` moved from `481,313` to `456,510` peak allocation bytes and `3.630 / 5.081` to `3.499 / 5.443` ms (p50/p95), while smaller `core` moved from `383,290` to `374,714` bytes and `3.725 / 4.690` to `4.474 / 5.748` ms (both peaks lower, `full` median lower, both p95s slightly higher, all ten within planned margins), so no optimization claim is made. Reference TDQS `0.1.0` lint found no hard flags or errors, lowered missing annotation warnings from `20/8` to `0/0`, and kept `4/2` potential overlap warnings.
 
-The latest inspected `full` catalog on [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) is `v0.5.0` with `29` tools, scored `B 3.0` on `2026-12-28` against prior `v0.4.0` `B 3.2`, without independently attesting the inspected Git SHA. No `0.6.0` TDQS result is inferred. Live service transport claims and paid model routing results for `0.6.0` remain unverified.
+Historical [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) record for `v0.5.0` (`29`-tool `full` catalog) scored `B 3.0` on `2026-12-28` against prior `v0.4.0` `B 3.2`, without independently attesting the inspected Git SHA. No `0.6.0` TDQS result is inferred.
 
 ## Projects, status and models
 

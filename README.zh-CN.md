@@ -5,7 +5,7 @@
 [![houyhlouis/codex-mcp MCP 服务器](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/badges/score.svg)](https://glama.ai/mcp/servers/houyhlouis/codex-mcp)
 [![测试](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](#环境要求)
-[![MIT 许可证](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+[![MIT 许可证](https://img.shields.io/badge/License-MIT-green)](https://github.com/houyhlouis/codex-mcp/blob/main/LICENSE)
 
 ![支持 Windows](https://img.shields.io/badge/Windows-supported-0078D4)
 ![支持 macOS](https://img.shields.io/badge/macOS-supported-000000?logo=apple&logoColor=white)
@@ -76,7 +76,17 @@ codex login status
 
 ### 第 3 步：下载 Codex MCP
 
-本指南适用于尚未发布的 [`0.6.0`](CHANGELOG.zh-CN.md)。最新正式发布的 GitHub 版本为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。`2026-12-29` 查询 PyPI 上 `codex-local-mcp` 的项目 JSON 端点和 `0.5.0` 版本 JSON 端点均返回 HTTP `404`，因此安装指南使用 GitHub 源码。未运行付费账户检查。
+<!-- release-status:start -->
+- 本检出目录包含版本 `0.6.0`（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
+- `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
+- `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
+- `0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- `0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- `0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。
+<!-- release-status:end -->
+
+版本说明请见[更新日志](CHANGELOG.zh-CN.md)，请按下方步骤直接从 GitHub 获取源码。
 
 请把文件夹放在固定位置（例如 `~/tools/codex-mcp` 或 `C:\Tools\codex-mcp`），因为 MCP 客户端会从这个路径启动服务器。仓库是公开的，不需要 GitHub 账号。
 
@@ -190,7 +200,7 @@ Windows 上请用 `"command": "py"` 和 `"args": ["-3", "C:\\Tools\\codex-mcp\\s
 1. **选择项目。** 调用无需操作键的 `codex_projects`，使用返回的 `projects[].id`（或 `select` 和 `create` 返回的 `id` 与 `project_id`）。
 2. **预先检查选项（可选）。** 调用 `codex_options` 查询可见模型（`kind: "models"`）和项目已启用技能（`kind: "skills"`，传入 `workdir`、`project_id` 或 `task_id`）。预检不会启动工作。
 3. **启动任务。** 携带新的 `operation_id` 调用 `codex_start`。执行敏感检查时请传入 `access: "read"` 和 `approval_mode: "ask"`。普通调用成功后，返回的任务记录包含 `id`。在 MCP `2025-06-18` 及更新版本中，请读取成功 JSON-RPC 响应中的 `result.structuredContent.id`。在仅返回文本的旧版本中，请将 `result.content[0].text` 解析为 JSON 后读取其 `id`。`server.py call` 会直接打印包含顶层 `id` 的纯 JSON 对象。后续调用请将该值作为 `task_id` 传入，切勿使用裸 `result.id` 或 JSON-RPC 的 `id`。
-4. **区分各类 ID。** 已登记任务使用 `codex_list`（`source: "bridge"`）返回的 `tasks[].id`，并区分原生 `sessions[].thread_id`、当前 `turn_id` 与 `expected_turn_id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不是 `task_id`。在默认的 `--task-mode auto` 下，符合条件的调用可能返回 Tasks 句柄并使部分客户端等待终态输出，因此当等待中的代理需要立即拿到 `id` 并亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment` 启动（仅影响新受理的调用，已有 Tasks 句柄仍可继续使用）。`--task-mode` 参数仅适用于尚未发布的 `0.6.0`，在已发布的 `v0.5.0` 上不可用。
+4. **区分各类 ID。** 已登记任务使用 `codex_list`（`source: "bridge"`）返回的 `tasks[].id`，并区分原生 `sessions[].thread_id`、当前 `turn_id` 与 `expected_turn_id`。启用 MCP `2026-07-28` Tasks 扩展时，`taskId` 是供 `tasks/get` 使用的不透明句柄，不是 `task_id`。在默认的 `--task-mode auto` 下，符合条件的调用可能返回 Tasks 句柄并使部分客户端等待终态输出，因此当等待中的代理需要立即拿到 `id` 并亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment` 启动（仅影响新受理的调用，已有 Tasks 句柄仍可继续使用）。`--task-mode` 参数仅适用于 `0.6.0`，在 `v0.5.0` 上不可用。
 5. **跟踪进度与读取证据。** 轮询 `codex_events` 直到回合结束。用 `codex_get` 查看状态、`workspace_claims`、权限记录和 `reconciliation`。用 `codex_evidence` 读取回合结果（`view: "result"`）、产物字节（`view: "artifact"`）和最新报告的原生差异（`view: "diff"`）。页面返回可选的 `next_reads` 时，须知该条目既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_evidence` `view: "result"` 可能触发预算记账）。请先核对原始范围、效果与授权，再原样执行返回的参数而不改写令牌、偏移或固定标识，遇到 `continuation_warning` 时绝不猜测或盲目写入。
 6. **处理待处理请求。** 将收件箱返回的 `pending_request_id` 传给 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond`。标准 `full` 和 `core` 拒绝在工具输入中传入 `request_id`（旧名 `request_id` 输入仅属于 `v0.5.x` 及更早版本）。已核验的待处理摘要可能附带 `response_tool` 及按类型匹配的 `response_template`，其中的无效空占位符绝不授予接受权或权限。
 
@@ -319,8 +329,8 @@ python3 scripts/run_tests.py
 
 离线测试使用模拟的 Codex 进程，不消耗模型额度。`python3 -m unittest discover -v` 仍可作为可选的手动单元测试命令。每次推送后，[CI](https://github.com/houyhlouis/codex-mcp/actions/workflows/tests.yml) 都会在 Windows、macOS 和 Linux 上用 Python 3.11 和 3.14 运行 `python3 scripts/run_tests.py`，并对照固定的 Codex 版本（`0.167.0` 和 `0.180.0`）检查原生协议。详见 [docs/development.zh-CN.md](docs/development.zh-CN.md) 和 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
 
-[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上最新完成检查的 `full` 工具目录为包含 `29` 个工具的 `v0.5.0`。`2026-12-28` 的检查报告评级为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。版本 `0.6.0` 没有经过验证的 TDQS，也不作任何模型性能声明，页面顶部的徽章不代表当前 CI 状态或 `0.6.0` 评分。
+[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上针对 `v0.5.0`（`29` 个工具的 `full` 目录）的历史记录于 `2026-12-28` 评为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。页面顶部的注册表徽章不代表当前检出提交的 CI 状态。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](https://github.com/houyhlouis/codex-mcp/blob/main/LICENSE)

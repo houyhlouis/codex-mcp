@@ -4,7 +4,17 @@ English | [简体中文](installation.zh-CN.md) · [Back to README](../README.md
 
 The [README](../README.md#installation) has the step-by-step installation guide for most people. This page covers the other options.
 
-The latest published GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published on `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`. This page covers unreleased `0.6.0`. On `2026-12-29`, the PyPI project JSON endpoint and `0.5.0` version JSON endpoint for `codex-local-mcp` each returned HTTP `404`, so installation guidance uses the GitHub source. No paid account checks ran. Users staying on `v0.5.0` should clone with `git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git`, use the [`v0.5.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README can carry stale labels and examples. Version `0.5.0` uses `codex_options` with `kind: "models"`.
+<!-- release-status:start -->
+- This checkout holds version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
+- The latest GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`.
+- On `2026-12-30`, PyPI returned HTTP `404` for `codex-local-mcp` project JSON and both `0.6.0` and `0.5.0` version endpoints, so no package publication is verified.
+- CI for `0.6.0` must pass on the exact commit, including a reviewed manual CLI canary.
+- Controlled model routing for `0.6.0` is inconclusive, with no paid study run.
+- Local TDQS for `0.6.0` is not certified, and linting alone does not establish a score.
+- Glama TDQS for `0.6.0` is unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss.
+<!-- release-status:end -->
+
+Users staying on `v0.5.0` should clone with `git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git`, use the [`v0.5.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README can carry stale labels and examples. Version `0.5.0` uses `codex_options` with `kind: "models"`.
 
 - [How the server is started](#how-the-server-is-started)
 - [MCP client configurations](#mcp-client-configurations)
@@ -26,7 +36,7 @@ The first request that needs the **broker** must find a trusted Codex executable
 
 | Command | Purpose |
 |---|---|
-| `server.py serve` | The MCP server for client configuration. Accepts optional `--tool-profile` (`full` default, or `core`), plus `--task-mode` (`auto` default, or `acknowledgment`) on unreleased `0.6.0` only (unavailable on published `v0.5.0`). |
+| `server.py serve` | The MCP server for client configuration. Accepts optional `--tool-profile` (`full` default, or `core`), plus `--task-mode` (`auto` default, or `acknowledgment`) on `0.6.0` only (unavailable on `v0.5.0`). |
 | `server.py status` | Start the broker if needed and show Codex version and sign-in status. |
 | `server.py start` | Start the broker if needed and print its process ID. |
 | `server.py stop` | Stop the broker and wait until it has exited. |
@@ -100,7 +110,7 @@ A client works if it can start a **stdio** server and speaks one of the MCP vers
 - **Command** `python3` (Windows `py`)
 - **Arguments** `/absolute/path/to/codex-mcp/server.py serve` (Windows `-3 C:\path\to\codex-mcp\server.py serve`)
 
-**Supported MCP versions** are 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, and 2026-07-28. On 2026-07-28 only the stdio transport is supported, and the optional Tasks extension is available. Under the default `--task-mode auto`, eligible calls may return a Tasks handle that causes some clients to wait for terminal output, so use `python3 server.py serve --task-mode acknowledgment` for interactive delegation when the calling agent must answer `ask_parent` itself (new admissions only, existing Tasks handles still work). The `--task-mode` flag applies to unreleased `0.6.0` only and is unavailable on published `v0.5.0`. See the [tool reference](tools.md#mcp-2026-07-28-and-tasks).
+**Supported MCP versions** are 2024-11-05, 2025-03-26, 2025-06-18, 2025-11-25, and 2026-07-28. On 2026-07-28 only the stdio transport is supported, and the optional Tasks extension is available. Under the default `--task-mode auto`, eligible calls may return a Tasks handle that causes some clients to wait for terminal output, so use `python3 server.py serve --task-mode acknowledgment` for interactive delegation when the calling agent must answer `ask_parent` itself (new admissions only, existing Tasks handles still work). The `--task-mode` flag applies to `0.6.0` only and is unavailable on `v0.5.0`. See the [tool reference](tools.md#mcp-2026-07-28-and-tasks).
 
 **Approval prompts** appear inside the client only if it supports *form elicitation* (MCP 2025-06-18 or newer). With any other client, approve requests in a terminal with `python3 server.py review REQUEST_ID`. Everything else works the same.
 
@@ -210,7 +220,7 @@ py -3 server.py --version
 py -3 server.py status
 ```
 
-Run only the single matching model-list check for your checked-out version. Both `v0.5.0` (published on GitHub) and unreleased `0.6.0` use `codex_options` with `kind: "models"`.
+Run only the single matching model-list check for your checked-out version. Both `v0.5.0` and `0.6.0` use `codex_options` with `kind: "models"`.
 
 **Released `v0.5.0` (macOS / Linux)**
 
@@ -272,7 +282,7 @@ The `compatibility` field in `status` identifies the tested versions (`0.167.0` 
 
 These checks cover specific messages and flows. How a client displays a prompt or handles a long wait needs separate testing. See [validation status](development.md#validation-status) for dated results, including which releases skipped live tests.
 
-The latest inspected `full` catalog on [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) is `v0.5.0` with `29` tools. The `2026-12-28` inspection reported grade `B 3.0` (prior `v0.4.0` was `B 3.2`) without independently attesting the inspected Git SHA. Version `0.6.0` has no verified TDQS and no model performance claims, and the README badge does not reflect current CI status or a `0.6.0` score.
+Historical [Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) record for `v0.5.0` (`29`-tool `full` catalog) reported grade `B 3.0` on `2026-12-28` (prior `v0.4.0` was `B 3.2`) without independently attesting the inspected Git SHA. The registry badge in the README is not evidence of CI on the checked-out commit.
 
 ## Backing up and cleaning up
 

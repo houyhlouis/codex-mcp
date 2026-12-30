@@ -2,6 +2,11 @@
 
 from dataclasses import dataclass
 
+REPOSITORY = "houyhlouis/codex-mcp"
+REPOSITORY_ID = 1450335811
+WORKFLOW_ID = 411271446
+WORKFLOW = ".github/workflows/tests.yml"
+
 CANARY = "protocol-canary"
 SCHEMAS = "Verify MCP fixtures against the pinned upstream specifications"
 CLIENT = "Exercise Codex as a client of a synthetic MCP server"

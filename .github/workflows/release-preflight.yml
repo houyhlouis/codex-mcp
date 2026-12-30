@@ -1,0 +1,123 @@
+name: GitHub release preflight (read only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reviewed_canary:
+        description: Reviewed exact-commit Tests RUN_ID/ATTEMPT with the latest CLI canary
+        required: true
+        type: string
+      certificate:
+        description: Compact redacted certificate JSON from scripts.certify replay (no private data)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      reviewed_canary:
+        required: true
+        type: string
+      certificate:
+        required: true
+        type: string
+    outputs:
+      tag:
+        value: ${{ jobs.evidence.outputs.tag }}
+      snapshot:
+        value: ${{ jobs.evidence.outputs.snapshot }}
+      hosted_sha256:
+        value: ${{ jobs.evidence.outputs.hosted_sha256 }}
+      artifacts_sha256:
+        value: ${{ jobs.evidence.outputs.artifacts_sha256 }}
+      wheel_sha256:
+        value: ${{ jobs.evidence.outputs.wheel_sha256 }}
+      sdist_sha256:
+        value: ${{ jobs.evidence.outputs.sdist_sha256 }}
+      certificate_sha256:
+        value: ${{ jobs.evidence.outputs.certificate_sha256 }}
+      dispatch_attempt:
+        value: ${{ jobs.evidence.outputs.dispatch_attempt }}
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.verify.outputs.tag }}
+      snapshot: ${{ steps.verify.outputs.snapshot }}
+      hosted_sha256: ${{ steps.verify.outputs.hosted_sha256 }}
+      artifacts_sha256: ${{ steps.verify.outputs.artifacts_sha256 }}
+      wheel_sha256: ${{ steps.verify.outputs.wheel_sha256 }}
+      sdist_sha256: ${{ steps.verify.outputs.sdist_sha256 }}
+      certificate_sha256: ${{ steps.verify.outputs.certificate_sha256 }}
+      dispatch_attempt: ${{ steps.verify.outputs.dispatch_attempt }}
+    steps:
+      - name: Require a manual tag dispatch and independently pinned certificate
+        shell: bash
+        env:
+          REVIEWED_CANARY: ${{ inputs.reviewed_canary }}
+          CERTIFICATE: ${{ inputs.certificate }}
+          CERTIFICATE_SHA256: ${{ vars.CODEX_MCP_CERTIFICATE_SHA256 }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY_ID" = 1450335811
+          test "$GITHUB_REPOSITORY" = 'houyhlouis/codex-mcp'
+          test "$GITHUB_REF_TYPE" = tag
+          [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$REVIEWED_CANARY" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]
+          [[ "$CERTIFICATE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          test -n "$CERTIFICATE"
+          printf '%s' "$CERTIFICATE" > "$RUNNER_TEMP/certificate.json"
+          test "$(sha256sum < "$RUNNER_TEMP/certificate.json" | cut -d' ' -f1)" = "$CERTIFICATE_SHA256"
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install pinned release tools in an isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv --without-pip "$RUNNER_TEMP/builder"
+          python -m pip --python "$RUNNER_TEMP/builder/bin/python" install \
+            --require-hashes --only-binary=:all: --force-reinstall -r scripts/requirements-release.txt
+          echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"
+      - name: Build and inspect the exact tagged release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse --verify "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          version=$(python -c 'from scripts.release_check import release_version; print(release_version())')
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          python scripts/release_check.py --require-build --require-install
+          python -m scripts.release_artifacts build "$RUNNER_TEMP/candidate"
+      - name: Verify release tag, tested commit, hosted evidence and private certification
+        id: verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEWED_CANARY: ${{ inputs.reviewed_canary }}
+          CERTIFICATE_SHA256: ${{ vars.CODEX_MCP_CERTIFICATE_SHA256 }}
+        run: |
+          set -euo pipefail
+          python scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA" \
+            --reviewed-canary="$REVIEWED_CANARY" --artifacts "$RUNNER_TEMP/candidate" \
+            --certificate "$RUNNER_TEMP/certificate.json" --certificate-sha256 "$CERTIFICATE_SHA256" --github-output
+          echo "dispatch_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          {
+            echo "Read-only preflight passed for $GITHUB_REF at $GITHUB_SHA with Tests $REVIEWED_CANARY."
+            echo '~~~'
+            cat "$GITHUB_OUTPUT"
+            echo '~~~'
+            echo "Glama unverified. No release created."
+          } >> "$GITHUB_STEP_SUMMARY"

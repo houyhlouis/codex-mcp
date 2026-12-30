@@ -1,0 +1,35 @@
+{
+  "version": "0.6.0",
+  "change_date": "2026-12-30",
+  "github": {
+    "latest": "v0.5.0"
+  },
+  "pypi": {
+    "published": null,
+    "checked": "2026-12-30",
+    "package": "codex-local-mcp",
+    "project_http": 404,
+    "version_http": {"0.5.0": 404, "0.6.0": 404}
+  },
+  "ci": {
+    "scope": "exact_commit",
+    "required_jobs": "unverified",
+    "reviewed_manual_canary": "unverified"
+  },
+  "routing": {
+    "controlled": "inconclusive",
+    "paid_runs": 0
+  },
+  "local_tdqs": {
+    "status": "uncertified"
+  },
+  "glama": {
+    "release": "v0.6.0",
+    "status": "unverified",
+    "owner": "@houyhlouis",
+    "target": 3.8,
+    "check_hours_after_publication": [0, 24, 48, 72],
+    "then": "weekly",
+    "review_within_business_days": 2
+  }
+}

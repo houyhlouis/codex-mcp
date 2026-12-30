@@ -18,7 +18,7 @@ from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
 from codex_local_mcp.profiles import ToolProfile as PublicProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.trusted_inputs import validate
-from scripts.release_metadata import EDITIONS, LATEST, RELEASE
+from scripts.release_metadata import BRIDGE, EDITIONS, RELEASE, changelog, command_examples, load_status
 from tests import test_decisions
 from tests.contract_clients import Client, ProfileHarness
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
@@ -44,23 +44,6 @@ def start_arguments(start, profile, project_id, key):
     if profile.legacy:
         args["request_id"] = args.pop("operation_id")
     return args
-
-
-def command_examples(text):
-    """Recognize only documented invocations. Preserve literal JSON and stdin."""
-    syntax = {
-        "bash": r"python3 server\.py call (?P<name>codex_\w+) --args '(?P<body>[^'\n]+)'",
-        "powershell": r"'(?P<body>[^'\n]+)' \| py -3 server\.py call (?P<name>codex_\w+) --args -",
-    }
-    for block in re.finditer(r"(?ms)^```(bash|powershell)\n(.*?)^```$", text):
-        language, source = block.groups()
-        if "server.py call" not in source:
-            continue
-        call = re.fullmatch(syntax[language], source.strip())
-        if not call or call["name"] not in ("codex_options", "codex_events"):
-            raise ValueError(f"Unexpected {language} call syntax: {source}")
-        heading = text[:block.start()].rstrip().splitlines()[-1]
-        yield language, heading, call["name"], call["body"]
 
 
 def released_catalog(release, profile=ToolProfile.FULL):
@@ -95,7 +78,7 @@ class MigrationPreviewExamplesTest(unittest.TestCase):
                     whole = preview("--config", inventory)
                     self.assertEqual(inventory.read_text(encoding="utf-8"), raw)
                     self.assertEqual((whole["from_version"], whole["from_profile"], whole["to_profile"]),
-                                     (LATEST.version, "core", "core"))
+                                     (BRIDGE.version, "core", "core"))
                     self.assertTrue(whole["requires_review"])
                     self.assertFalse(whole["requires_reauthorization"])
                     self.assertCountEqual([row["to"] for row in whole["changes"]], [
@@ -111,7 +94,7 @@ class MigrationPreviewExamplesTest(unittest.TestCase):
                         coverage, = (line for line in source.splitlines() if f"migration-v{__version__}.json" in line)
                         counts = re.findall(r"`(\d+)`\s*(?:个\s*)?`(full|core)`", coverage)
                         self.assertEqual(counts, [(str(check["choices"][version][p]), p)
-                                                  for version in (RELEASE.version, LATEST.version) for p in PublicProfile])
+                                                  for version in (RELEASE.version, BRIDGE.version) for p in PublicProfile])
                         self.assertEqual(re.findall(r"`(true|false)`", coverage), ["false", "true", "true"])
                         self.assertRegex(coverage, r"`requires_reauthorization`[^`]*`false`")
                         self.assertRegex(coverage, r"`requires_review`[^`]*`true`")
@@ -307,14 +290,18 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
         return page
 
     async def test_model_commands_use_the_named_release_and_checkout_catalogs(self):
-        catalogs = {LATEST.version: released_catalog(LATEST), __version__: descriptors(ToolProfile.FULL)}
+        history, _ = load_status(ROOT, __version__, changelog(ROOT / "CHANGELOG.md")[__version__][0])
+        latest = history[0]
+        catalogs = {__version__: descriptors(ToolProfile.FULL)}
+        if latest.version != __version__:
+            catalogs[latest.version] = released_catalog(latest)
         for suffix in EDITIONS:
             seen = []
             for language, heading, name, raw in command_examples(guide("installation", suffix)):
                 with self.subTest(edition=suffix, heading=heading):
                     version, = re.findall(r"`v?(\d+\.\d+\.\d+)`", heading)
                     seen.append((language, version))
-                    self.assertEqual(bool(re.search(r"\bReleased\b|已发布的", heading)), version == LATEST.version)
+                    self.assertEqual(bool(re.search(r"\bReleased\b|已发布的", heading)), version == latest.version)
                     self.assertIn("Windows PowerShell" if language == "powershell" else "macOS / Linux", heading)
                     self.assertEqual((name, json.loads(raw)), ("codex_options", {"kind": "models", "limit": 3}))
                     page = await self.run_model_call(language, name, raw, catalogs[version])
@@ -367,7 +354,7 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
             # The task's verified provider is a new scope in this checkout.
             scoped = {"kind": "models", "task_id": task, "limit": 3}
             with self.assertRaises(BridgeError):
-                validate(scoped, released_catalog(LATEST)["codex_options"]["inputSchema"])
+                validate(scoped, released_catalog(BRIDGE)["codex_options"]["inputSchema"])
             for profile in PublicProfile:
                 models = await self.run_model_call("bash", "codex_options", json.dumps(scoped),
                                                    descriptors(profile), "--tool-profile", profile)
