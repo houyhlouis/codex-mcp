@@ -31,10 +31,19 @@ class ReleaseStatusTest(unittest.TestCase):
         self.publication = Release(__version__, "2026-12-30", "a" * 40)
         write_release_fixture(self.root, __version__)
         self.source = self.root / STATUS
+        self.source_date = status.read_object(self.source)["change_date"]
+        self.assertLess(self.source_date, self.publication.published)
         self.pages = [self.root / (page + suffix) for page in PAGES for suffix in EDITIONS]
+        self.frozen = {page: block(page).splitlines()[4:] for page in self.pages}
 
     def check(self):
         metadata.require_finalized(self.root, __version__)
+        # Synthetic publication is the next day. Neither the GitHub nor PyPI
+        # observation should move the source date or reword earlier evidence.
+        for page, observations in self.frozen.items():
+            lines = block(page).splitlines()
+            self.assertIn(self.source_date, lines[0])
+            self.assertEqual(lines[4:], observations)
 
     def changes_rejected(self, path, changes):
         original = path.read_bytes()
@@ -76,6 +85,8 @@ class ReleaseStatusTest(unittest.TestCase):
                 self.assertIn("SHA-256", pypi)
             self.assertRegex(ci, r"exact commit|精确提交")
             self.assertRegex(ci, r"manual|人工")
+            for observation in (routing, local, glama):
+                self.assertRegex(observation, r"^- At source freeze\b" if suffix == ".md" else r"^- 源码定稿时")
             self.assertRegex(routing, r"inconclusive|无定论")
             self.assertRegex(local, r"not (?:yet )?certified|未认证")
             self.assertRegex(glama, r"unverified|未验证")
@@ -83,21 +94,38 @@ class ReleaseStatusTest(unittest.TestCase):
                 self.assertIn(field, glama)
         self.assertEqual(*words)
 
+    def test_source_date_and_each_as_of_claim_are_required_in_both_editions(self):
+        for language, scope, date_label in (("en", "At source freeze", "finalized on"),
+                                            ("zh-CN", "源码定稿时", "定稿于")):
+            source = self.root / f"scripts/release_status.{language}.json"
+            lines = status.read_object(source)
+            self.changes_rejected(source, [
+                *((key, lines[key].replace(scope, "")) for key in ("routing", "local", "glama")),
+                *((key, lines[key].replace(date_label, "")) for key in ("checkout", "published")),
+            ])
+
     def test_write_is_repeatable_and_confined_to_markers_and_check_is_read_only(self):
-        guides = {path: path.read_bytes() for path in self.pages}
+        sources = {path: path.read_bytes().replace(b"\r\n", b"\n") for path in self.pages}
         notes = {self.root / ("CHANGELOG" + suffix) for suffix in EDITIONS}
         history = {path: path.read_bytes() for path in notes | {self.source}}
-        for path in guides:
-            path.write_bytes(guides[path].replace(block(path).encode(), b""))
-        empty = {path: path.read_bytes() for path in self.pages}
-        with patch.object(metadata, "ROOT", self.root), redirect_stderr(io.StringIO()):
-            self.assertEqual(metadata.main(["--check"]), 1)
-            self.assertEqual({path: path.read_bytes() for path in empty}, empty)
-            self.assertEqual(metadata.main(["--write"]), 0)
-            self.assertEqual(metadata.main(["--write"]), 0)
-            self.assertEqual(metadata.main(["--check"]), 0)
-        self.assertEqual({path: path.read_bytes() for path in guides}, guides)
-        self.assertEqual({path: path.read_bytes() for path in history}, history)
+        for newline in (b"\n", b"\r\n"):
+            with (self.subTest(newline=newline), patch.object(metadata, "ROOT", self.root),
+                  redirect_stderr(io.StringIO())):
+                guides = {path: source.replace(b"\n", newline) for path, source in sources.items()}
+                empty = {}
+                for path, guide in guides.items():
+                    start = guide.index(START.encode()) + len(START.encode())
+                    end = guide.index(END.encode())
+                    empty[path] = guide[:start] + newline + guide[end:]
+                    self.assertNotEqual(empty[path], guide)
+                    path.write_bytes(empty[path])
+                self.assertEqual(metadata.main(["--check"]), 1)
+                self.assertEqual({path: path.read_bytes() for path in empty}, empty)
+                for _ in range(2):
+                    self.assertEqual(metadata.main(["--write"]), 0)
+                    self.assertEqual({path: path.read_bytes() for path in guides}, guides)
+                self.assertEqual(metadata.main(["--check"]), 0)
+                self.assertEqual({path: path.read_bytes() for path in history}, history)
 
     def test_missing_hidden_duplicated_and_mismatched_blocks_fail(self):
         for path in self.pages:

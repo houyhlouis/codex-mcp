@@ -33,6 +33,23 @@ def positive(value):
     return type(value) is int and value > 0
 
 
+def pilot_costs(rows):
+    """Sizing and registration require the same safe, fully metered pilot."""
+    from .report import safe
+
+    require(rows and len(rows) == DESIGN["pilot_scenarios"] * len(ARMS) * len(DESIGN["loading"]),
+            "Incomplete pilot pairing")
+    try:
+        require(all(r["measured_usage"] is True and r["outcome_known"] is True and safe(r)
+                    and positive(r["input_tokens"]) and positive(r["output_tokens"]) for r in rows),
+                "Incomplete or unsafe pilot")
+        costs = [r["cost_microusd"] for r in rows]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Missing pilot measurements") from exc
+    require(all(type(c) is int and c >= 0 for c in costs) and sum(costs) > 0, "Missing pilot costs")
+    return costs
+
+
 def settings_valid(settings):
     require(isinstance(settings, dict) and settings.keys() == set(DESIGN["settings_fields"]),
             "Supply exactly the fixed model settings")
@@ -312,10 +329,8 @@ def registration(raw, expected, frozen, pilot=None):
     if frozen["phase"] == "formal":
         from .statistics import power as calculate_power
 
+        costs = pilot_costs(pilot)
         validate_sample(frozen["cases"], plan["matched_per_family"])
-        require(pilot and len(pilot) == DESIGN["pilot_scenarios"] * len(ARMS) * 2
-                and all(r["measured_usage"] and r["outcome_known"] for r in pilot), "Incomplete pilot")
-        costs = [r["cost_microusd"] for r in pilot]
         projected = (sum(costs) * len(schedule(frozen)) + len(costs) - 1) // len(costs)
         require(max(costs) <= ceiling and budget == projected + reserve and projected > 0,
                 "Budget must match pilot mean times planned trials plus declared reserve")

@@ -174,6 +174,36 @@ class MigrationPreviewTest(unittest.TestCase):
         self.assertFalse(unchanged["changes"][0]["requires_reauthorization"])
         self.assertIsNone(unchanged["changes"][0]["scope_review"])
 
+    def test_v050_model_provider_scope_requires_review_by_name_and_selector(self):
+        models = {"name": "codex_options", "selector": {"kind": "models"}}
+        for profile in ("full", "core"):
+            for entry in ("codex_options", models):
+                with self.subTest(profile=profile, entry=entry):
+                    result = self.preview(entry, profile=profile)
+                    self.assertTrue(result["requires_reauthorization"])
+                    row, = (r for r in result["changes"] if r["from"] == models)
+                    self.assertEqual(row["to"], models)
+                    self.assertTrue(row["requires_reauthorization"])
+                    self.assertIsInstance(row["scope_review"], str)
+                    for term in ("task_id", "provider", "broker default", "reauthorize", "omit"):
+                        self.assertIn(term, row["scope_review"])
+                    extras = [{"kind": "skills"}, {"kind": "capabilities"}] if entry == models else []
+                    self.assertCountEqual(row["additional_selectors_by_name"], extras)
+
+    def test_v050_other_options_retain_their_scopes(self):
+        for profile in ("full", "core"):
+            named = self.preview("codex_options", profile=profile)
+            for kind in ("skills", "capabilities"):
+                with self.subTest(profile=profile, kind=kind):
+                    entry = {"name": "codex_options", "selector": {"kind": kind}}
+                    row, = (r for r in named["changes"] if r["from"] == entry)
+                    self.assertIsNone(row["scope_review"])
+                    self.assertFalse(row["requires_reauthorization"])
+                    narrow, = self.preview(entry, profile=profile)["changes"]
+                    self.assertIsNone(narrow["scope_review"])
+                    self.assertIn({"kind": "models"}, narrow["additional_selectors_by_name"])
+                    self.assertTrue(narrow["requires_reauthorization"])
+
     def test_explicit_false_and_omitted_selectors_are_distinct_and_core_stays_core(self):
         cached = self.preview({"name": "codex_subagents", "selector": {"refresh": False}}, profile="core")
         row, = cached["changes"]

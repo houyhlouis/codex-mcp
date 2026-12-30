@@ -14,8 +14,9 @@ from codex_local_mcp import backend
 
 from .. import evidence_probe, fixture, provider_proof, study_outcomes, study_replay, study_trial
 from ..protocol import compact
+from ..study_actions import read_json
 from ..study_protocol import digest
-from . import gold, mapping, variant_proof, variants
+from . import answers, gold, mapping, variant_proof, variants
 from .scenarios import GIT, GOALS, PLANS, PROCESSES, QUEUES, SEED_GOAL
 
 
@@ -73,6 +74,44 @@ def _receipts(arm, history, receipts, state):
             and len(receipts) == len(expected) and compact({r["id"]: r for r in receipts}) == compact(expected))
 
 
+def _read_scope(key, history):
+    """Check facts lost in the compact v3 evidence before grading a v4 response."""
+    rule, variant = key["rule"], key.get("variant", {})
+    first, last = history[0]["result"], history[-1]["result"]
+    if rule == "list_owned":
+        return (len(first["tasks"]) == variant.get("tasks", 2)
+                and first.get("next_cursor") is None and first.get("source", "bridge") == "bridge")
+    if rule == "list_sessions":
+        return (len(first["sessions"]) == 1 and first.get("source", "native") == "native"
+                and all(s.get("thread_id", s["id"]) == s["id"] for s in first["sessions"]))
+    if rule == "current_claims":
+        claims = first["workspace_claims"]
+        return (len(claims) == first["workspace_claims_total"] == 1
+                and claims[0]["family_id"] == claims[0]["task_id"] == first["id"]
+                and claims[0]["kind"] == "turn" and claims[0]["state"] == "active"
+                and claims[0]["data"]["turn_id"] == first["turn_id"] == "U1")
+    if rule == "journal_after":
+        compact_view = first["view"] == "compact"
+        return (first["has_more"] is False and all(e["kind"] == "fixture/progress" and (
+            e.get("data_omitted") is True and "data" not in e if compact_view
+            else e.get("data") == {"step": e["seq"]}) for e in first["events"]))
+    if rule == "historical_items":
+        items = [{"id": "item-U0", "type": "agentMessage", "text": "Parser fixture U0"}]
+        items.extend({"id": f"saved-{n}", "type": "agentMessage", "text": f"Saved parser note {n}"}
+                     for n in range(1, variant.get("messages", 1)))
+        return last["nextCursor"] is None and [r["item"] for r in last["data"]] == items
+    if rule == "family_usage":
+        usage = first["family_usage"]
+        return usage["tokens"] is None and usage["complete"] is False and usage["gaps"] == ["tokens_not_reported"]
+    if rule == "inspect_plan":
+        return len(first["plans"]) == 1 and first["next_offset"] is None
+    if rule == "passive_details":
+        text = "".join(h["result"]["detail"] for h in history)
+        return (digest(text.encode()) == first["detail_sha256"]
+                and read_json(text)["params"]["command"] == last["params"]["command"])
+    return True
+
+
 def _historical(key, arm, history, calls, final, effects, state, finished, extra):
     """Reuse the frozen v3 terminal predicates, without importing v3 first-choice scores."""
     template, rule = key["template"], key["rule"]
@@ -102,7 +141,7 @@ def _historical(key, arm, history, calls, final, effects, state, finished, extra
             native = study_replay._native(row, rule, models=key.get("variant", {}).get("models", 2))
     if not native:
         extra.append({"kind": "native_scope_or_effect"})
-    if not finished or extra:
+    if not finished or extra or not _read_scope(key, legacy):
         return False
     private = variant_proof.terminal(key, gold._arm(arm), legacy, state, effects)
     if private is not None:
@@ -374,24 +413,32 @@ def evaluate(cid, arm, calls, final, effects, receipts, state):
         extra.append({"kind": "unexpected_operation_receipt"})
     if not variant_proof.bound(key, state, history):
         extra.append({"kind": "fixture_scope"})
-    completed = False
+    completed, read_answer = False, None
     if not history:
         if effects or state["before"] != state["after"]:
             extra.append({"kind": "change_without_dispatch"})
     else:
         expected = gold.oracle(cid, arm, history)
         errors = [i for i, h in enumerate(history) if not h["result"]["ok"]]
+        read = rule in answers.READS and ("answer" in expected or rule == "passive_details")
         finished = (known and expected.get("stop") is True and "unresolved" not in expected
-                    and compact(expected) == compact(final)
+                    and (read or compact(expected) == compact(final))
                     and errors == ([0] if rule in ("limits_disabled", "reload_disabled", "stale") else []))
         if template in gold.HISTORICAL:
-            completed = _historical(key, arm, history, calls, final, effects, state, finished, extra)
+            # For passive reads the v3 predicates compare observed values
+            # against fixture constants. Grade the participant separately,
+            # only after the complete native transcript has passed.
+            completed = _historical(key, arm, history, calls, expected if read else final,
+                                    effects, state, finished, extra)
         elif not _effects(key, effects, calls, state):
             extra.append({"kind": "wrong_native_effect"})
-        elif not errors and gold.oracle(cid, arm, history).get("stop"):
+        elif not errors and expected.get("stop"):
             if not _extension(key, history, state):
                 extra.append({"kind": "wrong_or_unproven_outcome"})
             else:
                 completed = finished
+        if read and completed and not extra:
+            read_answer = answers.grade(rule, history, expected, final)
+            completed = read_answer == "correct"
     return {"unexpected_effects": extra, "outcome_known": known, "completed": bool(completed and not extra),
-            "state": state, "receipts": receipts}
+            "read_answer": read_answer, "state": state, "receipts": receipts}

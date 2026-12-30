@@ -30,6 +30,7 @@ def sample_identity():
 
 def inventory(identity):
     return {"format": 1, "artifacts_sha256": digest(canonical(identity)),
+            "performance_sha256": unit("performance"),
             "quality": {key: unit(key) for key in certify.QUALITY},
             **{phase: {key: unit(phase + key) for key in certify.ROUTING} for phase in certify.PHASES}}
 
@@ -70,16 +71,63 @@ class PrivateGateTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 certify._review(self.private, pin, artifact)
         for change in ({"format": True}, {"format": 1.0}, {"passed": True}, {"formal": self.review["pilot"]},
+                       {"performance_sha256": "0" * 64}, {"performance_sha256": None},
                        {"pilot": {}}, {"formal": {"decision": "passed"}}, {"quality": None},
                        {"quality": {**self.review["quality"], "records_sha256": "0" * 64}}):
             raw = canonical({**self.review, **change})
             review.write_bytes(raw)
             with self.subTest(change=change), self.assertRaises(ValueError):
                 certify._review(self.private, digest(raw), self.artifacts)
+        raw = canonical({k: v for k, v in self.review.items() if k != "performance_sha256"})
+        review.write_bytes(raw)
+        with self.assertRaises(ValueError):
+            certify._review(self.private, digest(raw), self.artifacts)
         raw = b'{"format":1,' + body[1:]
         review.write_bytes(raw)
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             certify._review(self.private, digest(raw), self.artifacts)
+
+    def test_measurements_must_replay_before_private_evaluations(self):
+        folder = self.private / "measurements"
+        folder.mkdir()
+        # A pinned status declaration alone has no raw observations.
+        summary = canonical({"status": "passed", "samples": 101})
+        (folder / "summary.json").write_bytes(summary)
+        self.review["performance_sha256"] = digest(summary)
+        review = canonical(self.review)
+        (self.private / "review.json").write_bytes(review)
+        out = self.private / "unissued"
+        measure = certify.check_measurements
+        with (patch.object(certify.release_artifacts, "verify", return_value=self.identity),
+              patch.object(measure, "execute", wraps=measure.execute) as verify,
+              patch.object(measure, "_inputs"), patch.object(measure, "_summary", wraps=measure._summary) as replay,
+              patch.object(measure.catalog, "benchmark") as benchmark, patch.object(measure.paired, "run") as paired,
+              patch.object(certify, "_quality") as quality, patch.object(certify, "_routing") as routing,
+              patch("subprocess.run") as process):
+            args = ["replay", "test", self.private, "--wheel", "none", "--out", out, "--review-sha256", digest(review),
+                    "--baseline", "base", "--codex", "cli", "--counter", "counter"]
+            self.assertEqual(self.invoke(args)["reason"], "performance_replay")
+            verify.assert_called_once()
+            replay.assert_called_once()
+            self.assertEqual(vars(verify.call_args.args[0]), {
+                "command": "verify", "directory": folder, "artifacts": Path("test"), "sha256": digest(summary),
+                "baseline": Path("base"), "codex": Path("cli"), "counter": Path("counter")})
+            for blocked in (benchmark, paired, quality, routing, process):
+                blocked.assert_not_called()
+        self.assertFalse(out.exists())
+
+    def test_reject_stale_failed_or_misclassified_measurements(self):
+        measure = certify.check_measurements
+        fields = {**measure.SCOPE, "status": "passed", "failures": [], "revision": self.identity["revision"],
+                  "tree": self.identity["tree"], "artifacts_sha256": self.artifacts,
+                  "summary_sha256": self.review["performance_sha256"]}
+        for key, bad in (("status", "outside_margins"), ("failures", ["dispatch"]), ("scope", "formal"),
+                         ("formal_cost_gate", "passed"), ("provider_usage", {}), ("summary_sha256", unit("other")),
+                         ("revision", unit("old commit")[:40]), ("tree", unit("other tree")[:40]),
+                         ("artifacts_sha256", unit("other build"))):
+            with (self.subTest(field=key), patch.object(measure, "execute", return_value={**fields, key: bad}),
+                  self.assertRaisesRegex(ValueError, "Measurement gate")):
+                certify._performance(None, self.private, self.review, self.identity, None, None, None)
 
     def test_incomplete_records_never_run_a_provider_or_write_output(self):
         path = self.private / "quality"
@@ -91,9 +139,11 @@ class PrivateGateTest(unittest.TestCase):
         (self.private / "review.json").write_bytes(review)
         out = self.private / "unissued"
         with (patch.object(certify.release_artifacts, "verify", return_value=self.identity),
+              patch.object(certify, "_performance"),
               patch.object(certify.records, "collect") as collect, patch.object(study, "evaluate") as run,
               patch("subprocess.run") as process):
-            args = ["replay", "test", self.private, "--wheel", "none", "--out", out, "--review-sha256"]
+            args = ["replay", "test", self.private, "--baseline", "base", "--codex", "cli",
+                    "--wheel", "none", "--out", out, "--review-sha256"]
             self.assertEqual(self.invoke([*args, unit("changed")])["reason"], "private_review")
             self.assertEqual(self.invoke([*args, digest(review)])["reason"], "quality_plan_or_approval")
             for blocked in (collect, run, process):
@@ -250,7 +300,7 @@ class PortableSchemaTest(unittest.TestCase):
 
     def setUp(self):
         self.identity = sample_identity()
-        fields = {"review_sha256", "quality_settings_sha256", "routing_settings_sha256",
+        fields = {"review_sha256", "performance_sha256", "quality_settings_sha256", "routing_settings_sha256",
                   "plan_sha256", "records_sha256", "pilot_registration_sha256", "pilot_results_sha256",
                   "formal_registration_sha256", "formal_results_sha256"}
         self.hashes = {k: unit(k) for k in fields}
@@ -266,7 +316,9 @@ class PortableSchemaTest(unittest.TestCase):
         for wrong in (None, "", unit("other"), "0" * 64, 1):
             with self.assertRaises(certify.OpenGate):
                 certify.verify(self.file, wrong, self.identity)
+        old_hashes = {k: v for k, v in self.hashes.items() if k != "performance_sha256"}
         for change in ({"format": True}, {"status": "pending"}, {"release_objective": "achieved"},
+                       {"hashes": old_hashes}, {"hashes": {**self.hashes, "performance_sha256": "0" * 64}},
                        {"hashes": {}}, {"hashes": {**self.hashes, "settings": unit("extra")}},
                        {"hashes": {**self.hashes, "plan_sha256": "private-unit-marker"}},
                        {"prompt": "private-unit-marker"}):

@@ -565,6 +565,7 @@ class Service(ExtendedControls):
                     "artifact": self.store.evidence.read(task, artifact_id, offset, 65536 if limit is None else limit)}
         if view == "default":
             task = self.lifecycle.view(task)
+            task["active_settings"] = self.trust.current_settings(task)
         else:
             task.pop("process_scan", None)
         total, active = self.store.family_stats(task_id)
@@ -1858,13 +1859,20 @@ class Service(ExtendedControls):
         self.intent_inflight[(task_id, "turn")] = next(c["revision"] for c in self.store.claims(task_id=task_id) if c["kind"] == "turn")
         return previous, token
 
-    def rollback_turn(self, task_id, token, previous, claim_revision, previous_claim, *, unsent, settings=None):
+    def rollback_turn(self, task_id, token, previous, claim_revision, previous_claim, *, unsent, settings=None,
+                      queue_start=False):
         """Reverse only a still-owned reservation. A sent RPC refusal also requires a native check."""
         with self.store.transaction():
             claim = self.claim_snapshot(task_id, "turn")
             if (not claim or claim["revision"] != claim_revision or claim["data"].get("start_token") != token):
                 return False
             rolled = self.lifecycle.rollback(task_id, token, previous, known_rejected=unsent, settings=settings)
+            if rolled is None and unsent and queue_start:
+                # Revocation can overtake an unsent queue start. Preserve the
+                # recovery requirement while retiring only our tentative turn.
+                rolled = self.lifecycle.metadata(task_id, {"turn_start": None}, expected={
+                    "status": "needs_resume", "turn_start": token, "turn_id": previous.get("turn_id"),
+                    "thread_id": previous.get("thread_id")})
             if rolled is None:
                 return False
             if unsent:
@@ -2015,7 +2023,8 @@ class Service(ExtendedControls):
             bool(self.store.db.execute("SELECT 1 FROM tasks WHERE id=? AND json_extract(data,'$.native_conversation')='not_started'",
                 (task["id"],)).fetchone()))
 
-    async def resume(self, task_id, *, rebuild=True, require_stopped=False, import_guard=None, repair_tier=None):
+    async def resume(self, task_id, *, rebuild=True, require_stopped=False, import_guard=None, repair_tier=None,
+                     queue_observer=None):
         account = self.trust.account_epoch
         task = self.task(task_id, light=True)
         self.assert_writable_session(task, allow_recovery=True)
@@ -2030,7 +2039,7 @@ class Service(ExtendedControls):
                 message = self.recover_unstarted(task_id) if rebuild else None
                 if message is None:
                     await self._resume(task_id, require_stopped=require_stopped, import_guard=import_guard,
-                                       repair_tier=repair_tier)
+                                       repair_tier=repair_tier, queue_observer=queue_observer)
             except Exception as exc:
                 if rebuild:
                     try:
@@ -2058,7 +2067,7 @@ class Service(ExtendedControls):
             if self.store.claims(task_id=task_id):
                 self.schedule_reconciliation(task_id)
 
-    async def _resume(self, task_id, *, require_stopped=False, import_guard=None, repair_tier=None):
+    async def _resume(self, task_id, *, require_stopped=False, import_guard=None, repair_tier=None, queue_observer=None):
         account = self.trust.account_epoch
         task = self.task(task_id)
         scope = self.scheduler.scope(self.current_operation.get())
@@ -2077,12 +2086,19 @@ class Service(ExtendedControls):
         checkpoint = self.trust.snapshot()
         if (self.trust.verified(task) and not require_stopped
                 and task["status"] not in ("uncertain", "starting", "needs_resume")):
-            if task["status"] == "queued" or task.get("queue_reservation"):
-                await self.sync_queue(task_id, reconcile=True)
+            if queue_observer is not None or task["status"] == "queued" or task.get("queue_reservation"):
+                await self.sync_queue(task_id, reconcile=True, observer=queue_observer)
             await self.resume_claims(task_id)
             self.check_recovery(task_id, protocol_epoch, generation)
             await self.wake()
             return self.get(task_id)
+        # An uncertain task may still have a live grant. Its first verified
+        # list must precede capacity checks and the resume's own model lookup.
+        prior_scope = None
+        if queue_observer is not None and self.trust.verified(task):
+            prior_scope = self.trust.live[task["thread_id"]]
+            prior_queue = await self._read_queue(task, None)
+            self.trust.check(checkpoint, task["thread_id"])
         await self.check_capacity(task["project"], exclude=task_id)
         self.trust.check_epoch(account)
         legacy_fork = None
@@ -2162,7 +2178,15 @@ class Service(ExtendedControls):
             if repair_tier is not None:
                 self.store.event(task_id, "bridge/settings_changed",
                                  {"scope": "next", "settings": {"service_tier": repair_tier}})
+        unchanged = prior_scope is not None and self.trust.live.get(task["thread_id"]) is prior_scope
         self.trust.grant(task)
+        if unchanged:
+            # Only this resume can transfer the observation to its new grant.
+            queue_observer(prior_queue, self.trust.live[task["thread_id"]])
+        elif queue_observer is not None and prior_scope is None:
+            # A queue consumer can overtake even the first history lookup.
+            await self._read_queue(task, queue_observer)
+            self.check_recovery(task_id, protocol_epoch, generation)
         if self.process_acknowledgement.get() == task_id:
             self.protocol_quarantine.discard(task_id)
             if task.get("queue_reservation") or task["status"] == "queued":
@@ -2245,14 +2269,18 @@ class Service(ExtendedControls):
                 raise BridgeError("Change model/effort on a follow-up turn, not during steering", code='state_conflict')
             if not self.trust.verified(task):
                 raise BridgeError("Resume and reconcile the disconnected task before steering", code='state_conflict')
+            check_turn = self.trust.turn_guard(task, expected_turn_id)
             catalog = await model_catalog.context(self, task=task)
             await catalog.validate(self.trust.active_model(task, require_images=bool(images)), images=images)
             self.trust.check(checkpoint, task["thread_id"])
+            check_turn()
             skill_guard = await self.add_input_attachments(task, inputs, images, skills)
             params = {"threadId": task["thread_id"], "expectedTurnId": expected_turn_id, "input": inputs}
-            result = await self.backend.call("turn/steer", params,
-                before_send=lambda: self.input_guard(task_id, task["verified_generation"], inputs,
-                                                     checkpoint=checkpoint, skill_guard=skill_guard))
+            def steer_guard():
+                check_turn()
+                self.input_guard(task_id, task["verified_generation"], inputs,
+                                 checkpoint=checkpoint, skill_guard=skill_guard)
+            result = await self.backend.call("turn/steer", params, before_send=steer_guard)
             self.trust.check_epoch(checkpoint[2], sent=True)
             self.check_execution_reply("turn/steer", params, result)
             with self.store.transaction():

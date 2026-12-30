@@ -302,9 +302,10 @@ def verify(rule, call, number, windows, *, initialized=False):
         prefix = ["initialize"] + (["config/read"] if windows else []) if startup else []
         if methods[:first] != prefix:
             return False
-    # The only fixed interstitial reads are the selected skill, the active
-    # queue's turn, and the existing goal. No write may precede admission.
-    gap = {"preflight_start": ["skills/list"], "queue_after": ["thread/turns/list"], "goal": ["thread/goal/get"]}
+    # A queue start must recheck its selection after model resolution, even
+    # for an explicit ID. No write may precede admission.
+    gap = {"preflight_start": ["skills/list"], "queue_after": ["thread/turns/list"],
+           "queue_start": ["thread/queue/list"], "goal": ["thread/goal/get"]}
     position = end + len(gap.get(rule, []))
     if write == "thread/start" and methods[position:] != ["thread/start", "turn/start"]:
         return False

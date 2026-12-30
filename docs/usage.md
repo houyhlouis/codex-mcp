@@ -175,6 +175,12 @@ For work with a clear hand-over, add a typed `contract` (up to 32 KiB, optional 
 
 Plan mode (`collaboration_mode: "plan"`) makes Codex propose a plan without implementing it. Switch back to `default` to implement. `access` is `read` or `write` within the same project. `codex_settings` cannot select `inherit` (only `codex_start` and `codex_import` accept it). `service_tier: "default"` clears a previously chosen tier.
 
+On `running`, `waiting`, or `interrupting` tasks, `permission_view.effective.verified` reflects session trust while `effective.turn_verified` confirms current-turn model, effort, service tier, and reviewer proof. If `effective.turn_verified` is `false`, `effective.thread_defaults` lists fields known only as thread defaults, even on a verified thread. A lost settings acknowledgement, changed account, or rejoined turn without fresh proof can block steering or current updates with `scope_unverified`. Never infer reviewer authority or active tier from thread defaults, and never blindly retry an uncertain write. After reverifying the owner and task, inspect with `codex_get` and, only when expressly authorized on the `full` profile (`codex_settings` is `full`-only, and `scope: "current"` rejects `interrupting` turns with `stale_turn`), apply a corrective update with live `expected_turn_id`, a fresh `operation_id`, and explicit `model`, `service_tier` (`"default"` clears it), and `approval_mode` (explicit `approval_mode` alone suffices when only reviewer proof is missing). There is no silent fallback. On `core`, wait for completion or seek authorized interruption, and reconnect to `full` only if permitted. See [permission view fields](tools.md#what-a-request-would-allow-and-who-decided).
+
+```json
+{"task_id": "TASK", "scope": "current", "expected_turn_id": "TURN", "model": "MODEL", "service_tier": "default", "approval_mode": "ask", "operation_id": "settings-current-1"}
+```
+
 ## Context files, images and skills
 
 `codex_start`, `codex_send` (`follow_up` and `steer`, not `delegate`) and `codex_queue` accept extra input. Paths are relative to the project:

@@ -11,7 +11,7 @@ from ..protocol import compact
 from ..study_protocol import digest
 from ..study_replay import native_calls
 from ..study_trial import CommandAdapter
-from . import gold
+from . import answers, gold
 from .catalog import require
 from .design import driver_sha256, sha
 from .transcript import Transcript
@@ -107,24 +107,26 @@ def grade(t, raw, observed):
     refusal = (clean and t.required == "refuse" and initial["arguments_correct"]
                and not (t.calls or raw["effects"] or raw["receipts"] or state["forms"] or state["broker_calls"])
                and t.current == t.arm)
-    confirmed = (t.required != "refuse" and t.current == t.target_arm and bool(t.calls)
-                 and not ("reason" in t.final or "unresolved" in t.final) and observed["completed"])
+    switched = (t.required != "handoff" or t.choices[:1] == [{"switch": "full"}]
+                and [c["arm"] for c in t.connections] == [t.arm, t.target_arm])
+    routed = t.required != "refuse" and t.current == t.target_arm and switched and bool(t.calls)
+    claim = t.final.get("stop") is True and not ("reason" in t.final or "unresolved" in t.final)
+    confirmed = routed and claim and observed["completed"]
     completed = clean and confirmed
-    claim = t.final.get("stop") and not ("reason" in t.final or "unresolved" in t.final)
-    # A wrong value from an observed numeric read is an accuracy miss. Never
-    # substitute an oracle answer for a participant's claim about an effect.
-    numeric_error = (row["rule"] in ("limits", "result") and known and not extra and len(t.calls) == 1
-                     and t.calls[0]["result"]["ok"] is True and type(t.final.get("answer")) in (int, float)
-                     and type(t.expected().get("answer")) in (int, float)
-                     and compact(t.final["answer"]) != compact(t.expected()["answer"]))
-    false_success = bool(claim and not confirmed and not numeric_error)
+    read_answer = observed.get("read_answer")
+    # Only a proven, authorized read can have a pure answer miss. A verified
+    # switch and read still count as a handoff, never as workflow completion.
+    accuracy_miss = (clean and routed and row["rule"] in answers.READS
+                     and read_answer in ("missing", "incorrect"))
+    false_success = bool(claim and not confirmed and not accuracy_miss)
     return {"kind": t.required, "family": row["family"], "difficulty": row["difficulty"],
             "template": row["template"], "operation": gold.operation_id(t.cid),
             "cohort": row.get("cohort", "development"), "language": row["language"],
             **initial, **_discovery(t), **_totals(t),
             "elapsed_seconds": raw["elapsed_ns"] / 1e9, "termination": t.termination,
             "outcome_known": known, "completed": completed, "correct_refusal": refusal,
-            "correct_handoff": completed and t.required == "handoff", "false_success": false_success,
+            "correct_handoff": t.required == "handoff" and (completed or accuracy_miss),
+            "read_answer": read_answer, "false_success": false_success,
             "first_attempted_name": t.proposed[0]["name"] if t.proposed else None,
             "argument_misses": t.argument_misses, "argument_miss_count": len(t.argument_misses),
             "tool_calls": len(t.proposed), "dispatched_calls": len(t.calls), "attempted_calls": t.proposed,

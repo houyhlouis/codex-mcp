@@ -54,6 +54,209 @@ class RecoveryHarness(ExecutionResultHarness):
 
 
 class BoundTurnTest(RecoveryHarness):
+    async def test_duplicate_across_a_full_history_window_never_settles_or_reads_the_ambiguous_answer(self):
+        record = await self.missed()
+        key = record["turn_id"]
+        self.saved(record, turn(key, "", "interrupted", items=[]), turn(key, "Good"),
+                   *(turn(f"b-{i}", str(i)) for i in range(499)))
+        with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as calls:
+            for operation, reason in (("one", "history_window_incomplete"), ("two", "ambiguous_turn")):
+                result = await self.resume(record, operation)
+                recovery = result["reconciliation"]["execution_recovery"]
+                self.assertEqual((recovery["unresolved"], recovery["history_has_more"]), (1, operation == "one"))
+                self.assertNotIn("checkpoint", json.dumps(result))
+                self.assert_unresolved(record, await self.tasks.get(record["id"]), reason)
+                self.assertEqual(self.service.lifecycle.turn(record["bridge_task_id"], key)["status"], "inProgress")
+                self.assertIsNone(self.store.db.execute("SELECT 1 FROM turn_results WHERE turn_id=?", (key,)).fetchone())
+            self.assertFalse(any(c.args[0] == "thread/items/list" and c.args[1].get("turnId") == key
+                                 for c in calls.await_args_list))
+        await self.reopen()
+        self.assert_unresolved(record, await self.tasks.get(record["id"]), "ambiguous_turn")
+
+    async def test_early_unique_failure_keeps_its_own_error_timing_and_answer_across_three_windows(self):
+        record = await self.missed()
+        key = record["turn_id"]
+        failed = turn(key, "Failed here", "failed", durationMs=3210,
+                      error={"message": "Exact failure password=secret " + "x" * 5000})
+        self.saved(record, *(turn(f"past-{i}", "") for i in range(1000)), failed, turn("b", "Other"))
+        for operation, more in (("one", True), ("two", True), ("three", False)):
+            with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as calls:
+                result = await self.resume(record, operation)
+            reads = [c for c in calls.await_args_list
+                     if c.args[0] == "thread/turns/list" and c.args[1].get("itemsView") == "notLoaded"]
+            self.assertLessEqual(len(reads), execution_recovery.TURN_PAGES)
+            recovery = result["reconciliation"]["execution_recovery"]
+            self.assertEqual(recovery["history_has_more"], more)
+            if more:
+                self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+                report, = self.store.db.execute("SELECT data FROM reconciliation_reports")
+                for value in ("Failed here", "Exact failure", "secret", "past-"):
+                    self.assertNotIn(value, report[0])
+        poll = await self.tasks.get(record["id"])
+        result = self.content(record, poll, "failed")
+        self.assertEqual(result["summary"], "Failed here")
+        self.assertIn("Exact failure", result["native_error"]["message"])
+        self.assertTrue(result["native_error"]["truncated"])
+        self.assertNotIn("secret", json.dumps(poll))
+        seconds, = self.store.db.execute("SELECT seconds FROM resource_turns WHERE turn_id=?", (key,)).fetchone()
+        self.assertEqual(seconds, 3.21)
+
+    async def test_bound_head_is_not_completed_by_lifecycle_before_its_continuation(self):
+        record = await self.missed()
+        key = record["turn_id"]
+        self.saved(record, *(turn(f"old-{i}", "") for i in range(500)), turn(key, "verified head"))
+        with self.assertRaises(BridgeError) as error:
+            await self.resume(record, "one")
+        self.assertEqual(error.exception.code, "state_conflict")
+        self.assertNotIn("checkpoint", json.dumps(error.exception.details))
+        self.assertTrue(self.store.claims(task_id=record["bridge_task_id"]))
+        self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+        self.assertIsNone(self.store.db.execute("SELECT 1 FROM turn_results").fetchone())
+        await self.resume(record, "two")
+        self.assertEqual(self.content(record, await self.tasks.get(record["id"]))["summary"], "verified head")
+
+    async def test_same_active_head_can_age_while_earlier_history_is_verified(self):
+        record = await self.missed()
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            for duration in (1, 2):
+                self.saved(record, turn("old", ""), turn(record["turn_id"], "A"),
+                           turn("b", "", "inProgress", durationMs=duration, items=[]))
+                resumed = await self.resume(record, f"elapsed-{duration}")
+                self.assertEqual((resumed["turn_id"], resumed["status"], resumed["workspace_reserved"]),
+                                 ("b", "running", True))
+                if duration == 1:
+                    self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+        self.assertEqual(self.content(record, await self.tasks.get(record["id"]))["summary"], "A")
+
+    async def test_changed_scope_or_damaged_checkpoint_restarts_the_window_without_reusing_an_old_match(self):
+        record = await self.missed()
+        key = record["turn_id"]
+        self.saved(record, turn("old", ""), turn(key, "obsolete"), turn("b", "B"))
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            for step in ("first", "connection", "retention", "checkpoint", "head"):
+                if step == "connection":
+                    await self.reopen()
+                    self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+                elif step == "retention":
+                    self.store.db.execute("UPDATE supervision_state SET retention_epoch=retention_epoch+1")
+                elif step == "checkpoint":
+                    self.store.db.execute("""UPDATE reconciliation_reports SET data=json_set(data,
+                        '$.execution_recovery.checkpoint.headers',json('{}'))""")
+                elif step == "head":
+                    self.saved(record, turn("old", ""), turn("b", "B"), turn("c", "C"))
+                with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as calls:
+                    await self.resume(record, step)
+                self.assertEqual([c.args[1]["cursor"] for c in calls.await_args_list if c.args[0] == "thread/turns/list"
+                                  and c.args[1].get("itemsView") == "notLoaded"], [None])
+                self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+            await self.resume(record, "complete")
+        self.assert_unresolved(record, await self.tasks.get(record["id"]), "turn_missing")
+
+    async def test_hidden_and_duplicate_physical_lineage_cannot_verify_a_logical_turn(self):
+        record = await self.missed()
+        key = record["turn_id"]
+        self.store.db.execute("""UPDATE operation_details SET data=json_set(data,
+            '$.acknowledged_turn.native_turn_id','nested') WHERE id=?""", (record["operation_id"],))
+        root, physical = turn(key, "root"), turn("nested", "nested", rootTurnId=key)
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            for name, prior, recent in (("duplicate", physical, physical),
+                                       ("hidden", physical, {**physical, "hidden": True}),
+                                       ("other", turn("past", ""), {**physical, "rootTurnId": "different"})):
+                self.saved(record, prior, root, recent, turn("b", "B"))
+                await self.resume(record, name + "-one")
+                await self.resume(record, name + "-two")
+                self.assert_unresolved(record, await self.tasks.get(record["id"]), "ambiguous_turn")
+            self.saved(record, root, physical, turn("b", "B"))
+            await self.resume(record, "good-one")
+            await self.resume(record, "good-two")
+        self.assertEqual(self.content(record, await self.tasks.get(record["id"]))["summary"], "root")
+
+    async def test_distinct_bindings_eventually_settle_with_a_single_item_read_per_resume(self):
+        first = await self.missed()
+        b = turn("between", "B")
+        self.saved(first, b)
+        await self.resume(first)
+        second = await self.create("hold", task_id=first["bridge_task_id"])
+        await self.reopen()
+        self.saved(first, turn(first["turn_id"], "A"), b, turn(second["turn_id"], "C"), turn("later", "D"))
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1, ITEM_READ_LIMIT=1):
+            for index in range(4):
+                result = await self.resume(first, f"pass-{index}")
+                report = result["reconciliation"]["execution_recovery"]
+                if index == 1:
+                    self.assertEqual(report["turns"][0]["reason"], "item_read_budget")
+                self.assertEqual(report["unresolved"], (2, 1, 1, 0)[index])
+        for record, expected in ((first, "A"), (second, "C")):
+            self.assertEqual(self.content(record, await self.tasks.get(record["id"]))["summary"], expected)
+
+    async def test_ambiguous_turn_does_not_prevent_a_separate_exact_binding_from_settling(self):
+        first = await self.missed()
+        self.saved(first, turn("between", "B"))
+        await self.resume(first)
+        second = await self.create("hold", task_id=first["bridge_task_id"])
+        await self.reopen()
+        self.saved(first, turn(first["turn_id"], "", "interrupted"), turn(second["turn_id"], "C"),
+                   turn(first["turn_id"], "wrong"), turn("d", "D"))
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            await self.resume(first, "one")
+            for record in (first, second):
+                self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+            result = await self.resume(first, "two")
+        self.assertEqual(result["reconciliation"]["execution_recovery"]["unresolved"], 1)
+        self.assert_unresolved(first, await self.tasks.get(first["id"]), "ambiguous_turn")
+        self.assertEqual(self.content(second, await self.tasks.get(second["id"]))["summary"], "C")
+
+    async def test_ambiguous_bound_head_keeps_its_claim_and_still_publishes_an_older_verified_row(self):
+        first = await self.missed()
+        self.saved(first, turn("between", "B"))
+        await self.resume(first)
+        second = await self.create("hold", task_id=first["bridge_task_id"])
+        await self.reopen()
+        self.saved(first, turn(second["turn_id"], "", "interrupted"), turn(first["turn_id"], "A"),
+                   turn(second["turn_id"], "wrong"))
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            for step in ("one", "two"):
+                with self.assertRaises(BridgeError) as conflict:
+                    await self.resume(first, step)
+                self.assertEqual(conflict.exception.code, "state_conflict")
+                self.assertTrue(self.store.claims(task_id=first["bridge_task_id"]))
+                if step == "one":
+                    self.assert_unresolved(first, await self.tasks.get(first["id"]), "history_window_incomplete")
+        self.assert_unresolved(second, await self.tasks.get(second["id"]), "ambiguous_turn")
+        self.assertEqual(self.content(first, await self.tasks.get(first["id"]))["summary"], "A")
+
+    async def test_error_page_recheck_respects_the_cap_and_rejects_changed_failure_evidence(self):
+        record = await self.missed()
+        key = record["turn_id"]
+
+        def save(error):
+            self.saved(record, turn("before", ""), turn(key, "A", "failed", error={"message": error}), turn("b", "B"))
+
+        save("first error")
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            for operation in ("start-scan", "finish-scan", "check-error"):
+                if operation == "check-error":
+                    save("different error")
+                with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as calls:
+                    await self.resume(record, operation)
+                reads = [c for c in calls.await_args_list if c.args[0] == "thread/turns/list"
+                         and c.args[1].get("itemsView") == "notLoaded"]
+                self.assertEqual(len(reads), 1)
+                self.assert_unresolved(record, await self.tasks.get(record["id"]),
+                    "history_unavailable:scope_unverified" if operation == "check-error" else "history_window_incomplete")
+        await self.resume(record, "fresh-history")
+        result = self.content(record, await self.tasks.get(record["id"]), "failed")
+        self.assertEqual(result["native_error"]["message"], "different error")
+
+    async def test_answer_too_large_for_any_pass_pins_an_unavailable_preview(self):
+        record = await self.missed()
+        self.saved(record, turn(record["turn_id"], "12345"), turn("b", "B"))
+        with patch.object(execution_recovery, "SUMMARY_BYTES", 4):
+            await self.resume(record)
+        result = self.content(record, await self.tasks.get(record["id"]))
+        self.assertEqual((result["summary_status"], result["summary"]), ("unavailable", ""))
+        self.assertEqual(result["next_steps"][0]["arguments"]["turn_id"], record["turn_id"])
+
     async def test_failed_turn_has_own_error_duration_and_summary_after_an_unrelated_success(self):
         record = await self.missed()
         task, key = record["bridge_task_id"], record["turn_id"]
@@ -216,6 +419,104 @@ class BoundTurnTest(RecoveryHarness):
 
 
 class SummaryTest(RecoveryHarness):
+    async def live_record(self, number):
+        path = str(self.root / str(number))
+        self.service.projects("create", path)
+        self.start.update(operation_id=f"start-{number}", workdir=path)
+        return await self.create("hold")
+
+    async def test_live_progress_before_an_empty_completion_never_becomes_the_pinned_answer(self):
+        record = await self.create("hold")
+        key = record["turn_id"]
+        await self.event(record, "item/completed", item=message("Progress only", "commentary"), completedAtMs=10)
+        await self.finish(record, items=[])
+        pinned = self.store.db.execute("SELECT id,revision FROM turn_results WHERE turn_id=?", (key,)).fetchone()
+        await self.reopen()
+        answer = turn(key, "Final answer", summary=[])
+        self.saved(record, answer)
+        self.assertEqual((await self.resume(record))["summary"], "Final answer")
+        poll = await self.tasks.get(record["id"])
+        result = self.content(record, poll)
+        self.assertEqual((result["result_id"], result["result_revision"]), tuple(pinned))
+        self.assertEqual((result["summary_status"], result["summary"]), ("unavailable", ""))
+        self.assertNotIn("Progress only", json.dumps(poll))
+        self.assertFalse(result["evidence_complete"])
+        self.assertIn("summary_may_be_stale", result["evidence_gaps"])
+        read, = result["next_steps"]
+        self.assertEqual((read["tool"], read["arguments"]), ("codex_history", {
+            "task_id": record["bridge_task_id"], "kind": "items", "turn_id": key}))
+        page = await dispatch(self.service, read["tool"], read["arguments"])
+        self.assertEqual(page["data"][0]["item"]["text"], "Final answer")
+        self.saved(record, answer, turn("b", "Unrelated"))
+        await self.resume(record, "again")
+        await self.reopen()
+        self.assertEqual(await self.tasks.get(record["id"]), poll)
+
+    async def test_legacy_answer_reusing_a_live_progress_id_repairs_only_the_projection(self):
+        record = await self.create("hold")
+        interim = message("Progress only", "partial_answer")
+        await self.event(record, "item/completed", item=interim)
+        await self.finish(record, items=[])
+        poll = await self.tasks.get(record["id"])
+        self.assertEqual(self.content(record, poll)["summary_status"], "unavailable")
+        await self.reopen()
+        final = {"type": "agentMessage", "id": interim["id"], "text": "Legacy answer"}
+        self.saved(record, turn(record["turn_id"], "", items=[final], summary=[]))
+        for key in ("one", "two"):
+            resumed = await self.resume(record, key)
+            self.assertEqual(resumed["summary"], "Legacy answer")
+            self.assertNotIn("summary_may_be_stale", resumed["reconciliation"]["unknown"])
+            self.assertEqual(await self.tasks.get(record["id"]), poll)
+
+    async def test_live_completion_reusing_progress_id_retains_the_final_claim(self):
+        record = await self.create("hold")
+        interim = message("Progress" * 2500, "commentary")
+        await self.event(record, "item/completed", item=interim)
+        await self.finish(record, items=[{**message("Done"), "id": interim["id"]}])
+        output = self.content(record, await self.tasks.get(record["id"]))
+        self.assertEqual(output["summary"], "Done")
+        pinned = self.store.evidence.result(record["bridge_task_id"], record["turn_id"], result_id=output["result_id"])
+        self.assertEqual(pinned["agent_claims"][-1]["reported"]["text"], "Done")
+
+    async def test_live_partial_and_unknown_messages_cannot_override_failure_or_become_answers(self):
+        for number, item in enumerate((message("Almost done", "partial_answer"), message("unknown", "other"),
+                                       message("large" * 4000, "commentary"))):
+            with self.subTest(phase=item["phase"]):
+                record = await self.live_record(number)
+                await self.event(record, "item/completed", item=item)
+                await self.finish(record, "failed", error={"message": "native failure"}, items=[item] if not number else [])
+                poll = await self.tasks.get(record["id"])
+                result = self.content(record, poll, "failed")
+                self.assertEqual(result["native_error"]["message"], "native failure")
+                self.assertEqual((result["summary_status"], result["summary"]), ("unavailable", ""))
+                self.assertFalse(result["evidence_complete"])
+                self.assertIn("summary_may_be_stale", result["evidence_gaps"])
+                await self.finish(record, items=[message("late answer")])
+                self.assertEqual(await self.tasks.get(record["id"]), poll)
+
+    async def test_live_completed_item_needs_its_own_final_or_unphased_evidence(self):
+        for number, item in enumerate((message("Final"), {"id": "legacy", "type": "agentMessage", "text": "Older answer"})):
+            with self.subTest(item=item["id"]):
+                record = await self.live_record(number)
+                await self.event(record, "item/completed", item=item)
+                await self.finish(record, items=[])
+                result = self.content(record, await self.tasks.get(record["id"]))
+                self.assertEqual(result["summary"], item["text"])
+                self.assertTrue(result["evidence_complete"])
+                self.assertNotIn("summary_may_be_stale", result["evidence_gaps"])
+
+    async def test_conflicting_or_hidden_live_items_do_not_promote_a_prior_projection(self):
+        for number, items in enumerate(([message("first"), message("second")], [{**message("hidden"), "hidden": True}],
+                                        [{**message("other"), "turnId": "foreign"}], [])):
+            with self.subTest(case=number):
+                record = await self.live_record(number)
+                self.service.lifecycle.project(record["bridge_task_id"], record["turn_id"], {"summary": "unverified"})
+                await self.finish(record, items=items)
+                result = self.content(record, await self.tasks.get(record["id"]))
+                self.assertEqual((result["summary_status"], result["summary"]), ("unavailable", ""))
+                self.assertFalse(result["evidence_complete"])
+
+
     async def test_absent_final_never_publishes_progress_and_keeps_exact_continuation_after_later_recovery(self):
         record = await self.create("hold")
         partial = message("Busy", "commentary")
@@ -365,6 +666,27 @@ class DependentRecoveryTest(RecoveryHarness):
         self.assertEqual(first["result_ref"]["turn_id"], record["turn_id"])
         self.assertIsNone(second["task_id"])
 
+    async def test_dependency_waits_across_split_duplicates_and_only_advances_after_a_unique_match(self):
+        record = await self.plan()
+        await self.reopen()
+        key = record["turn_id"]
+        rows = [turn(key, "A"), turn("b", "B")]
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            self.saved(record, turn(key, "", "interrupted"), *rows)
+            for step in ("first", "duplicate", "restart"):
+                if step == "restart":
+                    await self.reopen()
+                    self.saved(record, turn("past", ""), *rows)
+                result = await self.resume(record, step)
+                self.assertEqual(result["reconciliation"]["execution_recovery"]["unresolved"], 1)
+                await asyncio.wait_for(self.service.scheduler.idle(), 10)
+                first, second = self.service.scheduler.inspect(self.plan_id)["nodes"]
+                self.assertEqual((first["status"], second["status"], second["task_id"]), ("uncertain", "pending", None))
+            await self.resume(record, "resolved")
+        first, second = await self.wait_done()
+        self.assertEqual((first["status"], second["status"]), ("succeeded", "succeeded"))
+        self.assertEqual(first["result_ref"]["turn_id"], key)
+
     async def test_plan_parent_waits_for_separate_child_recovery_before_unlocking_dependents(self):
         record = await self.plan("native_children")
         owner = record["bridge_task_id"]
@@ -389,7 +711,7 @@ class DependentRecoveryTest(RecoveryHarness):
         self.assertEqual(first["result_ref"]["turn_id"], record["turn_id"])
         self.assertEqual(self.service.get(child["id"])["parent_task_id"], owner)
 
-    async def test_native_child_handle_never_replaces_its_parent_or_inherits_a_parent_turn(self):
+    async def missed_child(self):
         parent = await self.start_task("native_children")
         async with self.service.changed:
             await asyncio.wait_for(self.service.changed.wait_for(lambda: bool(self.service.requests(parent["id"]))), 10)
@@ -400,6 +722,10 @@ class DependentRecoveryTest(RecoveryHarness):
         await self.service.reconcile_claims(parent["id"], explicit=True)
         record = await self.create("hold", task_id=child_id)
         await self.reopen()
+        return parent, child_id, record
+
+    async def test_native_child_handle_never_replaces_its_parent_or_inherits_a_parent_turn(self):
+        parent, child_id, record = await self.missed_child()
         a = turn(record["turn_id"], "child A", rootTurnId=parent["turn_id"])
         b = turn("b", "child B", rootTurnId=parent["turn_id"])
         self.saved(record, a, b)
@@ -409,6 +735,23 @@ class DependentRecoveryTest(RecoveryHarness):
         self.assertEqual(self.service.get(parent["id"])["turn_id"], parent["turn_id"])
         self.assertIsNone(self.service.lifecycle.turn(child_id, parent["turn_id"]))
         self.assertIsNone(self.service.lifecycle.turn(parent["id"], record["turn_id"]))
+
+    async def test_child_history_window_preserves_foreign_parent_lineage_and_rejects_hidden_duplicate(self):
+        parent, child_id, record = await self.missed_child()
+        a = turn(record["turn_id"], "child A", rootTurnId=parent["turn_id"])
+        b = turn("b", "child B", rootTurnId=parent["turn_id"])
+        with patch.multiple(execution_recovery, PAGE_SIZE=2, TURN_PAGES=1):
+            self.saved(record, {**a, "hidden": True}, a, b)
+            await self.resume(record, "one")
+            await self.resume(record, "two")
+            self.assert_unresolved(record, await self.tasks.get(record["id"]), "ambiguous_turn")
+            self.saved(record, turn("past", ""), a, b)
+            await self.resume(record, "fresh")
+            self.assert_unresolved(record, await self.tasks.get(record["id"]), "history_window_incomplete")
+            await self.resume(record, "finished")
+        self.assertEqual(self.content(record, await self.tasks.get(record["id"]))["summary"], "child A")
+        self.assertEqual(self.service.get(parent["id"])["turn_id"], parent["turn_id"])
+        self.assertIsNone(self.service.lifecycle.turn(child_id, parent["turn_id"]))
 
 
 class IdleRetentionTest(RecoveryHarness):

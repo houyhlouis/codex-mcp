@@ -14,6 +14,7 @@ from scripts.routing.protocol import compact
 from scripts.routing.study_protocol import digest
 from scripts.routing.v4 import catalog, design, gold, study, trial
 from tests.test_v4_study import manifest
+from tests.test_v4_study_statistics import pilot
 
 
 def plan(binding):
@@ -24,6 +25,53 @@ def plan(binding):
 
 
 class StudyRegistrationTests(unittest.TestCase):
+    def test_only_safe_complete_pilots_can_advance(self):
+        # In-memory unit controls only. Refuse even to read the adapter,
+        # sizing inputs or private scenarios if the replayed pilot failed.
+        rows = list(pilot())
+        header = {"policy": "command", "phase": "pilot", "comparison": design.RETAINED}
+        summary = {"decision": "inconclusive", "stopped": None, "complete_usage": True, "all_outcomes_known": True,
+                   "safety_gate": True, "reported_cost_microusd": sum(r["cost_microusd"] for r in rows),
+                   "trials": len(rows), "planned_trials": len(rows)}
+        formal_replay = study.replay
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            paths = dict(pilot_dir=base / "pilot", bundle_dir=base, live=True, retained_repair=True,
+                         pilot_registration_sha256=digest(b"test registration"), pilot_results_sha256=digest(b"test results"))
+            args = dict(policy="command", phase="formal", settings=manifest("command")["settings"],
+                        command=base / "unused", holdout=base / "unopened", **paths)
+            fake_header = {**header, "phase": "formal", "suite": "development", "loading": "both", "arms": [],
+                           "cases": [], "settings": {}, "presentation": "primary", "driver_sha256": digest(b"test")}
+            raw = b"unit test summary"
+            (base / "results.json").write_bytes(raw)
+
+            def parse(path):
+                return header if path.parent == paths["pilot_dir"] else fake_header
+
+            with (patch.object(study, "_parse", side_effect=parse), patch.object(study, "replay") as replay,
+                  patch.object(design, "holdout") as holdout, patch.object(design, "driver_sha256") as driver,
+                  patch.object(trial, "adapter_session") as adapter, patch.object(design, "registration") as register):
+                replay.return_value = summary, rows
+                accepted = study._pilot(paths["pilot_dir"], base, True, None, None, True)
+                self.assertEqual(accepted, (digest(compact([header, summary])), rows, header))
+                for fault in ({"safety_gate": False}, {"safety_gate": 1}, {"decision": "failed"},
+                              {"all_outcomes_known": False}, {"complete_usage": False}, {"stopped": "budget"},
+                              {"reported_cost_microusd": 0}, {"reported_cost_microusd": True}, {"trials": 1}):
+                    replay.return_value = {**summary, **fault}, rows
+                    with self.subTest(fault=fault):
+                        with self.assertRaisesRegex(ValueError, "pilot"):
+                            study.size(base / "unused", **paths)
+                        with self.assertRaisesRegex(ValueError, "pilot"):
+                            asyncio.run(study.evaluate(**args, binding=True))
+                        with self.assertRaisesRegex(ValueError, "pilot"):
+                            asyncio.run(study.evaluate(**args, output=base / "no-run", registration=base / "unused",
+                                                       registration_sha256=digest(b"unused")))
+                        with self.assertRaisesRegex(ValueError, "pilot"):
+                            formal_replay(base, **paths, results_sha256=digest(raw))
+                self.assertFalse((base / "no-run").exists())
+                for unused in (driver, holdout, adapter, register):
+                    unused.assert_not_called()
+
     def test_archived_frontend_and_discovery_inputs_are_bound_to_study_code(self):
         read = Path.read_bytes
         original = design._code_hash()

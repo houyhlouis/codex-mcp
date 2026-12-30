@@ -112,6 +112,36 @@ class ReleaseDocumentationTest(unittest.TestCase):
                 self.assertRegex(wheels, r"rollback.*verified backup|已核验备份.*回滚")
                 self.assertRegex(wheels, r"zero replayed|零重放")
 
+    def test_preview_and_backup_use_the_right_installation(self):
+        command = "python scripts/migration_preview.py --config PATH"
+        for suffix in EDITIONS:
+            for name in ("README", "docs/installation", "docs/tools"):
+                with self.subTest(page=name + suffix):
+                    visible, _, _ = markdown(page(name, suffix))
+                    first, = (line for line in visible.splitlines() if line.startswith("1. ") and command in line)
+                    self.assertRegex(first.partition(command)[0],
+                                     r"(?:separate|独立).{0,30}`0\.6\.0`.{0,20}(?:checkout|检出|副本)")
+                    self.assertRegex(first, r"separate JSON inventory|独立的 JSON 允许列表")
+                    self.assertRegex(first, r"did not exist in `0\.5\.0` or `0\.4\.0`|`0\.5\.0` 和 `0\.4\.0` 不包含")
+                    # Restrict the check to the same numbered instructions.
+                    steps = visible.split(first, 1)[1].partition("\n\n")[0]
+                    after = first.partition(command)[2] + steps
+                    self.assertIn("--config FILE", after)
+                    for pattern in (r"original installation|原始安装", r"original configuration|原有配置",
+                                    r"backup|备份", r"stop the (?:old|original) broker|停止(?:旧版|原) broker"):
+                        match = re.search(pattern, after, re.I)
+                        self.assertIsNotNone(match, pattern)
+                        after = after[match.end():]
+
+    def test_restore_drill_does_not_require_new_diagnostics_from_an_older_binary(self):
+        for suffix in EDITIONS:
+            with self.subTest(edition=suffix):
+                drill = self.record(page("docs/installation", suffix), "--config COPY_CONFIG doctor --json",
+                                    "facts.database.retention_blockers", BRIDGE.version)
+                self.assertRegex(drill, r"original matching binary|匹配的原有二进制")
+                self.assertRegex(drill, r"(?:Only|仅) `0\.6\.0` (?:and later|及更新版本).*retention_blockers")
+                self.assertRegex(drill, r"do not require|请勿要求")
+
     def test_live_tool_inventories_and_retired_input_aliases(self):
         self.assertEqual(tuple(ToolProfile), ("full", "core"))
         self.assertEqual(RETIRED, ("v0.4-full", "v0.4-core"))

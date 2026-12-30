@@ -33,6 +33,15 @@ class _QueueAdd:
     reservation: dict | None
 
 
+@dataclass(frozen=True)
+class _QueueStart:
+    """The exact native entry checked for execution under one live grant."""
+    target: tuple[str, str]
+    scope: sessions.Scope
+    input_digest: bytes
+    images: bool
+
+
 QueueFailure = Literal["native_rejected", "unsent", "uncertain"]
 
 
@@ -480,7 +489,13 @@ class ExtendedControls:
         if check_queue:
             self.check_execution(task_id, checkpoint[0])
             queue_revision = self.trust.live[task["thread_id"]].queue_revision
-        baseline = self.trust.active_model(task) if scope == "current" else task
+        if scope == "current":
+            if collaboration_mode or access:
+                raise BridgeError("Access/collaboration mode changes apply only to subsequent turns", code='invalid_arguments')
+            check_turn = self.trust.turn_guard(task, expected_turn_id)
+            grant = self.trust.live[task["thread_id"]].grant_id
+            overrides = {**self.trust.current_settings(task, for_update=True), **values}
+        baseline = self.trust.active_model(task, changes=values) if scope == "current" else task
         candidate = {**baseline, **values}
         catalog = await model_catalog.context(self, task=task)
         candidate["model"], candidate["effort"] = await catalog.validate(baseline, model=model, effort=effort,
@@ -502,23 +517,35 @@ class ExtendedControls:
                 raise BridgeError("The queue changed during model selection. Inspect the queue and retry.",
                                   code="state_conflict")
         if scope == "current":
-            if collaboration_mode or access:
-                raise BridgeError("Access/collaboration mode changes apply only to subsequent turns", code='invalid_arguments')
-            if not expected_turn_id or expected_turn_id != task["turn_id"] or task["status"] not in ("running", "waiting"):
-                raise BridgeError("Current-turn changes require the active expected_turn_id", code='stale_turn')
+            refused = None
+            def current_guard():
+                nonlocal refused
+                guard()
+                check_turn()
+                refused = self.trust.suspend_turn_model(task)
             params["turnId"] = expected_turn_id
             with self.trust.settings_change(task, values, candidate):
-                result = await self.backend.call("turn/settings/update", params, before_send=guard)
+                try:
+                    result = await self.backend.call("turn/settings/update", params, before_send=current_guard)
+                except RpcError:
+                    if refused:
+                        refused()
+                    raise
             guard()
+            if self.trust.live[task["thread_id"]].grant_id is not grant:
+                raise BridgeError("The active session changed while updating the turn.", code="state_conflict")
             if result.get("status") != "applied":
+                if refused and result.get("status") == "targetUnavailable":
+                    refused()
                 raise BridgeError("Native turn settings were not applied: " + str(result.get("status")), code='invalid_arguments')
-            overrides = dict(values)
             if model or effort:
                 overrides.update(model=candidate["model"], effort=candidate["effort"])
             if service_tier == "default":
                 overrides["service_tier"] = None
-            changed = self.lifecycle.current_settings(task_id, expected_turn_id, overrides, result)
-            self.trust.confirm_override(changed, expected_turn_id, model_changed=model is not None)
+            acknowledgement = {"status": result["status"]}
+            changed = self.lifecycle.current_settings(task_id, expected_turn_id, overrides, acknowledgement)
+            self.trust.confirm_turn_model(changed, expected_turn_id, validated=candidate,
+                                          overrides={**overrides, "turn_id": expected_turn_id, "acknowledgement": acknowledgement})
         else:
             if access:
                 if task.get("native_child") and access == "write" and self.task(task["parent_task_id"])["access"] == "read":
@@ -1111,17 +1138,17 @@ class ExtendedControls:
         await self.turn_control(task, "thread/compact/start", {"threadId": task["thread_id"]}, checkpoint=checkpoint)
         return self.get(task_id)
 
-    async def turn_control(self, task, method, params, *, checkpoint=None, queue_target=None):
+    async def turn_control(self, task, method, params, *, checkpoint=None, queue_start=None):
         checkpoint = checkpoint or self.trust.snapshot()
         self.trust.check(checkpoint, task["thread_id"])
-        if method == "thread/queue/start" and (not queue_target or params.get("queuedSubmissionId") != queue_target[0]):
+        if method == "thread/queue/start" and (not queue_start or params.get("queuedSubmissionId") != queue_start.target[0]):
             raise self.resources.queue_conflict()
         task = self.task(task["id"])
         self.require_idle({**task, "status": "idle"} if method == "thread/queue/start" and task["status"] == "queued" else task)
         previous_claim = self.claim_snapshot(task["id"], "turn")
-        previous, token = self.reserve_turn(task["id"], queue_target=queue_target)
+        previous, token = self.reserve_turn(task["id"], queue_target=queue_start.target if queue_start else None)
         borrowed = None
-        if queue_target is not None:
+        if queue_start is not None:
             revision = self.store.task_head(task["id"])["revision"]
             borrowed = self.store.db.execute("""SELECT native_key,queue_id,after_turn_id
                 FROM resource_reservations WHERE task_id=? AND queue_owner=?""",
@@ -1133,9 +1160,8 @@ class ExtendedControls:
             review = {"generation": generation, "sent": False, "turn_id": None, "deferred": {}}
             self.inline_reviews[task["id"]] = review
         def guard():
-            if queue_target is not None:
-                if self.store.task_head(task["id"])["revision"] != revision:
-                    raise self.resources.queue_conflict()
+            if queue_start is not None:
+                self._check_queue_start(task, checkpoint, queue_start, revision=revision)
                 self.resources.arm_queue_start(self.current_operation.get(), task["id"], params["queuedSubmissionId"], token)
             self.execution_guard(task["id"], generation, token, checkpoint=checkpoint)
             if review is not None:
@@ -1151,9 +1177,10 @@ class ExtendedControls:
             if unsent or isinstance(exc, RpcError):
                 if review is not None and self.inline_reviews.get(task["id"]) is review:
                     self.inline_reviews.pop(task["id"], None)
-                rolled = self.rollback_turn(task["id"], token, previous, claim_revision, previous_claim, unsent=unsent)
+                rolled = self.rollback_turn(task["id"], token, previous, claim_revision, previous_claim,
+                                            unsent=unsent, queue_start=queue_start is not None)
                 self.finish_intent(task["id"], "turn", claim_revision)
-                if queue_target is not None and unsent and not rolled:
+                if queue_start is not None and unsent and not rolled:
                     # An independent start can replace this token before our
                     # writer runs. Release our loan so the fresh observation
                     # can charge whichever submission actually disappeared.
@@ -1268,8 +1295,8 @@ class ExtendedControls:
                 raise BridgeError("Provide a nonempty list of unique ordered_ids", code='invalid_arguments')
             params["queuedSubmissionIds"] = ordered_ids
         elif action == "start":
-            task, checkpoint, target = await self._queue_start_target(task, queued_id)
-            params["queuedSubmissionId"] = target[0]
+            task, checkpoint, selection = await self._queue_start_target(task, queued_id)
+            params["queuedSubmissionId"] = selection.target[0]
         elif action == "list":
             params.update(cursor=cursor, limit=limit)
         try:
@@ -1278,7 +1305,7 @@ class ExtendedControls:
                                  checkpoint=checkpoint, skill_guard=skill_guard)
             if action == "start":
                 result = await self.turn_control(task, "thread/queue/start", params, checkpoint=checkpoint,
-                                                 queue_target=target)
+                                                 queue_start=selection)
             else:
                 result = await self.backend.call("thread/queue/" + action, params,
                     before_send=guard if action in ("add", "update", "reorder") else visibility)
@@ -1310,41 +1337,74 @@ class ExtendedControls:
             await self.reconcile_claims(task_id)
         return self.safe_payload(result)
 
+    def _queue_submission(self, thread_id, queue, queued_id, scope):
+        target = self.resources.queue_target(queue, queued_id)
+        submission = next(entry for entry in queue if entry["id"] == target[0])
+        inputs = submission.get("input")
+        if (submission.get("threadId", thread_id) != thread_id or not isinstance(inputs, list) or not inputs
+                or any(not isinstance(item, dict) or item.get("type") not in
+                       ("text", "skill", "mention", "image", "localImage") for item in inputs)):
+            raise self.resources.queue_conflict()
+        digest = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).digest()
+        images = any(item["type"] in ("image", "localImage") for item in inputs)
+        return _QueueStart(target, scope, digest, images)
+
+    def _check_queue_start(self, task, checkpoint, selection, *, revision=None):
+        self.trust.check(checkpoint, task["thread_id"])
+        current = self.store.task_head(task["id"])
+        live = self.trust.live.get(task["thread_id"])
+        if (selection is None or not live or not self.trust.verified(current)
+                or revision is not None and current["revision"] != revision
+                or any(current.get(key) != task.get(key) for key in
+                       ("thread_id", "turn_id", "model", "effort", "service_tier", "approval_mode"))
+                or live.grant_id is not selection.scope.grant_id or live.queue_revision != selection.scope.queue_revision):
+            raise self.resources.queue_conflict()
+
     async def _queue_start_target(self, task, queued_id):
         # Select under the family lock, after receipt lookup. Never rewrite
         # the caller's omitted or explicit ID in the operation fingerprint.
         task_id, thread_id = task["id"], task["thread_id"]
         checkpoint = self.trust.snapshot()
 
-        async def read_head():
-            page = await self.backend.call("thread/queue/list", {"threadId": thread_id, "limit": 1})
-            self.trust.check(checkpoint, thread_id)
-            return self.resources.queue_target(page.get("data"), None)
+        selection = None
+        def observe(queue, scope):
+            # Capture the first verified list, including on a detached resume.
+            # Never let a later reconciliation silently select the next entry.
+            nonlocal selection
+            try:
+                selection = self._queue_submission(thread_id, queue, queued_id, scope)
+            except BridgeError:
+                # Finish recovery so a missing entry can still settle its loan.
+                selection = None
 
-        # Capture the head at the first verified opportunity. An auto-start
-        # during reconciliation must not silently select the next entry.
-        head = await read_head() if queued_id is None and self.trust.verified(task) else None
-        await self.resume(task_id, rebuild=False)
-        self.trust.check_account(checkpoint)
-        checkpoint = self.trust.snapshot()
+        await self.resume(task_id, rebuild=False, queue_observer=observe)
         task = self.task(task_id)
         if task.get("thread_id") != thread_id:
             raise self.resources.queue_conflict()
-        if queued_id is None and head is None:
-            head = await read_head()
+        self._check_queue_start(task, checkpoint, selection)
         self.require_idle({**task, "status": "idle"} if task["status"] == "queued" else task)
-        await self.check_capacity(task["project"], exclude=task_id)
-        queue = await self.native_pages("thread/queue/list", thread_id)
-        self.trust.check(checkpoint, thread_id)
-        target = self.resources.queue_target(queue, queued_id)
-        if head is not None and target != head:
-            raise self.resources.queue_conflict()
-        submission = next(entry for entry in queue if entry["id"] == target[0])
-        images = any(item.get("type") in ("image", "localImage") for item in submission["input"])
-        catalog = await model_catalog.context(self, task=task)
-        await catalog.validate(task, images=images)
-        self.trust.check(checkpoint, thread_id)
-        return task, checkpoint, target
+        try:
+            await self.check_capacity(task["project"], exclude=task_id)
+            self._check_queue_start(task, checkpoint, selection)
+            catalog = await model_catalog.context(self, task=task)
+            await catalog.validate(task, images=selection.images)
+            self._check_queue_start(task, checkpoint, selection)
+            # The native update operation can replace input under the same id.
+            # Confirm the full selection even if no change notification arrived.
+            queue = await self.native_pages("thread/queue/list", thread_id)
+            self._check_queue_start(task, checkpoint, selection)
+            if self._queue_submission(thread_id, queue, queued_id, selection.scope) != selection:
+                raise self.resources.queue_conflict()
+        except BridgeError as exc:
+            # Recovery may already be finished when another client consumes
+            # the entry. Only verified native evidence can settle its slot.
+            current = self.store.task_head(task_id)
+            if ((exc.code == "state_conflict" or current.get("turn_id") != task.get("turn_id"))
+                    and current.get("thread_id") == thread_id and self.trust.current(thread_id, checkpoint)
+                    and self.trust.verified(current)):
+                await self.reconcile_claims(task_id)
+            raise
+        return task, checkpoint, selection
 
     async def _reserve_queue_add(self, task, generation, native_key) -> _QueueAdd:
         task_id = task["id"]
@@ -1454,16 +1514,16 @@ class ExtendedControls:
             if task["status"] in BUSY:
                 self.lifecycle.queued(task_id, fields)
 
-    async def sync_queue(self, task_id, allow_idle=False, reconcile=False):
+    async def sync_queue(self, task_id, allow_idle=False, reconcile=False, *, observer=None):
         with self.observing_claims():
-            return await self._sync_queue(task_id, allow_idle, reconcile)
+            return await self._sync_queue(task_id, allow_idle, reconcile, observer)
 
-    async def _sync_queue(self, task_id, allow_idle, reconcile):
+    async def _read_queue(self, task, observer):
         account = self.trust.account_epoch
-        task = self.task(task_id)
-        if task["status"] != "queued" and not task.get("queue_reservation"):
-            return
-        expected = {"revision": task["revision"]}
+        if observer is not None:
+            if not self.trust.verified(task):
+                raise self.resources.queue_conflict()
+            scope = self.trust.live[task["thread_id"]]
         queued, cursor = [], None
         for _ in range(100):
             page = await self.backend.call("thread/queue/list", {"threadId": task["thread_id"], "limit": 200, "cursor": cursor})
@@ -1475,6 +1535,20 @@ class ExtendedControls:
                 break
         else:
             raise BridgeError("Native queue pagination did not terminate; reservation retained", code='invalid_arguments')
+        if observer is not None:
+            observer(queued, scope)
+        return queued
+
+    async def _sync_queue(self, task_id, allow_idle, reconcile, observer):
+        account = self.trust.account_epoch
+        task = self.task(task_id)
+        pending = task["status"] == "queued" or task.get("queue_reservation")
+        if not pending and observer is None:
+            return
+        expected = {"revision": task["revision"]}
+        queued = await self._read_queue(task, observer)
+        if queued is None or not pending:
+            return
         native = (await self.backend.call("thread/read", {"threadId": task["thread_id"], "includeTurns": False}))["thread"]
         if account != self.trust.account_epoch:
             return

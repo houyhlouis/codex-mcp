@@ -17,7 +17,7 @@ from statistics import median
 
 from . import gold
 from .catalog import ARMS, DESIGN, require
-from .design import REDESIGN, RETAINED, capacity_bounds, positive, sha, validate_comparison
+from .design import REDESIGN, RETAINED, capacity_bounds, pilot_costs, positive, sha, validate_comparison
 from .report import costs, safe
 
 GATES = DESIGN["gates"]
@@ -142,6 +142,7 @@ def power(pilot, plan, *, comparison=REDESIGN):
     index = _indexed(pilot)
     expected = {(a, c, m) for a in ARMS for c in gold.PILOT for m in DESIGN["loading"]}
     require(len(index) == len(pilot) and set(index) == expected, "Pilot pairing")
+    pilot_costs(pilot)
     endpoint = plan["superiority_endpoint"]
     per_family = plan["matched_per_family"]
     lift_pp, disagreement_pp = plan["planned_lift_pp"], plan["plausible_disagreement_pp"]
@@ -176,8 +177,7 @@ def size(pilot, inputs, *, comparison=REDESIGN):
     extra, ceiling, reserve = (inputs[k] for k in ("additional_scenarios", "budget_ceiling_microusd", "reserve_microusd"))
     require(all(positive(i) for i in (extra, ceiling, reserve)) and reserve < ceiling,
             "Include all extension and safety scenarios, a spending ceiling and reserve")
-    costs = [r["cost_microusd"] for r in pilot]
-    require(costs and all(type(c) is int and c >= 0 for c in costs) and sum(costs) > 0, "Missing pilot costs")
+    costs = pilot_costs(pilot)
     width = len(ARMS) * len(DESIGN["loading"])
     families = len(DESIGN["families"])
     max_scenarios = (ceiling - reserve) * len(costs) // (sum(costs) * width)

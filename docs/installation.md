@@ -5,13 +5,13 @@ English | [简体中文](installation.zh-CN.md) · [Back to README](../README.md
 The [README](../README.md#installation) has the step-by-step installation guide for most people. This page covers the other options.
 
 <!-- release-status:start -->
-- This checkout holds version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
+- This checkout holds the dated source snapshot for version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
 - The latest GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`.
 - On `2026-12-30`, PyPI returned HTTP `404` for `codex-local-mcp` project JSON and both `0.6.0` and `0.5.0` version endpoints, so no package publication is verified.
 - CI for `0.6.0` must pass on the exact commit, including a reviewed manual CLI canary.
-- Controlled model routing for `0.6.0` is inconclusive, with no paid study run.
-- Local TDQS for `0.6.0` is not certified, and linting alone does not establish a score.
-- Glama TDQS for `0.6.0` is unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss.
+- At source freeze, controlled model routing for `0.6.0` was inconclusive. No paid study had run.
+- At source freeze, local TDQS for `0.6.0` was not certified, and linting alone does not establish a score.
+- At source freeze, Glama TDQS for `0.6.0` was unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss. Check separate release records for subsequent evidence.
 <!-- release-status:end -->
 
 Users staying on `v0.5.0` should clone with `git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git`, use the [`v0.5.0` README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.md) for version-specific commands only, and trust the linked release page for publication status because that tagged README can carry stale labels and examples. Version `0.5.0` uses `codex_options` with `kind: "models"`.
@@ -351,7 +351,7 @@ python3 server.py --config FILE prune --older-than 30d --json
 1. Confirm the backup JSON reports `integrity_check` equal to `ok` and keep the original backup intact.
 2. Review the offline `prune --older-than 30d --json` preview after stopping the old broker. Do not apply cleanup or run destructive commands during this drill.
 3. Copy the backup as `state.sqlite3` into a fresh private disposable state directory, and prepare a separate trusted config pointing only to that disposable state directory.
-4. Run `python3 server.py --config COPY_CONFIG doctor --json` with the original compatible version and without `--start-broker`. Verify database integrity, including protected state, and inspect `facts.database.retention_blockers`.
+4. Run `python3 server.py --config COPY_CONFIG doctor --json` with the original matching binary and without `--start-broker`. Verify database integrity on the disposable copy, including protected state, and never open the live old database with the new version. Only `0.6.0` and later provide `facts.database.retention_blockers`, so do not require that field from `0.5.0` or older.
 
 Never launch work, replay effects, or run `prune` on a cloned database. This covers SQLite only, while attached images, native history, and project files remain separate, and copied database image paths may still reference originals.
 
@@ -359,7 +359,7 @@ Never launch work, replay effects, or run `prune` on a cloned database. This cov
 
 Before updating from [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) (published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`) to a reviewed `0.6.0` checkout, follow these steps (operators on `v0.4.0` must drain old sessions and migrate through a tagged `v0.5.0` checkout first).
 
-1. Inventory profiles and allowlists offline with `python scripts/migration_preview.py --config PATH` (input JSON such as `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`, accepting `0.4.0` `full`/`core` or `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`, and run `python scripts/migration_preview.py --check` to verify `scripts/migration-v0.6.0.json`). The helper applies nothing, grants nothing, and flags broader mappings requiring explicit reauthorization or reliable per-selector limits. Pause new admissions, resolve active reviews or record their pending IDs, save an isolated verified [private backup](#backing-up-and-cleaning-up), check `git status` if you use Git, and stop the old broker with its original settings. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`. Storage layout 11 stays intact, with no consent migration.
+1. Stage a separate reviewed `0.6.0` checkout or source copy and run the offline preview there (the utility did not exist in `0.5.0` or `0.4.0`) with `python scripts/migration_preview.py --config PATH` (input JSON such as `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`, accepting `0.4.0` `full`/`core` or `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`, and run `python scripts/migration_preview.py --check` to verify `scripts/migration-v0.6.0.json`). The helper consumes the separate JSON inventory, does not modify live state, applies nothing, grants nothing, and flags broader mappings requiring explicit reauthorization or reliable per-selector limits. Pause new admissions and resolve active reviews or record their pending IDs, then return to the original installation and its original configuration for an isolated verified [private backup](#backing-up-and-cleaning-up), check `git status` if you use Git, and stop the old broker before replacing files. Storage layout 11 stays intact, with no consent migration, silent grant, or downgrade. The example below uses default configuration from the original installation, and custom-config users must put the same original `--config FILE` before both `backup` and `stop`.
 
    ```bash
    cd codex-mcp
@@ -394,6 +394,8 @@ Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id`
 A raw native child cursor kept from a pre-upgrade `0.4` broker must restart discovery, and current callers use a single `nextCursor` to `cursor` sequence keeping `limit`, parent, and archive filters scoped. To roll back, restore the original verified backup with the matching original binary and configuration. Never assume older readers can open newer state, and restoring an older backup loses changes made after that backup. Active handles can expire, expired or unverified forms require fresh human review, and mutations are never replayed automatically.
 
 Migrating historical `v0.4-full` `codex_sessions` import (`action: "import"`) to `codex_import` requires explicit scope review for newly available access and reviewer selection, even when selector-only. An old `v0.4` client keyed retry keeps the same logical operation, ID, and all applicable arguments, removes only known ignored old sibling defaults (for example `codex_queue` `action: "add"` with `limit` `50`), and applies documented prompt and pagination renaming. Never retry changed or uncertain work, and inspect first.
+
+On `0.5.0` `full` and `core`, `codex_options` with `kind: "models"` accepted only `cursor` and `limit`, whereas `0.6.0` also permits `task_id` on that selector to inspect a saved task's different provider. The offline preview flags this scope for review and reauthorization both for a whole-name grant and for a `models`-only selector. Carry forward an approved restriction to the broker default only by omitting `task_id` and enforcing that restriction at the client, because a tool name or selector alone no longer enforces it. Approval of previously allowed defaults grants no new provider access, and nothing is applied or granted automatically.
 
 If you are upgrading from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](configuration.md#toolchain-paths) before starting the updated broker.
 

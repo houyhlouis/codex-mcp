@@ -188,17 +188,21 @@ FIELDS = {
     "ci": ("version",), "routing": ("version",), "local": ("version",),
     "glama": ("version", "owner", "target", "hours", "days"),
 }
+# These observations describe the source snapshot even if the publication
+# records advance later. The source date and publication date can differ.
+SOURCE_DATE = r"(?:source snapshot.*finalized on|源码快照.*定稿于)\s*`\{date\}`"
+AT_FREEZE = r"^- (?:At source freeze\b|源码定稿时)"
 CLAIMS = {
     "draft": (r"unreleased|未发布",),
-    "checkout": (r"pending|待", r"GitHub"),
-    "published": (r"published|已发布", r"GitHub"),
+    "checkout": (SOURCE_DATE, r"pending|待", r"GitHub"),
+    "published": (SOURCE_DATE, r"published|已发布", r"GitHub"),
     "github": (r"latest|最新", r"GitHub", re.escape("[`{tag}`]({release_url})")),
     "pypi": (r"PyPI", r"JSON", r"HTTP"),
     "pypi_published": (r"PyPI", r"SHA-256", re.escape("[`{package}` `{version}`]({pypi_url})")),
     "ci": (r"CI", r"exact commit|精确提交", r"canary|金丝雀", r"reviewed manual|人工审阅"),
-    "routing": (r"inconclusive|无定论", r"no paid|未运行付费"),
-    "local": (r"TDQS", r"not (?:yet )?certified|未认证"),
-    "glama": (r"Glama", r"TDQS", r"unverified|未验证", r"at publication|发布时", r"weekly|每周",
+    "routing": (AT_FREEZE, r"inconclusive|无定论", r"no paid|未运行付费"),
+    "local": (AT_FREEZE, r"TDQS", r"not (?:yet )?certified|未认证"),
+    "glama": (AT_FREEZE, r"Glama", r"TDQS", r"unverified|未验证", r"at publication|发布时", r"weekly|每周",
               r"corrective review|整改审阅", r"business days|工作日", r"miss|未达标", r"≥\{target\}"),
 }
 
@@ -244,10 +248,13 @@ def render(root, suffix, latest, data):
 
 def replace_block(path, text, rendered):
     if (text.count(START) != 1 or text.count(END) != 1
-            or not re.search(f"^{START}\n.*?^{END}$", text, flags=re.M | re.S)):
+            or not re.search(f"^{START}\r?\n.*?^{END}\r?$", text, flags=re.M | re.S)):
         raise ValueError(f"{path}: expected one pair of release status markers on separate lines")
     before, _, rest = text.partition(START)
     old, _, after = rest.partition(END)
     if any(line and not line.startswith("- ") for line in old.splitlines()):
         raise ValueError(f"{path}: unexpected content inside release status markers")
-    return before + START + "\n" + rendered + "\n" + END + after
+    # Follow the opening marker's line ending, including on Windows. Never
+    # normalize a different line ending in the surrounding historical text.
+    newline = "\r\n" if old.startswith("\r\n") else "\n"
+    return before + newline.join((START, *rendered.splitlines(), END)) + after

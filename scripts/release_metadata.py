@@ -217,8 +217,9 @@ def check_guides(root, version, status, *, write=False):
             path = root / (page + suffix)
             if path.is_symlink() or path.parent.is_symlink():
                 raise ValueError(f"{path}: refusing a linked guide")
-            source = path.read_text(encoding="utf-8")
-            text = replace_block(path, source, rendered)
+            source = path.read_bytes().decode("utf-8")
+            updated = replace_block(path, source, rendered)
+            text = updated.replace("\r\n", "\n")
             if rendered not in visible_markdown(text):
                 raise ValueError(f"{path}: release status must be visible")
             check_current_claims(path, version, latest, text.partition(START)[0] + text.partition(END)[2])
@@ -227,14 +228,15 @@ def check_guides(root, version, status, *, write=False):
             if page == "docs/installation":
                 check_model_commands(path, text, version, latest)
             if status != "unreleased":
-                check_final_guide(path, version, (text if write else source).split("\n\n"))
-            if source != text:
-                changes[path] = text
+                checked = text if write else source.replace("\r\n", "\n")
+                check_final_guide(path, version, checked.split("\n\n"))
+            if source != updated:
+                changes[path] = updated
     if changes and not write:
         raise ValueError("Stale current release status in " + ", ".join(str(p) for p in changes))
     # Only write after validating both languages and every target.
     for path, text in changes.items():
-        path.write_text(text, encoding="utf-8", newline="\n")
+        path.write_bytes(text.encode("utf-8"))
 
 
 def require_finalized(root, version):

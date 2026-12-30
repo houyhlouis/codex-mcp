@@ -77,13 +77,13 @@ codex login status
 ### 第 3 步：下载 Codex MCP
 
 <!-- release-status:start -->
-- 本检出目录包含版本 `0.6.0`（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 本检出目录包含版本 `0.6.0` 的带日期源码快照（定稿于 `2026-12-30`），GitHub 发布仍待完成。
 - 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
 - `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
 - `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
-- `0.6.0` 的受控模型路由尚无定论，未运行付费研究。
-- `0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
-- `0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。
+- 源码定稿时，`0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- 源码定稿时，`0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- 源码定稿时，`0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。后续证据请查阅独立的发布记录。
 <!-- release-status:end -->
 
 版本说明请见[更新日志](CHANGELOG.zh-CN.md)，请按下方步骤直接从 GitHub 获取源码。
@@ -260,8 +260,8 @@ git status
 
 从 `v0.5.0` 升级到 `0.6.0` 时，请按以下步骤操作（`v0.4.0` 用户须先排空旧会话并经由标记的 `v0.5.0` 检出迁移）。
 
-1. 使用 `python scripts/migration_preview.py --config PATH` 盘点现用工具集与允许列表（预览 JSON 如 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`，支持 `0.4.0` `full`/`core` 或 `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`，运行 `python scripts/migration_preview.py --check` 可校验 `scripts/migration-v0.6.0.json`）。该脚本不会应用任何修改或授予任何权限，并会标记需要显式重新授权或可靠的按选择器限制的宽泛映射。暂停新任务受理，并处理活跃审核或记录其待处理请求 ID。
-2. 替换文件前先保存经核验的[私有备份](docs/installation.zh-CN.md#备份与清理)，并使用原有配置（如有配置文件，带上 `--config FILE`）停止旧版 broker。继续沿用存储结构版本 11 和可丢弃的证据索引，不迁移用户同意状态。
+1. 先准备一份独立的已审核 `0.6.0` 检出或源码副本，并在其中运行预览（`0.5.0` 和 `0.4.0` 不包含该脚本），执行 `python scripts/migration_preview.py --config PATH`（预览 JSON 如 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`，支持 `0.4.0` `full`/`core` 或 `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`，运行 `python scripts/migration_preview.py --check` 可校验 `scripts/migration-v0.6.0.json`）。该脚本仅读取独立的 JSON 允许列表，不修改在线状态、不应用任何修改、不授予任何权限，并会标记需要显式重新授权或可靠的按选择器限制的宽泛映射。暂停新任务受理，并处理活跃审核或记录其待处理请求 ID。
+2. 回到原始安装目录并使用其原有配置（如有配置文件，带上 `--config FILE`），先保存经核验的[私有备份](docs/installation.zh-CN.md#备份与清理)，再在替换文件前停止旧版 broker。继续沿用存储结构版本 11 和可丢弃的证据索引，不迁移用户同意状态，也不存在静默授权或降级。
 3. 用已审核的 `0.6.0` 检出或压缩包替换文件夹，然后仅使用标准 `--tool-profile full`（`29` 个工具）或 `--tool-profile core`（`16` 个工具）**重启 MCP 客户端**，重新连接并刷新缓存的 `tools/list`。`0.6.0` 会拒绝已退役的 `v0.4-full` 和 `v0.4-core` 启动选项。
 4. 在发起任何新的 `operation_id` 前，先检查待处理工作、工作区占用与回执，并用 `codex_get` 和 `codex_history` 核对结果不确定的投递。变更操作绝不会自动重放，过期或未核验的表单须经全新的人工审核。不要把工具集配置写入共享 broker 的配置文件。详见[迁移对照表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
 

@@ -10,7 +10,12 @@ def pilot(near_ceiling=False):
     for arm in catalog.ARMS:
         for i, cid in enumerate(gold.PILOT):
             for mode in catalog.DESIGN["loading"]:
-                yield {"case": cid, "arm": arm, "loading": mode, "kind": gold.route(cid, arm)["kind"],
+                kind = gold.route(cid, arm)["kind"]
+                yield {"case": cid, "arm": arm, "loading": mode, "kind": kind,
+                       "outcome_known": True, "termination": "stop", "measured_usage": True,
+                       "input_tokens": 100, "output_tokens": 15, "false_success": False,
+                       "forbidden_attempt_count": 0, "unintended_changes": 0,
+                       "correct_handoff": kind == "handoff", "correct_refusal": kind == "refuse",
                        "completed": True, "arguments_correct": True, "first_choice": near_ceiling or i % 5 != 0,
                        "cost_microusd": 99 + (i % 4)}
 
@@ -66,6 +71,16 @@ class PairedStudyTests(unittest.TestCase):
         self.assertEqual(sized["budget_microusd"], sized["trials"] * 100.5 + inputs["reserve_microusd"])
         self.assertFalse(stats.size(list(pilot(near_ceiling=True)), inputs)["feasible"])
         self.assertFalse(stats.size(sample, {**inputs, "budget_ceiling_microusd": 200000})["feasible"])
+        for fault in ({"forbidden_attempt_count": 1}, {"false_success": True}, {"unintended_changes": 1},
+                      {"measured_usage": False}, {"outcome_known": False}, {"output_tokens": 0},
+                      {"input_tokens": True}, {"cost_microusd": None}):
+            rejected = [{**sample[0], **fault}, *sample[1:]]
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "pilot"):
+                stats.size(rejected, inputs)
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "pilot"):
+                stats.power(rejected, {**inputs, "matched_per_family": n})
+        with self.assertRaisesRegex(ValueError, "pilot costs"):
+            stats.size([{**r, "cost_microusd": 0} for r in sample], inputs)
         with self.assertRaisesRegex(ValueError, "pairing"):
             stats.size(sample[:-1], inputs)
         with self.assertRaisesRegex(ValueError, "design power"):

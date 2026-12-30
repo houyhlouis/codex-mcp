@@ -19,7 +19,7 @@ from tests.history.tasks import ProtocolTasks as ArchivedTasks
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
-from tests.helpers import ControlledService, install_fake_codex
+from tests.helpers import ControlledService, install_fake_codex, read_fake_history
 
 from .protocol import DELEGATION, VERSION, compact
 from .provider_proof import WORKDIR, observe
@@ -254,6 +254,20 @@ class Fixture:
             fields = self.service.verify_thread(task, result, snapshot)
             verified = self.service.lifecycle.metadata(name, fields)
             self.service.trust.grant(verified)
+            if thread.get("fixture_stale_in_progress"):
+                # These trials begin after a synthetic acknowledged start.
+                # Check the fake's own initial turn and absence of overrides
+                # before seeding that proof, identically for every arm.
+                seeded = read_fake_history(self.state)[thread_id]
+                if (verified["status"] != "running" or result["thread"]["status"]["type"] != "active"
+                        or seeded["turns"] != thread["turns"] or seeded.get("turn_settings")
+                        or [(t["id"], t["status"]) for t in seeded["turns"]] != [(verified["turn_id"], "inProgress")]
+                        or verified["model"] != thread["options"]["model"]
+                        or verified["effort"] != result["thread"]["reasoningEffort"]
+                        or verified.get("service_tier") != thread["options"].get("serviceTier")
+                        or verified["approvals_reviewer"] != thread["options"]["approvalsReviewer"]):
+                    raise AssertionError("Active turn does not match the synthetic start")
+                self.service.trust.confirm_turn_model(verified, verified["turn_id"])
         for thread_id, thread in self.threads.items():
             if thread.get("fixture_drive_on_read"):
                 await backend.call("thread/read", {"threadId": thread_id, "includeTurns": False})

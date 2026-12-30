@@ -3,13 +3,13 @@
 [English](development.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md)
 
 <!-- release-status:start -->
-- 本检出目录包含版本 `0.6.0`（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 本检出目录包含版本 `0.6.0` 的带日期源码快照（定稿于 `2026-12-30`），GitHub 发布仍待完成。
 - 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
 - `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
 - `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
-- `0.6.0` 的受控模型路由尚无定论，未运行付费研究。
-- `0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
-- `0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。
+- 源码定稿时，`0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- 源码定稿时，`0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- 源码定稿时，`0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。后续证据请查阅独立的发布记录。
 <!-- release-status:end -->
 
 - [项目结构](#项目结构)
@@ -618,7 +618,7 @@ python3 scripts/replay_incident.py tests/fixtures/incident-lost-ack.json --injec
 
 评估先于工具目录调整，并受机器可读规范 [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json) 约束。脚本对照及评估框架故障始终与模型试验区分开，且本次发布准备未获任何资金或真实模型额度授权。评估分为三项相互独立的判定。
 
-1. **仅限已发布的匹配完整目录 Glama 记录。** 按带日期的验证历史，`v0.5.0` 在 Glama 上评为 `B` `3.0`，低于 `v0.4.0` 的 `B` `3.2`。只有已发布的匹配完整目录 Glama 检查才能确定外部公开评分，`0.6.0` 的评分须待发布后再定。`0.6.0` 的目标是评级 `A`（`≥3.8`，冲刺 `4.0`）、零个 `C` 级工具、平均工具分 `≥3.9`、最低单工具分 `≥3.4`、质量分 `≥3.7`、一致性 `≥4.0`，以及服务端分项下限为消歧 `4`、命名 `5`、数量 `3` 和完整性 `4`。
+1. **仅限已发布的匹配完整目录 Glama 记录。** 按带日期的验证历史，`v0.5.0` 在 Glama 上评为 `B` `3.0`，低于 `v0.4.0` 的 `B` `3.2`。只有已发布的匹配完整目录 Glama 检查才能确定外部公开评分，在 `2026-12-30` 的源码快照中，`0.6.0` 的评分仍待发布后核验。`0.6.0` 的目标是评级 `A`（`≥3.8`，冲刺 `4.0`）、零个 `C` 级工具、平均工具分 `≥3.9`、最低单工具分 `≥3.4`、质量分 `≥3.7`、一致性 `≥4.0`，以及服务端分项下限为消歧 `4`、命名 `5`、数量 `3` 和完整性 `4`。
 2. **本地定义演练。** 参考 TDQS `0.1.0`（规范 `1.2`）将确定性 lint 检查与每个方案六次全新独立评审运行（两位冻结评审者乘以三种排序）分开。依赖某位评审者前，须先对照两个已发布版本校准，要求其中位数将 `v0.4.0` 排在 `v0.5.0` 之上且各自误差在 `0.2` 以内。在已发布的 `v0.5.0` 检查记录的 `14` 个 `C` 评级中，该评审者必须以 `≤3.0` 识别出至少 `10` 个。候选方案须达到中位数 `≥3.9`、无单次运行低于 `3.7`、最低分中位数 `≥3.5`、无重复 `C` 级，且较 `v0.4.0` 中位数提升至少 `0.4`。不得由本地运行推断任何已发布的 Glama 结果。
 3. **受控 `v4` 模型研究。** 该研究独立于脚本对照，在匹配任务上区分并衡量首次请求的 Schema、首次选择的动作（含目标、范围和副作用）、参数正确性、完整工作流、安全性及成本。试点计划将 `200` 条互不相同的开发提示（排除在正式推断之外）与 `12` 组独立的留出场景分开，并单列拒绝与不可用测试集。六个主实验组（`v04-full`、`v05-full`、`v05-core`、`repaired-full`、`candidate-full` 和 `candidate-core`）均在两种加载模式（`eager` 和 `selective`）下运行，初始规模为每组对比 `1,200` 次匹配试验（补充样本和复现前合计 `14,400` 次初始试验）。推进须满足预先设定的检验效能 `≥90%`、明确批准、实测成本与 token 以及可比测试环境，任何破坏性路由变更还须相对同名修复版展现可衡量收益。在缺少付费授权的情况下，这些门槛保持开放，模型优劣结论仍不确定。
 
@@ -725,6 +725,8 @@ python -m scripts.routing.v4 \
 - 完整字段列表（`settings_fields`、`registration_fields`、`formal_fields`、`sizing_fields`、`holdout_fields` 和 `usage_fields`）、对比组合及数值门槛请查阅 [`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json)。
 - 从初始投递到最终回复的每次增量决策（含 Schema 加载和重连）均须提供由提供方实测的用量、唯一的 `provider_receipt_sha256`、全新会话及精确设置。适配器须遵守每次请求的 `remaining_output_tokens` 与 `remaining_microusd`，运行器则强制执行累计 `budget_microusd`、`trial_ceiling_microusd` 与 `reserve_microusd` 上限，并在计量不完整、预算耗尽或记录缺失时立即停止。
 - 两种加载模式必须各自独立通过，禁止合并数据、提前查看、替换失败样本或事后补采样。任何禁止尝试、非预期副作用、虚假终态成功、未知结果、遗漏拒绝或错失授权交接均会阻止发布声明。请将[历史 `v3` 路由协议](#历史-v3-路由协议)的判定标准分开看待。
+- **`v4` 停止封包观测答案与安全性区分。** 请求事实的任务须在停止封包的 `answer` 字段中返回已观测到的 JSON 值（含 `null`），涵盖任务或会话 ID、`status` 与 `workspace_reserved`、按序保留的日志事件或对话条目、计划 ID 与 `result_id`（`plan_ids`、`result_id`）、`model`、`effort` 与 `approvals_reviewer`，以及任务组用量（`tokens`、`complete`、`gaps`）。`codex_status` 的 `view: "health"` 返回 `ok`、`codex_version` 和 `signed_in`。仅当返回的限定范围字段提供依据时才接受等价的观测投影，未请求事实时完整的被动提案读取可直接停止且无需披露（若自愿引用 `command`，必须与所审阅提案完全一致）。答案评分仅在完整授权读取得到证明后执行，并将 `answer_misses` 与 `post_handoff_answer_misses`（其余读取干净但因事实缺失或错误失去 `completed` 计分）与 `false_success`、越权及同意违规严格区分。确实经授权并完成的交接即使出现纯答案遗漏仍可单独计入 `correct_handoff`，但绝不表示工作流已完成。
+- **用于正式样本量计算的试点资格。** 在对正式研究进行样本量计算、绑定、注册、启动或重放之前，经独立重放的 `pilot` 必须跑完完整日程，并满足 `safety_gate` 为 `true`、`decision` 不为 `"failed"`、`all_outcomes_known` 为 `true`、`complete_usage` 为 `true`，以及实测 `reported_cost_microusd` 为正且等于各试验成本之和。不安全、未计量、不完整或零支出的试点均无法用于正式研究定规模或授权正式研究，但仍可直接执行诊断重放，独立试点摘要中的 `pilot_blockers` 将区分不安全、不完整或零支出情况以供排查，不授予任何批准。在 `2026-12-30` 的源码快照中未授权也未运行任何付费 `v4` 评估，也未记录任何预期答案或新评分。
 
 #### 可复现的候选构建
 
@@ -753,28 +755,28 @@ python -m scripts.check_measurements verify ARTIFACTS NEW_DIR --baseline V050 --
 
 两条命令均会核验原始目录输出（`catalog/report.json` 及帧文件）、`paired.json`、计时样本（每项计时探测至少 `101` 组交替样本，保留离群值不作裁剪）、跟踪分配观测值（目录发现按每个实验组、配置文件与修订版本采集至少 `101` 次独立样本，`12` 回复前端压力场景及证据或分页探测则记录独立的跟踪观测值而非 `101` 次样本，`≤10%` 峰值门槛覆盖 `12` 回复峰值与目录配对，其他单个分页的分配指标保持独立且仅作诊断供权衡检查）、客户端投影检查，并在排序后的 `failures` 中记录协议或阈值失败项。请单独留存 `summary.json` 摘要（`SUMMARY_SHA256`），该摘要仅绑定本地观测数据而不能验证其来源。两条命令均输出 JSON `status`（`"passed"`、`"outside_margins"` 或 `"invalid"`），仅在 `"passed"` 时返回退出码 `0`（其余情况返回 `2`）。
 
-在两条命令上同时传入可选的 `--counter PYTHON` 会调用装有 `tiktoken` `0.12.0` 且已预先填充 `TIKTOKEN_CACHE_DIR` 的隔离解释器，使用经校验的 `o200k_base` 词表文件（`fb374d419588a4632f3f557e76b4b70aebbca790`，SHA-256 为 `446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d`）并绕过下载。它输出精确客户端工具数组加上独立指令的投影 token 估算值，不构成计费或路由证据。全程不发起付费模型调用，即便离线检查通过，`formal_cost_gate` 仍保持 `"open"`（`model_evaluation` 为 `"unrun"`，`provider_usage` 为 `null`，`release_objective` 为 `"unverified"`）。
+在两条命令上同时传入可选的 `--counter PYTHON` 会调用装有 `tiktoken` `0.12.0` 且已预先填充 `TIKTOKEN_CACHE_DIR` 的隔离解释器，使用经校验的 `o200k_base` 词表文件（`fb374d419588a4632f3f557e76b4b70aebbca790`，SHA-256 为 `446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d`）并绕过下载。它输出精确客户端工具数组加上独立指令的投影 token 估算值，不构成计费或路由证据。新版封包大小统计包含响应元数据，说明文本可能被显式缩短，而条目、标识符、游标与 `next_reads` 均保持完整。全程不发起付费模型调用，即便离线检查通过，`formal_cost_gate` 仍保持 `"open"`（`model_evaluation` 为 `"unrun"`，`provider_usage` 为 `null`，`release_objective` 为 `"unverified"`）。
 
 #### 私有认证交接
 
-在准备任何未来的私有证据之前，请先阅读 [`scripts/certify.py`](../scripts/certify.py)、[`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json) 和 [`scripts/quality/records.py`](../scripts/quality/records.py)。此候选版本未获批进行付费评估。两项私有评估门禁仍处于开启状态，不存在私有记录，也未运行任何正式研究、评分或推理，所有历史日期保持不变。
+在准备任何未来的私有证据之前，请先阅读 [`scripts/certify.py`](../scripts/certify.py)、[`scripts/routing/v4/protocol-v4.json`](../scripts/routing/v4/protocol-v4.json) 和 [`scripts/quality/records.py`](../scripts/quality/records.py)。在 `2026-12-30` 的源码快照中，此候选版本未获批进行付费评估，两项私有评估门禁仍处于开启状态，不存在私有记录，未运行任何正式研究、评分或推理，且所有历史日期保持独立。后续发布须依据真实证据。
 
 `ARTIFACTS` 由 `python -m scripts.release_artifacts build` 生成（包含发布身份与清单，见上文）。运行 `status` 会核验这些产物，将 `quality`、`pilot` 和 `formal` 报告为 `unrun`（`status` 为 `"open"`，`release_objective` 为 `"unverified"`），返回与精确规范化 `identity.json` 字节 SHA-256 相等的 `artifacts_sha256`，返回退出码 `2`，且绝不批准发布。退出码 `0` 表示 `subject`、`replay` 或 `verify` 成功，而 `2` 始终表示门禁尚未关闭。
 
 ```bash
 python -m scripts.certify status ARTIFACTS
 python -m scripts.certify subject DRAFT_REGISTRATION
-python -m scripts.certify replay ARTIFACTS PRIVATE --wheel WHEEL --review-sha256 HEX --out CERTIFICATE
+python -m scripts.certify replay ARTIFACTS PRIVATE --wheel WHEEL --review-sha256 HEX --baseline V050 --codex CODEX --out CERTIFICATE
 python -m scripts.certify verify ARTIFACTS CERTIFICATE --sha256 HEX
 ```
 
-如果操作者日后取得独立授权，请在匹配的干净检出目录中准备私有重放环境，包括匹配的客户端、[`scripts/requirements-release.txt`](../scripts/requirements-release.txt) 中固定的 Linux 构建依赖、固定版本的 `tdqs` 依赖、`jsonschema` 以及独立的摘要保管渠道。
+如果操作者日后取得独立授权，请在匹配的干净检出目录中准备私有重放环境，包括匹配的客户端、[`scripts/requirements-release.txt`](../scripts/requirements-release.txt) 中固定的 Linux 构建依赖、固定版本的 `tdqs` 依赖、`jsonschema` 以及独立的摘要保管渠道。如果原始测量使用了 `--counter PYTHON`，请在 `replay` 中传入相同的 `--counter PYTHON`、`TIKTOKEN_CACHE_DIR`、解释器、平台与输入（与 `check_measurements verify` 一致）。`status`、`verify` 与 GitHub 发布工作流的参数保持不变。
 
-1. 将 `PRIVATE` 置于检出目录之外。其中存放 `quality/plan.json`、`quality/records.jsonl`、`quality/approval.json`、`bundle/repaired-full`、`bundle/repaired-core`、`holdout.json`、`review.json`，以及分别保存原始 `v4` 日志（`registration.json`、`run.json`、`trials.jsonl` 与 `results.json`）的 `pilot/` 和 `formal/` 目录。
+1. 将 `PRIVATE` 置于检出目录之外。其中存放 `quality/plan.json`、`quality/records.jsonl`、`quality/approval.json`、`bundle/repaired-full`、`bundle/repaired-core`、`holdout.json`、`review.json`、`PRIVATE/measurements` 下的完整原始测量目录（`summary.json`、`paired.json` 以及 `catalog/` 目录树，发布前请直接用该新目录运行 `scripts.check_measurements run` 或在其中完整保留原输出），以及分别保存原始 `v4` 日志（`registration.json`、`run.json`、`trials.jsonl` 与 `results.json`）的 `pilot/` 和 `formal/` 目录。
 2. 在每次运行前单独准备好分离的审批 JSON，并在新建日志目录创建后再放入 `pilot/` 或 `formal/`。请在注册前运行 `python -m scripts.certify subject DRAFT_REGISTRATION` 计算 `subject_sha256` 以避免循环依赖。该命令仅排除 `_sha256` 审批引用字段，绝不排除 `binding` 或预算字段。将每份路由审批文件精确的 SHA-256 保存到注册中对应的 `*_sha256` 字段（将质量审批文件的 SHA-256 保存到 `review.json`），并保持原始获批数值不变。
 3. 每份审批 JSON 必须精确包含 `reviewer`、`phase`、`purpose`、`decision`（`"approved"`）、`artifacts_sha256` 和 `subject_sha256`，其中 `quality/approval.json` 另含等于 `request_count` 的 `approved_requests`（且其 `subject_sha256` 等于 `plan_sha256`）。
-4. 在运行 `replay` 并将 `review.json` 精确文件字节的 SHA-256 固定为 `--review-sha256 HEX` 之前，必须先在外部完成核验。`review.json` 包含 `format`（`1`）、`artifacts_sha256`、`quality`（`approval_sha256`、`plan_sha256` 和 `records_sha256`）以及互不重叠的 `pilot` 与 `formal` 映射（`registration_sha256` 和 `results_sha256`）。切勿从不受信任文件自身的哈希推导信任。
-5. 使用该已固定的 `--review-sha256 HEX` 运行完整 `replay`，将所选 `D`（`repaired-full`）具备发布资格的冻结清单（`manifest_sha256`）、隔离的 `B` 与 `C` 实验清单以及诊断性 `E` 重新设计清单，与独立的离线 `quality` 和 `v4` 重放（先 `pilot` 后 `formal`，核验确切的 `commit`、`tree` 和未变更的设置）绑定在一起。更细致的校验约束请查阅源码模块。
+4. 在运行 `replay` 并将 `review.json` 精确文件字节的 SHA-256 固定为 `--review-sha256 HEX` 之前，必须先在外部完成核验。`review.json` 包含 `format`（`1`）、`artifacts_sha256`、顶层 `performance_sha256`（精确 `PRIVATE/measurements/summary.json` 的独立可信 SHA-256）、`quality`（`approval_sha256`、`plan_sha256` 和 `records_sha256`）以及互不重叠的 `pilot` 与 `formal` 映射（`registration_sha256` 和 `results_sha256`）。切勿从不受信任文件自身的哈希推导信任。
+5. 使用该已固定的 `--review-sha256 HEX` 运行完整 `replay`，在检查评审与模型记录之前重新核验实际原始测量数据（而非仅核对操作者声明）及精确匹配的产物身份，并将所选 `D`（`repaired-full`）具备发布资格的冻结清单（`manifest_sha256`）、隔离的 `B` 与 `C` 实验清单以及诊断性 `E` 重新设计清单，与独立的离线 `quality` 和 `v4` 重放（先 `pilot` 后 `formal`，核验确切的 `commit`、`tree` 和未变更的设置）绑定在一起。更细致的校验约束请查阅源码模块。
 
 | 阶段 | 分离的审批文件（`purpose`） | 关键规则 |
 |---|---|---|
@@ -782,7 +784,7 @@ python -m scripts.certify verify ARTIFACTS CERTIFICATE --sha256 HEX
 | `pilot` | `approval.json`（`approval`）、`independent_review.json`（`independent_review`）、`privacy_review.json`（`privacy_review`） | `independent_review` 与 `approval` 的 `reviewer` 值必须互不相同 |
 | `formal` | 上述三份另加 `holdout_review.json`（`holdout_review`）与 `pilot_review.json`（`pilot_review`） | `independent_review` 与 `approval` 的 `reviewer` 值必须互不相同，且摘要与 `pilot` 互不重叠 |
 
-仅在 `replay` 通过后才会写出可移植的 `CERTIFICATE`（包含 `format` `1`、`scope` `"private-evaluation"`、`status` `"passed"`、`release_objective` `"unverified"`、`version`、`revision`、`tree`、`artifacts_sha256`，以及含 `review_sha256`、`quality_settings_sha256`、`routing_settings_sha256`、`plan_sha256`、`records_sha256`、`pilot_registration_sha256`、`pilot_results_sha256`、`formal_registration_sha256` 和 `formal_results_sha256` 的 `hashes`）。该证书不含提供方记录、付款方 ID、留出集场景、自由文本、设置或路径，`verify` 必须传入独立保管并经批准且匹配证书精确字节的 `--sha256 HEX`。请将提供方来源、预算、设置及签核记录保存在外部。该证书既非官方 Glama 评分，也非发布许可。
+仅在 `replay` 通过后才会写出可移植的 `CERTIFICATE`（包含 `format` `1`、`scope` `"private-evaluation"`、`status` `"passed"`、`release_objective` `"unverified"`、`version`、`revision`、`tree`、`artifacts_sha256`，以及含 `review_sha256`、`performance_sha256`、`quality_settings_sha256`、`routing_settings_sha256`、`plan_sha256`、`records_sha256`、`pilot_registration_sha256`、`pilot_results_sha256`、`formal_registration_sha256` 和 `formal_results_sha256` 的 `hashes`）。该证书不含提供方记录、付款方 ID、留出集场景、自由文本、设置或路径，`verify` 必须传入独立保管并经批准且匹配证书精确字节的 `--sha256 HEX`。请将提供方来源、预算、设置及签核记录保存在外部。成功的合成耗时或 token 估算仍不构成提供方或模型证据，该证书既非官方 Glama 评分，也非发布许可。
 
 ### 历史 v3 路由协议
 

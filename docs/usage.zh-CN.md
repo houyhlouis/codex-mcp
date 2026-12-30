@@ -175,6 +175,12 @@ python3 server.py review PENDING_ID
 
 计划模式（`collaboration_mode: "plan"`）让 Codex 只提出计划而不实施，切换回 `default` 后再实施。`access` 可以是同一项目内的 `read` 或 `write`。`codex_settings` 不能选择 `inherit`（仅 `codex_start` 和 `codex_import` 接受该值）。`service_tier: "default"` 会清除之前选择的服务等级。
 
+对于 `running`、`waiting` 或 `interrupting` 状态的任务，`permission_view.effective.verified` 反映会话信任，而 `effective.turn_verified` 确认当前回合的模型、推理强度、服务层级和审核方证明。若 `effective.turn_verified` 为 `false`，即使线程本身已核验，`effective.thread_defaults` 也会列出仅作为线程默认值已知的字段。丢失设置确认、账号变更或重新接入但缺少新证明的回合，都可能以 `scope_unverified` 阻止引导或当前回合更新。切勿从线程默认值推断审核方授权或活跃服务层级，也切勿盲目重试结果不确定的写入。重新核验归属方和任务后，请先通过 `codex_get` 检查，仅在获得明确授权且使用 `full` 工具集时（`codex_settings` 仅限 `full`，且 `scope: "current"` 会以 `stale_turn` 拒绝处于 `interrupting` 状态的回合），携带实时 `expected_turn_id`、全新的 `operation_id` 以及显式的 `model`、`service_tier`（`"default"` 会清除已设层级）和 `approval_mode` 发送纠正性更新（仅缺少审核方证明时，显式传入 `approval_mode` 即可）。此处不存在静默回退。在 `core` 工具集上，请等待完成或寻求授权中断，仅在获准时才重新连接到 `full`。见[权限视图字段](tools.zh-CN.md#请求涉及哪些权限谁做了决定)。
+
+```json
+{"task_id": "TASK", "scope": "current", "expected_turn_id": "TURN", "model": "MODEL", "service_tier": "default", "approval_mode": "ask", "operation_id": "settings-current-1"}
+```
+
 ## 参考文件、图片与技能
 
 `codex_start`、`codex_send`（仅 `follow_up` 和 `steer`，不含 `delegate`）和 `codex_queue` 可以接收额外输入，路径相对于项目目录：

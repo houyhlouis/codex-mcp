@@ -271,8 +271,7 @@ class Lifecycle:
             if turn["status"] in TERMINAL:
                 return
             self._finish_turn(task_id, turn_id, status, redact(native.get("error")), native, True)
-            message = native_turns.final_message(native, turn["thread_id"])
-            self.store.evidence.capture(task_id, turn_id, terminal_message=message, recovered=True)
+            self.store.evidence.capture(task_id, turn_id, terminal=native, recovered=True)
 
     def complete(self, task_id: str, turn_id: str, status: TerminalStatus, error=None, *, native=None, recovered=False) -> dict:
         scope = native_turns.for_task(self.store, task_id)
@@ -293,13 +292,12 @@ class Lifecycle:
                     self.store.resources.complete(task_id, turn_id, native, recovered=True)
                 return task
             self._finish_turn(task_id, turn_id, status, error, native, recovered)
-            message = native_turns.final_message(native, turn["thread_id"])
             if task.get("turn_id") != turn_id:
                 # A completion can arrive after the next turn has begun. Its
                 # evidence is still owned by the old turn, never the new head.
                 if not self.store.db.execute("SELECT 1 FROM result_expirations WHERE task_id=? AND turn_id=?",
                                              (task_id, turn_id)).fetchone():
-                    self.store.evidence.capture(task_id, turn_id, terminal_message=message, recovered=recovered)
+                    self.store.evidence.capture(task_id, turn_id, terminal=native, recovered=recovered)
                 return task
             for claim in self.store.claims(task_id=task_id):
                 if claim["kind"] == "turn" and claim["data"].get("turn_id") == turn_id:
@@ -308,9 +306,7 @@ class Lifecycle:
             if not task.get("archived") and not task.get("deleted"):
                 fields["status"] = "queued" if (task.get("queue_reservation") or {}).get("after_turn_id") == turn_id else status
             task = self._write(task_id, fields)
-            if not recovered and not message and task.get("projection_turn_id") == turn_id and task.get("summary"):
-                message = {"type": "agentMessage", "text": task["summary"]}
-            self.store.evidence.capture(task_id, turn_id, terminal_message=message, recovered=recovered)
+            self.store.evidence.capture(task_id, turn_id, terminal=native, recovered=recovered)
             return task
 
     def project(self, task_id: str, turn_id: str | None, fields: dict) -> dict:
@@ -344,7 +340,9 @@ class Lifecycle:
         task = self.store.get("tasks", task_id)
         if task.get("turn_id") != turn_id or task["status"] not in ("running", "waiting") or task.get("turn_status") in TERMINAL:
             return task
-        return self.project(task_id, turn_id, {"active_settings": {**task.get("active_settings", {}), **values,
+        # Only the live grant can supply earlier overrides. A stored projection
+        # may predate a resume even when the native turn id is unchanged.
+        return self.project(task_id, turn_id, {"active_settings": {**values,
             "turn_id": turn_id, "acknowledgement": acknowledgement}})
 
     def wait(self, task_id: str, turn_id: str | None, blocking: bool = True) -> dict:

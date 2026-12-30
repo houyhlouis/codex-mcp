@@ -8,12 +8,13 @@ They never take the family or writer lock or await another native message.
 
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .catalog_routes import recovery_guidance
 from .contract import MCP_TOOL_PROGRESS, native_message_error, native_supports
 from .lifecycle import ACTIVE
-from .security import BridgeError, same_path
+from .security import BridgeError, redact, same_path
 
 
 REVIEWERS = {"ask": "user", "approve_for_me": "auto_review"}
@@ -159,8 +160,13 @@ class Scope:
     reviewer: str
     fork_source: str | None
     provider: str
-    override_turn: str | None = None
+    session_id: str
+    grant_id: object = field(default_factory=object)
     turn_defaults: tuple | None = None
+    # None means that only the thread reviewer is known. A fresh turn/start
+    # confirms the requested reviewer with no overrides. Later applied updates
+    # belong to this grant alone and never come from a stored task projection.
+    turn_overrides: dict | None = None
     queue_revision: int = 0
 
     def matches(self, settings):
@@ -287,55 +293,101 @@ class SessionTrust:
         self.live[thread_id] = Scope(task["id"], task["verified_generation"], revision,
             task["native_cwd"], task["project"], task["access"], task["native_permission_profile"],
             task["approval_mode"], task.get("native_forked_from_id"), task["native_model_provider"],
-            turn_defaults=self.turn_models.get(self._model_key(task)))
+            task["session_id"], turn_defaults=self.turn_models.get(self._model_key(task)))
         self.service.loaded.add(task["id"])
         self.account_grants.add(task["id"])
         self.account_checks.discard(task["id"])
 
-    def confirm_override(self, task, turn_id, *, model_changed=False):
-        if task.get("turn_id") == turn_id and self.verified(task):
-            thread_id = task["thread_id"]
-            self.live[thread_id] = replace(self.live[thread_id], override_turn=turn_id)
-            scope = self.live[thread_id]
-            if model_changed or scope.turn_defaults and scope.turn_defaults[0] == turn_id:
-                self.confirm_turn_model(task, turn_id)
-
-    def current_settings(self, task):
+    def turn_scope(self, task):
         scope = self.live.get(task.get("thread_id"))
-        active = task.get("active_settings") or {}
-        if (scope and scope.override_turn and scope.override_turn == task.get("turn_id") == active.get("turn_id")
+        if (scope and scope.turn_defaults and scope.turn_defaults[0] == self.service.lifecycle.active_turn(task)
                 and task["status"] in ("running", "waiting", "interrupting") and self.verified(task)):
-            return active
-        return {}
+            return scope
 
-    def confirm_turn_model(self, task, turn_id):
-        """Bind only a successful start or an applied model override to this exact turn."""
-        if (turn_id and turn_id == task.get("turn_id") and task["status"] in ("running", "waiting")
+    def current_settings(self, task, *, for_update=False):
+        scope = self.turn_scope(task)
+        if not scope or not scope.turn_overrides:
+            return {}
+        return dict(scope.turn_overrides) if for_update else redact(scope.turn_overrides)
+
+    def turn_guard(self, task, turn_id):
+        """Fence a validated selection across asynchronous discovery and the native writer."""
+        thread_id = task["thread_id"]
+        scope = self.live.get(thread_id)
+
+        def check():
+            current = self.service.store.task_head(task["id"])
+            if (not turn_id or self.service.lifecycle.active_turn(current) != turn_id
+                    or current["status"] not in ("running", "waiting")):
+                raise BridgeError("Current-turn changes require the active expected_turn_id", code="stale_turn")
+            live = self.live.get(thread_id)
+            if (not scope or not live or current.get("thread_id") != thread_id or not self.verified(current)
+                    or live.grant_id is not scope.grant_id or live.turn_defaults is not scope.turn_defaults
+                    or live.turn_overrides is not scope.turn_overrides):
+                raise BridgeError("Current turn settings changed during validation. Inspect the task and retry.",
+                                  code="state_conflict")
+        check()
+        return check
+
+    def suspend_turn_model(self, task):
+        """Once written, a lost or stale acknowledgement leaves the old settings unproved."""
+        key = self._model_key(task)
+        thread_id = task["thread_id"]
+        scope = self.live[thread_id]
+        cached = self.turn_models.pop(key, None)
+        self.live[thread_id] = replace(scope, turn_defaults=None, turn_overrides=None)
+
+        def refused():
+            live = self.live.get(thread_id)
+            if live and live.grant_id is scope.grant_id and live.turn_defaults is None:
+                self.live[thread_id] = replace(live, turn_defaults=scope.turn_defaults, turn_overrides=scope.turn_overrides)
+                if cached and len(self.turn_models) < 1024:
+                    self.turn_models[key] = cached
+        return refused
+
+    def confirm_turn_model(self, task, turn_id, *, validated=None, overrides=None):
+        """Bind an acknowledged start or a validated, applied update to this exact turn."""
+        if (turn_id and turn_id == self.service.lifecycle.active_turn(task) and task["status"] in ("running", "waiting")
                 and self.verified(task)):
             scope = self.live[task["thread_id"]]
-            effective = self.active_model(task)
+            effective = {**(validated or task), **(overrides or {})}
             active = turn_id, effective["model"], effective["effort"], effective.get("service_tier")
-            self.live[task["thread_id"]] = replace(scope, turn_defaults=active)
+            self.live[task["thread_id"]] = replace(scope, turn_defaults=active, turn_overrides=overrides or {})
             self.turn_models[self._model_key(task)] = active
             if len(self.turn_models) > 1024:
                 del self.turn_models[next(iter(self.turn_models))]
 
-    def active_model(self, task, *, require_images=False):
-        scope = self.live.get(task.get("thread_id"))
-        if require_images and (not scope or not scope.turn_defaults or scope.turn_defaults[0] != task.get("turn_id")):
-            raise BridgeError("Cannot verify image support on this resumed turn. Send images in a follow-up "
-                              "after the turn finishes.", code="scope_unverified")
-        if (scope and scope.turn_defaults and scope.turn_defaults[0] == task.get("turn_id")
-                and task["status"] in ("running", "waiting") and self.verified(task)):
+    def active_model(self, task, *, changes=None, require_images=False, display=False):
+        """A resume confirms thread defaults, never overrides held by a running turn."""
+        scope = self.turn_scope(task)
+        if not display and not (scope and scope.turn_overrides is not None):
+            required = {"approval_mode"} if scope else {"model", "service_tier", "approval_mode"}
+            if not changes or any(not changes.get(k) for k in required):
+                missing = "reviewer" if scope else "model, service tier and reviewer"
+                fields = "approval_mode" if scope else "model, service_tier (default clears it) and approval_mode"
+                message = f"Cannot verify the active {missing}."
+                if require_images:
+                    message += " Cannot verify image support for this turn."
+                follow_up = "Wait for completion or interrupt the turn before sending a follow-up."
+                raise BridgeError(message, code="scope_unverified",
+                    next_steps=[f"Use codex_settings with scope=current, the active expected_turn_id, {fields} "
+                                "and a new operation_id.", follow_up],
+                    details=recovery_guidance("codex_settings", f"{message} {follow_up}"))
+            if not scope:
+                # An explicit model selects its own effort. Do not inherit even
+                # a matching thread model's next-turn effort after loss of proof.
+                return {**task, "model": None, "effort": None, "service_tier": None, "approval_mode": None}
+        if scope:
             _, model, effort, tier = scope.turn_defaults
-            task = {**task, "model": model, "effort": effort, "service_tier": tier}
-        return {**task, **self.current_settings(task)}
+            return {**task, "model": model, "effort": effort, "service_tier": tier, **(scope.turn_overrides or {})}
+        return task
 
     def verified(self, task):
         service = self.service
         thread_id = task.get("thread_id")
         scope = self.live.get(thread_id)
-        return bool(scope and scope.task_id == task["id"] and task["id"] in service.loaded
+        return bool(scope and scope.task_id == task["id"] and scope.session_id == task.get("session_id")
+            and task["id"] in service.loaded
             and task["id"] not in service.protocol_quarantine and not task.get("deleted") and not task.get("archived")
             and service.backend.alive and scope.generation == service.backend.generation == task.get("verified_generation")
             and scope.revision == self.revisions.get(thread_id) and scope.access == task.get("access")

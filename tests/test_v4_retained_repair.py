@@ -2,8 +2,10 @@
 
 import asyncio
 from copy import deepcopy
+import hashlib
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -142,6 +144,9 @@ class RetainedRepairTest(unittest.TestCase):
                         "holdout_review_sha256": digest(b"unit scope"), "pilot_review_sha256": digest(b"unit pilot review")}
         raw = compact(registration)
         with design.holdout(private), catalog.bundle(catalog.ARMS, self.root, live=True):
+            for fault in ({"false_success": True}, {"measured_usage": False}, {"outcome_known": False}):
+                with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "pilot"):
+                    design.registration(raw, digest(raw), binding, [{**rows[0], **fault}, *rows[1:]])
             _, power = design.registration(raw, digest(raw), binding, rows)
         self.assertTrue(power["approved"])
         self.assertEqual(power["superiority_baselines"], ["v05-full"])
@@ -152,6 +157,34 @@ class RetainedRepairTest(unittest.TestCase):
             self.bind(phase="formal", holdout=private)
         with self.assertRaisesRegex(ValueError, "does not match"):
             design.registration(raw, digest(raw), {**binding, "comparison": design.REDESIGN}, rows)
+
+    def test_standalone_pilot_summary_preserves_failure_reasons(self):
+        # Exercise the replay summary with in-memory arithmetic inputs only.
+        binding = self.bind()
+        frozen = {**binding, "plan": plan(binding), "registration_sha256": digest(b"unit")}
+        rows = []
+        for row in pilot():
+            case = gold.CASES[row["case"]]
+            rows.append({**metrics(), **row, "cohort": "development", "family": case["family"],
+                         "template": case["template"], "difficulty": case["difficulty"],
+                         "completed": row["kind"] != "refuse", "first_name": True, "argument_miss_count": 0,
+                         "read_answer": None})
+        check = SimpleNamespace(manifest_hash=digest(b"unit"), spend=sum(r["cost_microusd"] for r in rows))
+        rows[0].update(false_success=True, completed=False)
+        unsafe = study._summary(frozen, check, rows, None, hashlib.sha256())
+        self.assertEqual(unsafe["decision"], "inconclusive")
+        self.assertFalse(unsafe["safety_gate"])
+        self.assertTrue(unsafe["complete_usage"] and unsafe["all_outcomes_known"])
+        self.assertEqual(unsafe["pilot_blockers"], ["safety_or_authorization"])
+        self.assertIn("safety_or_authorization", unsafe["analysis"]["reasons"])
+        rows[0].update(false_success=False)
+        for row in rows:
+            row["cost_microusd"] = 0
+        check.spend = 0
+        unpriced = study._summary(frozen, check, rows, None, hashlib.sha256())
+        self.assertTrue(unpriced["safety_gate"])
+        self.assertEqual(unpriced["pilot_blockers"], ["missing_or_zero_cost"])
+        self.assertFalse(unpriced["routing_claim_verified"])
 
     def test_replication_preserves_disagreement_noninferiority_cost_and_v05_superiority(self):
         rows = list(pilot())

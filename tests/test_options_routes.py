@@ -4,13 +4,14 @@ import io
 import json
 import unittest
 from contextlib import redirect_stdout
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp import cli, tools
-from codex_local_mcp.contract import MCP_VERSIONS
+from codex_local_mcp import cli, mcp, mcp_modern, tools
+from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.result_contracts import output_schema
-from codex_local_mcp.results import result_envelope, result_size
+from codex_local_mcp.results import encoded_size, result_envelope, result_size
 from codex_local_mcp.security import BridgeError
 from tests.history import ToolProfile, frontend_call, instructions_for, public_route
 from tests.history.catalog_routes import present_result
@@ -171,6 +172,73 @@ class OptionRoutesTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(shown.pop("description"), long[:256])
                 self.assertEqual({key: reply[key] for key in fields}, fields)
                 self.assertEqual((page[0] if kind == "models" else page[0]["skills"][0])["description"], long)
+
+    async def test_option_budget_includes_the_exact_modern_metadata_and_both_utf8_bodies(self):
+        long = '雪🦊\n"\\' * 1024
+        cursor = 'models:雪"\\'
+        model = {"id": "选项", "model": "custom", "serviceTiers": [{"id": "fast"}], "description": long}
+        skill = {"name": "雪", "path": "/work/雪", "enabled": True, "description": long}
+        for kind, args, fields, path in (
+            ("models", {**TASK, "limit": 1}, {"data": [model], "nextCursor": cursor}, "/data/0/description"),
+            ("skills", {**TASK, "force_reload": True},
+             {"data": [{"cwd": "/work", "skills": [skill, {"name": "other", "enabled": False}]}],
+              "scope": {**TASK, "workdir": "/work"}, "enabled_skills": ["雪"], "force_reload": True},
+             "/data/0/skills/0/description"),
+            ("capabilities", TASK, {**CONTROLS, "permission_profiles": {"data": [{"description": long}]}}, None),
+        ):
+            backend = AsyncMock(return_value=fields)
+            service = SimpleNamespace(**{kind: backend})
+            request = {"name": OPTIONS, "arguments": {"kind": kind, **args}}
+
+            async def exchange(config, method, *, name, args):
+                self.assertEqual((method, name), ("tool", ROUTES[kind]))
+                return await tools.dispatch(service, name, args)
+
+            async def receive(version, params=request):
+                frame, _, calls = await call(version, params, profile=profile, exchange=exchange)
+                self.assertEqual(calls, 1)
+                self.assertNotIn("error", frame)
+                result = frame["result"]
+                self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+                check_schema(result["structuredContent"], tools.BY_NAME[OPTIONS]["outputSchema"])
+                return result
+
+            for profile in ("full", "core"):
+                with self.subTest(kind=kind, profile=profile), patch.object(mcp_modern, "__version__", "0.6.0+雪"):
+                    backend.return_value = fields
+                    full = await receive(MCP_MODERN_VERSION)
+                    exact = encoded_size(full)
+                    expected = result_envelope({"kind": kind, **deepcopy(fields)})
+                    if kind == "models":
+                        following = {**request["arguments"], "cursor": cursor}
+                        expected["next_reads"] = [{"tool": OPTIONS, "unit": "cursor", "arguments": following}]
+                    self.assertEqual(full["structuredContent"], expected)
+                    self.assertLess(result_size(expected), exact)
+                    with patch.object(mcp_modern, "RESULT_BUDGET", exact):
+                        self.assertEqual(await receive(MCP_MODERN_VERSION), full)
+                    with (patch.object(tools, "RESULT_BUDGET", exact - 1), patch.object(mcp, "RESULT_BUDGET", exact - 1),
+                          patch.object(mcp_modern, "RESULT_BUDGET", exact - 1)):
+                        legacy = await receive("2025-11-25")
+                        self.assertEqual(legacy["structuredContent"], expected)
+                        reply = await receive(MCP_MODERN_VERSION)
+                    self.assertLess(encoded_size(reply), exact)
+                    body = reply["structuredContent"]
+                    if path is None:
+                        self.assertTrue(reply["isError"])
+                        self.assertEqual(body["error"]["code"], "result_too_large")
+                        self.assertIn("permissions", body["error"]["next_steps"][0])
+                        continue
+                    row = expected["data"][0] if kind == "models" else expected["data"][0]["skills"][0]
+                    row["description"] = long[:256]
+                    expected.update(truncated=True, truncated_fields=[path], truncated_fields_more=False,
+                                    original_bytes=encoded_size(result_envelope(fields)))
+                    self.assertEqual(body, expected)
+                    if kind == "models":
+                        backend.return_value = {"data": [{"id": "next"}], "nextCursor": None}
+                        step, = body["next_reads"]
+                        last = await receive(MCP_MODERN_VERSION, {"name": step["tool"], "arguments": step["arguments"]})
+                        backend.assert_awaited_with(**args, cursor=cursor)
+                        self.assertNotIn("next_reads", last["structuredContent"])
 
 
 class OptionCliTest(ServiceHarness):

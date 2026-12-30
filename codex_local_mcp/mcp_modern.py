@@ -8,12 +8,25 @@ from .mcp_presentation import instructions_for
 from .profiles import ToolProfile, catalog_for
 from .results import CatalogResult
 from .security import BridgeError, redact
-from .tools import error_envelope, result_envelope, tool_result, encoded_size, RESULT_BUDGET
+from .tools import (OPTION_OPERATIONS, RESULT_BUDGET, encoded_size, error_envelope, render_options,
+                    result_envelope, tool_result)
 from .protocol_tasks import ProtocolTasks
 
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
 META_SERVER = "io.modelcontextprotocol/serverInfo"
+
+
+def _with_server_info(value):
+    return {**value, "_meta": {**value.get("_meta", {}), META_SERVER: {"name": "codex-local-mcp", "version": __version__}}}
+
+
+class _SizedResult(dict):
+    """Measure the final body once, including protocol metadata, before delivery."""
+
+    def __init__(self, value):
+        super().__init__(_with_server_info(value))
+        self.size = encoded_size(self)
 
 
 def has_tasks(capabilities):
@@ -28,11 +41,13 @@ class ModernMCP:
         self.auto_tasks = getattr(host, "task_mode", "auto") == "auto"
 
     async def result(self, request_id, value, *, catalog=False):
-        value = {**value, "_meta": {**value.get("_meta", {}), META_SERVER: {"name": "codex-local-mcp", "version": __version__}}}
         if catalog:
-            value = CatalogResult(value, MCP_MODERN_CATALOG_BUDGET, modern=True)
-        elif encoded_size(value) > RESULT_BUDGET:
-            raise BridgeError("MCP result exceeds the response budget; use ordinary paged tools", code="result_too_large")
+            value = CatalogResult(_with_server_info(value), MCP_MODERN_CATALOG_BUDGET, modern=True)
+        else:
+            if not isinstance(value, _SizedResult):
+                value = _SizedResult(value)
+            if value.size > RESULT_BUDGET:
+                raise BridgeError("MCP result exceeds the response budget; use ordinary paged tools", code="result_too_large")
         await self.host.result(request_id, value)
 
     async def error(self, request_id, code, error, **data):
@@ -120,7 +135,19 @@ class ModernMCP:
             if self.auto_tasks and has_tasks(capabilities) and ProtocolTasks.eligible(name, args):
                 return await self.tasks("create", {"name": name, "arguments": args})
             result = await rpc(self.config, self.profile.broker_method(name, args), name=name, args=args)
-            result = present_result(name, result, self.profile, args)
-            return {"resultType": "complete", **tool_result(redact(result_envelope(result)), structured=True)}
+
+            def complete(value):
+                shown = present_result(name, value, self.profile, args)
+                return {"resultType": "complete", **tool_result(redact(result_envelope(shown)), structured=True)}
+
+            if name in OPTION_OPERATIONS:
+                # The broker also serves negotiated clients. Only this adapter
+                # knows the exact size after adding resultType and server info.
+                def render(value):
+                    reply = _SizedResult(complete(value))
+                    return reply if reply.size <= RESULT_BUDGET else None
+
+                return render_options(name, result, render)
+            return complete(result)
 
         return await invoke_tool(self.config, self.profile, MCP_MODERN_VERSION, params, ensure_broker, execute)

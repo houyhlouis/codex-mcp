@@ -163,6 +163,29 @@ class ProviderExecutionTests(unittest.IsolatedAsyncioTestCase):
                 record[-1]["terminal"]["provider"] = "other"
                 self.assertFalse(gold.replay(*record)["completed"])
 
+    async def test_queue_requires_one_final_read_between_model_validation_and_start(self):
+        for arm in ("v05-full", "candidate-full"):
+            record, live = await exercise("DV-093", arm=arm)
+            self.assertTrue(live["completed"], live["unexpected_effects"])
+            native = record[2][0]["native"]
+            methods = [entry["method"] for entry in native]
+            index = methods.index("thread/queue/start") - 1
+            self.assertEqual(methods[index - 1:index + 1], ["model/list", "thread/queue/list"])
+            for mutation in ("missing", "before", "after", "duplicate", "foreign"):
+                with self.subTest(arm=arm, mutation=mutation):
+                    changed = copy.deepcopy(record)
+                    calls = changed[2][0]["native"]
+                    check = calls.pop(index)
+                    if mutation == "before":
+                        calls.insert(methods.index("config/read"), check)
+                    elif mutation == "after":
+                        calls.insert(index + 1, check)
+                    elif mutation == "duplicate":
+                        calls[index:index] = [check, check]
+                    elif mutation == "foreign":
+                        calls.insert(index, {**check, "threadId": "native-T2"})
+                    self.assertFalse(gold.replay(*changed)["completed"])
+
     async def test_model_pages_verify_opaque_links_and_native_offsets_on_every_arm(self):
         for arm in ("v04-full", "v05-full", "candidate-core"):
             with self.subTest(arm=arm), variant("RT-45", models=4) as cid:

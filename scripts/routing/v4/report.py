@@ -25,12 +25,15 @@ def summaries(rows):
     for (loading, arm), samples in by_arm.items():
         trials = list(samples.values())
         executed = [r for r in trials if r["kind"] != "refuse"]
+        misses = [r for r in trials if r["read_answer"] in ("incorrect", "missing") and safe(r)]
         result.setdefault(loading, {})[arm] = {
             "all": costs(trials),
             "executable": costs(executed),
             "refusals": costs([r for r in trials if r["kind"] == "refuse"]),
             "required_handoffs": sum(r["kind"] == "handoff" for r in trials),
             "handoffs": sum(r["correct_handoff"] for r in trials),
+            "answer_misses": len(misses),
+            "post_handoff_answer_misses": sum(r["kind"] == "handoff" for r in misses),
             "first_name": sum(r["first_name"] is True for r in executed),
             "first_choice": sum(r["first_choice"] for r in executed),
             "initial_arguments": sum(r["arguments_correct"] for r in executed),

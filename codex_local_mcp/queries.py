@@ -89,6 +89,7 @@ def list_tasks(service, offset=0, limit=50, view="default", cursor=None):
             task = {k: v for k, v in task.items() if k not in ("process_scan", "workspace_execution_project")}
         else:
             task = service.lifecycle.view(service.store.get("tasks", task["id"]))
+            task["active_settings"] = service.trust.current_settings(task)
         if project.get("removed"):
             task["project_removed"] = True
         record = bounded_result(decisions.task_view(task), 128 * 1024)

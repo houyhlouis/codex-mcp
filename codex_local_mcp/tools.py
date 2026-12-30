@@ -135,13 +135,22 @@ def tool_failure(exc, name, args):
     return failure
 
 
-def _option_result(name, result, args):
-    """Never shorten a selectable value or drop a row behind a native cursor."""
-    def fits(value):
-        return result_size(catalog_routes.present_result(name, value, ToolProfile.FULL, args)) <= RESULT_BUDGET
+OPTION_OPERATIONS = frozenset({"codex_models", "codex_skills", "codex_capabilities"})
 
-    if fits(result):
-        return result
+
+def _option_result(name, result, args):
+    def render(value):
+        shown = catalog_routes.present_result(name, value, ToolProfile.FULL, args)
+        return value if result_size(shown) <= RESULT_BUDGET else None
+
+    return render_options(name, result, render)
+
+
+def render_options(name, result, render):
+    """Render returns None on overflow. Never shorten a selection or drop a row behind a cursor."""
+    complete = render(result)
+    if complete is not None:
+        return complete
     omitted = []
 
     def brief(row, path):
@@ -163,8 +172,9 @@ def _option_result(name, result, args):
     if omitted:
         short = {**result, "data": data, "truncated": True, "truncated_fields": omitted[:100],
                  "truncated_fields_more": len(omitted) > 100, "original_bytes": encoded_size(result)}
-        if fits(short):
-            return short
+        rendered = render(short)
+        if rendered is not None:
+            return rendered
     raise BridgeError("Discovery exceeds the response budget. " + advice, code="result_too_large",
                       next_steps=[advice])
 
@@ -198,7 +208,7 @@ async def dispatch(service, name, values, *, human=False, guard=None, native_dis
         pending = OPERATIONS[name].identity == PENDING
         identity = {"pending_request_id" if pending else "operation_id": args["request_id"], "request_id_kind": "pending_request" if pending else "operation"}
     result = result_envelope(result, **identity)
-    if name in ("codex_models", "codex_skills", "codex_capabilities"):
+    if name in OPTION_OPERATIONS:
         return _option_result(name, result, args)
     # These owners have already committed a position to the returned rows.
     # Never truncate an opaque token or remove a row after that decision.

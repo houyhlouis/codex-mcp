@@ -5,13 +5,13 @@
 大多数人只需按 [README](../README.zh-CN.md#安装) 中的分步指南安装。本页介绍其他选项。
 
 <!-- release-status:start -->
-- 本检出目录包含版本 `0.6.0`（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 本检出目录包含版本 `0.6.0` 的带日期源码快照（定稿于 `2026-12-30`），GitHub 发布仍待完成。
 - 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
 - `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
 - `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
-- `0.6.0` 的受控模型路由尚无定论，未运行付费研究。
-- `0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
-- `0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。
+- 源码定稿时，`0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- 源码定稿时，`0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- 源码定稿时，`0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。后续证据请查阅独立的发布记录。
 <!-- release-status:end -->
 
 停留在 `v0.5.0` 的用户请使用 `git clone --branch v0.5.0 https://github.com/houyhlouis/codex-mcp.git` 获取代码，[`v0.5.0` 中文 README](https://github.com/houyhlouis/codex-mcp/blob/v0.5.0/README.zh-CN.md) 仅用于参考该版本的专用命令，发布状态请以所链接的发布页为准，因为该标签内的 README 可能包含过时的标签与示例。版本 `0.5.0` 使用带 `kind: "models"` 的 `codex_options`。
@@ -351,7 +351,7 @@ python3 server.py --config FILE prune --older-than 30d --json
 1. 确认备份 JSON 报告的 `integrity_check` 为 `ok`，并完好保留原始备份。
 2. 停止旧版 broker 后，审阅离线的 `prune --older-than 30d --json` 预览。演练期间不要应用清理，也不要执行任何破坏性命令。
 3. 将备份副本作为 `state.sqlite3` 放入全新的私有临时状态目录，并准备一份仅指向该临时状态目录的独立受信任配置文件。
-4. 使用原有兼容版本运行 `python3 server.py --config COPY_CONFIG doctor --json`（不要加 `--start-broker`），核验数据库完整性（含受保护状态）并查看 `facts.database.retention_blockers`。
+4. 使用与原安装匹配的原有二进制文件运行 `python3 server.py --config COPY_CONFIG doctor --json`（不要加 `--start-broker`），在该一次性副本上核验数据库完整性（含受保护状态），切勿用新版本打开在线旧数据库。仅 `0.6.0` 及更新版本提供 `facts.database.retention_blockers`，请勿要求 `0.5.0` 或更早版本返回该字段。
 
 切勿在克隆数据库上启动工作、重放操作效果或执行 `prune`。本演练仅涵盖 SQLite，已附加图片、原生历史与项目文件均独立存放，复制后的数据库中的图片路径仍可能指向原始文件。
 
@@ -359,7 +359,7 @@ python3 server.py --config FILE prune --older-than 30d --json
 
 从 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)（发布于 `2026-12-27`，提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`）升级到已审核的 `0.6.0` 检出时，请按以下步骤操作（`v0.4.0` 用户须先排空旧会话并经由标记的 `v0.5.0` 检出迁移）。
 
-1. 使用 `python scripts/migration_preview.py --config PATH` 离线盘点工具集与允许列表（预览 JSON 如 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`，支持 `0.4.0` `full`/`core` 或 `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`，运行 `python scripts/migration_preview.py --check` 可校验 `scripts/migration-v0.6.0.json`）。该脚本不会应用任何修改或授予任何权限，并会标记需要显式重新授权或可靠的按选择器限制的宽泛映射。暂停新任务受理，处理活跃审核或记录其待处理请求 ID，保存经核验的[私有备份](#备份与清理)，使用 Git 时先运行 `git status`，再用原有配置停止旧版 broker。如果客户端使用了配置文件，请为 `backup` 和 `stop` 传入同一份 `--config FILE`。继续保持存储结构版本 11，不迁移用户同意状态。
+1. 先准备一份独立的已审核 `0.6.0` 检出或源码副本，并在其中运行离线预览（`0.5.0` 和 `0.4.0` 不包含该脚本），执行 `python scripts/migration_preview.py --config PATH`（预览 JSON 如 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`，支持 `0.4.0` `full`/`core` 或 `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`，运行 `python scripts/migration_preview.py --check` 可校验 `scripts/migration-v0.6.0.json`）。该脚本仅读取独立的 JSON 允许列表，不修改在线状态、不应用任何修改、不授予任何权限，并会标记需要显式重新授权或可靠的按选择器限制的宽泛映射。暂停新任务受理并处理活跃审核或记录其待处理请求 ID，随后回到原始安装目录并使用其原有配置保存经核验的[私有备份](#备份与清理)，使用 Git 时先运行 `git status`，再在替换文件前停止旧版 broker。继续保持存储结构版本 11，不迁移用户同意状态，也不存在静默授权或降级。下方示例适用于原始安装目录的默认配置，使用自定义配置文件时请在 `backup` 和 `stop` 之前均加上相同的原有 `--config FILE`。
 
    ```bash
    cd codex-mcp
@@ -394,6 +394,8 @@ python3 server.py --config FILE prune --older-than 30d --json
 升级前 `0.4` broker 保留的原始原生子代理游标必须重新开始发现，当前调用方使用单一的 `nextCursor` 到 `cursor` 序列，并保持 `limit`、父任务和归档筛选条件不变。回滚时须使用与原始备份匹配的旧版二进制文件和原配置恢复经校验的原始备份。切勿假设旧版读取器可以打开新版状态，恢复旧备份会丢失备份之后产生的变更。活动句柄可能过期，过期或未核验的表单须经全新的人工审核，变更操作绝不会自动重放。
 
 将历史 `v0.4-full` `codex_sessions` 导入（`action: "import"`）迁移至 `codex_import` 时，即使仅涉及选择器变更，也必须就新增可用的访问权限和审核方选择执行显式作用域审阅。旧版 `v0.4` 客户端的带键重试须保持相同的逻辑操作、标识以及全部适用参数，仅移除已知会被忽略的旧兄弟分支默认值（例如 `codex_queue` `action: "add"` 上的 `limit` `50`），并按文档完成提示与分页字段重命名。切勿重试已变更或结果不确定的工作，务必先检查状态。
+
+在 `0.5.0` 的 `full` 和 `core` 上，`codex_options` `kind: "models"` 仅接受 `cursor` 和 `limit`，而 `0.6.0` 还允许在该选择器上传入 `task_id` 以查看已保存任务所用的不同提供方。离线预览会针对整名授权和仅限 `models` 的选择器同时标记此作用域，要求审阅并重新授权。若要保留此前获批的仅限 broker 默认提供方的限制，请省略 `task_id` 并在客户端强制执行该限制，因为仅靠工具名或选择器已无法限制它。批准此前允许的默认项不会授予新的提供方访问权限，也不会自动应用或授予任何权限。
 
 如果从 `0.3.0` 或更早版本升级，也请在启动新版 broker 前缩小范围过宽的[工具链路径](configuration.zh-CN.md#工具链路径)。
 

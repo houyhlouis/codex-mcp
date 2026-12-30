@@ -167,6 +167,11 @@ def manifest():
             require(current == {**expected, "profiles": profiles}, "Public selector, profile or default drift")
             short = name.removeprefix("codex_")
             key = short, selected
+            if key == ("options", "models"):
+                current["scope_review"] = (
+                    "A saved task's provider can differ from the broker default. Explicitly reauthorize "
+                    "access to that provider or require the client to omit task_id for models."
+                )
             cursor = CURSORS.get(key)
             aliases = []
             broker, selector = choice.target or (name, selected)

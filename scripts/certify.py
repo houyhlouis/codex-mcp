@@ -1,14 +1,16 @@
-"""Offline certification of the two private evaluation gates for the retained 0.6.0 repair.
+"""Offline certification of measurements and private evaluations for the retained 0.6.0 repair.
 
-Keep the plan, records, approvals, v4 journals, holdout and review.json outside
-the checkout. The independent reviewer supplies the original review digest.
+Keep the original measurements directory, plan, records, approvals, v4 journals,
+holdout and review.json outside the checkout. The independent reviewer supplies
+the original review digest and pins measurements/summary.json as performance_sha256.
 Only a successful replay emits a portable certificate. Protect its approved
 digest separately for both release jobs. Neither digest authenticates its own
 source. Reviewers must verify authorship, approvals and provider billing.
 
 python -m scripts.certify status [ARTIFACTS]
 python -m scripts.certify subject DRAFT_REGISTRATION
-python -m scripts.certify replay ARTIFACTS PRIVATE --wheel WHEEL --review-sha256 HEX --out CERTIFICATE
+python -m scripts.certify replay ARTIFACTS PRIVATE --baseline V050 --codex CODEX [--counter PYTHON]
+    --wheel WHEEL --review-sha256 HEX --out CERTIFICATE
 python -m scripts.certify verify ARTIFACTS CERTIFICATE --sha256 HEX
 """
 
@@ -19,7 +21,7 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-from scripts import release_artifacts
+from scripts import check_measurements, release_artifacts
 from scripts.quality import plan, public, records
 from scripts.quality.scores import ROOT, canonical, digest, parse, read, require, write
 from scripts.routing.v4 import design, study
@@ -58,14 +60,27 @@ def _pins(values, keys):
 def _review(private, pin, artifacts):
     require(design.sha(pin), "Missing independently archived review digest")
     review = read(_private(private / "review.json"), pin)
-    require(review.keys() == {"format", "artifacts_sha256", "quality", *PHASES}
+    require(review.keys() == {"format", "artifacts_sha256", "performance_sha256", "quality", *PHASES}
             and type(review["format"]) is int and review["format"] == 1
-            and review["artifacts_sha256"] == artifacts, "Wrong release inventory")
+            and review["artifacts_sha256"] == artifacts and design.sha(review["performance_sha256"]),
+            "Wrong release inventory")
     _pins(review["quality"], QUALITY)
     for phase in PHASES:
         _pins(review[phase], ROUTING)
     require(set(review["pilot"].values()).isdisjoint(review["formal"].values()), "Reused pilot evidence")
     return review
+
+
+def _performance(artifacts, private, review, identity, baseline, codex, counter):
+    """Recompute the local checks from raw observations. Only the operator supplies executable paths."""
+    pin = review["performance_sha256"]
+    result = check_measurements.execute(argparse.Namespace(
+        command="verify", artifacts=artifacts, directory=_private(private / "measurements"), sha256=pin,
+        baseline=baseline, codex=codex, counter=counter))
+    require(result["status"] == "passed" and result["failures"] == [] and result["summary_sha256"] == pin
+            and result["artifacts_sha256"] == review["artifacts_sha256"]
+            and all(result[k] == identity[k] for k in ("revision", "tree"))
+            and all(result[k] == v for k, v in check_measurements.SCOPE.items()), "Measurement gate remains open")
 
 
 def subject(registration):
@@ -194,7 +209,7 @@ def _routing(private, review, identity):
 
 def _certificate(identity, hashes):
     """The portable schema has no free-text fields, settings, paths or links."""
-    _pins(hashes, {"review_sha256", "quality_settings_sha256", "routing_settings_sha256",
+    _pins(hashes, {"review_sha256", "performance_sha256", "quality_settings_sha256", "routing_settings_sha256",
                    "plan_sha256", "records_sha256", *(phase + "_" + name for phase in PHASES for name in ROUTING)})
     files = ("source_sha256", "wheel_sha256", "sdist_sha256", "manifest_sha256")
     require(identity["version"] == public.RELEASE and identity["profiles"].keys() == {"full", "core"}
@@ -206,11 +221,13 @@ def _certificate(identity, hashes):
             "artifacts_sha256": digest(canonical(identity)), "hashes": hashes}
 
 
-def replay(artifacts, private, wheel, review_sha256):
+def replay(artifacts, private, wheel, review_sha256, *, baseline, codex, counter=None):
     with _gate("artifact_verification"):
         identity = release_artifacts.verify(artifacts)
     with _gate("private_review"):
         review = _review(_private(private), review_sha256, digest(canonical(identity)))
+    with _gate("performance_replay"):
+        _performance(artifacts, private, review, identity, baseline, codex, counter)
     with _gate("quality_plan_or_approval"):
         quality = _quality(private / "quality", wheel, review, identity)
     with _gate("routing_pilot_or_formal_replay"):
@@ -218,6 +235,7 @@ def replay(artifacts, private, wheel, review_sha256):
     with _gate("release_changed_during_replay"):
         require(release_artifacts.verify(artifacts) == identity, "Changed release")
         return _certificate(identity, {
+            "performance_sha256": review["performance_sha256"],
             "review_sha256": review_sha256, "quality_settings_sha256": quality, "routing_settings_sha256": routing,
             "plan_sha256": review["quality"]["plan_sha256"], "records_sha256": review["quality"]["records_sha256"],
             **{phase + "_" + name: review[phase][name] for phase in PHASES for name in ROUTING},
@@ -240,7 +258,8 @@ def execute(args):
         with _gate("draft_registration"):
             return {"subject_sha256": subject(read(_private(args.draft)))}
     if args.command == "replay":
-        result = replay(args.artifacts, args.private, args.wheel, args.review_sha256)
+        result = replay(args.artifacts, args.private, args.wheel, args.review_sha256,
+                        baseline=args.baseline, codex=args.codex, counter=args.counter)
         with _gate("certificate_output"):
             return {**result, "certificate_sha256": write(args.out, result)}
     with _gate("artifact_verification"):
@@ -265,6 +284,9 @@ def main(argv=None):
     issue = commands.add_parser("replay")
     issue.add_argument("artifacts", type=Path)
     issue.add_argument("private", type=Path)
+    issue.add_argument("--baseline", type=Path, required=True)
+    issue.add_argument("--codex", type=Path, required=True)
+    issue.add_argument("--counter", type=Path)
     issue.add_argument("--wheel", type=Path, required=True)
     issue.add_argument("--review-sha256", required=True)
     issue.add_argument("--out", type=Path, required=True)

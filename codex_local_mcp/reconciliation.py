@@ -11,7 +11,7 @@ from typing import Literal
 
 from .catalog_routes import step
 from .evidence import message_projection
-from .execution_recovery import Recovery
+from .execution_recovery import Recovery, UnresolvedHead
 from .history_text import hidden
 from .lifecycle import TERMINAL
 from .security import BridgeError, redact
@@ -452,7 +452,7 @@ def merge_native_item(store, task, known, item, unknown):
     if previous and previous[1].get("method") == "item/completed":
         if projection_item(previous[0]) != item:
             unknown.append("journal_native_disagreement")
-        if item.get("phase") != "final_answer" or previous[0].get("phase") not in ("commentary", "partial_answer"):
+        if not native_turns.supersedes_progress(previous[0].get("phase"), item):
             return False
     if previous and item["type"] == "commandExecution" and (previous[0].get("exitCode") is not None or previous[0].get("status") in ("completed", "failed", "declined")):
         if item.get("exitCode") not in (None, previous[0].get("exitCode")):
@@ -470,8 +470,15 @@ async def reconcile(service, task_id, *, failure=None):
     generation = service.backend.generation
     native = dict(service.native_observations.get(task_id) or {})
     binding_report = native.pop("execution_recovery", None)
+    older = None
     if failure is not None:
         binding_report = (getattr(failure, "details", None) or {}).get("execution_recovery")
+        if isinstance(failure, UnresolvedHead):
+            bound = failure.recovery
+            binding_report = {**binding_report, "checkpoint": bound.checkpoint}
+            if (bound.turns and bound.access.task_id == task_id and head.get("turn_id") == failure.ids["turn_id"]
+                    and bound.current()):
+                older = bound
     unknown, native_items, recent_messages = [], [], []
     partial, recent_skipped, summary_verified = False, False, False
     if failure is not None:
@@ -523,8 +530,8 @@ async def reconcile(service, task_id, *, failure=None):
                     kind = item.get("type")
                     if kind in ("commandExecution", "fileChange", "agentMessage") and item.get("id"):
                         previous = known.get(item["id"])
-                        final = (entry["method"] == "bridge/recovered_item" and item.get("phase") == "final_answer"
-                                 and previous and previous[0].get("phase") in ("commentary", "partial_answer"))
+                        final = (entry["method"] == "bridge/recovered_item" and previous
+                                 and native_turns.supersedes_progress(previous[0].get("phase"), item))
                         if previous and previous[1].get("method") == "item/completed" and entry["method"] != "item/completed" and not final:
                             continue
                         if previous and entry["method"] == "item/started" and previous[0].get("status") in ("completed", "failed", "declined"):
@@ -578,7 +585,7 @@ async def reconcile(service, task_id, *, failure=None):
             # projection reads must still distinguish progress from an answer.
             newest = next((item for item in chain(recent_messages, reversed(native_items))
                            if item["type"] == "agentMessage"), {})
-            provisional |= newest.get("phase") in ("commentary", "partial_answer")
+            provisional |= bool(newest) and (not newest.get("text") or newest.get("phase") not in (None, "final_answer"))
             if provisional or not summary_verified or (native_summary is None and (summaries or current.get("summary"))):
                 unknown.append("summary_may_be_stale")
             fields.update(commands=list(commands.values())[-100:], files=sorted(files)[:200])
@@ -591,6 +598,10 @@ async def reconcile(service, task_id, *, failure=None):
                 service.lifecycle.gap(task_id, "reconciliation_partial")
             rebuilt = True
         else:
+            if older:
+                # A conflicting bound head retains its projection and claims.
+                # Publish independently verified earlier rows with the report.
+                older.apply(before=older.ledger[current["turn_id"]].ordinal)
             unknown.append("projection_not_rebuilt")
         latest = service.store.task_head(task_id)
         data = {"native": native or None, "unknown": unknown,

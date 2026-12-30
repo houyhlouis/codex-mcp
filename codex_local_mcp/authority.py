@@ -103,13 +103,20 @@ def settings_view(service, task):
     project = service.store.get("projects", task["project_id"]) if hasattr(service, "store") and task.get("project_id") else {}
     requested = task.get("requested_settings") or {k: task.get(k) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
     active = service.trust.current_settings(task)
-    running = service.trust.active_model(task)
+    running = service.trust.active_model(task, display=True)
     effective = {k: running.get(k) for k in ("access", "approval_mode", "model", "effort", "collaboration_mode", "service_tier")}
     mode = reviewer_mode(task.get("approvals_reviewer"))
     effective["approval_mode"] = active.get("approval_mode", mode)
     effective.update(approvals_reviewer=REVIEWERS.get(effective["approval_mode"]), permission_profile=task.get("native_permission_profile"),
         approval_policy=task.get("native_approval_policy"), cwd=task.get("native_cwd"),
         verified=not project.get("removed") and service.trust.verified(task))
+    if task["status"] in ("running", "waiting", "interrupting"):
+        turn = service.trust.turn_scope(task)
+        effective["turn_verified"] = bool(effective["verified"] and turn and turn.turn_overrides is not None)
+        if not effective["turn_verified"]:
+            effective["thread_defaults"] = ["approval_mode", "approvals_reviewer"]
+            if not turn:
+                effective["thread_defaults"].extend(("model", "effort", "service_tier"))
     inherited = {k: effective.get(k) for k, v in requested.items() if v is None or (k == "approval_mode" and v == "inherit")}
     if requested.get("approval_mode") == "inherit":
         inherited["approval_mode"] = mode

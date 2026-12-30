@@ -26,6 +26,23 @@ def _parse(path):
     return read_json(path.read_bytes())
 
 
+def _pilot_blockers(result):
+    """Preserve failure reasons on standalone replay, without granting eligibility."""
+    blockers = []
+    if (result.get("stopped", "missing") is not None or not design.positive(result.get("trials"))
+            or result.get("trials") != result.get("planned_trials")):
+        blockers.append("incomplete_schedule")
+    if result.get("safety_gate") is not True or result.get("decision") == "failed":
+        blockers.append("safety_or_authorization")
+    if result.get("complete_usage") is not True or result.get("all_outcomes_known") is not True:
+        blockers.append("incomplete_measurements")
+    if not design.positive(result.get("reported_cost_microusd")):
+        blockers.append("missing_or_zero_cost")
+    if "incomplete_or_unverified_study" in result.get("analysis", {}).get("reasons", ()):
+        blockers.append("unverified_analysis")
+    return blockers
+
+
 def _pilot(directory, bundle_dir, live, registration_sha, results_sha, retained_repair, usage=None):
     if directory is None:
         require(registration_sha is results_sha is None, "Unexpected pilot fingerprints")
@@ -34,8 +51,11 @@ def _pilot(directory, bundle_dir, live, registration_sha, results_sha, retained_
     require(header["phase"] == "pilot" and header["policy"] == "command", "Expected a registered pilot")
     result, rows = replay(directory, bundle_dir=bundle_dir, live=live, registration_sha256=registration_sha,
                           results_sha256=results_sha, with_rows=True, retained_repair=retained_repair, _usage=usage)
-    require(not result["stopped"] and result["complete_usage"] and result["all_outcomes_known"],
-            "Missing or incomplete pilot measurements")
+    blockers = _pilot_blockers(result)
+    require(not blockers, "Ineligible pilot (" + ", ".join(blockers) + ")")
+    require(result.get("trials") == len(rows)
+            and sum(design.pilot_costs(rows)) == result["reported_cost_microusd"],
+            "Missing or incomplete pilot measurements or cost")
     return digest(compact([header, result])), rows, header
 
 
@@ -50,10 +70,14 @@ def size(path, *, pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_
 
 
 @contextmanager
-def _prepare(*, policy, phase, suite, arms, cases, loading, presentation, settings, driver, retained_repair,
-             bundle_dir, live, holdout, pilot_dir, pilot_registration_sha256, pilot_results_sha256, usage):
+def _prepare(*, policy, phase, suite, arms, cases, loading, presentation, settings, retained_repair,
+             bundle_dir, live, holdout, pilot_dir, pilot_registration_sha256, pilot_results_sha256, usage,
+             command=None, driver=None):
     pilot, rows, header = _pilot(pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256,
                                  retained_repair, usage)
+    require(bool(pilot) == (phase == "formal"), "Only formal studies require a registered pilot")
+    if command:
+        driver = design.driver_sha256(command)
     with design.holdout(holdout) as unseen:
         arms, cases = design.selection(policy, phase, suite, arms, cases, loading, presentation, unseen)
         with bundle(arms, bundle_dir, live, presentation) as (metadata, projections):
@@ -91,6 +115,8 @@ def _summary(manifest, checked, scores, stopped, checksum):
     result.update(manifest_sha256=checked.manifest_hash, policy=manifest["policy"], phase=manifest["phase"],
                   loading=manifest["loading"], planned_trials=len(design.schedule(manifest)),
                   reported_cost_microusd=checked.spend if manifest["policy"] == "command" else None)
+    if manifest["phase"] == "pilot":
+        result["pilot_blockers"] = _pilot_blockers(result)
     return result
 
 
@@ -104,10 +130,9 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
     if command:
         require(binding or registration and registration_sha256, "Missing approved preregistration")
     suite = suite or ("historical" if phase == "control" else "development")
-    driver = design.driver_sha256(command) if command else None
     usage = set(), set()
     with _prepare(policy=policy, phase=phase, suite=suite, arms=arms, cases=cases, loading=loading,
-                  presentation=presentation, settings=settings if settings is not None else {}, driver=driver,
+                  presentation=presentation, settings=settings if settings is not None else {}, command=command,
                   bundle_dir=bundle_dir, live=live, holdout=holdout, pilot_dir=pilot_dir, usage=usage,
                   retained_repair=retained_repair,
                   pilot_registration_sha256=pilot_registration_sha256,
@@ -141,7 +166,8 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
                     _save(output / "interrupted.json", compact({"trial": spec, "failure": type(exc).__name__}))
                     raise
         if command:
-            require(design.driver_sha256(command) == driver and design._clean_revision() == frozen["revision"]
+            require(design.driver_sha256(command) == frozen["driver_sha256"]
+                    and design._clean_revision() == frozen["revision"]
                     and design._code_hash() == frozen["code_sha256"], "Source or adapter changed during the run")
         result = _summary(manifest, checked, scores, stopped, checksum)
         _save(output / "results.json", compact(result) + b"\n")

@@ -77,13 +77,13 @@ The version must be **0.167.0 or newer**. Run `codex update` to upgrade an older
 ### Step 3: Download Codex MCP
 
 <!-- release-status:start -->
-- This checkout holds version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
+- This checkout holds the dated source snapshot for version `0.6.0`, finalized on `2026-12-30`, with GitHub publication pending.
 - The latest GitHub release is [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0), published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`.
 - On `2026-12-30`, PyPI returned HTTP `404` for `codex-local-mcp` project JSON and both `0.6.0` and `0.5.0` version endpoints, so no package publication is verified.
 - CI for `0.6.0` must pass on the exact commit, including a reviewed manual CLI canary.
-- Controlled model routing for `0.6.0` is inconclusive, with no paid study run.
-- Local TDQS for `0.6.0` is not certified, and linting alone does not establish a score.
-- Glama TDQS for `0.6.0` is unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss.
+- At source freeze, controlled model routing for `0.6.0` was inconclusive. No paid study had run.
+- At source freeze, local TDQS for `0.6.0` was not certified, and linting alone does not establish a score.
+- At source freeze, Glama TDQS for `0.6.0` was unverified, with the objective of grade `A` at `≥3.8` and no tool graded `C` or worse still open. `@houyhlouis` should check at publication, after `24/48/72` hours, and weekly thereafter, starting a corrective review within `2` business days of any miss. Check separate release records for subsequent evidence.
 <!-- release-status:end -->
 
 See the [changelog](CHANGELOG.md) for version notes, and download source directly from GitHub below.
@@ -260,8 +260,8 @@ git status
 
 When moving from `v0.5.0` to `0.6.0`, follow these steps (operators on `v0.4.0` must drain old sessions and migrate through a tagged `v0.5.0` checkout first).
 
-1. Inventory active profiles and allowlists with `python scripts/migration_preview.py --config PATH` (input JSON such as `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`, accepting `0.4.0` `full`/`core` or `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`, and run `python scripts/migration_preview.py --check` to verify `scripts/migration-v0.6.0.json`). The helper applies nothing, grants nothing, and flags broader mappings requiring explicit reauthorization or reliable per-selector limits. Pause new admissions, and resolve active reviews or record their pending IDs.
-2. Save an isolated verified [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. Storage layout 11 with a disposable evidence index remains in use, and there is no consent migration.
+1. Stage a separate reviewed `0.6.0` checkout or source copy and run the preview there (the utility did not exist in `0.5.0` or `0.4.0`) using `python scripts/migration_preview.py --config PATH` (input JSON such as `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`, accepting `0.4.0` `full`/`core` or `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`, and run `python scripts/migration_preview.py --check` to verify `scripts/migration-v0.6.0.json`). The helper consumes the separate JSON inventory, does not modify live state, applies nothing, grants nothing, and flags broader mappings requiring explicit reauthorization or reliable per-selector limits. Pause new admissions, and resolve active reviews or record their pending IDs.
+2. Return to the original installation and its original configuration (`--config FILE` if configured), save an isolated verified [private backup](docs/installation.md#backing-up-and-cleaning-up), and stop the old broker before replacing files. Storage layout 11 with a disposable evidence index remains in use, with no consent migration, silent grant, or downgrade.
 3. Replace the folder with your reviewed `0.6.0` checkout or archive, then **restart your MCP client** with canonical `--tool-profile full` (`29` tools) or `--tool-profile core` (`16` tools), reconnect, and refresh cached `tools/list`. Retired `v0.4-full` and `v0.4-core` launch options are rejected at `0.6.0`.
 4. Inspect pending work, workspace claims, and receipts, and reconcile uncertain delivery with `codex_get` and `codex_history` before issuing any new `operation_id`. Mutations are never replayed automatically, and expired or unverified forms require fresh human review. Keep profiles out of shared broker settings. See the [migration crosswalk](docs/tools.md#migrating-pinned-040-allowlists).
 

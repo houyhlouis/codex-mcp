@@ -198,6 +198,193 @@ class AuditReservationTest(AuditNativeHarness):
                 and self.store.task_head(task_id)["status"] == "completed"), 5)
         return turn_id
 
+    async def test_r3_first_verified_head_survives_recovery_without_queue_notice(self):
+        await self.check_start_during_recovery("thread/queue/list", notify=False)
+
+    async def test_r3_auto_start_during_recovered_history_lookup_cannot_advance_the_head(self):
+        await self.check_start_during_recovery("thread/turns/list", notify=True)
+
+    async def test_r3_verified_uncertain_owner_pins_before_rechecking_its_model(self):
+        await self.check_start_during_recovery("model/list", notify=False, loaded=True)
+
+    async def test_r3_verified_uncertain_owner_can_start_an_unchanged_head(self):
+        task_id, a, b = await self.reordered_queue()
+        self.service.lifecycle.uncertain(task_id)
+        await self.queue(task_id, "start", "unchanged")
+        await self.until(task_id, ("completed",))
+        self.assertEqual([m["params"]["queuedSubmissionId"] for m in self.outbound("thread/queue/start")], [b])
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a)])
+        self.assert_usage(task_id, 2, 1)
+
+    async def check_start_during_recovery(self, method, *, notify, loaded=False):
+        task_id, a, b = await self.reordered_queue()
+        if loaded:
+            self.service.lifecycle.uncertain(task_id)
+        else:
+            await self.reopen()
+        gate = self.gate_call("recovery-head", method)
+        starting = asyncio.create_task(self.queue(task_id, "start", "raced"))
+        try:
+            await gate.wait()
+            self.assertTrue(self.service.trust.verified(self.service.task(task_id)))
+            await self.native_turn(task_id, b)
+            if notify:
+                await self.service.on_message({"method": "thread/queue/changed",
+                    "params": {"threadId": self.service.task(task_id)["thread_id"]}})
+        finally:
+            gate.release.set()
+        with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+            await asyncio.wait_for(starting, 5)
+        # Recovery did send a thread/resume, but no second start may be attempted.
+        self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("state_conflict", True))
+        self.assertEqual([m["params"]["queuedSubmissionId"] for m in self.outbound("thread/queue/start")], [b])
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a)])
+        self.assert_usage(task_id, 2, 1)
+        await self.reopen()
+        with self.assertRaisesRegex(BridgeError, "queued_id") as replay:
+            await self.queue(task_id, "start", "raced")
+        self.assertEqual((replay.exception.code, replay.exception.uncertain), ("state_conflict", True))
+        self.assertEqual(self.service.backend.frames, [])
+        await self.queue(task_id, "start", "fresh-A", queued_id=a)
+        await self.until(task_id, ("completed",))
+        self.assert_usage(task_id, 3, 0)
+
+    async def test_r3_consumption_during_model_selection_settles_the_missing_entry(self):
+        await self.check_consumed_entry("model/list", before=False)
+
+    async def test_r3_consumption_before_explicit_selection_settles_the_missing_entry(self):
+        await self.check_consumed_entry("thread/queue/list", before=True)
+
+    async def check_consumed_entry(self, method, *, before):
+        task_id, a, b = await self.reordered_queue()
+        gate = self.gate_call("consumed", method, before=before)
+        starting = asyncio.create_task(self.queue(task_id, "start", "raced", queued_id=b))
+        try:
+            await gate.wait()
+            await self.native_turn(task_id, b)
+        finally:
+            gate.release.set()
+        with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+            await asyncio.wait_for(starting, 5)
+        self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("state_conflict", False))
+        self.assertEqual([m["params"]["queuedSubmissionId"] for m in self.outbound("thread/queue/start")], [b])
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a)])
+        self.assert_usage(task_id, 2, 1)
+
+    async def test_r3_reorder_during_model_selection_cannot_start_the_old_head(self):
+        task_id, a, b = await self.reordered_queue()
+        thread = self.service.task(task_id)["thread_id"]
+        gate = self.gate_call("model", "model/list")
+        starting = asyncio.create_task(self.queue(task_id, "start", "raced"))
+        try:
+            await gate.wait()
+            await self.service.backend.call("thread/queue/reorder", {"threadId": thread, "queuedSubmissionIds": [a, b]})
+            await self.service.on_message({"method": "thread/queue/changed", "params": {"threadId": thread}})
+        finally:
+            gate.release.set()
+        with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+            await asyncio.wait_for(starting, 5)
+        self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("state_conflict", False))
+        self.assertEqual(self.outbound("thread/queue/start"), [])
+        self.assert_usage(task_id, 1, 2)
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a), ("B", "queued", 1, b)])
+        await self.queue(task_id, "start", "fresh-B", queued_id=b)
+        await self.until(task_id, ("completed",))
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a)])
+        self.assert_usage(task_id, 2, 1)
+
+    async def test_r3_queue_notice_while_waiting_for_writer_returns_the_exact_loan(self):
+        await self.check_waiting_writer(regrant=False)
+
+    async def test_r3_replacing_the_grant_cannot_reset_the_writers_queue_revision(self):
+        await self.check_waiting_writer(regrant=True)
+
+    async def check_waiting_writer(self, *, regrant):
+        task_id, a, b = await self.reordered_queue()
+        thread = self.service.task(task_id)["thread_id"]
+        backend = self.service.backend
+        capture, waiting = backend.write_guard, asyncio.Event()
+        def write_guard(message):
+            guard = capture(message)
+            if message.get("method") == "thread/queue/start":
+                waiting.set()
+            return guard
+        gate = self.gate_call("before-write", "thread/queue/start", before=True)
+        starting = asyncio.create_task(self.queue(task_id, "start", "raced", queued_id=b))
+        await gate.wait()
+        with patch.object(backend, "write_guard", write_guard):
+            async with backend.write_lock:
+                gate.release.set()
+                await asyncio.wait_for(waiting.wait(), 5)
+                # Ingress invalidates the selection even before the event worker can update the task.
+                notice = {"method": "thread/queue/changed", "params": {"threadId": thread}}
+                self.service.trust.on_ingress(notice)
+                self.service.trust.discard(notice)
+                if regrant:
+                    self.service.trust.grant(self.service.task(task_id))
+                    self.assertEqual(self.service.trust.live[thread].queue_revision, 0)
+        with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+            await asyncio.wait_for(starting, 5)
+        self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("state_conflict", False))
+        with self.assertRaises(BridgeError) as replay:
+            await self.queue(task_id, "start", "raced", queued_id=b)
+        self.assertEqual(replay.exception.as_dict(), refusal.exception.as_dict())
+        self.assertEqual(self.outbound("thread/queue/start"), [])
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM resource_reservations WHERE queue_owner IS NOT NULL").fetchone())
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a), ("B", "queued", 1, b)])
+        self.assert_usage(task_id, 1, 2)
+        await self.queue(task_id, "start", "fresh-B", queued_id=b)
+        await self.until(task_id, ("completed",))
+        self.assert_usage(task_id, 2, 1)
+
+    async def test_r3_same_id_text_edit_without_notice_cannot_reuse_a_selection(self):
+        task_id, a, b = await self.reordered_queue()
+        thread = self.service.task(task_id)["thread_id"]
+        gate = self.gate_call("model", "model/list")
+        starting = asyncio.create_task(self.queue(task_id, "start", "raced", queued_id=b))
+        try:
+            await gate.wait()
+            await self.service.backend.call("thread/queue/update", {"threadId": thread, "queuedSubmissionId": b,
+                "input": [{"type": "text", "text": "different text", "text_elements": []}]})
+        finally:
+            gate.release.set()
+        with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+            await asyncio.wait_for(starting, 5)
+        self.assertFalse(refusal.exception.uncertain)
+        self.assertEqual(self.outbound("thread/queue/start"), [])
+        self.assert_usage(task_id, 1, 2)
+        await self.queue(task_id, "start", "fresh-B", queued_id=b)
+        done = await self.until(task_id, ("completed",))
+        self.assertEqual(done["summary"], "Fixture summary: different text")
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a)])
+        self.assert_usage(task_id, 2, 1)
+
+    async def test_r3_account_change_at_writer_releases_only_the_unsent_control(self):
+        task_id, a, b = await self.reordered_queue()
+        gate = self.gate_call("writer", "thread/queue/start", before=True)
+        starting = asyncio.create_task(self.queue(task_id, "start", "raced"))
+        try:
+            await gate.wait()
+            self.assertTrue(self.service.task(task_id)["turn_start"])
+            await self.service.on_message({"method": "account/updated", "params": {}})
+        finally:
+            gate.release.set()
+        with self.assertRaises(BridgeError) as refusal:
+            await asyncio.wait_for(starting, 5)
+        self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("scope_unverified", False))
+        task = self.service.task(task_id)
+        self.assertEqual(task["status"], "needs_resume")
+        self.assertIsNone(task["turn_start"])
+        self.assertFalse(self.service.trust.verified(task))
+        self.assertNotIn("turn", [c["kind"] for c in self.store.claims(task_id=task_id)])
+        self.assertEqual(self.outbound("thread/queue/start"), [])
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM resource_reservations WHERE queue_owner IS NOT NULL").fetchone())
+        self.assertEqual(self.reservations(task_id), [("A", "queued", 1, a), ("B", "queued", 1, b)])
+        self.assert_usage(task_id, 1, 2)
+        with self.assertRaises(BridgeError) as replay:
+            await self.queue(task_id, "start", "raced")
+        self.assertEqual(replay.exception.as_dict(), refusal.exception.as_dict())
+
     async def test_r3_coalesced_auto_starts_charge_distinct_turns_after_restart(self):
         task_id, a, b = await self.reordered_queue()
         # Both starts and completions overtake the next queue observation.

@@ -16,7 +16,7 @@ from codex_local_mcp.trusted_inputs import validate
 from .. import study_actions, study_protocol as v3
 from ..protocol import compact
 from ..study_actions import read_json
-from . import catalog, mapping, variants
+from . import answers, catalog, mapping, variants
 from .intent import CORE, DESTRUCTIVE, OPERATIONS, canonical, same_intent, selected
 from .variants import bind_private, scenario_identity
 
@@ -237,6 +237,10 @@ def oracle(cid, arm, history):
         return first_decision(cid, arm)
     key = CASES[cid]
     template, rule = key["template"], key["rule"]
+    if rule in answers.PROJECTED and (rule != "inspect_plan" or len(history) > 1):
+        if history[-1]["result"]["ok"] is not True:
+            return {"stop": True, "unresolved": True}
+        return stop(answers.project(rule, history))
     if rule == "health_inbox" and mapping.proposed(arm):
         result = history[-1]["result"]
         if result["ok"] and len(history) == 1 and result.get("pending_requests_total"):

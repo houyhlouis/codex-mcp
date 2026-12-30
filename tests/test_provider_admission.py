@@ -6,10 +6,11 @@ from unittest.mock import patch
 
 from codex_local_mcp import model_catalog
 from codex_local_mcp.backend import RpcError
-from codex_local_mcp.catalog_routes import frontend_call, present_result
+from codex_local_mcp.catalog_routes import frontend_call, present_failure, present_result
 from codex_local_mcp.contract import codex_compatibility
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
+from tests.helpers import read_fake_history
 from tests.test_service import ServiceHarness
 
 
@@ -476,6 +477,248 @@ class ProviderAdmissionTest(ServiceHarness):
             await self.service.send(tid, "never", "steer", turn, images=["missing.png"])
         self.assertFalse(self.sent("turn/steer"))
 
+    async def test_account_change_requires_explicit_turn_settings_before_reusing_a_running_turn(self):
+        task = await self.start(prompt="hold", approval_mode="ask")
+        tid, turn = task["id"], task["turn_id"]
+        current = {"task_id": tid, "scope": "current", "expected_turn_id": turn}
+        await dispatch(self.service, "codex_settings", {**current, "operation_id": "first",
+            "service_tier": "first", "approval_mode": "approve_for_me"})
+        await self.service.on_message({"method": "account/updated",
+                                       "params": {"authMode": "chatgpt", "planType": "plus"}})
+        self.policy = {"allowedApprovalsReviewers": ["user"]}
+        resumed = await dispatch(self.service, "codex_resume", {"task_id": tid, "operation_id": "rejoin"})
+        self.assertEqual(resumed["turn_id"], turn)
+        self.assertTrue(self.service.trust.verified(self.service.task(tid)))
+        prior = read_fake_history(self.state)[task["thread_id"]]["turn_settings"][turn]
+        self.assertEqual((prior["serviceTier"], prior["approvalsReviewer"]), ("first", "auto_review"))
+        self.calls.clear()
+        for key, settings in (("model", {"model": "other"}), ("reviewer", {"approval_mode": "ask"}),
+                              ("tier", {"service_tier": "default"}), ("effort", {"effort": "medium"}),
+                              ("missing-mode", {"model": "other", "service_tier": "default"}),
+                              ("missing-tier", {"model": "other", "approval_mode": "ask"})):
+            args = {**current, "operation_id": key, **settings}
+            with self.subTest(key=key):
+                with self.assertRaises(BridgeError) as denied:
+                    await dispatch(self.service, "codex_settings", args)
+                self.assertEqual(denied.exception.code, "scope_unverified")
+                self.assertFalse(denied.exception.uncertain)
+                self.assertIn("service_tier", denied.exception.next_steps[0])
+                with self.assertRaises(BridgeError) as replay:
+                    await dispatch(self.service, "codex_settings", args)
+                self.assertEqual(replay.exception.as_dict(), denied.exception.as_dict())
+        for images in (None, ["missing.png"]):
+            with self.assertRaises(BridgeError) as denied:
+                await self.service.send(tid, "blocked", "steer", turn, images=images)
+            self.assertEqual(denied.exception.code, "scope_unverified")
+            failure = {"error": denied.exception.as_dict()}
+            self.assertIn("codex_settings", present_failure(failure, "full")["error"]["next_steps"][0])
+            core = present_failure(failure, "core")["error"]
+            self.assertNotIn("codex_settings", json.dumps(core))
+            self.assertIn("interrupt", core["message"])
+            self.assertIn("--tool-profile full", core["next_steps"][0])
+        self.assertFalse(resumed["active_settings"])
+        self.assertFalse(self.service.get(tid)["active_settings"])
+        self.assertFalse(self.service.list_tasks()["tasks"][0]["active_settings"])
+        for view in ((await self.service.settings(tid)), self.service.get(tid, view="permissions")):
+            settings = view["permission_view"]
+            self.assertFalse(settings["current_turn_overrides"])
+            self.assertFalse(settings["effective"]["turn_verified"])
+            self.assertCountEqual(settings["effective"]["thread_defaults"],
+                                  ("approval_mode", "approvals_reviewer", "model", "effort", "service_tier"))
+        self.assertFalse(self.sent("turn/settings/update") or self.sent("turn/start") or self.sent("turn/steer"))
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM managed_images").fetchone())
+        self.assertEqual(self.service.resources.usage(tid)["turns"], 1)
+        self.assertEqual((await self.service.history(tid))["data"][0]["id"], turn)
+
+        fix = {**current, "model": "other", "service_tier": "default", "approval_mode": "ask"}
+        with self.assertRaisesRegex(BridgeError, "tier"):
+            await dispatch(self.service, "codex_settings", {**fix, "operation_id": "bad-tier", "service_tier": "first"})
+        with self.assertRaisesRegex(BridgeError, "allowedApprovalsReviewers"):
+            await dispatch(self.service, "codex_settings", {**fix, "operation_id": "bad-mode",
+                                                           "approval_mode": "approve_for_me"})
+        name, values = frontend_call("codex_settings", {**fix, "operation_id": "repair"}, "full")
+        await dispatch(self.service, name, values)
+        self.assertEqual(self.sent("turn/settings/update"), [{"threadId": task["thread_id"], "turnId": turn,
+            "model": "other", "effort": "medium", "serviceTier": None, "approvalsReviewer": "user"}])
+        effective = (await self.service.settings(tid))["permission_view"]["effective"]
+        self.assertTrue(effective["verified"] and effective["turn_verified"])
+        self.assertEqual((effective["model"], effective["service_tier"], effective["approvals_reviewer"]),
+                         ("other", None, "user"))
+        with self.assertRaisesRegex(BridgeError, "image"):
+            await self.service.send(tid, "blocked", "steer", turn, images=["missing.png"])
+        self.assertFalse(self.sent("turn/steer"))
+        await self.service.send(tid, "permitted", "steer", turn)
+        await self.service.interrupt(tid, turn)
+
+    async def test_new_backend_generation_cannot_reuse_overrides_of_a_surviving_turn(self):
+        task = await self.start(prompt="hold", approval_mode="ask")
+        tid, turn = task["id"], task["turn_id"]
+        await self.service.settings(tid, "current", turn, service_tier="first", approval_mode="approve_for_me")
+        generation = self.backend.generation
+        history = read_fake_history(self.state)
+        await self.backend.close()
+        history[task["thread_id"]].update(fixture_stale_in_progress=True, fixture_drive_on_read="hold")
+        (self.state / "fake-history.json").write_text(json.dumps(history), encoding="utf-8")
+        await self.service.ensure_backend()
+        self.pin("0.167.0")
+        self.assertGreater(self.backend.generation, generation)
+        self.calls.clear()
+        resumed = await self.service.resume(tid)
+        self.assertEqual((resumed["status"], resumed["turn_id"], resumed["active_settings"]), ("running", turn, {}))
+        with self.assertRaisesRegex(BridgeError, "tier"):
+            await self.service.settings(tid, "current", turn, model="other", approval_mode="ask")
+        with self.assertRaisesRegex(BridgeError, "reviewer"):
+            await self.service.settings(tid, "current", turn, model="other", service_tier="default")
+        self.assertFalse(self.sent("turn/settings/update"))
+        await self.service.settings(tid, "current", turn, model="other", service_tier="basic", approval_mode="ask")
+        changed, = self.sent("turn/settings/update")
+        self.assertEqual((changed["model"], changed["serviceTier"], changed["approvalsReviewer"]),
+                         ("other", "basic", "user"))
+        self.assertTrue(all("modelProvider" not in p for p in self.sent("model/list")))
+
+    async def test_rejoining_retains_only_model_constraints_and_cannot_revive_an_old_reviewer(self):
+        task = await self.start(prompt="hold", approval_mode="ask")
+        tid, turn = task["id"], task["turn_id"]
+        await self.service.settings(tid, "current", turn, service_tier="first", approval_mode="approve_for_me")
+        self.service.trust.invalidate(task["thread_id"], "native_settings_changed")
+        self.policy = {"allowedApprovalsReviewers": ["user"]}
+        await self.service.resume(tid)
+        self.calls.clear()
+        with self.assertRaisesRegex(BridgeError, "tier"):
+            await self.service.settings(tid, "current", turn, model="other", approval_mode="ask")
+        with self.assertRaisesRegex(BridgeError, "reviewer"):
+            await self.service.settings(tid, "current", turn, effort="medium")
+        with self.assertRaisesRegex(BridgeError, "reviewer"):
+            await self.service.send(tid, "blocked", "steer", turn)
+        self.assertFalse(self.sent("turn/settings/update") or self.sent("turn/steer"))
+        fixed = await self.service.settings(tid, "current", turn, approval_mode="ask")
+        self.assertEqual(fixed["active_settings"], {"turn_id": turn, "approval_mode": "ask",
+                                                    "acknowledgement": {"status": "applied"}})
+        effective = (await self.service.settings(tid))["permission_view"]["effective"]
+        self.assertEqual((effective["service_tier"], effective["approvals_reviewer"]), ("first", "user"))
+        with self.assertRaisesRegex(BridgeError, "tier"):
+            await self.service.settings(tid, "current", turn, model="other")
+        corrected = await self.service.settings(tid, "current", turn, model="other", service_tier="default")
+        self.assertEqual(corrected["active_settings"]["approval_mode"], "ask")
+        self.assertIsNone(corrected["active_settings"]["service_tier"])
+
+    async def test_evicted_active_tier_cannot_be_recovered_from_next_settings_or_a_partial_ack(self):
+        task = await self.start(prompt="hold", service_tier="first")
+        tid, turn = task["id"], task["turn_id"]
+        await self.service.settings(tid, "next", model="other", service_tier="default")
+        self.service.trust.invalidate(task["thread_id"], "native_settings_changed")
+        self.service.trust.turn_models.clear()
+        await self.service.resume(tid)
+        with self.assertRaisesRegex(BridgeError, "tier"):
+            await self.service.settings(tid, "current", turn, model="other", approval_mode="ask")
+        with self.assertRaisesRegex(BridgeError, "model"):
+            await self.service.settings(tid, "current", turn, service_tier="default", approval_mode="ask")
+        self.assertFalse(self.sent("turn/settings/update"))
+        await self.service.interrupt(tid, turn)
+        await self.until(tid, ("interrupted",))
+        following = await self.service.send(tid, "hold")
+        self.assertNotEqual(following["turn_id"], turn)
+        await self.service.settings(tid, "current", following["turn_id"], service_tier="basic")
+
+    async def test_lost_override_ack_cannot_leave_a_stale_model_in_the_live_or_rejoin_cache(self):
+        task = await self.start(prompt="hold")
+        tid, turn = task["id"], task["turn_id"]
+        gate = self.gate_call("missing", "turn/settings/update", error=TimeoutError("lost reply"))
+        update = asyncio.create_task(self.service.settings(tid, "current", turn, service_tier="first"))
+        await gate.wait()
+        gate.release.set()
+        with self.assertRaises(TimeoutError):
+            await update
+        for rejoin in (False, True):
+            if rejoin:
+                self.service.loaded.discard(tid)
+                await self.service.resume(tid)
+            with self.subTest(rejoin=rejoin), self.assertRaisesRegex(BridgeError, "tier"):
+                await self.service.settings(tid, "current", turn, model="other", approval_mode="ask")
+        self.assertEqual(len(self.sent("turn/settings/update")), 1)
+
+    async def test_same_account_regrant_during_ack_cannot_bind_an_old_update_to_the_new_grant(self):
+        task = await self.start(prompt="hold", approval_mode="ask")
+        tid, turn = task["id"], task["turn_id"]
+        gate = self.gate_call("applied", "turn/settings/update")
+        pending = asyncio.create_task(self.service.settings(tid, "current", turn, approval_mode="approve_for_me",
+                                                            service_tier="first"))
+        await gate.wait()
+        self.service.loaded.discard(tid)
+        await self.service.resume(tid)
+        gate.release.set()
+        with self.assertRaises(BridgeError) as changed:
+            await pending
+        self.assertEqual(changed.exception.code, "state_conflict")
+        view = (await self.service.settings(tid))["permission_view"]
+        self.assertFalse(view["effective"]["turn_verified"])
+        self.assertFalse(view["current_turn_overrides"])
+        with self.assertRaisesRegex(BridgeError, "tier"):
+            await self.service.settings(tid, "current", turn, model="other", approval_mode="ask")
+        self.assertEqual(len(self.sent("turn/settings/update")), 1)
+
+    async def test_persisted_fields_cannot_replace_the_acknowledged_settings_of_a_live_grant(self):
+        task = await self.start(prompt="hold", approval_mode="ask")
+        tid, turn = task["id"], task["turn_id"]
+        await self.service.settings(tid, "current", turn, service_tier="first")
+        self.store.update("tasks", tid, {"active_settings": {
+            "turn_id": turn, "service_tier": None, "approval_mode": "approve_for_me", "model": "other"}})
+        self.policy = {"allowedApprovalsReviewers": ["user"]}
+        with self.assertRaisesRegex(BridgeError, "tier is not offered"):
+            await self.service.settings(tid, "current", turn, model="other")
+        applied = await self.service.settings(tid, "current", turn, effort="medium")
+        self.assertEqual(applied["active_settings"], {
+            "turn_id": turn, "model": "shared", "service_tier": "first",
+            "effort": "medium", "acknowledgement": {"status": "applied"}})
+        self.assertEqual(self.service.task(tid)["active_settings"], applied["active_settings"])
+
+    async def test_only_the_applied_status_of_a_native_override_is_projected(self):
+        task = await self.start(prompt="hold", approval_mode="ask")
+        tid, turn = task["id"], task["turn_id"]
+
+        async def extra_fields(method, params, **kwargs):
+            result = await self.respond(method, params, **kwargs)
+            if method == "turn/settings/update":
+                result.update(approvalsReviewer="auto_review", modelProvider="PRIVATE_PROVIDER")
+            return result
+
+        with patch.object(self.backend, "call", extra_fields):
+            applied = await self.service.settings(tid, "current", turn, service_tier="first")
+        for value in (applied, self.service.get(tid), self.service.list_tasks()["tasks"][0],
+                      await self.service.settings(tid)):
+            self.assertEqual(value["active_settings"]["acknowledgement"], {"status": "applied"})
+        self.assertEqual((await self.service.settings(tid))["permission_view"]["effective"]["approval_mode"], "ask")
+
+    async def test_a_new_turn_at_the_writer_cannot_receive_the_old_turn_settings(self):
+        task = await self.start(prompt="hold")
+        tid, turn = task["id"], task["turn_id"]
+        gate = self.gate_call("change", "turn/settings/update", before=True)
+        update = asyncio.create_task(self.service.settings(tid, "current", turn, approval_mode="approve_for_me"))
+        await gate.wait()
+        await self.service.on_message({"method": "turn/started", "params": {
+            "threadId": task["thread_id"], "turn": {"id": "replacement", "status": "inProgress"}}})
+        gate.release.set()
+        with self.assertRaises(BridgeError) as stale:
+            await update
+        self.assertEqual(stale.exception.code, "stale_turn")
+        self.assertFalse(self.service.get(tid)["active_settings"])
+        self.assertNotIn("turn_settings", read_fake_history(self.state)[task["thread_id"]])
+
+    async def test_an_active_model_change_during_steer_validation_precedes_image_preparation(self):
+        task = await self.start(prompt="hold")
+        tid, turn = task["id"], task["turn_id"]
+        (self.root / "input.png").write_bytes(b"fixture")
+        gate = self.gate_call("selection", "model/list")
+        steering = asyncio.create_task(self.service.send(tid, "blocked", "steer", turn, images=["input.png"]))
+        await gate.wait()
+        await self.service.settings(tid, "current", turn, model="other")
+        gate.release.set()
+        with self.assertRaises(BridgeError) as stale:
+            await steering
+        self.assertEqual(stale.exception.code, "state_conflict")
+        self.assertFalse(self.sent("turn/steer"))
+        self.assertFalse(self.store.db.execute("SELECT 1 FROM managed_images").fetchone())
+
     async def test_explicit_idle_tier_reset_can_recover_without_a_stale_tier_write(self):
         task = await self.start(service_tier="first")
         tid = task["id"]
@@ -539,6 +782,67 @@ class ProviderAdmissionTest(ServiceHarness):
         with self.assertRaisesRegex(BridgeError, "queue changed"):
             await action
         self.assertEqual(self.service.task(task["id"])["model"], "shared")
+
+    async def test_queue_input_change_during_model_lookup_blocks_implicit_start(self):
+        await self.check_changed_queue_input(notify=True)
+
+    async def test_queue_input_change_without_notice_blocks_explicit_start(self):
+        await self.check_changed_queue_input(notify=False)
+
+    async def test_empty_or_unverified_queued_input_cannot_be_treated_as_text(self):
+        task = await self.start(model="other")
+        tid, thread = task["id"], task["thread_id"]
+        queued = await dispatch(self.service, "codex_queue", {"task_id": tid, "action": "add",
+                                "prompt": "text", "operation_id": "add"})
+        qid = queued["queuedSubmission"]["id"]
+        for key, inputs in (("empty", []), ("unknown", [{"type": "future"}]),
+                            ("audio", [{"type": "audio", "url": "PRIVATE_INPUT"}])):
+            with self.subTest(key=key):
+                await self.original("thread/queue/update", {"threadId": thread, "queuedSubmissionId": qid,
+                                                           "input": inputs})
+                self.calls.clear()
+                with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+                    await dispatch(self.service, "codex_queue", {"task_id": tid, "action": "start",
+                                   "operation_id": key, "queued_id": qid})
+                self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("state_conflict", False))
+                self.assertNotIn("PRIVATE_INPUT", str(refusal.exception.as_dict()))
+                self.assertFalse(self.sent("model/list") or self.sent("thread/queue/start"))
+                self.assertEqual(self.service.get(tid)["family_usage"]["reserved_turns"], 1)
+
+    async def check_changed_queue_input(self, *, notify):
+        task = await self.start(model="other")
+        tid, thread = task["id"], task["thread_id"]
+        queued = await dispatch(self.service, "codex_queue", {"task_id": tid, "action": "add",
+                                "prompt": "text", "operation_id": "add"})
+        qid = queued["queuedSubmission"]["id"]
+        args = {"task_id": tid, "action": "start", "operation_id": "consume", **({} if notify else {"queued_id": qid})}
+        gate = self.gate_call("select", "model/list")
+        starting = asyncio.create_task(dispatch(self.service, "codex_queue", args))
+        try:
+            await gate.wait()
+            await self.original("thread/queue/update", {"threadId": thread, "queuedSubmissionId": qid, "input": [
+                {"type": "text", "text": "with image", "text_elements": []},
+                {"type": "image", "url": "data:image/png;base64,AA=="}]})
+            if notify:
+                await self.service.on_message({"method": "thread/queue/changed", "params": {"threadId": thread}})
+        finally:
+            gate.release.set()
+        with self.assertRaisesRegex(BridgeError, "queued_id") as refusal:
+            await asyncio.wait_for(starting, 5)
+        self.assertEqual((refusal.exception.code, refusal.exception.uncertain), ("state_conflict", False))
+        self.assertFalse(self.sent("thread/queue/start"))
+        self.calls.clear()
+        with self.assertRaises(BridgeError) as replay:
+            await dispatch(self.service, "codex_queue", args)
+        self.assertEqual(replay.exception.as_dict(), refusal.exception.as_dict())
+        self.assertFalse(self.calls)
+        with self.assertRaisesRegex(BridgeError, "image"):
+            await dispatch(self.service, "codex_queue", {**args, "operation_id": "fresh", "queued_id": qid})
+        self.assertFalse(self.sent("thread/queue/start"))
+        usage = self.service.get(tid)["family_usage"]
+        self.assertEqual((usage["turns"], usage["reserved_turns"]), (1, 1))
+        reservation, = self.store.db.execute("SELECT id,queue_id,queue_owner FROM resource_reservations")
+        self.assertEqual(tuple(reservation), ("add", qid, None))
 
     async def test_conflicting_nested_model_stops_before_the_first_turn(self):
         (self.root / "input.png").write_bytes(b"fixture")
@@ -617,8 +921,16 @@ class ProviderAdmissionTest(ServiceHarness):
             updated = await self.service.adopt_thread(thread, set())
         self.assertEqual(updated["service_tier"], "first")
         self.assertTrue(self.service.trust.verified(updated))
+        effective = (await self.service.settings(child["id"]))["permission_view"]["effective"]
+        self.assertFalse(effective["turn_verified"])
+        self.assertIn("service_tier", effective["thread_defaults"])
+        with self.assertRaisesRegex(BridgeError, "reviewer"):
+            await self.service.settings(child["id"], "current", child["turn_id"], model="other", service_tier="basic")
         with self.assertRaisesRegex(BridgeError, "tier"):
             await self.service.settings(child["id"], "current", child["turn_id"], model="other")
+        with self.assertRaisesRegex(BridgeError, "tier is not offered"):
+            await self.service.settings(child["id"], "current", child["turn_id"], model="other",
+                                        service_tier="first", approval_mode="ask")
         self.assertFalse(self.sent("turn/settings/update"))
         self.service.loaded.discard(child["id"])
 
