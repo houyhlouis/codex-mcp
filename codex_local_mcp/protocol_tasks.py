@@ -333,10 +333,11 @@ class ProtocolTasks:
 
     async def handle(self, action, params):
         shapes = {"create": {"name", "arguments"}, "get": {"taskId"}, "update": {"taskId", "inputResponses"},
-            "cancel": {"taskId"}, "review_begin": {"request_id"}, "review_answer": {"request_id", "requestState", "inputResponses"}}
+            "cancel": {"taskId"}, "review_begin": {"request_id", "mode"},
+            "review_answer": {"request_id", "requestState", "inputResponses"}}
         if action not in shapes:
             raise BridgeError("Unsupported MCP task operation", code="unsupported_task_operation")
-        optional = {"form", "mode"} if action in ("review_begin", "review_answer") else {"form"}
+        optional = {"form", "mode"} if action == "review_answer" else {"form"}
         if (not isinstance(params, dict) or set(params) - (shapes[action] | optional) or not shapes[action] <= params.keys()
                 or ("mode" in params and params["mode"] != "prompt")
                 or type(params.get("form", False)) is not bool):
@@ -351,7 +352,7 @@ class ProtocolTasks:
         if action == "cancel":
             return await self.cancel(params["taskId"])
         if action == "review_begin":
-            return await self.review_begin(params["request_id"], form=form, mode=params.get("mode"))
+            return await self.review_begin(params["request_id"], form=form, mode=params["mode"])
         return await self.review_answer(params["requestState"], params["request_id"], params["inputResponses"],
                                         form=form, mode=params.get("mode"))
 
@@ -980,7 +981,9 @@ class ProtocolTasks:
                 update_execution(self.store, execution_id, {"cancel_requested": True}, expected=latest["revision"])
         return {"resultType": "complete"}
 
-    async def review_begin(self, request_id, *, form=False, mode=None):
+    async def review_begin(self, request_id, *, form=False, mode="prompt"):
+        if mode != "prompt":
+            raise BridgeError("Review requires explicit prompt intent", code="invalid_arguments")
         request = self.service.review_request(request_id)
         if form:
             record = {"id": uuid.uuid4().hex, "state": "input_required", "tool_name": REVIEW_OPERATION,
@@ -993,7 +996,7 @@ class ProtocolTasks:
                     break
                 reply = {"resultType": "input_required", "requestState": record["id"], "inputRequests": issued}
                 if encoded_size(reply) <= RESULT_BUDGET - 2048:
-                    # Bind intent privately. A pre-mode form can only be resumed without a mode.
+                    # Preserve the human prompt intent on this exact issuance.
                     for binding in bindings.values():
                         binding.update(review_mode=mode, expires_at=record["expires_at"])
                     update_execution(self.store, record["id"], {**record, "inputs": bindings})
@@ -1013,7 +1016,7 @@ class ProtocolTasks:
                                   code="stale_request") from exc
             raise
 
-    async def review_answer(self, request_state, request_id, responses, *, form=False, mode=None):
+    async def review_answer(self, request_state, request_id, responses, *, form=False, mode="prompt"):
         record = self.review_record(request_state)
         if (record.get("tool_name") != REVIEW_OPERATION or record["state"] != "input_required"
                 or len(record["inputs"]) != 1):
@@ -1024,12 +1027,12 @@ class ProtocolTasks:
             raise BridgeError("Review state belongs to a different request", code="stale_request")
         if not isinstance(responses, dict) or set(responses) != set(record["inputs"]):
             raise BridgeError("Review response does not match the issued elicitation", code="stale_request")
-        if binding.get("review_mode") != mode:
-            if binding.get("review_mode") is None and mode == "prompt":
-                raise BridgeError("This form was issued without a mode. Continue in the original v0.4 profile "
-                                  "without mode or offset", code="stale_request")
-            raise BridgeError("Continue with the original review mode", code="stale_request")
-        if mode == "prompt" and not form:
+        # A binding without explicit prompt intent is permanently stale.
+        # Do not change the pending proposal or reinterpret a prior answer.
+        if binding.get("review_mode") != "prompt" or mode != "prompt":
+            raise BridgeError("This form has expired. Request a fresh human review.", code="stale_request",
+                              next_steps=["Read codex_requests, then use codex_prompt_human for a fresh review"])
+        if not form:
             raise BridgeError("Prompt responses require form elicitation on this request", code="human_review_required",
                 next_steps=["Restore form support, run server.py review REQUEST_ID locally, or deny with codex_respond"])
         results = await self.apply_inputs(record, responses, form=form)

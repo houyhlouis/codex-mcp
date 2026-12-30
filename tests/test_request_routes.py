@@ -8,14 +8,14 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import cli, mcp
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_contracts import effective_hints
-from codex_local_mcp.profiles import catalog_for
-from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
+from codex_local_mcp.protocol_tasks import read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import validate
+from tests.history import catalog_for, frontend_call, instructions_for
+from tests.history.tasks import ProtocolTasks
+from tests.history.transport import archived_frontend
 from tests import test_mcp_review_modes as modes
 from tests.test_mcp_errors import call
 from tests.test_mcp_modern import FORM_CAPS
@@ -37,10 +37,14 @@ def prompt(profile, key, *, omitted=False):
 
 
 class RequestRoutesTest(unittest.IsolatedAsyncioTestCase):
-    def test_form_and_urgent_lanes_include_both_prompt_names(self):
-        for name in (PROMPT, OLD):
-            self.assertEqual(mcp._priority("tools/call", {"name": name}), "review")
-            self.assertEqual(mcp._priority("tools/call", {"name": name, "inputResponses": {}}), "urgent")
+    def test_only_the_advertised_prompt_uses_priority_lanes(self):
+        self.assertEqual(mcp._priority("tools/call", {"name": PROMPT}), "review")
+        self.assertEqual(mcp._priority("tools/call", {"name": PROMPT, "inputResponses": {}}), "urgent")
+        self.assertEqual(mcp._priority("tools/call", {"name": OLD}), "ordinary")
+        self.assertEqual(mcp._priority("tools/call", {"name": OLD, "inputResponses": {}}), "ordinary")
+        with archived_frontend():
+            self.assertEqual(mcp._priority("tools/call", {"name": OLD}), "review")
+            self.assertEqual(mcp._priority("tools/call", {"name": OLD, "inputResponses": {}}), "urgent")
         self.assertEqual(mcp._priority("tools/call", {"name": INBOX, "inputResponses": {}}), "review")
         self.assertEqual(mcp._priority("tools/call", {"name": "codex_respond"}), "urgent")
 
@@ -221,7 +225,8 @@ class RequestContinuationsTest(ServiceHarness):
         for profile in CURRENT:
             failed = await self.invoke(profile, {**prompt(profile, key), **fields})
             self.protocol_error(failed, "stale_request")
-            self.assertIn("original v0.4 profile", failed["error"]["message"])
+            self.assertIn("fresh human review", failed["error"]["message"])
+            self.assertNotIn("v0.4", json.dumps(failed))
             self.assertNotIn(fields["requestState"], json.dumps(failed))
         self.assertEqual(self.store.db.total_changes, before)
         sent = self.body(await self.invoke("v0.4-full", {**original, **fields}), PROMPT)

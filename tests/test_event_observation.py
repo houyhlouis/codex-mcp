@@ -4,9 +4,9 @@ import json
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import outcomes
-from codex_local_mcp.catalog_routes import present_result
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, result_size, validate
+from tests.history.catalog_routes import present_result
 from tests.test_service import ServiceHarness
 
 

@@ -63,9 +63,6 @@ CORE_INSTRUCTIONS = _instructions("core")
 def instructions_for(profile):
     from .profiles import ToolProfile
     profile = ToolProfile(profile)
-    if profile.legacy:
-        from . import legacy_catalog
-        return legacy_catalog.instructions_for(profile)
     return CORE_INSTRUCTIONS if profile is ToolProfile.CORE else INSTRUCTIONS
 
 

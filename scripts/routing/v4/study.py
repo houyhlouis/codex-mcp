@@ -9,7 +9,7 @@ from ..protocol import compact
 from ..study_actions import read_json
 from ..study_protocol import digest
 from . import design, trial
-from .catalog import bundle, require
+from .catalog import bundle, require, verify_repair
 from .report import report
 
 
@@ -26,40 +26,45 @@ def _parse(path):
     return read_json(path.read_bytes())
 
 
-def _pilot(directory, bundle_dir, live, registration_sha, results_sha):
+def _pilot(directory, bundle_dir, live, registration_sha, results_sha, retained_repair):
     if directory is None:
         require(registration_sha is results_sha is None, "Unexpected pilot fingerprints")
         return None, None, None
     header = _parse(directory / "run.json")
     require(header["phase"] == "pilot" and header["policy"] == "command", "Expected a registered pilot")
     result, rows = replay(directory, bundle_dir=bundle_dir, live=live, registration_sha256=registration_sha,
-                          results_sha256=results_sha, with_rows=True)
+                          results_sha256=results_sha, with_rows=True, retained_repair=retained_repair)
     require(not result["stopped"] and result["complete_usage"] and result["all_outcomes_known"],
             "Missing or incomplete pilot measurements")
     return digest(compact([header, result])), rows, header
 
 
-def size(path, *, pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256):
+def size(path, *, pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256,
+         retained_repair=False):
     from .statistics import size as calculate
 
     require(pilot_dir is not None, "Supply the registered pilot")
-    identity, rows, _ = _pilot(pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256)
-    return {"pilot_sha256": identity, **calculate(rows, _parse(path))}
+    identity, rows, header = _pilot(pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256,
+                                    retained_repair)
+    return {"pilot_sha256": identity, **calculate(rows, _parse(path), comparison=header["comparison"])}
 
 
 @contextmanager
-def _prepare(*, policy, phase, suite, arms, cases, loading, presentation, settings, driver,
+def _prepare(*, policy, phase, suite, arms, cases, loading, presentation, settings, driver, retained_repair,
              bundle_dir, live, holdout, pilot_dir, pilot_registration_sha256, pilot_results_sha256):
-    pilot, rows, header = _pilot(pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256)
+    pilot, rows, header = _pilot(pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256,
+                                 retained_repair)
     with design.holdout(holdout) as unseen:
         arms, cases = design.selection(policy, phase, suite, arms, cases, loading, presentation, unseen)
         with bundle(arms, bundle_dir, live, presentation) as (metadata, projections):
+            if retained_repair:
+                verify_repair(bundle_dir, metadata)
             frozen = design.binding(policy, phase, suite, arms, cases, loading, presentation, metadata,
-                                    settings, driver, unseen, pilot)
+                                    settings, driver, unseen, pilot, retained_repair=retained_repair)
             if header:
                 require(all(compact(frozen[k]) == compact(header[k]) for k in (
                     "surfaces", "settings", "revision", "driver_sha256", "code_sha256", "design_sha256",
-                    "platform", "interpreter")), "Pilot and formal settings or source differ")
+                    "platform", "interpreter", "comparison")), "Pilot and formal comparison, settings or source differ")
             yield frozen, projections, rows
 
 
@@ -91,7 +96,7 @@ def _summary(manifest, checked, scores, stopped, checksum):
 
 async def evaluate(*, output=None, policy="oracle", phase="control", suite=None, arms=None, cases=None,
                    loading="both", presentation="primary", bundle_dir=None, live=False, holdout=None, pilot_dir=None,
-                   pilot_registration_sha256=None, pilot_results_sha256=None,
+                   pilot_registration_sha256=None, pilot_results_sha256=None, retained_repair=False,
                    settings=None, command=None, registration=None, registration_sha256=None, binding=False):
     """No command launch without an exact external registration and explicit budget."""
     require((policy == "command") == bool(command) and (policy == "command") == bool(settings),
@@ -102,7 +107,7 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
     driver = design.driver_sha256(command) if command else None
     with _prepare(policy=policy, phase=phase, suite=suite, arms=arms, cases=cases, loading=loading,
                   presentation=presentation, settings=settings if settings is not None else {}, driver=driver,
-                  bundle_dir=bundle_dir, live=live, holdout=holdout, pilot_dir=pilot_dir,
+                  bundle_dir=bundle_dir, live=live, holdout=holdout, pilot_dir=pilot_dir, retained_repair=retained_repair,
                   pilot_registration_sha256=pilot_registration_sha256,
                   pilot_results_sha256=pilot_results_sha256) as (frozen, projections, pilot):
         if binding:
@@ -141,7 +146,7 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
         return result
 
 
-def replay(directory, *, bundle_dir=None, live=False, holdout=None, pilot_dir=None,
+def replay(directory, *, bundle_dir=None, live=False, holdout=None, pilot_dir=None, retained_repair=False,
            registration_sha256=None, results_sha256=None, with_rows=False,
            pilot_registration_sha256=None, pilot_results_sha256=None):
     """Verify the entire ordered schedule and byte-exact grades without querying the participant."""
@@ -152,7 +157,8 @@ def replay(directory, *, bundle_dir=None, live=False, holdout=None, pilot_dir=No
         require(design.sha(results_sha256) and digest(original) == results_sha256, "Missing or wrong results digest")
     args = {k: record[k] for k in ("policy", "phase", "suite", "arms", "cases", "loading", "presentation", "settings")}
     with _prepare(**args, driver=record["driver_sha256"], bundle_dir=bundle_dir, live=live,
-                  holdout=holdout, pilot_dir=pilot_dir, pilot_registration_sha256=pilot_registration_sha256,
+                  holdout=holdout, pilot_dir=pilot_dir, retained_repair=retained_repair,
+                  pilot_registration_sha256=pilot_registration_sha256,
                   pilot_results_sha256=pilot_results_sha256) as (frozen, projections, pilot):
         plan = directory / "registration.json"
         manifest = _manifest(frozen, plan.read_bytes() if plan.exists() else None, registration_sha256, pilot)

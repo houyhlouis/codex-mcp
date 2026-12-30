@@ -43,6 +43,8 @@ def main(args=None):
     p.add_argument("--arms", choices=(*ARMS, *DESIGN["diagnostic_arms"]), nargs="+")
     p.add_argument("--cases", nargs="+")
     p.add_argument("--live-candidate", dest="live", action="store_true")
+    p.add_argument("--retained-repair", action="store_true",
+                   help="Preregister, size or replay the pinned repair replication with --live-candidate and --bundle-dir")
     for field in ("bundle-dir", "pilot-dir", "settings", "command", "registration", "holdout"):
         p.add_argument("--" + field, type=Path)
     p.add_argument("--registration-sha256")
@@ -56,7 +58,7 @@ def main(args=None):
         if sizing:
             require(not (options["command"] or options["settings"] or options["registration"]),
                     "Sizing takes no command, settings or formal registration")
-            result = size(sizing, **{k: options[k] for k in ("bundle_dir", "live", "pilot_dir",
+            result = size(sizing, **{k: options[k] for k in ("bundle_dir", "live", "retained_repair", "pilot_dir",
                                                              "pilot_registration_sha256", "pilot_results_sha256")})
             print(compact(result).decode())
             return 0 if result["feasible"] else 2
@@ -64,7 +66,7 @@ def main(args=None):
             require(not (options["settings"] or options["command"] or options["registration"]),
                     "Replay never launches an adapter. Provide only the registration digest")
             result = replay(folder, **{k: options[k] for k in
-                                       ("bundle_dir", "live", "holdout", "pilot_dir", "registration_sha256",
+                                       ("bundle_dir", "live", "retained_repair", "holdout", "pilot_dir", "registration_sha256",
                                         "results_sha256", "pilot_registration_sha256", "pilot_results_sha256")})
         else:
             require(options.pop("results_sha256") is None, "Use --results-sha256 only with --replay")

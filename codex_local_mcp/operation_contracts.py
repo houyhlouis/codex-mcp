@@ -694,20 +694,6 @@ OPERATIONS = {op.name: op for op in (
 )}
 
 
-def _legacy_plans():
-    # v0.4 published an opaque spec, but its graph parser rejected settings.
-    # Keep this check at the broker so older receipts can still be recovered.
-    operation = OPERATIONS["codex_plans"]
-    choices = {key: choice for key, choice in operation.choices.items() if key != "validate"}
-    spec = deepcopy(PLAN)
-    del spec["properties"]["nodes"]["items"]["properties"]["settings"]
-    return replace(operation, choices=choices, properties={**operation.properties, "action": enum(*choices), "spec": spec})
-
-
-LEGACY_PLANS = _legacy_plans()
-LEGACY_MODELS = operation("models", {"cursor": TEXT, "limit": LARGE_PAGE}, core=True, negative={"limit": 201})
-
-
 def _public_choice(source, field, value):
     """Move a standalone operation under a selector, including its examples."""
     choice = source.choices[None]
@@ -778,7 +764,7 @@ def _public_import():
 
 
 def _cursor_scan(name, offset):
-    """A numeric entry point remains part of the broker and v0.4 profiles."""
+    """Numeric entry points remain private to the broker."""
     source = OPERATIONS[name]
     choices = {view: replace(choice, optional=tuple(k for k in choice.optional if k != offset),
                              target=(name, view)) for view, choice in source.choices.items()}

@@ -1,4 +1,4 @@
-"""Compare stopped bridge databases against the untouched online v0.4.0 backup."""
+"""Compare stopped bridge databases against the untouched online release backup."""
 
 import json
 
@@ -14,7 +14,9 @@ def schema(backup, state, *, indexed):
     ledger, original = layout(backup)
     after, objects = layout(state)
     added = set(objects) - set(original)
-    expected = INDEX_OBJECTS if indexed else set()
+    existing = {(row[0], row[1]) for row in original} & INDEX_OBJECTS
+    check(not existing or existing == INDEX_OBJECTS, "Incomplete evidence index before migration")
+    expected = INDEX_OBJECTS if indexed and not existing else set()
     check(ledger == after and set(original) <= set(objects) and {(row[0], row[1]) for row in added} == expected,
           "Unexpected migration or schema change")
 
@@ -55,12 +57,19 @@ def check_network_denial(answered, receipt, destination):
 def check_forms(db, approval):
     records, inbox = executions(db), requests(db)
     pending, answered = inbox[approval["request_id"]], inbox[approval["answer_id"]]
-    check(pending["status"] == "pending" and answered["status"] == "answered"
-          and [r[0] for r in db.execute("SELECT request_id FROM decision_receipts")] == [answered["id"]],
+    partial = approval["partial"]
+    bindings = records[partial["handle"]]["inputs"]
+    check(len(bindings) == 2 and bindings[partial["answered"]]["consumed"]
+          and bindings[partial["answered"]]["request_id"] == partial["answer_id"]
+          and bindings[partial["pending"]]["issued"] and not bindings[partial["pending"]]["consumed"]
+          and bindings[partial["pending"]]["request_id"] == pending["id"] == partial["request_id"],
+          "Missing partial round or consumed a pending approval")
+    receipts = {key: json.loads(value) for key, value in db.execute("SELECT request_id,data FROM decision_receipts")}
+    check(pending["status"] == "pending" and answered["status"] == inbox[partial["answer_id"]]["status"] == "answered"
+          and len(receipts) == 2 and set(receipts) == {answered["id"], partial["answer_id"]},
           "Missing issued or answered approval")
-    receipt = json.loads(db.execute("SELECT data FROM decision_receipts WHERE request_id=?",
-                                    (answered["id"],)).fetchone()[0])
-    check_network_denial(answered, receipt, approval["destination"])
+    for key, receipt in receipts.items():
+        check_network_denial(inbox[key], receipt, approval["destination"])
     for token, proposal in (("old_form", "previous"), ("form", "proposal")):
         form, shown = approval[token], approval[proposal]
         key, = form["inputResponses"]
@@ -78,7 +87,7 @@ def check_forms(db, approval):
           "Missing one-shot answer binding")
 
 
-def compare_executions(previous, current, working, *, cancelled):
+def compare_executions(previous, current, working, *, cancelled, polled=None):
     before, after = executions(previous), executions(current)
     check(working in before and before.keys() == after.keys(), "Missing or additional MCP handles")
     for key, record in before.items():
@@ -86,6 +95,12 @@ def compare_executions(previous, current, working, *, cancelled):
         if key == working and cancelled:
             check(record["state"] == "working" and actual["state"] == "cancelled"
                   and all(actual[k] == record[k] for k in IDENTITY), "Wrong cancellation binding")
+        elif key == polled:
+            # Only the explicit tasks/get of the expired round changes this
+            # handle. Its two bindings, including the denial, remain exact.
+            check(record["state"] == "input_required" and actual["updated_at"] >= record["updated_at"]
+                  and actual == {**record, "state": "working", "revision": record["revision"] + 1,
+                                 "updated_at": actual["updated_at"]}, "Changed partial answer or handle identity")
         else:
             check(actual == record, "Changed MCP handle or one-shot binding")
     expected = requests(previous)
@@ -122,7 +137,7 @@ def verify_shutdown(online, stopped, data):
 
 
 def verify_in_place(stopped, current, queue_owner):
-    """Every comparison starts from the same stopped v0.4.0 database."""
+    """Every comparison starts from the same stopped release database."""
     compare_rows(stopped, current)
     for table in ("operations", "operation_details", "operation_times", "admissions", "resource_reservations",
                   "requests", "metadata"):
@@ -164,11 +179,12 @@ def baseline_counts(backup, data):
             "plans", "plan_nodes", "turn_results", "artifacts", "metadata")} | {"active_claims": len(held)}
 
 
-def verify_reopen(backup, state, data, *, upgraded):
-    schema(backup, state, indexed=upgraded)
+def verify_reopen(backup, state, data, *, upgraded, bridge=False):
+    schema(backup, state, indexed=upgraded or bridge)
     with offline_database(backup) as previous, offline_database(state) as current:
         compare_rows(previous, current)
-        compare_executions(previous, current, data["working"], cancelled=upgraded)
+        compare_executions(previous, current, data["working"], cancelled=upgraded,
+                           polled=data["approval"]["partial"]["handle"] if upgraded else None)
         details = "SELECT * FROM operation_details"
         if upgraded:
             details += " WHERE id NOT GLOB 'mcp-cancel-*'"

@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,13 +15,16 @@ from codex_local_mcp import __version__
 from codex_local_mcp.config import load_config
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
-from codex_local_mcp.profiles import ToolProfile
+from codex_local_mcp.profiles import ToolProfile as PublicProfile
+from codex_local_mcp.security import BridgeError
 from codex_local_mcp.trusted_inputs import validate
 from scripts.release_metadata import EDITIONS, LATEST, RELEASE
 from tests import test_decisions
 from tests.contract_clients import Client, ProfileHarness
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
-from tests.test_documentation_contract import ROOT, descriptors, markdown
+from tests.history import ToolProfile
+from tests.history.transport import server_script
+from tests.test_documentation_contract import CODE_SPAN, ROOT, descriptors, markdown
 from tests.test_mcp_modern import TASK_CAPS
 
 
@@ -64,6 +68,56 @@ def released_catalog(release, profile=ToolProfile.FULL):
     return {tool["name"]: tool for tool in json.loads(archive.read_bytes())["tools"]}
 
 
+class MigrationPreviewExamplesTest(unittest.TestCase):
+    def test_documented_inventories_preview_only_the_requested_selectors(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        inventory = directory / "inventory.json"
+
+        def preview(*options):
+            command = [sys.executable, str(ROOT / "scripts/migration_preview.py"), *options]
+            run = subprocess.run(command, cwd=directory, capture_output=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual((report["to_version"], report["grants"]), (__version__, []))
+            return report
+
+        check = preview("--check")
+        self.assertEqual(check["status"], "passed")
+        for suffix in EDITIONS:
+            for document in ("README", "docs/installation", "docs/tools", "docs/development"):
+                with self.subTest(page=document + suffix):
+                    source = (ROOT / (document + suffix)).read_text(encoding="utf-8")
+                    literals = [span[2] for span in CODE_SPAN.finditer(markdown(source)[0])]
+                    for options in ("--check", "--config PATH"):
+                        self.assertIn("python scripts/migration_preview.py " + options, literals)
+                    raw, = (item for item in literals if item.startswith("{") and '"allowlist"' in item)
+                    inventory.write_text(raw, encoding="utf-8")
+                    whole = preview("--config", inventory)
+                    self.assertEqual(inventory.read_text(encoding="utf-8"), raw)
+                    self.assertEqual((whole["from_version"], whole["from_profile"], whole["to_profile"]),
+                                     (LATEST.version, "core", "core"))
+                    self.assertTrue(whole["requires_review"])
+                    self.assertFalse(whole["requires_reauthorization"])
+                    self.assertCountEqual([row["to"] for row in whole["changes"]], [
+                        {"name": "codex_send", "selector": {"mode": mode}} for mode in ("follow_up", "steer", "delegate")])
+                    if document in ("docs/tools", "docs/development"):
+                        entry, = (json.loads(item) for item in literals if item.startswith("{") and '"selector"' in item)
+                        inventory.write_text(json.dumps(dict(json.loads(raw), allowlist=[entry])), encoding="utf-8")
+                        limited = preview("--config", inventory)
+                        self.assertTrue(limited["requires_reauthorization"])
+                        change, = limited["changes"]
+                        self.assertEqual(change["to"], {"name": "codex_send", "selector": {"mode": "steer"}})
+                        self.assertCountEqual(change["additional_selectors_by_name"], [{"mode": "follow_up"}, {"mode": "delegate"}])
+                        coverage, = (line for line in source.splitlines() if f"migration-v{__version__}.json" in line)
+                        counts = re.findall(r"`(\d+)`\s*(?:个\s*)?`(full|core)`", coverage)
+                        self.assertEqual(counts, [(str(check["choices"][version][p]), p)
+                                                  for version in (RELEASE.version, LATEST.version) for p in PublicProfile])
+                        self.assertEqual(re.findall(r"`(true|false)`", coverage), ["false", "true", "true"])
+                        self.assertRegex(coverage, r"`requires_reauthorization`[^`]*`false`")
+                        self.assertRegex(coverage, r"`requires_review`[^`]*`true`")
+                        self.assertRegex(coverage, r"`grants`[^`]*`\[\]`")
+
+
 class ReleaseExamplesTest(ProfileHarness):
     native_question = test_decisions.DecisionTest.native_question
     envelope = test_decisions.DecisionTest.envelope
@@ -72,7 +126,7 @@ class ReleaseExamplesTest(ProfileHarness):
         frame = await self.request(profile, version, name, values)
         return self.response(frame, profile, version, name, failed=failed)
 
-    async def test_basic_loop_against_both_catalogs_and_every_revision(self):
+    async def test_basic_loop_against_current_and_archived_catalogs_and_every_revision(self):
         for suffix in EDITIONS:
             create, start, events = examples(suffix)[:3]
             self.assertEqual(create["action"], "create")
@@ -222,8 +276,11 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
         write_config(self.path, self.base / "state", install_fake_codex(self.base))
         self.addAsyncCleanup(stop_test_broker, load_config(str(self.path)))
 
-    async def run_cli(self, *args, stdin=None):
-        process = await asyncio.create_subprocess_exec(sys.executable, str(ROOT / "server.py"),
+    async def run_cli(self, *args, stdin=None, archived=None, expected_exit=0):
+        # Only explicitly marked fixture replays run the archived CLI. Never
+        # select it based on arguments copied from the current documentation.
+        script = server_script(archived) if archived else str(ROOT / "server.py")
+        process = await asyncio.create_subprocess_exec(sys.executable, script,
             "--config", str(self.path), *args, cwd=self.base, stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
@@ -232,15 +289,19 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
             if process.returncode is None:
                 process.kill()
                 await asyncio.wait_for(process.wait(), 5)
-        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(process.returncode, expected_exit, stderr)
+        if expected_exit:
+            self.assertEqual(stdout, b"")
+            return stderr.decode()
         return stdout
 
-    async def run_model_call(self, language, name, raw, catalog, *options):
+    async def run_model_call(self, language, name, raw, catalog, *options, archived=None):
         # A shallow checkout or source ZIP still has the exact released schema.
         # Exercise the same arguments on the checkout's matching CLI route.
         validate(json.loads(raw), catalog[name]["inputSchema"])
         stdin = (raw + "\r\n").encode() if language == "powershell" else None
-        result = await self.run_cli("call", name, *options, "--args", "-" if stdin else raw, stdin=stdin)
+        result = await self.run_cli("call", name, *options, "--args", "-" if stdin else raw,
+                                    stdin=stdin, archived=archived)
         page = json.loads(result)
         self.assertTrue(page["data"])
         return page
@@ -260,14 +321,30 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(page["kind"], "models")
             self.assertCountEqual(seen, [(lang, v) for lang in ("bash", "powershell") for v in catalogs])
 
-    async def test_old_model_command_still_works_on_explicit_migration_profiles(self):
+    async def test_archived_v050_migration_profiles_accept_the_v040_model_command(self):
         for profile in (ToolProfile.V04_FULL, ToolProfile.V04_CORE):
             catalog = released_catalog(RELEASE, profile)
             for language in ("bash", "powershell"):
                 with self.subTest(profile=profile, language=language):
                     page = await self.run_model_call(language, "codex_models", '{"limit": 3}', catalog,
-                                                     "--tool-profile", profile)
+                                                     "--tool-profile", profile, archived=profile)
                     self.assertNotIn("kind", page)
+
+    async def test_current_cli_refuses_archived_profiles_names_and_aliases(self):
+        for profile in (ToolProfile.V04_FULL, ToolProfile.V04_CORE):
+            for command in (("serve",), ("call", "codex_models", "--args", "{}")):
+                with self.subTest(profile=profile, command=command):
+                    error = await self.run_cli(*command, "--tool-profile", profile, expected_exit=2)
+                    self.assertIn("--tool-profile", error)
+                    self.assertIn(profile, error)
+        for profile in PublicProfile:
+            for name, expected in (("codex_models", "Unknown tool"), ("codex_start", "Use operation_id"),
+                                   ("codex_respond", "Use pending_request_id"), ("codex_projects", "unknown field")):
+                with self.subTest(profile=profile, name=name):
+                    body = "{}" if name == "codex_models" else '{"request_id":"old"}'
+                    error = await self.run_cli("call", "--tool-profile", profile, name, "--args", body, expected_exit=1)
+                    self.assertIn(expected, error)
+        self.assertFalse((self.base / "state").exists())
 
     async def test_call_examples_and_top_level_task_id(self):
         self.assertEqual((await self.run_cli("--version")).decode().strip(), "codex-local-mcp " + __version__)
@@ -278,7 +355,8 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
             tasks = set()
             for profile in ToolProfile:
                 args = start_arguments(start, profile, project["id"], suffix)
-                record = json.loads(await self.run_cli("call", "--tool-profile", profile, "codex_start", "--args", json.dumps(args)))
+                record = json.loads(await self.run_cli("call", "--tool-profile", profile, "codex_start", "--args",
+                                                       json.dumps(args), archived=profile if profile.legacy else None))
                 self.assertNotIn("result", record)
                 tasks.add(record["id"])
             task, = tasks
@@ -286,3 +364,11 @@ class ReleaseCommandTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((language, name, json.loads(raw)["task_id"]), ("bash", "codex_events", "TASK"))
             result = await self.run_cli("call", name, "--args", raw.replace('"TASK"', json.dumps(task)))
             self.assertTrue(json.loads(result)["events"])
+            # The task's verified provider is a new scope in this checkout.
+            scoped = {"kind": "models", "task_id": task, "limit": 3}
+            with self.assertRaises(BridgeError):
+                validate(scoped, released_catalog(LATEST)["codex_options"]["inputSchema"])
+            for profile in PublicProfile:
+                models = await self.run_model_call("bash", "codex_options", json.dumps(scoped),
+                                                   descriptors(profile), "--tool-profile", profile)
+                self.assertEqual(models["kind"], "models")

@@ -21,6 +21,8 @@ ROOT = DATA.parents[2]
 MODES = (*DESIGN["loading"], "both")
 PHASES = ("control", "pilot", "formal", "diagnostic")
 UNAVAILABLE = frozenset(("profiles_disabled", "reload_disabled", "limits_disabled"))
+RETAINED = "retained-repair"
+REDESIGN = "redesign"
 
 
 def sha(value):
@@ -71,8 +73,14 @@ def _clean_revision():
 
 
 def _code_hash():
-    paths = [ROOT / "tests" / p for p in ("helpers.py", "fake_codex.py")]
-    for directory in (DATA.parent, ROOT / "codex_local_mcp"):
+    tests = ROOT / "tests"
+    paths = [tests / name for name in ("helpers.py", "fake_codex.py")]
+    # The historical frontend and its descriptors determine the old arms'
+    # validation and routing even though they are absent from the wheel.
+    archive = tests / "fixtures" / "audit-v0.5.0"
+    for profile in ("v0.4-full", "v0.4-core"):
+        paths.extend((archive / f"wire-{profile}.json", archive / f"instructions-{profile}.txt"))
+    for directory in (DATA.parent, ROOT / "codex_local_mcp", tests / "history"):
         paths.extend(p for p in directory.rglob("*") if p.suffix in (".py", ".json", ".txt"))
     return digest(v2.compact({p.relative_to(ROOT).as_posix(): digest(p.read_bytes()) for p in paths}))
 
@@ -213,7 +221,29 @@ def schedule(binding):
     return pairs
 
 
-def binding(policy, phase, suite, arms, cases, loading, presentation, surfaces, settings, driver, unseen, pilot):
+def validate_comparison(comparison, surfaces):
+    """The only duplicate allowed is an independent replicate of the pinned full repair."""
+    require(comparison in (REDESIGN, RETAINED) and set(surfaces) == set(ARMS), "Unknown comparison or arms")
+    distinct = set(ARMS)
+    if comparison == RETAINED:
+        distinct.remove("repaired-full")
+        for profile in ("full", "core"):
+            candidate = surfaces["candidate-" + profile]
+            pins = DESIGN["retained_repair"][profile]
+            require(candidate["source"] == "generated" and candidate["execution"] == "live"
+                    and candidate["formal_eligible"] is True
+                    and candidate.get("repair_manifest_sha256") == pins["manifest_sha256"]
+                    and all(candidate[k] == pins[k] for k in ("catalog_sha256", "instructions_sha256")),
+                    "Retained comparison requires the pinned live repair")
+        repair = surfaces["repaired-full"]
+        require(repair["source"] == "bundle" and all(repair[k] == surfaces["candidate-full"][k]
+                for k in ("catalog_sha256", "instructions_sha256")), "Repair replication differs")
+    require(len({surfaces[a]["catalog_sha256"] for a in distinct}) == len(distinct),
+            "Distinct treatments require distinct descriptors")
+
+
+def binding(policy, phase, suite, arms, cases, loading, presentation, surfaces, settings, driver, unseen, pilot,
+            *, retained_repair=False):
     if policy == "command":
         settings_valid(settings)
         require(sha(driver), "Missing adapter identity")
@@ -222,14 +252,8 @@ def binding(policy, phase, suite, arms, cases, loading, presentation, surfaces, 
         require(settings == {} and driver is None, "Controls cannot use a model adapter or settings")
         revision = None
     require(bool(pilot) == (phase == "formal"), "Only formal studies require an independently replayed pilot")
-    if phase in ("pilot", "formal"):
-        require(len({surfaces[a]["catalog_sha256"] for a in ARMS}) == len(ARMS),
-                "Distinct treatments require distinct descriptors")
-        for arm in ARMS:
-            for cid in gold.PILOT:
-                expected = gold.first_decision(cid, arm)
-                require(gold.grade_first(cid, arm, expected)["arguments_correct"],
-                        "A prespecified positive action is invalid on the supplied catalog")
+    primary = phase in ("pilot", "formal")
+    require(not retained_repair or primary, "Retained repair is a pilot or formal comparison")
     for arm, record in surfaces.items():
         eligible = arm in ARMS
         execution = "compatibility" if arm.startswith("v04-") else "same_operations"
@@ -242,12 +266,21 @@ def binding(policy, phase, suite, arms, cases, loading, presentation, surfaces, 
             else:
                 execution = "live"
         record.update(execution=execution, formal_eligible=eligible)
+    comparison = RETAINED if retained_repair else REDESIGN
+    if primary:
+        validate_comparison(comparison, surfaces)
+        for arm in ARMS:
+            for cid in gold.PILOT:
+                expected = gold.first_decision(cid, arm)
+                require(gold.grade_first(cid, arm, expected)["arguments_correct"],
+                        "A prespecified positive action is invalid on the supplied catalog")
     if phase == "formal":
         require(all(info["formal_eligible"] for info in surfaces.values()),
                 "Formal inference requires live candidate discovery and dispatch, without projections")
     ids = {cid: digest(v2.compact(gold.CASES[cid])) for cid in cases}
     return {"version": DESIGN["version"], "protocol": DESIGN["protocol"], "seed": SEED, "suite": suite,
             "policy": policy, "phase": phase, "presentation": presentation, "loading": loading,
+            "comparison": comparison if primary else None,
             "arms": arms, "cases": cases, "surfaces": surfaces, "settings": settings, "driver_sha256": driver,
             "settings_sha256": digest(v2.compact(settings)), "design_sha256": digest(DESIGN_BYTES),
             "revision": revision, "code_sha256": _code_hash(), "cases_sha256": digest(v2.compact(ids)),
@@ -267,6 +300,8 @@ def registration(raw, expected, frozen, pilot=None):
         keys.update(DESIGN["formal_fields"])
     require(isinstance(plan, dict) and plan.keys() == keys and v2.compact(plan.pop("binding")) == v2.compact(frozen),
             "Registration does not match this run")
+    if frozen["phase"] in ("pilot", "formal"):
+        validate_comparison(frozen["comparison"], frozen["surfaces"])
     reviews = [v for k, v in plan.items() if k.endswith("_sha256")]
     require(all(sha(v) for v in reviews) and len(set(reviews)) == len(reviews),
             "Supply distinct independent approvals")
@@ -284,6 +319,6 @@ def registration(raw, expected, frozen, pilot=None):
         projected = (sum(costs) * len(schedule(frozen)) + len(costs) - 1) // len(costs)
         require(max(costs) <= ceiling and budget == projected + reserve and projected > 0,
                 "Budget must match pilot mean times planned trials plus declared reserve")
-        power = calculate_power(pilot, plan)
+        power = calculate_power(pilot, plan, comparison=frozen["comparison"])
         require(power.get("approved") is True, "Insufficient preregistered power")
     return plan, power

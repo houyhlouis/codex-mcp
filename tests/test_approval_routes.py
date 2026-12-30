@@ -8,11 +8,13 @@ from copy import deepcopy
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp import approval_routes, catalog_routes, mcp, mcp_call, mcp_modern, queries, results, tools
+from codex_local_mcp.profiles import ToolProfile as LiveProfile
+from codex_local_mcp import approval_routes, mcp, mcp_call, mcp_modern, queries, results, tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile, catalog_for, catalog_routes
+from tests.history.transport import MCP, archived_frontend
 from tests import test_prompt_adapters, test_response_budget
 from tests.test_mcp_errors import call
 from tests.test_mcp_modern import FORM_CAPS, TASK_CAPS
@@ -39,9 +41,13 @@ class ApprovalReferencesTest(unittest.TestCase):
                 summary = tools.request_summary({"id": 'R"界', "task_id": "T", "kind": kind, "params": {}})
                 summary.update(fields)
                 before = deepcopy(summary)
-                rendered = [approval_routes.link(summary, profile) for profile in ToolProfile]
+                rendered = [approval_routes.link(summary, profile) for profile in LiveProfile]
                 self.assertEqual(tools.result_size(approval_routes.largest_link(summary)),
                                  max(map(tools.result_size, rendered)))
+                with patch.object(approval_routes, "ToolProfile", ToolProfile):
+                    historical = [catalog_routes.link(summary, profile) for profile in ToolProfile]
+                    largest = approval_routes.largest_rendering(summary, lambda p: catalog_routes.link(summary, p))
+                    self.assertEqual(tools.result_size(largest), max(map(tools.result_size, historical)))
                 self.assertEqual(summary, before)
 
     def test_any_profile_can_own_the_longest_route_without_changing_a_stored_identity(self):
@@ -57,13 +63,22 @@ class ApprovalReferencesTest(unittest.TestCase):
                 return operation, selector
 
             with patch.object(approval_routes, "public_route", route):
-                expected = approval_routes.link(summary, longest)
+                expected = catalog_routes.link(summary, longest)
                 self.assertEqual(expected["detail_arguments"], {"pending_request_id": "R"})
-                self.assertEqual(approval_routes.largest_link(summary), expected)
+                if longest.legacy:
+                    with patch.object(approval_routes, "ToolProfile", ToolProfile):
+                        self.assertEqual(approval_routes.largest_rendering(
+                            summary, lambda p: catalog_routes.link(summary, p)), expected)
+                else:
+                    self.assertEqual(approval_routes.largest_link(summary), expected)
             self.assertEqual(summary, original)
             self.assertEqual(summary["detail_tool"], REVIEW)
             prompt, _ = catalog_routes.public_route(REVIEW, "prompt", longest)
-            self.assertIn(prompt.name, mcp_call.PROMPTS)
+            if longest.legacy:
+                with archived_frontend():
+                    self.assertIn(prompt.name, mcp_call.PROMPTS)
+            else:
+                self.assertIn(prompt.name, mcp_call.PROMPTS)
 
     def test_only_owned_slots_change_in_snapshots_plans_and_protocol_replies(self):
         opaque = {"detail_tool": REVIEW, "id": "not-a-link", "pending_request_id": "not-a-link",
@@ -196,7 +211,7 @@ class LiveApprovalReferencesTest(ServiceHarness):
         identity = pending["id"]
         for profile in ToolProfile:
             with self.subTest(profile=profile):
-                host = mcp.MCP(self.cfg, profile)
+                host = MCP(self.cfg, profile)
                 host.write = AsyncMock()
                 with (patch.object(mcp_modern, "ensure_broker"), patch.object(mcp_modern, "rpc", self.exchange)):
                     for caps in (TASK_CAPS, FORM_CAPS):
@@ -293,6 +308,8 @@ class LiveApprovalReferencesTest(ServiceHarness):
                 return {**shown, "detail_tool": "codex_" + "x" * 4096} if longest == profile else shown
 
             with (patch.object(catalog_routes, "present_result", present),
+                  patch.object(tools, "catalog_routes", catalog_routes),
+                  patch.object(approval_routes, "ToolProfile", ToolProfile if longest.legacy else LiveProfile),
                   patch.object(tools, "RESULT_BUDGET", max(sizes) + 1)):
                 with self.assertRaises(BridgeError) as rejected:
                     await tools.dispatch(self.service, REVIEW, args)

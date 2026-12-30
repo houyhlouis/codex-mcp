@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import plans, tools
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.mcp_call import prompts
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
+from tests.history import ToolProfile, frontend_call
+from tests.history.transport import prompts as archived_prompts
 from tests.contract_clients import route
 from tests.test_result_contract import check_result, check_schema
 from tests.test_service import ServiceHarness
@@ -93,8 +93,11 @@ class LegacyArgumentsTest(unittest.TestCase):
         check_schema(supplied, schema, "arguments")
         expected = dict(normalized)
         if name == "codex_review_request":
-            self.assertEqual(prompts(name, normalized), public == "codex_prompt_human")
+            self.assertEqual(archived_prompts(name, normalized), public == "codex_prompt_human")
+            if "mode" not in normalized:
+                self.assertFalse(prompts(name, normalized))
             expected.setdefault("mode", selector)
+            self.assertEqual(prompts(name, expected), public == "codex_prompt_human")
         self.assertEqual(frontend_call(public, supplied, "full"), (name, expected))
         if "request_id" in normalized:
             wrong = {**supplied, "request_id": normalized["request_id"]}

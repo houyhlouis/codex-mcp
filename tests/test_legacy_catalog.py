@@ -1,4 +1,4 @@
-"""Public v0.4 profiles over real stdio, CLI and the shared broker."""
+"""Historical replay and current clients over stdio, CLI and the fake-backed broker."""
 
 import asyncio
 import json
@@ -11,13 +11,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import __version__, broker, tools
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.config import load_config
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_SERVER, META_VERSION
-from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
+from tests.history import catalog_for, frontend_call
+from tests.history.transport import server_script
 from tests.helpers import install_fake_codex, read_fake_history, stop_test_broker, temp_root, write_config
 from tests.test_catalog_delivery import catalog_limit, compact
 from tests.test_mcp_errors import call
@@ -47,7 +47,8 @@ class ProfileTransportTest(unittest.IsolatedAsyncioTestCase):
         self.config = load_config(str(self.path))
 
     async def launch(self, *options):
-        return await asyncio.create_subprocess_exec(sys.executable, str(ROOT / "server.py"), "--config", str(self.path),
+        profile = options[options.index("--tool-profile") + 1] if "--tool-profile" in options else None
+        return await asyncio.create_subprocess_exec(sys.executable, server_script(profile), "--config", str(self.path),
             *options, cwd=self.project, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE)
 

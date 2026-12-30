@@ -14,13 +14,13 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import diagnostics, windows
 from codex_local_mcp.incidents import export_incident, preview, write_export
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.retention import backup
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store, SCHEMA_VERSION
 from codex_local_mcp.tools import dispatch
+from tests.history import ToolProfile
 from tests import test_mcp_modern as modern
 from tests import test_diagnostics as doctor
 from tests.helpers import temp_root

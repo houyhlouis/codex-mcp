@@ -95,7 +95,10 @@ async def request(host, number, method, params, *, form=None):
 
 
 async def connect(profile, config=None, *, caps=None, modern=False):
-    host = mcp.MCP(config, profile)
+    # Historical checkouts have their own frontend. Only the candidate's
+    # offline harness supplies expired client vocabulary.
+    adapter = getattr(fixture, "MCP", mcp.MCP)
+    host = adapter(config, profile)
     if modern:
         params = {"_meta": {mcp_modern.META_VERSION: mcp_modern.MCP_MODERN_VERSION,
                             mcp_modern.META_CAPABILITIES: caps or {}}}
@@ -228,7 +231,8 @@ class Session:
                 if method == "native_discovery" and name == "codex_sessions":
                     return await tools.dispatch(f.service, name, args, native_discovery=True)
             if method == "mcp_tasks":
-                return await ProtocolTasks(f.service).handle(name, args)
+                tasks = getattr(fixture, "ArchivedTasks", ProtocolTasks) if self.arm.name.startswith("v0.4-") else ProtocolTasks
+                return await tasks(f.service).handle(name, args)
             if method == "review" and deny_form and args["response"] == {"decision": "decline"}:
                 return await tools.dispatch(f.service, "codex_respond", args, human=True)
             if method != "tool":

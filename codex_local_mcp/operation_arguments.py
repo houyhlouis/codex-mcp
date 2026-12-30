@@ -6,14 +6,13 @@ An old *outcome* takes precedence over any newly tightened input rule.
 """
 
 from .authority import validate_settings_reviewer
-from .operation_contracts import CORE_OPERATIONS, KEY, LEGACY_PLANS, OPERATIONS, PENDING, PUBLIC_OPERATIONS, SCOPE, TURN
+from .operation_contracts import CORE_OPERATIONS, KEY, OPERATIONS, PENDING, PUBLIC_OPERATIONS, SCOPE, TURN
 from .security import BridgeError
 from .trusted_inputs import validate
 
 
 _FIELDS = {"request_id", *(field for op in OPERATIONS.values() for field in op.properties)}
 _SCHEMAS = {name: op.input_schema() for name, op in OPERATIONS.items()}
-_LEGACY_PLAN_SCHEMA = LEGACY_PLANS.input_schema()
 _LEGACY_DEFAULTS = {"confirm_stopped": False, "user_requested": False}
 
 
@@ -120,8 +119,8 @@ def arguments(name, values, *, registry=OPERATIONS):
         result.setdefault("offset", 0)
     allowed, defaults = op.allowed(choice), op.defaults
     # Today's schemas publish only applicable defaults. Reject explicit
-    # sibling fields even when equal to a default. The private decoder and
-    # v0.4 retain their historical normalization for old receipt identities.
+    # sibling fields even when equal to a default. The private decoder keeps
+    # historical normalization for old receipt identities.
     public = registry is PUBLIC_OPERATIONS or registry is CORE_OPERATIONS
     for key in sorted(result.keys() - allowed):
         if not public and not choice.target and result[key] == defaults.get(key, _LEGACY_DEFAULTS.get(key)):
@@ -210,8 +209,6 @@ def _diagnose(op, selector, choice, values, failure):
             canonical = plans.validate(values["spec"])
         except plans.PlanError as exc:
             return _error(str(exc), details=exc.details)
-        if op is LEGACY_PLANS and any("settings" in n for n in canonical["nodes"]):
-            return _error("Plan node settings require --tool-profile full", details={"plan_error": "invalid_plan"})
         if any(n["action"] != "start" and "node" not in n["target"] for n in canonical["nodes"]):
             return _error("send and review nodes must name an earlier start node as target",
                           details={"plan_error": "invalid_target"})
@@ -228,7 +225,7 @@ def check(op, args):
     selector = op.select(values)
     choice = op.choices[selector]
     try:
-        validate(values, _LEGACY_PLAN_SCHEMA if op is LEGACY_PLANS else _SCHEMAS[op.name])
+        validate(values, _SCHEMAS[op.name])
     except BridgeError as exc:
         raise _diagnose(op, selector, choice, values, exc) from None
     if op.name == "codex_events" and selector == "outcome":

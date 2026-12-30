@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 from codex_local_mcp import tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS, NATIVE_OBSERVATIONS
-from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
+from codex_local_mcp.protocol_tasks import read_execution
+from tests.history.dispatch import dispatch as archived_dispatch
+from tests.history.tasks import ProtocolTasks
 from scripts.routing.fixture import CHILDREN, trial_fixture
 from tests import test_audit_v040_baseline as audit
 from tests.test_legacy_catalog import LEGACY, MIGRATION, PROFILES, error_code
@@ -29,7 +31,7 @@ class LegacyWorkflowTest(unittest.IsolatedAsyncioTestCase):
             return await self.manager.handle(name, args)
         if method == "v04_subagents":
             self.assertEqual(name, "codex_subagents")
-            return await tools.dispatch(self.service, name, args, child_snapshots=True)
+            return await archived_dispatch(self.service, name, args, child_snapshots=True)
         self.assertEqual(method, "tool")
         return await tools.dispatch(self.service, name, args)
 

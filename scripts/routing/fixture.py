@@ -11,7 +11,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_local_mcp import approval_routes, catalog_routes, mcp, tools, worktrees
+from codex_local_mcp import approval_routes, mcp, tools, worktrees
+from tests.history import catalog_routes
+from tests.history.dispatch import dispatch as archived_dispatch
+from tests.history.transport import MCP
+from tests.history.tasks import ProtocolTasks as ArchivedTasks
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
@@ -39,7 +43,7 @@ def historical_review(name, selector, profile):
     return operation, selected
 
 
-class ArmAdapter(mcp.MCP):
+class ArmAdapter(MCP):
     """Expose the selected study surface through the actual MCP request path."""
 
     def __init__(self, config, arm):
@@ -389,7 +393,7 @@ class Fixture:
         async def exchange(config, method, *, name, args):
             bound = self.bind(name, args)
             if method == "v04_subagents" and name == "codex_subagents":
-                return await tools.dispatch(self.service, name, bound, child_snapshots=True)
+                return await archived_dispatch(self.service, name, bound, child_snapshots=True)
             if method == "native_discovery" and name == "codex_sessions":
                 return await tools.dispatch(self.service, name, bound, native_discovery=True)
             assert method == "tool"

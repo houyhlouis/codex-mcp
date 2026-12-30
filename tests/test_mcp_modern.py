@@ -7,12 +7,13 @@ from unittest.mock import AsyncMock, patch
 from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_LEGACY_VERSIONS, MCP_MODERN_CATALOG_BUDGET
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES, META_SERVER
-from codex_local_mcp.profiles import ToolProfile
-from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution, update_execution
+from codex_local_mcp.protocol_tasks import read_execution, update_execution
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from codex_local_mcp.tools import dispatch, encoded_size, RESULT_BUDGET
+from tests.history import ToolProfile
+from tests.history.tasks import ProtocolTasks
 from tests.mcp_wire import RecordingMCP
 from tests.test_service import ServiceHarness
 

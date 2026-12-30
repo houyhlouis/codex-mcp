@@ -6,14 +6,12 @@ import unittest
 from unittest.mock import patch
 
 from codex_local_mcp import broker, plans, tools
-from codex_local_mcp.catalog_routes import frontend_call, public_route
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.operation_arguments import check
 from codex_local_mcp.operation_contracts import OPERATIONS, effective_hints
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile, catalog_for, check, frontend_call, instructions_for, public_route
+from tests.history.dispatch import dispatch as archived_dispatch
 from tests import test_legacy_catalog as legacy
 from tests.helpers import stop_test_broker
 from tests.test_catalog_clarity import calls
@@ -135,7 +133,7 @@ class PlanRouteTest(ServiceHarness):
     async def exchange(self, config, method, *, name, args):
         self.assertEqual(name, NAME)
         self.assertIn(method, ("tool", "v04_plans"))
-        return await tools.dispatch(self.service, name, args, legacy_plan=method == "v04_plans")
+        return await archived_dispatch(self.service, name, args, legacy_plan=method == "v04_plans")
 
     async def invoke(self, version, profile, values, *, local=False):
         frame, starts, calls = await call(version, {"name": NAME, "arguments": values},
@@ -308,8 +306,10 @@ class PlanTransportTest(unittest.IsolatedAsyncioTestCase):
         for args in ({"action": "validate", "spec": spec}, {"action": "list"},
                      {"action": "cancel", "plan_id": preview["plan_id"], "request_id": "wrong"}):
             with self.assertRaises(BridgeError) as error:
-                await broker.rpc(self.config, "v04_plans", name=NAME, args=args)
+                await archived_dispatch(None, NAME, args, legacy_plan=True)
             self.assertEqual(error.exception.code, "invalid_arguments")
+            with self.assertRaisesRegex(BridgeError, "Unknown broker operation"):
+                await broker.rpc(self.config, "v04_plans", name=NAME, args=args)
         with self.assertRaisesRegex(BridgeError, "Unknown broker operation"):
             await broker.rpc(self.config, "v04_plans", name="codex_start", args={})
         self.assertTrue((await self.cli_call(NAME, {"action": "validate", "spec": spec}))["existing"])

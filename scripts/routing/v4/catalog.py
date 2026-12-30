@@ -56,6 +56,25 @@ def _check(arm, candidate):
     require(names == expected, "Arm does not implement the registered public names")
 
 
+def verify_repair(directory, metadata):
+    """Require both measured D captures and independently generated live discovery."""
+    require(directory and set(metadata) == set(ARMS), "Supply both repair captures and all six arms")
+    for profile in ("full", "core"):
+        arm = "candidate-" + profile
+        require(metadata[arm]["source"] == "generated", "Retained repair requires --live-candidate")
+        folder = directory / ("repaired-" + profile)
+        live = surface(arm)
+        files = {"catalog_sha256": "tools-list.json", "instructions_sha256": "instructions.txt",
+                 "manifest_sha256": "manifest.json"}
+        raw = {key: (folder / name).read_bytes() for key, name in files.items()}
+        pins = DESIGN["retained_repair"][profile]
+        require({key: digest(body) for key, body in raw.items()} == pins
+                and raw["catalog_sha256"] == v2.compact({"tools": live.tools})
+                and raw["instructions_sha256"] == live.instructions.encode(),
+                f"Retained repair requires the pinned live {profile} catalog and instructions")
+        metadata[arm]["repair_manifest_sha256"] = pins["manifest_sha256"]
+
+
 @contextmanager
 def bundle(arms, directory=None, live=False, presentation="primary"):
     """Load once, including the authorized handoff destinations. Never substitute an absent arm."""

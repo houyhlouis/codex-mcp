@@ -6,11 +6,12 @@ import unittest
 from unittest.mock import patch
 
 from codex_local_mcp import children
-from codex_local_mcp.catalog_routes import present_result
 from codex_local_mcp.backend import OptionalCapabilityUnavailable
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, dispatch, result_size, tool_catalog, validate
+from codex_local_mcp.tools import BY_NAME, dispatch, result_size, validate
+from tests.history import catalog_for as tool_catalog
+from tests.history.catalog_routes import present_result
 from scripts.routing.fixture import CHILDREN, trial_fixture
 from scripts.routing.protocol import CASES, load_candidates
 from tests.helpers import read_fake_history

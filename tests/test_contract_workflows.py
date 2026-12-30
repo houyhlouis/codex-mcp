@@ -9,9 +9,9 @@ from pathlib import Path
 from codex_local_mcp import worktrees as git
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS, NATIVE_OBSERVATIONS
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch
+from tests.history import ToolProfile
 from tests.contract_clients import ProfileHarness, route
 from tests.helpers import read_fake_history, thread_wakeups
 from tests.native_wire import wait_for

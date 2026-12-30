@@ -5,10 +5,10 @@ import copy
 import json
 from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp.mcp import MCP
 from codex_local_mcp.backend import OptionalCapabilityUnavailable
 from codex_local_mcp.contract import MCP_MODERN_VERSION
-from codex_local_mcp.profiles import ToolProfile
+from tests.history import ToolProfile
+from tests.history.transport import MCP
 from tests.helpers import normalise_bridge_version
 
 CATALOG_FIXTURE = "mcp-tools.json"

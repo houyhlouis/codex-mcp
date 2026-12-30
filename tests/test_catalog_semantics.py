@@ -5,13 +5,11 @@ import json
 import unittest
 
 from codex_local_mcp import plans
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, request_detail, tool_catalog, validate
+from tests.history import catalog_for, frontend_call, instructions_for
 from tests.test_catalog_clarity import calls
 from tests.mcp_wire import RecordingMCP
 

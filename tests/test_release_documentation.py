@@ -9,9 +9,18 @@ import unittest
 from codex_local_mcp import __version__
 from codex_local_mcp.contract import CODEX_TESTED_VERSIONS, MCP_MODERN_VERSION
 from codex_local_mcp.profiles import ToolProfile
-from scripts import upgrade_install
+from scripts import migration_preview, upgrade_install
 from scripts.release_metadata import BASE, EDITIONS, LATEST, PREVIOUS, RELEASE, REPOSITORY, changelog
-from tests.test_documentation_contract import CODE_SPAN, ROOT, markdown
+from tests.history import ToolProfile as HistoricalProfile
+from tests.test_documentation_contract import CODE_SPAN, ROOT, crosswalk_rows, descriptors, markdown
+
+
+RETIRED = tuple(profile for profile in HistoricalProfile if profile.legacy)
+PAGING = {
+    "codex_list": ({"offset", "next_offset"}, {"cursor", "next_cursor"}),
+    "codex_subagents": ({"cursor", "offset"}, {"cursor", "nextCursor"}),
+    "codex_events": ({"tasks_offset", "tasks_next_offset"}, {"tasks_cursor", "tasks_next_cursor"}),
+}
 
 
 def page(name, suffix):
@@ -46,7 +55,9 @@ class ReleaseDocumentationTest(unittest.TestCase):
         self.assertEqual(project["urls"]["Repository"], REPOSITORY)
         self.assertEqual(project["urls"]["Changelog"], REPOSITORY + "/blob/main/CHANGELOG.md")
         self.assertEqual(project["urls"]["Documentation"], REPOSITORY + "/tree/main/docs")
-        self.assertEqual((upgrade_install.BASE, upgrade_install.RELEASE), (BASE.commit, RELEASE.commit))
+        self.assertEqual((upgrade_install.BASE, upgrade_install.RELEASE, upgrade_install.BRIDGE),
+                         (BASE.commit, RELEASE.commit, LATEST.commit))
+        self.assertEqual(upgrade_install.REVISIONS, {r.version: r.commit for r in (BASE, RELEASE, LATEST)})
         ci = audit(RELEASE, "ci.json")
         self.assertEqual((ci["revision"], ci["tag"]["ref"]), (RELEASE.commit, "refs/tags/" + RELEASE.tag))
         publication = audit(LATEST, "release.json")
@@ -72,9 +83,92 @@ class ReleaseDocumentationTest(unittest.TestCase):
                 self.record(dev, "| " + RELEASE.published, RELEASE.tag, ci["tag"]["url"], ci["main"]["job"]["url"])
                 self.record(dev, "--check-release refs/tags/vX.Y.Z", "--sha", "--reviewed-canary")
                 self.record(dev, "--check-tag refs/tags/vX.Y.Z")
-                self.assertEqual(set(re.findall(r"--from-version (\d+\.\d+\.\d+)", dev)), {RELEASE.version})
-                self.record(page("docs/tools", suffix), RELEASE.version, RELEASE.commit,
-                            *(f"--tool-profile {profile}" for profile in ToolProfile))
+                tools = page("docs/tools", suffix)
+                self.record(tools, "`serve`", "`call`", "--tool-profile {" + ",".join(ToolProfile) + "}")
+                history = self.record(tools, RELEASE.tag, RELEASE.commit, LATEST.tag, LATEST.commit, __version__,
+                                      *(f"--tool-profile {profile}" for profile in RETIRED))
+                self.assertRegex(history, r"retired|退役")
+
+    def test_upgrade_guide_covers_source_and_both_installed_paths(self):
+        command = "python3 scripts/check_upgrade.py"
+        installed = (RELEASE.version, LATEST.version)
+        expected = [command] + [f"{command} --from-version {version}{wheel}"
+                                for version in installed for wheel in ("", " --candidate-wheel PATH")]
+        for suffix in EDITIONS:
+            with self.subTest(edition=suffix):
+                dev = page("docs/development", suffix)
+                self.assertEqual(set(re.findall(r"--from-version (\d+\.\d+\.\d+)", dev)), set(installed))
+                commands = [line.strip() for line in dev.splitlines() if line.strip().startswith(command)]
+                self.assertCountEqual(commands, expected)
+                source = self.record(dev, BASE.tag, BASE.commit, LATEST.tag, LATEST.commit,
+                                     "`profiles`", "`candidate_profiles`", *RETIRED)
+                self.assertRegex(source, r"(?i)rollback|回滚")
+                wheels = self.record(dev, RELEASE.tag, RELEASE.commit, LATEST.tag, LATEST.commit,
+                                     *(f"--from-version {v}" for v in installed), "--candidate-wheel PATH")
+                self.assertRegex(wheels, r"rollback.*verified backup|已核验备份.*回滚")
+                self.assertRegex(wheels, r"zero replayed|零重放")
+
+    def test_live_tool_inventories_and_retired_input_aliases(self):
+        self.assertEqual(tuple(ToolProfile), ("full", "core"))
+        self.assertEqual(RETIRED, ("v0.4-full", "v0.4-core"))
+        core, full = descriptors("core"), descriptors("full")
+        for suffix in EDITIONS:
+            with self.subTest(edition=suffix):
+                tools = page("docs/tools", suffix)
+                inventories = [terms(line) for line in tools.splitlines()
+                               if re.match(r"^\s+`codex_\w+`[,、]", line)]
+                self.assertEqual(inventories, [list(core), [name for name in full if name not in core]])
+                self.record(tools, "`request_id`", "`invalid_arguments`", "Use operation_id instead of request_id",
+                            "Use pending_request_id instead of request_id", "arguments: unknown field")
+                self.record(tools, "`codex_options`", '`kind: "models"`', "`task_id`", "`model_provider`",
+                            "`config/read`", "`configRequirements/read`", "`model/list`", *CODEX_TESTED_VERSIONS)
+
+    def check_transition(self, rows, old, target):
+        name = old["name"]
+
+        def selectors(route):
+            # The guide groups both evidence views as view: "result" or "artifact".
+            return {'"artifact"' if name == "codex_get" and value == "artifact" else f"{field}: {json.dumps(value)}"
+                    for field, value in route["selector"].items()}
+
+        # The old numeric scan covered both bridge views. Both subagent
+        # refresh values now use the same continuation.
+        original = set() if name == "codex_list" else selectors(old)
+        current = set() if name == "codex_subagents" else selectors(target)
+        matches = [line for line, (src, _, _) in rows.items() if src and src[0] == name and original <= set(src)]
+        self.assertEqual(len(matches), 1, old)
+        line, = matches
+        src, bridge, dst = rows[line]
+        self.assertEqual([p for p in src if p in tuple(ToolProfile)], old["profiles"])
+        self.assertEqual([p for p in bridge if p in RETIRED], ["v0.4-" + p for p in old["profiles"]])
+        self.assertEqual([p for p in dst if p in tuple(ToolProfile)], target["profiles"])
+        self.assertEqual(dst[0], target["name"])
+        self.assertTrue(current <= set(dst), (line, dst))
+        if name != target["name"]:
+            self.assertIn(target["name"], bridge)
+        if name not in ("codex_events", "codex_get"):
+            self.assertTrue(current <= set(bridge), (line, bridge))
+        if name in PAGING:
+            before, after = PAGING[name]
+            self.assertTrue(before <= set(src), (line, src))
+            self.assertTrue(after <= set(dst), (line, dst))
+        return line
+
+    def test_migration_table_covers_changed_routes_with_correct_selectors_and_profiles(self):
+        manifest = json.loads(migration_preview.MANIFEST.read_bytes())
+        for suffix in EDITIONS:
+            with self.subTest(edition=suffix):
+                visible, _, _ = markdown(page("docs/tools", suffix))
+                rows = {line: tuple(terms(cell) for cell in cells) for line, cells in crosswalk_rows(visible)}
+                seen = set()
+                for route in manifest["routes"]:
+                    target = route["to"]
+                    for old in route["from_0.4.0"]:
+                        repaged = old["name"] == "codex_subagents" or (
+                            old["name"] == "codex_events" and old["selector"] == {"view": "outcome"})
+                        if repaged or old["name"] != target["name"] or old["selector"] != target["selector"]:
+                            seen.add(self.check_transition(rows, old, target))
+                self.assertEqual(seen, set(rows))
 
     def test_historical_inspection_keeps_its_original_catalog_and_unverified_pre_release_row(self):
         panels = audit(RELEASE, "panels.json")
@@ -188,8 +282,9 @@ class ReleaseDocumentationTest(unittest.TestCase):
         pending = self.record(text, "`pending_request_id`", "`codex_requests`", "`codex_prompt_human`",
                               "`codex_respond`", "`full`", "`core`", "`request_id`")
         self.assertRegex(pending, r"reject|拒绝")
-        # The v0.4 migration promise covers 0.5.x. A broker restart does not extend it.
-        self.record(text, "`request_id`", RELEASE.tag, "0.5.x", *(profile for profile in ToolProfile if profile.legacy))
+        self.assertIn("`request_id`", pending)
+        retired = self.record(text, __version__, "0.5.x", *RETIRED)
+        self.assertRegex(retired, r"retire[sd]|退役")
 
     def test_agent_typed_answers_and_uncertain_recovery_require_the_right_evidence(self):
         for suffix in EDITIONS:

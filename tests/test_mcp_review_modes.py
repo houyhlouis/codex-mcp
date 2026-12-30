@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from codex_local_mcp import broker, cli
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
-from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution, update_execution
+from codex_local_mcp.protocol_tasks import read_execution, update_execution
+from tests.history.tasks import ProtocolTasks
 from tests import test_prompt_adapters, test_response_budget
 from tests.test_mcp_errors import call
 from tests.test_mcp_modern import FORM_CAPS

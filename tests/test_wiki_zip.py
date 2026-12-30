@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts import build_wiki_zip as wiki
+from scripts import build_wiki_zip as wiki, migration_preview
 
 
 class WikiZipTest(unittest.TestCase):
@@ -249,6 +249,26 @@ class WikiZipTest(unittest.TestCase):
             process = run(*args, "--source-commit", "../main")
             self.assertEqual(process.returncode, 2)
             self.assertIn("--source-commit must be", process.stderr)
+
+
+class WikiMigrationTest(unittest.TestCase):
+    def test_checkout_exports_both_crosswalks_and_pins_preview_sources(self):
+        # Exercise the real pages as well as the synthetic link and ZIP tests.
+        commit = WikiZipTest.commit
+        with tempfile.TemporaryDirectory() as folder:
+            path, _, result = wiki.build_archive(Path(folder) / "wiki.zip", source_commit=commit)
+            self.assertEqual(wiki.verify_archive(path, source_commit=commit), result)
+            with zipfile.ZipFile(path) as archive:
+                for lang, anchor in (("", "migrating-pinned-040-allowlists"), ("-zh-CN", "迁移固定的-040-允许列表")):
+                    for title in ("Home", "Installation", "Tools", "Development"):
+                        with self.subTest(language=lang, page=title):
+                            body = archive.read(f"{title}{lang}.md").decode()
+                            self.assertIn("`python scripts/migration_preview.py --config PATH`", body)
+                            if title in ("Home", "Installation"):
+                                self.assertIn(f"]({wiki.WIKI}Tools{lang}#{anchor})", body)
+                            else:
+                                for script in ("migration_preview.py", migration_preview.MANIFEST.name):
+                                    self.assertIn(f"]({wiki.REPO}/blob/{commit}/scripts/{script})", body)
 
 
 if __name__ == "__main__":

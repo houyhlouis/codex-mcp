@@ -87,6 +87,16 @@ python scripts/check_inspector.py --v05 TRUSTED_V050_DIRECTORY --out NEW_DIRECTO
 python -m scripts.quality.treatments --benchmark NEW_DIRECTORY --wheel WHEEL --out TREATMENTS_DIR
 ```
 
+**重新设计方案诊断对比（离线且不可用于发布）。** 运行前请先查看 [`scripts/redesign/__main__.py`](../scripts/redesign/__main__.py) 和 [`scripts/redesign/compare.py`](../scripts/redesign/compare.py)。在安装了 `jsonschema` 的隔离固定 TDQS 开发环境中，第一条命令基于 `TREATMENTS_DIR` 构建诊断方案包（`release_eligible` 为 `false` 且 `judge_requests` 为 `0`），第二条命令使用模拟原生后端且不调用外部模型，在 `full` 和 `core` 上运行覆盖 `development` 与 `safety` 套件、`oracle` 与 `negative` 策略以及 `eager` 与 `selective` 两种加载模式的脚本化 `v4` 对比，第三条命令针对匹配的方案包离线重放核验 `COMPARISON_DIR`。两种加载模式和两个工具集均仅作诊断，没有预注册留出集，也没有付费调用。本地评分与公开 Glama 结果均不构成受控模型证据，也不足以作为更改既有名称或权限的依据。
+
+`2026-12-29` 运行并重放了全部 `3,488` 次确定性的 `development` 与 `safety` 试验（含 `2` 种加载模式下的负向对照），对比了同名修复 `D`（`29`/`16`）与原型 `E`（`29`/`17`）。在每种模式下每个工具集、每个实验组的 `200` 条正向 `development` 提示中，完成数保持一致（`full` 为 `188`，`core` 为 `178`），正确拒绝数保持不变（`full` 为 `12`，`core` 为 `22`），实际授权交接数保持不变（`full` 为 `0`，`core` 为 `78`）。原型 `E` 为 `RT-43` 和 `ZH-043` 增加了一次必需的收件箱读取，使每 `200` 条提示的调用次数从 `248` 增至 `250`（`full`）、从 `236` 增至 `238`（`core`），选择性 Schema 加载次数从 `206` 增至 `208`（`full`）、从 `194` 增至 `196`（`core`）。在 `62` 条共同 `full` 提示上的词法发现指标中，top-1 保持 `31` 不变，top-3 从 `46` 升至 `51`，top-5 从 `50` 升至 `54`，MRR 从 `0.647` 升至 `0.673`。按实测 `D` 开销投影，原型 `E` 的 `full` 新版大小为 `61,891` 字节，超出 `61,440` 字节上限。生产环境保留 `D`，不作重命名或合并，`E` 仅作诊断且不构成模型结果或 TDQS 声明。
+
+```bash
+python -m scripts.redesign --repair TREATMENTS_DIR --wheel WHEEL --out DESIGNS_DIR
+python -m scripts.redesign.compare --bundle-dir DESIGNS_DIR --out COMPARISON_DIR
+python -m scripts.redesign.compare --bundle-dir DESIGNS_DIR --replay COMPARISON_DIR
+```
+
 ### 离线配对性能基准
 
 如需离线对比当前检出目录与可信的 `v0.5.0` 目录，请在含有固定 `v0.5.0` Git 对象的当前检出目录中运行 `python -B scripts/benchmark_paired.py --baseline TRUSTED_V050_DIRECTORY --candidate . --samples 101 --output NEW_REPORT.json`。`scripts/benchmark_paired.py` 会在隔离的 `-I -B -u` 工作进程中分别导入两棵源码树，在每个计时区间之外交替执行 AB 与 BA 样本顺序，核验 `v0.5.0` 基线来源，并在运行前后校验源码树与基准脚本指纹。该命令输出的耗时和内存分配属于配对合成观测值，较早报告的时间数据仍保留各自原有日期。下方记录了 `2026-12-29` 的检查点结果。
@@ -375,7 +385,7 @@ python3 scripts/routing_eval.py \
 
 **必过的 `16` 项 CI 门禁。** `scripts/release_ci.py` 定义了发布门禁所需的 `16` 项必需作业，另含独立的 `protocol-canary` 作业。必需集合包含 `6` 项离线作业（`offline`）、`6` 项固定协议作业（`protocol`）、`2` 项 Windows 协议记录作业（`windows-wire`）、`routing` 和 `upgrade`。全部 `16` 项必需作业最终必须在该确切 SHA 上通过。较早尝试记录会予以保留，且每次失败都必须由该作业后续的成功运行解决。第 4 至第 7 阶段早先的 `14` 项作业记录仍作为历史证据保留，不满足此 `16` 项门禁。
 
-**路由与升级作业。** 这两项作业均在 `ubuntu-latest` 和 Python `3.14` 上运行，在 `schedule` 触发或 `inputs.pinned_only` 为真时跳过。`routing` 运行 `v2` 以及 `eager` 和 `selective` 两种 `v3` 加载模式的脚本正向与负向对照，在上传前核验每份报告的预期身份、数量和结果，并上传产物 `routing-<sha>-<run_id>-<run_attempt>`（包含六份脚本 `results.json`）。`upgrade` 通过 `scripts/check_upgrade.py`（含 `--from-version 0.4.0`）演练升级与回滚检查，在上传前核验预期基线、候选版本号、回滚状态和零重放写入，并上传产物 `upgrade-<sha>-<run_id>-<run_attempt>`（包含 `upgrade-0.3.0.json` 和 `upgrade-0.4.0.json`）。此处不对任何未来提交声明 CI 已通过。
+**路由与升级作业。** 这两项作业均在 `ubuntu-latest` 和 Python `3.14` 上运行，在 `schedule` 触发或 `inputs.pinned_only` 为真时跳过。`routing` 运行 `v2` 以及 `eager` 和 `selective` 两种 `v3` 加载模式的脚本正向与负向对照，在上传前核验每份报告的预期身份、数量和结果，并上传产物 `routing-<sha>-<run_id>-<run_attempt>`（包含六份脚本 `results.json`）。`upgrade` 通过 `scripts/check_upgrade.py` 核验全部三个基线（`0.3.0` 源码、`0.4.0` 和 `0.5.0`），在上传产物 `upgrade-<sha>-<run_id>-<run_attempt>` 前检查预期基线、候选版本号、回滚状态和零重放写入。`16` 项必需 CI 作业保持不变，此处不对任何未来提交声明 CI 已通过。
 
 **Windows 原生协议记录检查（`windows-wire`）。** 该必过作业在 `windows-latest` 上使用 Python `3.11` 和 `3.14` 运行（`fail-fast: false`，`timeout-minutes: 60`），在 `schedule` 触发或 `inputs.pinned_only` 为真时跳过。每个解释器连续执行 50 次离线捕获，失败时不会自动重试，交替运行 25 次 `event-first` 和 25 次 `ack-first`。每次捕获都会计算规范化后的 SHA-256，并与基于磁盘测试数据 `tests/fixtures/native-wire.json` 生成的预期记录比对（在 Windows 上，每个起始流程在重编出站 RPC ID 前会额外插入 `config/read`，参数为 `{"includeLayers": false}`）。
 
@@ -621,6 +631,7 @@ python -m scripts.quality public --pages DIR --manifest PATH --sha256 HASH --pub
 - `lint` 接受可选的 `--manifest PATH` 以检查已归档或已冻结的清单。
 - `public --archive-v05` 要求完全一致的已保存归档字节。对于未来的 `0.6.0` 公开快照，`TIMES_JSON` 将每个已保存 HTML 文件名映射到其独立记录的、以 `Z` 结尾的 UTC 获取时间。受信任的发布观察者在核验直接源站读取后生成清单，将摘要独立保管，并在不重新生成清单的前提下把该受信任的 `--retrieval-sha256 CAPTURE_HASH` 传给 `public`。清单会固定 `0.6.0`、清单摘要、发布 UTC 时间、已审核的 `--spec`（例如 `1.2`），以及每个文件的规范 URL、获取时间和 HTML SHA-256，哈希用于相对该独立保留的清单校验完整性。未知或变更的规范均保持未验证状态，并需对归档单独重新评分。命令退出码为达标时 `0`、未达标时 `1`、未验证时 `2`。历史 `--archive-v05` 对 `v0.5.0` 返回 `1`，当前目标仍未验证。
 - `plan` 会在采集前固定硬编码的 `v04-full` 与 `v05-full` 对照组、兄弟排序（`wire`、`reverse` 与 `sha256-20261229`）以及逐请求输入哈希。`CONFIG` JSON 包含 `arms`（`annotations-full`、`descriptions-full`、`repaired-full` 与 `candidate-full` 的相对清单路径，以及可选的开发因素 `wait-split`、`discovery-scope`、`fork-consolidation`、`settings-read` 与 `vocabulary`）、`selected`（`repaired-full` 或 `candidate-full`）、`provider_sha256`（经审核的外部 Python 适配器字节摘要）、`judges`（两个互不相同且以日期或哈希结尾的不可变快照，精确包含 `snapshot`、`endpoint`、`reasoning`、`temperature`、`top_p`、`max_input_tokens` 和 `max_output_tokens` 键）以及 `readiness`（相对路径的独立证据 JSON 或 `null`，为 `null` 时结论保持不确定）。
+- 保留 `D` 时，须将 `selected` 设为 `repaired-full`，其 `arms` 条目必须是由与实验方案包及真实产物完全相同的 `full` `2025-11-25` hello 与线缆帧生成的、具备发布资格的 `scripts.quality freeze` 清单，而非实验清单。在 `arms` 中，`annotations-full` 和 `descriptions-full` 使用 `D/<arm>/manifest.json`，未选中的 `E` 使用 `E/candidate-full/source.json`，`wait-split` 等可选因素键使用 `E/<factor>-full/source.json`，其中 `D` 为 `TREATMENTS_DIR`、`E` 为 `DESIGNS_DIR`。复现须使用匹配的检出目录、固定版本的 `tdqs` 和 `jsonschema`，且仅允许选择真实的冻结清单。
 - 就绪证据与适配器响应契约见 [`scripts/quality/plan.py`](../scripts/quality/plan.py) 和 [`scripts/quality/records.py`](../scripts/quality/records.py)。就绪证据要求提供所选的 `manifest_sha256`、`plan.CHECKS` 中全部检查均为 `true`，以及两位独立审核人在 `without_instructions` 为 `true` 的前提下为每个工具给出最接近替代项的理由。
 
 ```bash
@@ -653,6 +664,7 @@ python -m scripts.routing.v4 \
 
 - `--phase` 接受 `pilot`、`formal` 或 `diagnostic`。加上 `--binding` 仅输出 `registration_fields` 中提到的 `binding` 对象而不会启动模型，且绝不授予批准或预算。
 - `--binding` 与 `--size` 均须传入 `--bundle-dir DIR`，内含 `repaired-full` 与 `candidate-full`/`candidate-core`（或搭配 `--live-candidate` 的 `repaired-full`）以及交接目标目录。重放须提供匹配的方案包路径。
+- 对于选中的 `D`，须在试点与正式阶段的绑定、注册与执行、样本量计算及重放中传入 `--retained-repair --live-candidate --bundle-dir TREATMENTS_DIR`。这会固定相同的 `D` `full` 和 `core` 实时描述符与指令，同时保持六个独立实验组和各自独立的试验。相同的 `repaired-full` 与 `candidate-full` 配对作为一次复现，仍须满足成本与非劣效要求。自身相对自身的优效性不适用且不声明任何破坏性变更收益，任何重新设计仍须证明相对修复版具备优效性。`v0.5` 增益门槛、安全性及其他全部门禁保持不变，且不包含任何付费调用或结果。
 - 启动 `--policy command` 须同时提供 `--registration FILE`、`--registration-sha256 HEX` 和 `--output DIR`。正式运行的预检、启动与重放还须提供 `--pilot-dir DIR`、`--pilot-registration-sha256 HEX`、`--pilot-results-sha256 HEX` 和 `--holdout FILE`，并须在检出目录之外单独保管经独立审核的私有留出集与模型记录，切勿将私有提示存入 Git。所有 `pilot` 和 `formal` 运行均在两种加载模式下覆盖全部六个主实验组。
 - 私有留出集除独立编写外，还须包含来自 [`scripts/routing/v4/variants.json`](../scripts/routing/v4/variants.json) 的实质性类型化 `variant` 取值，禁止通过修改标签或提示克隆试点样本，并须提供范围与测试环境证明。
 - 重放命令模式运行（不同于脚本对照）须同时提供独立保管在研究目录之外的 `--registration-sha256 HEX` 与 `--results-sha256 HEX`。
@@ -679,7 +691,7 @@ python -m scripts.routing.v4 \
 
 `scripts/routing/study.py` 和 `scripts/routing/protocol-v3.json` 在 `72` 个固定工作流上评估四个实验组（`RT-01` 至 `RT-29` 保留 `v2` 工作流、测试环境和旧版首步调用，后续用例包含单独加权的改写提示）。脚本对照在进程内对照合成的原生 Codex 测试环境运行，不使用真实用户文件、不调用模型、也不产生真实审批。真实 `--policy command` 适配器需单独授权。
 
-- `B` 和 `C` 在候选版本的 `v0.4` 兼容处理器上提供归档的 `v0.4.0` 描述符（`55498873463dc6eb97123da183c8c443ac9b612a`）。`v0.4-full` 保留 `34` 个工具，`v0.4-core` 保留 `17` 个工具。这仅用于隔离工具发现与路由差异，与实际旧版 broker 实现的对比仍须另行进行。
+- `B` 和 `C` 在历史兼容处理器上提供归档的 `v0.4.0` 描述符（`55498873463dc6eb97123da183c8c443ac9b612a`）。在该已冻结的测试框架中，`v0.4-full` 保留 `34` 个工具，`v0.4-core` 保留 `17` 个工具，以隔离工具发现与路由差异。这些旧版适配器仅属于历史测试框架，与已退役的公开 `0.6.0` 启动选项相互独立。与实际旧版 broker 实现的对比仍须另行进行。
 - `candidate-full` 使用 `full`（`29` 个工具），`candidate-core` 使用 `core`（`16` 个工具），采用当前标准工具目录与处理器。历史 `A` 组（`v0.2.4`）和实验性 `D` 组仅保留在 `v2` 对照中。
 
 使用全新的输出目录运行脚本对照。`--loading eager`（主模式）与 `--loading selective`（先显示名称与摘要，再显式加载 Schema）分别运行且绝不合并结果。
@@ -895,14 +907,19 @@ python3 scripts/release_evidence.py EVIDENCE_JSON --check-tag refs/tags/vX.Y.Z
    # 历史 v0.3.0（620a44e70ed50b1d7b6054f76a51e8fab21f5bc2）源码演练
    python3 scripts/check_upgrade.py
 
-   # v0.4.0（55498873463dc6eb97123da183c8c443ac9b612a）隔离 wheel 安装演练
+   # v0.4.0（55498873463dc6eb97123da183c8c443ac9b612a）隔离 wheel 安装演练（经由 v0.5.0）
    python3 scripts/check_upgrade.py --from-version 0.4.0
    python3 scripts/check_upgrade.py --from-version 0.4.0 --candidate-wheel PATH
+
+   # v0.5.0（b8c5ae97be146649605d107f898bb7dc01de24ae）隔离 wheel 安装演练
+   python3 scripts/check_upgrade.py --from-version 0.5.0
+   python3 scripts/check_upgrade.py --from-version 0.5.0 --candidate-wheel PATH
    ```
 
-   - **默认模式（`v0.3.0`）。** 需要 Python `3.11+`、本地 broker IPC，以及包含 `v0.3.0` 对象 `620a44e70ed50b1d7b6054f76a51e8fab21f5bc2` 的 Git 检出目录。该演练从源码运行 `v0.3.0`（使用 `full` 和 `core`），候选版本则显式使用 `v0.4-full` 和 `v0.4-core`，JSON 输出分别以 `profiles` 和 `candidate_profiles` 记录两者。模拟 CLI 在备份期间暂缓回复一条引导指令，重新打开副本以演练在途操作的确认丢失恢复，并核验已有回执、任务句柄以及事件日志游标的续查（升级后原始历史游标重新开始）。回滚步骤将原始备份还原到临时目录并用 `0.3.0` 重新打开，同时检查取消操作后 `0.3.0` 能否读取升级后状态的另一份副本。
-   - **`--from-version 0.4.0` 与可选 `--candidate-wheel PATH`。** 需要 `build`、`setuptools>=77.0.3`、`wheel`、`pip>=22.3` 以及本地 `v0.4.0` 对象（`55498873463dc6eb97123da183c8c443ac9b612a`）。只有这项演练会在单个无 `pip` 的一次性虚拟环境中构建并切换真实隔离的 wheel 包，同时保持相同的绝对配置路径、状态目录与项目路径。wheel 校验会对照源码比对打包模块、记录 SHA-256 并在安装前再次核对该摘要（不声称具备公开哈希来源证明）。演练在暂缓回复期间生成原始备份，干净停机后另行核验停止目录（含发生变更的占用与审批状态），并在就地重新打开时核验全部执行句柄与绑定。同时测试存储结构 `11` 上衍生 `evidence_offsets` 的按需重建、重启后标准 `full`/`core` 与旧版 `v0.4-full`/`v0.4-core` 客户端刷新、回执与拒绝重放、已过期审批与一次性表单（零重放答复）、计划与证据续查，以及活动占用恢复（含显式取消与一个新回合）。升级后日志游标继续推进，原始历史和子代理扫描重新开始（标准子代理扫描到达第二个合成记录）。回滚步骤用旧版已安装的 `0.4.0` wheel 还原原始备份并恢复已保存的 `v0.4.0` 原生子代理游标位置，不声称支持原地降级。
-   - **限制。** 两种模式均通过模拟方式测试确认丢失和重启，不会让真实工作进程崩溃，不接触用户数据库，也不连接真实模型提供方。
+   - **默认模式（`v0.3.0`）。** 需要 Python `3.11+`、本地 broker IPC，以及同时包含固定 `v0.3.0`（`620a44e70ed50b1d7b6054f76a51e8fab21f5bc2`）和 `v0.5.0`（`b8c5ae97be146649605d107f898bb7dc01de24ae`）Git 对象的检出目录，因为它会先使用 `v0.5.0` 源码归档检查旧版别名。该演练从源码运行 `v0.3.0`（使用 `full` 和 `core`）。旧版 `v0.4-full` 和 `v0.4-core` 适配器仅限于历史测试框架，已作为公开的 `0.6.0` 启动选项退役。JSON 输出在 `profiles` 和 `candidate_profiles` 中分别记录基线与候选工具集。模拟 CLI 在备份期间暂缓回复一条引导指令，重新打开副本以演练在途操作的确认丢失恢复，并核验已有回执、任务句柄以及事件日志游标的续查（升级后原始历史游标重新开始）。回滚步骤将原始备份还原到临时目录并用 `0.3.0` 重新打开，同时检查取消操作后 `0.3.0` 能否读取升级后状态的另一份副本。
+   - **`--from-version 0.4.0`、`--from-version 0.5.0` 与可选 `--candidate-wheel PATH`。** 需要 `build`、`setuptools>=77.0.3`、`wheel` 和 `pip>=22.3`。`--from-version 0.4.0` 安装路径需要同时具备本地 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）和 `v0.5.0`（`b8c5ae97be146649605d107f898bb7dc01de24ae`）Git 对象，因为已安装的 `0.4.0` 升级路径经由 `v0.5.0` 过渡，而 `--from-version 0.5.0` 仅需要本地 `v0.5.0` 对象。两种模式都会在单个无 `pip` 的一次性虚拟环境中构建并切换真实隔离的 wheel 包，同时保持相同的绝对配置路径、状态目录与项目路径，并支持通过 `--candidate-wheel PATH` 测试可信的暂存 wheel。wheel 校验会对照源码比对打包模块、记录 SHA-256 并在安装前再次核对该摘要（不声称具备公开哈希来源证明）。两份报告均核验原地升级、可信暂存 wheel、基于私有已核验备份的旧版二进制回滚（不声称支持原地降级）、回执冲突、队列、未启动 ID、墓碑、审核过期以及存储结构 `11` 上的固定证据，且零重放写入或批准、不自动迁移授权。
+   - **离线允许列表预览。** 运行 `python scripts/migration_preview.py --check` 经由 [`scripts/migration_preview.py`](../scripts/migration_preview.py) 校验 [`scripts/migration-v0.6.0.json`](../scripts/migration-v0.6.0.json)，确认覆盖 `0.4.0` 的 `71` 个 `full` 和 `31` 个 `core` 选项、`0.5.0` 的 `71` 个 `full` 和 `33` 个 `core` 选项，且 `grants` 为空数组（`[]`）。运行 `python scripts/migration_preview.py --config PATH` 读取预览 JSON（接受 `0.4.0` 的 `full` 或 `core`，或 `0.5.0` 的 `full`、`core`、`v0.4-full` 或 `v0.4-core`）。输入 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}` 会映射全部三个未变更的发送选择器，因此 `requires_reauthorization` 为 `false`，而较窄的条目 `{"name":"codex_send","selector":{"mode":"steer"}}` 会触发 `true` 并在 `additional_selectors_by_name` 中列出兄弟选择器，当客户端无法强制执行按选择器限制时须经过更严格的显式重新授权。每次预览均须操作者审阅（`requires_review` 为 `true`）且不授予任何权限（`grants` 始终为 `[]`）。与 `operations` 中保留回执匹配的完全相同操作可返回该回执而不重放，而 `operation_tombstones` 中的墓碑会以 `operation_expired` 拒绝重试且不重放，禁止复制更宽泛的权限或同意。见[迁移固定的 0.4.0 允许列表](tools.zh-CN.md#迁移固定的-040-允许列表)。
+   - **限制。** 上述演练均通过模拟方式测试确认丢失和重启，不会让真实工作进程崩溃，不接触用户数据库，也不连接真实模型提供方。
 6. 在临时状态文件夹中，用真实 Codex 运行 `live_smoke.py`、`live_controls.py` 和 `live_supervision.py`，三项都必须通过（见[真实环境测试](#真实环境测试消耗实际-codex-额度)）。如果有改动涉及其他真实环境测试脚本的覆盖范围，也要运行对应的脚本。
 7. README、`docs/` 中受影响的页面及其中文版都已说明新行为。文中的工具数量、版本号和各项限制均与代码一致。
 8. 在[验证状态](#验证状态)中新增一行，记录日期、环境和结果，并明确写出哪些检查**没有**运行。

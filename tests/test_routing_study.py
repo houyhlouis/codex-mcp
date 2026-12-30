@@ -123,6 +123,19 @@ class StudyDesignTests(unittest.TestCase):
                 archived = v2.RELEASE.with_name("routing-v3") / (name + ".txt")
                 self.assertEqual(_outside_discovery_source(source), _outside_discovery_source(archived))
                 source = archived
+            if name == "study_actions.py":
+                # The pinned grader uses the retired frontend imports. Only
+                # swap those imports for the offline replay adapter.
+                archived = v2.RELEASE.with_name("routing-v3") / (name + ".txt")
+                previous = (b"from codex_local_mcp.catalog_routes import frontend_call\n"
+                            b"from codex_local_mcp.operation_arguments import check\n"
+                            b"from codex_local_mcp.operation_contracts import LEGACY_PLANS, OPERATIONS\n"
+                            b"from codex_local_mcp.profiles import ToolProfile\n")
+                current = (b"from tests.history import LEGACY_PLANS, ToolProfile, check, frontend_call\n"
+                           b"from codex_local_mcp.operation_contracts import OPERATIONS\n")
+                self.assertEqual(archived.read_bytes().count(previous), 1)
+                self.assertEqual(source.read_bytes(), archived.read_bytes().replace(previous, current))
+                source = archived
             self.assertEqual(digest(source.read_bytes()), sha, name)
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)

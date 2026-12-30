@@ -15,13 +15,14 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.mcp_call import invoke_tool
 from codex_local_mcp.mcp_presentation import review_form
 from codex_local_mcp.operation_contracts import OPERATIONS, effective_hints
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from codex_local_mcp.tools import BY_NAME, validate
+from tests.history import ToolProfile
+from tests.history.dispatch import dispatch
+from tests.history.transport import invoke_tool
 from tests.contract_clients import route
 from tests.helpers import ControlledService
 from tests.native_wire import RecordingAppServer, wait_for

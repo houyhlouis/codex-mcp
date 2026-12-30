@@ -86,6 +86,7 @@ def passes(r, policy):
 
 
 def report(manifest, rows, stop, digest):
+    from .design import RETAINED
     from .statistics import analyze, reference
 
     scripted = manifest["policy"] != "command"
@@ -97,6 +98,10 @@ def report(manifest, rows, stop, digest):
                "all_outcomes_known": bool(rows) and all(r["outcome_known"] for r in rows),
                "complete_usage": bool(rows) and all(r["measured_usage"] for r in rows),
                "by_mode": summaries(rows), "historical": historical(rows), "iid_reference": reference()}
+    if manifest.get("comparison"):
+        summary["comparison"] = manifest["comparison"]
+        if manifest["comparison"] == RETAINED:
+            summary["repair_superiority"] = summary["breaking_change_benefit"] = "not_applicable"
     if scripted:
         summary["checks_passed"] = sum(passes(r, manifest["policy"]) for r in rows)
     elif not stop and manifest["phase"] in ("pilot", "formal"):

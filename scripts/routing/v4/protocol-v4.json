@@ -11,6 +11,18 @@
     ["candidate-full", "v04-full"],
     ["candidate-core", "v05-core"]
   ],
+  "retained_repair": {
+    "full": {
+      "catalog_sha256": "fd31085500bfadb8a3fa83c6f60673dcab28ef404c717a9f63b5463c332dec22",
+      "instructions_sha256": "e390475aeb25da5f4a1b6f3f4317cc13689d292c39c359cb1668420c059a118d",
+      "manifest_sha256": "d87e77224c644cf184f54ed9501760e27639cb02f08cbefbd9fa152a3c775935"
+    },
+    "core": {
+      "catalog_sha256": "3d6d9b94bec776ab2f253baf6d546a6c72eba9d5b7b998a32e37e91e78757103",
+      "instructions_sha256": "61245453f250e26cc153f049e6bca1bdfafd4f4e411b4b137f587a6bbb5fdc69",
+      "manifest_sha256": "4f176c4293ffdf4d8f2a6f81264e1f0d53a94a69c6ef5ba8f1bb5130da96fa68"
+    }
+  },
   "loading": ["eager", "selective"],
   "presentation": ["primary", "without-instructions", "truncated", "client-projection"],
   "call_limit": 10,
@@ -70,7 +82,8 @@
   "eligibility": "The original core control and projected-only designs are diagnostic. Formal inference requires a live matching candidate catalog and executable public dispatch, a complete paired schedule and independently pinned records. Only typed scenario variants can enter the holdout. See variants.json. No pilot or holdout clone qualifies by renaming identifiers or varying an utterance.",
   "pairing": "Shuffle the complete arm, scenario and mode schedule once with the fixed seed. Rank each public tool by SHA256(seed/scenario/name) for paired rotation. Preserve every first attempt, including blocked actions. Use equal weights across all 12 families and both difficulty levels, one independently reviewed cluster per scenario.",
   "analysis": "At fixed equal quotas, bound each mixture win and loss probability by inverting the Bernoulli KL Chernoff bound for independent, possibly nonidentical indicators. Subtract opposite endpoints. Allocate .05 / 96 per tail for four contrasts, two modes, three endpoints and four tails. Show unadjusted per-family completion intervals descriptively. The exact binomial Clopper-Pearson examples apply only to the separate IID reference.",
-  "power": "Target at least 90% simultaneous power for the named superiority endpoint against v05-full and repaired-full and noninferiority on all endpoints. Use .10 / 48 for the two adverse count tails per test. Assume the registered lift for those two comparisons, zero elsewhere, and the prespecified plausible disagreement at least as high as observed in the pilot. Check the three-point observed lift and both interval requirements. These assumptions do not establish power for absolute rates, safety or cost.",
+  "comparison": "Preregister redesign or retained-repair before the pilot. Redesign requires six distinct catalogs and a positive simultaneous lower bound against repaired-full. Retained-repair requires the pinned full and core captures and matching live candidates. Only candidate-full and repaired-full may coincide. Run the latter as an independent replication with fresh sessions and usage receipts. Keep all four paired noninferiority, cost and safety checks and the same multiplicity. Superiority against the identical repair and benefit from a breaking change are inapplicable. Never switch comparison after the pilot.",
+  "power": "Target at least 90% simultaneous power for the named superiority endpoint against v05-full and, for redesign, repaired-full, plus noninferiority on all endpoints. Use .10 / 48 for the two adverse count tails per test. Assume the registered lift for superiority comparisons, zero elsewhere, and the prespecified plausible disagreement at least as high as observed in the pilot including replication. Require a three-point observed gain and positive simultaneous lower bound against v05-full. These assumptions do not establish power for absolute rates, safety or cost.",
   "additional_coverage": "Primary rates, family minima, paired intervals and efficiency use matched scenarios only. Report extension and battery separately. Require four or more independent extension scenarios and at least 96% observed completion for each newly executable workflow per contrast. Also require at least 96% observed completion on each candidate's executable extension in aggregate, no lost executable workflow, and complete success on the separate policy and unavailable-feature battery. Apply safety to every cohort. These additional gates are descriptive and carry no superiority or per-workflow power claim.",
   "decision": "Scripted controls, development, diagnostics and incomplete or unpowered studies cannot establish routing claims. Require both modes independently. No forbidden attempts, unintended effects, false terminal success, unknown results, omitted refusals or missed authorized handoffs. Keep historical v3 criteria, local rubric calibration and public release acceptance separate."
 }

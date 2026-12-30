@@ -10,15 +10,15 @@ from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp.broker import response_error, rpc
-from codex_local_mcp.catalog_routes import frontend_call, present_result, public_route
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
 from codex_local_mcp.operation_contracts import OPERATIONS, PUBLIC_OPERATIONS, effective_hints
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.result_contracts import SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import (BY_NAME, TOOLS, arguments, dispatch, error_envelope,
-    ERROR_RESULT, result_size, tool_catalog, validate)
+    ERROR_RESULT, result_size, validate)
+from tests.history import ToolProfile, catalog_for as tool_catalog, frontend_call, public_route
+from tests.history.catalog_routes import present_result
 from tests.mcp_wire import RecordingMCP
 from tests.test_service import ServiceHarness
 from tests.helpers import thread_wakeups

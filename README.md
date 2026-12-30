@@ -13,7 +13,7 @@ English | [简体中文](README.zh-CN.md)
 
 **Let Claude Code (or another compatible MCP client) hand coding work to your local OpenAI Codex CLI, and keep a two-way conversation with it.**
 
-Codex MCP is a small local MCP server. The default `full` profile exposes `29` tools, and the optional `core` profile exposes `16` core tools (`codex_list` `source: "native"` is available in `full` only). Transitional profiles `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) remain available from `0.5.x` for now, without promising legacy support in completed `0.6.0`. It turns the Codex CLI on your computer into a persistent coding subagent for your main AI agent.
+Codex MCP is a small local MCP server. The default `full` profile exposes `29` tools, and the optional `core` profile exposes `16` core tools (`codex_list` `source: "native"` is available in `full` only). Version `0.6.0` retains `v0.5.0` canonical operation names, selectors, and defaults (including `follow_up` and `refresh`) and retires the `v0.5.x`-only `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) public launch options and legacy tool spellings. It turns the Codex CLI on your computer into a persistent coding subagent for your main AI agent.
 
 - **Persistent conversations.** Start a task, send follow-ups, steer or interrupt it, and resume it after a restart.
 - **Two-way communication.** Codex can ask the main agent questions (`ask_parent`), and the main agent answers them.
@@ -44,7 +44,7 @@ Codex MCP is a small local MCP server. The default `full` profile exposes `29` t
 | A Codex sign-in | ChatGPT account or API key | `codex login status` |
 | An MCP client | Claude Code, Claude Desktop, or [another stdio client](docs/installation.md#other-mcp-clients) | |
 
-With valid settings, clients can discover and list tools in any supported profile (`full`, `core`, `v0.4-full` or `v0.4-core`) before you install Codex. Calls that use the broker need a working Codex CLI. Sign in to run a model.
+With valid settings, clients can discover and list tools in either supported profile (`full` or `core`) before you install Codex. Calls that use the broker need a working Codex CLI. Sign in to run a model.
 
 Codex's own sandbox must work on your computer. The bridge never turns it off. On Windows, use a supported [native MXC/elevated sandbox](docs/installation.md#windows-notes). The bridge refuses the legacy `unelevated` mode.
 
@@ -159,7 +159,7 @@ claude mcp add --transport stdio --scope user codex -- py -3 "$PWD\server.py" se
 
 On Windows use `"command": "py"` and `"args": ["-3", "C:\\Tools\\codex-mcp\\server.py", "serve"]`. Ready-made examples are in [examples/mcp.json](examples/mcp.json) and [examples/mcp.windows.json](examples/mcp.windows.json).
 
-The server defaults to the `full` profile (`29` tools). The optional `core` profile exposes `16` core tools. Explicit `--tool-profile v0.4-full` (`34` tools) and `--tool-profile v0.4-core` (`17` tools) remain available from `0.5.x` for now, without promising legacy support in completed `0.6.0`. See [tool profiles](docs/installation.md#tool-profiles) and the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
+The server defaults to the `full` profile (`29` tools). The optional `core` profile exposes `16` core tools. The `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) public launch options existed in `v0.5.x` only and are retired at `0.6.0`. See [tool profiles](docs/installation.md#tool-profiles) and the [migration crosswalk](docs/tools.md#migrating-pinned-040-allowlists).
 
 ### Step 6 (optional): Teach your agent the workflow
 
@@ -192,7 +192,7 @@ Continue the same Codex conversation: add a --json flag and run the tests again.
 3. **Start the task.** Call `codex_start` with a fresh `operation_id`. For sensitive inspection, pass `access: "read"` and `approval_mode: "ask"`. For an ordinary successful call, the returned task record contains `id`. On MCP `2025-06-18` and newer, read `result.structuredContent.id` on the successful JSON-RPC reply. On earlier text-only revisions, parse `result.content[0].text` as JSON and read its `id`. `server.py call` prints that plain object with top-level `id`. Pass that value as `task_id` on later calls, and never use raw `result.id` or the JSON-RPC `id`.
 4. **Keep IDs distinct.** Use `tasks[].id` from `codex_list` (`source: "bridge"`) for already registered tasks. Keep native `sessions[].thread_id`, current `turn_id`, and `expected_turn_id` distinct. With MCP `2026-07-28` Tasks augmentation, `taskId` is an opaque handle for `tasks/get` and is not `task_id`. Under default `--task-mode auto`, eligible calls may return a Tasks handle that holds clients waiting for terminal output, so launch `python3 server.py serve --task-mode acknowledgment` when the waiting agent must receive `id` immediately and answer `ask_parent` itself (new admissions only, existing Tasks handles still work). The `--task-mode` flag applies to unreleased `0.6.0` only and is unavailable on published `v0.5.0`.
 5. **Follow progress and read evidence.** Poll `codex_events` until the turn ends. Use `codex_get` for state, `workspace_claims`, permission records, and `reconciliation`. Read turn results (`view: "result"`), artifact bytes (`view: "artifact"`), and the latest reported native diff (`view: "diff"`) with `codex_evidence`. When a page returns optional `next_reads`, remember that the entry neither grants authorization nor makes every continuation passive (`codex_subagents` `refresh: true` may adopt or resume, and `codex_evidence` `view: "result"` can trigger budget accounting). Check the original scope, effect, and authorization first, run only the exact returned arguments without editing tokens, offsets, or pins, and stop on `continuation_warning` without guessing or writing blindly.
-6. **Handle pending requests.** Use the server-issued `pending_request_id` from the inbox for `codex_requests` (`view: "details"`), `codex_prompt_human`, and `codex_respond`. Canonical `full` and `core` profiles reject `request_id` on tool inputs (`request_id` is accepted only on legacy `--tool-profile v0.4-full` and `--tool-profile v0.4-core`). Verified pending summaries may add `response_tool` and a kind-matched `response_template` with deliberately invalid blank placeholders that never grant acceptance or authority.
+6. **Handle pending requests.** Use the server-issued `pending_request_id` from the inbox for `codex_requests` (`view: "details"`), `codex_prompt_human`, and `codex_respond`. Canonical `full` and `core` profiles reject `request_id` on tool inputs (legacy `request_id` input belonged to `v0.5.x` and earlier). Verified pending summaries may add `response_tool` and a kind-matched `response_template` with deliberately invalid blank placeholders that never grant acceptance or authority.
 
 Reuse an `operation_id` only for an identical retry when safe. On uncertain delivery, inspect `codex_get` and `codex_history` before acting, and never start new work automatically. Handle both `isError: true` tool results and JSON-RPC errors. Never send fields from sibling branches, even when equal to a default. See [Two kinds of `request_id`](docs/tools.md#two-kinds-of-request_id) and the [usage guide](docs/usage.md).
 
@@ -206,7 +206,7 @@ Reuse an `operation_id` only for an identical retry when safe. On uncertain deli
 
 On canonical `full`, `codex_plans` supports keyless `action: "validate"` previews with optional `settings` placed directly on `action: "start"` nodes (such as `access: "read"` and `approval_mode: "ask"`). Only call `submit` after explicit authorization, because `submit` can start paid work immediately. Plan prompt limits (`16,384` bytes) and compact JSON spec limits (`65,536` bytes) count UTF-8 bytes including JSON escaping, so `6,000` Chinese characters can occupy `18,000` bytes and exceed the prompt limit. Plan handoffs stay limited to same-project bounded references, and Codex uses `ask_parent` for authorized excerpts.
 
-Switching from `core` to `full` requires explicit authorization, restart, and reconnect with `--tool-profile full`. On legacy `v0.4-core`, switch to `--tool-profile v0.4-full` for legacy plan actions, or explicitly choose `--tool-profile full` for `validate` and start-node `settings`. `v0.4-full` rejects `validate` and rejects `settings` on new `action: "start"` submissions. See [plans](docs/tools.md#plans).
+Switching from `core` to `full` requires explicit authorization, restart, and reconnect with `--tool-profile full`. See [plans](docs/tools.md#plans).
 
 ## Approvals
 
@@ -224,7 +224,7 @@ For sensitive inspection, explicitly set `approval_mode` to `"ask"` and `access`
 - **Human prompt.** Call `codex_prompt_human` with `pending_request_id` (no caller-supplied answer or authorization) in a trusted client.
 - **Direct response.** Call `codex_respond` with `pending_request_id` for parent guidance, denials, typed answers, and authorized responses under live checks.
 - **Code review.** Call `codex_review` (`full` only) to start a separate code review turn.
-- **Legacy migration.** Retained from `0.5.x` for now without promising legacy support in completed `0.6.0`, explicit `--tool-profile v0.4-full` and `--tool-profile v0.4-core` keep `codex_review_request`, where `mode: "details"` or any `offset` (including `0`) reads passively, `mode: "prompt"` forbids `offset`, and omitting both keeps the legacy interactive path.
+- **Migration.** The `v0.4-full` and `v0.4-core` public launch options and legacy `codex_review_request` spelling were for `v0.5.x` only and are retired at `0.6.0`. See the [migration crosswalk](docs/tools.md#migrating-pinned-040-allowlists).
 
 The main agent can always *deny* a request, but it cannot *approve* one on your behalf unless you explicitly enable `approval_relay` in the [configuration](docs/configuration.md). If your client cannot show prompts, review the request in a terminal with the command below.
 
@@ -248,14 +248,14 @@ git status
 - **Detached release-tag clone (such as `--branch v0.5.0`).** A simple `git pull` does not advance a detached tag. Run `git fetch --tags`, then replace `TAG_OR_REVIEWED_SHA` with the target tag or reviewed commit SHA and run `git checkout --detach TAG_OR_REVIEWED_SHA` only after protecting any uncommitted work. If you have local changes, clone into a separate folder instead of discarding them.
 - **ZIP installation.** Stop the broker first, then replace the folder with the **Source code (zip)** for your chosen [release](https://github.com/houyhlouis/codex-mcp/releases).
 
-When moving from `v0.5.0` to `0.6.0`, follow these steps.
+When moving from `v0.5.0` to `0.6.0`, follow these steps (operators on `v0.4.0` must drain old sessions and migrate through a tagged `v0.5.0` checkout first).
 
-1. Save an isolated [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. Storage layout 11 with a disposable evidence index remains in use.
-2. Replace the folder with your reviewed `0.6.0` checkout or archive, then **restart your MCP client**, reconnect, and refresh `tools/list`.
-3. Inspect any in-flight or uncertain work with `codex_get` and `codex_history` before proceeding. Mutations are never replayed automatically, and active handles can expire.
-4. Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` and `pending_request_id`. Clients that still need `v0.4.0` names, allowlists, or `request_id` inputs can pass `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) to `serve` or `call` while those transitional `0.5.x` profiles remain available, without promising legacy support in completed `0.6.0`. Keep profiles out of shared broker settings. See the [migration table](docs/tools.md#migrating-pinned-040-allowlists).
+1. Inventory active profiles and allowlists with `python scripts/migration_preview.py --config PATH` (input JSON such as `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`, accepting `0.4.0` `full`/`core` or `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`, and run `python scripts/migration_preview.py --check` to verify `scripts/migration-v0.6.0.json`). The helper applies nothing, grants nothing, and flags broader mappings requiring explicit reauthorization or reliable per-selector limits. Pause new admissions, and resolve active reviews or record their pending IDs.
+2. Save an isolated verified [private backup](docs/installation.md#backing-up-and-cleaning-up) and stop the old broker with its original settings (`--config FILE` if configured) before replacing files. Storage layout 11 with a disposable evidence index remains in use, and there is no consent migration.
+3. Replace the folder with your reviewed `0.6.0` checkout or archive, then **restart your MCP client** with canonical `--tool-profile full` (`29` tools) or `--tool-profile core` (`16` tools), reconnect, and refresh cached `tools/list`. Retired `v0.4-full` and `v0.4-core` launch options are rejected at `0.6.0`.
+4. Inspect pending work, workspace claims, and receipts, and reconcile uncertain delivery with `codex_get` and `codex_history` before issuing any new `operation_id`. Mutations are never replayed automatically, and expired or unverified forms require fresh human review. Keep profiles out of shared broker settings. See the [migration crosswalk](docs/tools.md#migrating-pinned-040-allowlists).
 
-Restoring an older backup loses changes made after that backup.
+To roll back, restore the original verified backup with the matching original binary and configuration. Never assume older readers can open newer state, and restoring a backup loses changes made after that backup.
 
 If you are coming from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](docs/configuration.md#toolchain-paths) before starting the updated broker.
 

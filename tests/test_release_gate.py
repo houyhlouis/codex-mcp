@@ -542,9 +542,40 @@ exit "$PROBE_STATUS"
                     self.check_report_step(step, passed=False)
             path.write_text(json.dumps(report), encoding="utf-8")
 
+    def test_migration_check_requires_the_committed_manifest_complete_coverage_and_no_grants(self):
+        from scripts import migration_preview
+        step = "Verify migration manifest and build one upgrade wheel"
+        git = self.root / "git"
+        git.write_text(f'#!/bin/bash\ntest "$*" = "rev-parse --verify HEAD" && echo {SHA}\n', encoding="utf-8")
+        git.chmod(0o700)
+        stub = self.root / "python"
+        stub.write_text("""#!/bin/bash
+set -eu
+if test "$1" = -c; then exec "$TEST_PYTHON" "$@"; fi
+if test "$1" = -m; then
+  test "$*" = "-m build --no-isolation --wheel --outdir $RUNNER_TEMP/upgrade-wheel"
+  touch "$RUNNER_TEMP/built"
+  exit 0
+fi
+test "$*" = "scripts/migration_preview.py --check"
+cat "$RUNNER_TEMP/fixture.json"
+""", encoding="utf-8")
+        stub.chmod(0o700)
+        manifest = migration_preview.MANIFEST.read_bytes()
+        good = dict(status="passed", grants=[], choices=migration_preview.COUNTS,
+                    manifest_sha256=hashlib.sha256(manifest).hexdigest(), to_version=json.loads(manifest)["to_version"])
+        built = self.root / "built"
+        for change in ({}, {"grants": ["codex_send"]}, {"choices": {}}, {"manifest_sha256": "0" * 64},
+                       {"to_version": "0.5.0"}):
+            with self.subTest(change=change):
+                built.unlink(missing_ok=True)
+                (self.root / "fixture.json").write_text(json.dumps({**good, **change}), encoding="utf-8")
+                self.check_report_step(step, passed=not change, GITHUB_SHA=SHA)
+                self.assertEqual(built.exists(), not change)
+
     def test_upgrade_reports_reject_swapped_versions_bad_rollback_and_a_masked_pipeline_failure(self):
         from codex_local_mcp import __version__
-        from scripts.upgrade_install import BASE, RELEASE
+        from scripts.upgrade_install import BASE, BRIDGE, RELEASE
 
         stub = self.root / "python"
         stub.write_text("""#!/bin/bash
@@ -552,27 +583,55 @@ set -eu
 if test "$1" = -c; then exec "$TEST_PYTHON" "$@"; fi
 test "$1" = scripts/check_upgrade.py
 version=${3:-0.3.0}
+if test "$version" != 0.3.0; then
+  test "$2" = --from-version
+  test "$4" = --candidate-wheel
+  test -f "$5"
+fi
 echo diagnostic >&2
 cat "$RUNNER_TEMP/$version.json"
 if test "${FAIL_VERSION:-}" = "$version"; then exit 7; fi
 """, encoding="utf-8")
         stub.chmod(0o700)
         step = "Rehearse upgrade and rollback"
-        good = dict(status="passed", native="fixture", candidate=__version__,
-                    rollback_from_backup="passed", replayed_writes=0)
-        versions = {"0.3.0": BASE, "0.4.0": RELEASE}
+        wheel = self.root / "upgrade-wheel" / f"codex_local_mcp-{__version__}-py3-none-any.whl"
+        wheel.parent.mkdir()
+        wheel.write_bytes(b"test artifact")
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        good = dict(status="passed", native="fixture", candidate=__version__, schema=11, private_backup="verified",
+                    candidate_profiles=["full", "core"], broker_mismatch="refused", inflight_after_restart="uncertain",
+                    rollback_from_backup="passed", replayed_writes=0, journal_continuation="passed",
+                    explicit_interrupts=1, fresh_turns=1)
+        versions = {"0.3.0": BASE, "0.4.0": RELEASE, "0.5.0": BRIDGE}
         for version, baseline in versions.items():
-            (self.root / f"{version}.json").write_text(json.dumps(dict(good, baseline=baseline)), encoding="utf-8")
+            values = dict(good, baseline=baseline)
+            if version == "0.3.0":
+                values["old_reader_after_cancel"] = "passed"
+            else:
+                path = (["0.4.0"] if version == "0.4.0" else []) + ["0.5.0", __version__]
+                wheels = {v: "b" * 64 for v in path}
+                wheels[__version__] = digest
+                values.update(same_config=True, in_place_upgrade="passed", upgrade_path=path,
+                              installed_wheels_sha256=wheels, replayed_answers=0, unauthorized_acceptances=0,
+                              approval_after_restart="expired", partially_answered_form="expired",
+                              never_started="preserved", queued_entries="preserved", tombstones="preserved",
+                              pinned_artifact_bytes=975)
+            (self.root / f"{version}.json").write_text(json.dumps(values), encoding="utf-8")
         self.check_report_step(step)
         for version, baseline in versions.items():
             fixture = self.root / f"{version}.json"
             original = fixture.read_bytes()
             self.assertEqual((self.root / f"upgrade-{version}.json").read_bytes(), original)
             self.check_report_step(step, passed=False, FAIL_VERSION=version)
-            for change in (dict(baseline=RELEASE if baseline == BASE else BASE), dict(candidate="stale"),
-                           dict(rollback_from_backup="failed"), dict(replayed_writes=1)):
+            changes = [dict(baseline=RELEASE if baseline == BASE else BASE), dict(candidate="stale"),
+                       dict(rollback_from_backup="failed"), dict(replayed_writes=1), dict(private_backup="unchecked")]
+            if version != "0.3.0":
+                altered = {**json.loads(original)["installed_wheels_sha256"], __version__: "a" * 64}
+                changes += [dict(installed_wheels_sha256=altered), dict(upgrade_path=[__version__]),
+                            dict(replayed_answers=1), dict(unauthorized_acceptances=1), dict(never_started=None)]
+            for change in changes:
                 with self.subTest(version=version, change=change):
-                    fixture.write_text(json.dumps({**good, "baseline": baseline, **change}), encoding="utf-8")
+                    fixture.write_text(json.dumps({**json.loads(original), **change}), encoding="utf-8")
                     self.check_report_step(step, passed=False)
             fixture.write_bytes(original)
 

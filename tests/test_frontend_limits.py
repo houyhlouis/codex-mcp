@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp, mcp_modern, mcp_output as output
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size, tool_result
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile
+from tests.history.transport import MCP
 from tests.helpers import thread_wakeups
 
 META = {mcp_modern.META_VERSION: MCP_MODERN_VERSION,
@@ -76,7 +77,7 @@ class GateStream:
 
 class Router:
     def __init__(self, config, profile):
-        self.host = mcp.MCP(config, profile)
+        self.host = MCP(config, profile)
         self.host.ready, self.host.version = True, "2025-11-25"
         self.host.capabilities = {"elicitation": {"form": {}}}
         self.stream, self.input = GateStream(), asyncio.Queue()

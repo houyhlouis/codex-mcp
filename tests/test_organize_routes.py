@@ -5,13 +5,11 @@ import json
 import unittest
 from unittest.mock import patch
 
-from codex_local_mcp.catalog_routes import frontend_call, public_route
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_contracts import effective_hints
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from tests.history import ToolProfile, frontend_call, instructions_for, public_route
 from tests.test_catalog_delivery import listing
 from tests.test_mcp_errors import call
 from tests.test_result_contract import Draft202012Validator, check_result, check_schema

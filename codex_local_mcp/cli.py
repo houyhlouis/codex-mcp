@@ -165,8 +165,7 @@ def main():
 
     def add_tool_profile(cmd):
         cmd.add_argument("--tool-profile", choices=tuple(ToolProfile), default=ToolProfile.FULL,
-                         help="Frontend tools and argument names (default full). Choose v0.4-full or "
-                              "v0.4-core for clients using the older tool list and request_id aliases.")
+                         help="Frontend tool catalog (default full). Use core for the smaller set.")
 
     commands = {
         "serve": "Run the MCP stdio server (this is what MCP clients launch)",

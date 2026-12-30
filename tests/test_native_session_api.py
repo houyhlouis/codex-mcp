@@ -13,10 +13,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import broker, tools
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.config import load_config
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.security import BridgeError, private_dir
+from tests.history import frontend_call
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 from tests.test_mcp import Client
 from tests.test_mcp_errors import call

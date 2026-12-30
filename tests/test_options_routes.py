@@ -8,13 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import cli, tools
-from codex_local_mcp.catalog_routes import frontend_call, present_result, public_route
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.results import result_envelope, result_size
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile, frontend_call, instructions_for, public_route
+from tests.history.catalog_routes import present_result
+from tests.history.transport import execute
 from tests.test_catalog_delivery import listing
 from tests.test_mcp_errors import call
 from tests.test_result_contract import Draft202012Validator, check_schema
@@ -215,7 +215,7 @@ class OptionCliTest(ServiceHarness):
                     cmd = SimpleNamespace(command="call", config=str(self.config_file), tool_profile=profile,
                                           tool=name, args=json.dumps(values))
                     with redirect_stdout(io.StringIO()) as out, self.assertRaises(BridgeError) as caught:
-                        await cli.execute(cmd)
+                        await execute(cmd)
                     self.assertEqual(out.getvalue(), "")
                     self.assertEqual(str(caught.exception), error["message"])
             self.assertEqual(sent, ["config/read", "configRequirements/read", "model/list"]
@@ -230,7 +230,7 @@ class OptionCliTest(ServiceHarness):
             command = SimpleNamespace(command="call", config=str(self.config_file), tool_profile=profile,
                                       tool=name, args=json.dumps(values))
             with redirect_stdout(io.StringIO()) as stdout:
-                await cli.execute(command)
+                await execute(command)
             return json.loads(stdout.getvalue())
 
         workdir = str(self.root)

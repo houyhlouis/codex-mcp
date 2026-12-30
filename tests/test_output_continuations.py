@@ -8,14 +8,14 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from codex_local_mcp import approval_routes, evidence, outcomes
-from codex_local_mcp.catalog_routes import frontend_call, present_protocol, present_result
 from codex_local_mcp.contract import MCP_MODERN_VERSION
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.results import RESULT_BUDGET, result_envelope, result_size, tool_result
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.supervision import save_receipt
 from codex_local_mcp.tools import dispatch, request_summary, validate
+from tests.history import ToolProfile, catalog_for, frontend_call
+from tests.history.catalog_routes import link as archived_link, present_protocol, present_result
 from tests import test_response_budget
 from tests.test_event_observation import EventHarness
 from tests.test_history_reads import HistoryHarness, command, image, pictures
@@ -414,7 +414,7 @@ class LinkSafetyTest(unittest.TestCase):
                         frontend_call("codex_respond", template, profile)
                     with self.assertRaises(BridgeError):
                         validate(template, CATALOG[profile]["codex_respond"]["inputSchema"])
-                    legacy = approval_routes.link(raw, "v0.4-" + profile)
+                    legacy = archived_link(raw, "v0.4-" + profile)
                     self.assertNotIn("response_template", legacy)
                     for bad in ({"status": "answering"}, {"scope_verified": False},
                                 {"pending_request_id": "other"}, {"request_id_kind": "operation"}):

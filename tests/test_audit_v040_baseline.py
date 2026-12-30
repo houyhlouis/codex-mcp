@@ -9,10 +9,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import __version__, tools
-from codex_local_mcp.mcp import MCP
 from codex_local_mcp.protocol_tasks import read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
+from tests.history.transport import MCP
 from scripts.routing import protocol
 from scripts.routing.fixture import trial_fixture
 from tests.test_catalog_delivery import listing

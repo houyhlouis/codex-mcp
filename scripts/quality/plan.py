@@ -8,10 +8,11 @@ from scripts.audit_v050.public import require
 from .public import check_manifest
 from .reference import CONTROLS, control, preparations
 from .scores import canonical, digest, parse, read
-from .treatments import EXPERIMENT, check_experiment
+from .treatments import EXPERIMENT, check_experiment, experiment
 
 REPAIR = "repaired-full"
 CANDIDATE = "candidate-full"
+REDESIGN = "redesign-diagnostic-v1"
 TREATMENTS = ("annotations-full", "descriptions-full", REPAIR, CANDIDATE)
 # Development-only contrasts against the repair, each with its own declared change.
 FACTORS = ("wait-split", "discovery-scope", "fork-consolidation", "settings-read", "vocabulary")
@@ -70,22 +71,59 @@ def _changes(left, right):
             for name in sorted(a.keys() | b.keys()) if canonical(a.get(name)) != canonical(b.get(name))}
 
 
+def _redesign(manifests, repair):
+    """Reproduce scripts.redesign sources from the verified D frames, even when D is a release."""
+    from scripts.redesign.checks import validate_contract
+    from scripts.redesign.contracts import build
+    from scripts.redesign.surface import Design
+    from .diagnostics import repair_checks
+
+    frames = repair.get("input", repair)
+    base, original, parent = experiment(REPAIR, frames["hello"], frames["listing"])
+    repair_checks("full", base, original)
+    parent_sha = digest(canonical(parent))
+    for name, manifest in manifests.items():
+        design = Design("candidate" if name == CANDIDATE else name)
+        tools, text = build(design, "full", base, original)
+        expected = design.source("full", tools, text, parent_sha)
+        require(canonical(manifest) == canonical(expected), f"Changed redesign source or treatment {name}")
+        validate_contract(design, "full", tools, text)
+        yield name, tools
+
+
+def _treatments(arms):
+    diagnostics = {}
+    for name, manifest in arms.items():
+        kind = manifest.get("format")
+        if kind == EXPERIMENT:
+            require(name in TREATMENTS[:3], f"Unexpected experiment for {name}")
+            yield name, check_experiment(name, manifest, arms[REPAIR])
+        elif kind == REDESIGN:
+            require(name == CANDIDATE or name in FACTORS, f"Unexpected redesign for {name}")
+            diagnostics[name] = manifest
+        else:
+            # Match the sorted keys of the frozen controls and experimental D.
+            tools, _ = check_manifest(manifest)
+            yield name, parse(canonical(tools))
+    if diagnostics:
+        # TDQS prompts retain nested schema key order. Keep the generator's
+        # order here to reproduce the inputs materialized by scripts.redesign.
+        yield from _redesign(diagnostics, arms[REPAIR])
+
+
 def catalogs(config):
     arms = config["arms"]
     require(set(TREATMENTS) <= arms.keys() <= set(TREATMENTS + FACTORS), "Incomplete or unknown treatments")
     require(config["selected"] in (REPAIR, CANDIDATE), "Preregister the final candidate")
+    require(arms[config["selected"]].get("format") == 1,
+            "Only unselected development controls may use experimental manifests")
     data = {name: control(v) for name, v in CONTROLS.items()}
-    for name, manifest in arms.items():
+    for name, tools in _treatments(arms):
+        manifest = arms[name]
         identity = {"manifest_sha256": digest(canonical(manifest))}
-        if manifest.get("format") == EXPERIMENT:
-            require(name in TREATMENTS[:3] and name != config["selected"],
-                    "Only unselected development controls may use experimental manifests")
-            tools = check_experiment(name, manifest, arms[REPAIR])
-            identity.update(kind=EXPERIMENT, release_eligible=False)
-        else:
-            tools, _ = check_manifest(manifest)
-        # Match the frozen controls' sorted object keys. Preserve every array order.
-        data[name] = parse(canonical(tools)), identity
+        if manifest["format"] in (EXPERIMENT, REDESIGN):
+            identity.update(kind=manifest["format"], release_eligible=False)
+        data[name] = tools, identity
     baseline = data["v05-full"][0]
     for name in TREATMENTS[:3]:
         tools = data[name][0]
@@ -123,9 +161,17 @@ def register(tdqs, provenance, config):
             "request_count": count, "independent_review": reviewed}
 
 
+def _arm(path):
+    manifest = read(path)
+    if manifest.get("format") == REDESIGN:
+        for file, field in (("tools-list.json", "catalog_sha256"), ("instructions.txt", "instructions_sha256")):
+            require(digest(path.with_name(file).read_bytes()) == manifest[field], f"Changed redesign {file}")
+    return manifest
+
+
 def prepare(tdqs, provenance, path):
     config = read(path)
-    config["arms"] = {name: read(path.parent / file) for name, file in config["arms"].items()}
+    config["arms"] = {name: _arm(path.parent / file) for name, file in config["arms"].items()}
     if config["readiness"] is not None:
         config["readiness"] = read(path.parent / config["readiness"])
     return register(tdqs, provenance, config)

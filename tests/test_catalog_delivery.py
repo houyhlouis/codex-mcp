@@ -9,13 +9,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from codex_local_mcp import mcp, mcp_modern, tools
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import (MCP_LEGACY_CATALOG_BUDGET, MCP_MODERN_CATALOG_BUDGET,
                                       MCP_MODERN_VERSION, MCP_VERSIONS)
-from codex_local_mcp.mcp import MCP
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile, catalog_for, frontend_call, instructions_for
+from tests.history.transport import MCP
 from tests.mcp_wire import CATALOG_FIXTURE
 from tests.test_result_contract import Draft202012Validator, check_schema
 from tests.test_tool_profiles import CORE_NAMES, FULL_NAMES, compare_profiles

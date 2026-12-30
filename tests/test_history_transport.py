@@ -12,7 +12,8 @@ from unittest.mock import patch
 from codex_local_mcp.config import load_config
 from codex_local_mcp.contract import MCP_LEGACY_VERSIONS, MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
-from codex_local_mcp.profiles import ToolProfile, catalog_for
+from tests.history import ToolProfile, catalog_for
+from tests.history.transport import server_script
 from tests import test_mcp
 from tests.helpers import install_fake_codex, read_fake_history, stop_test_broker, temp_root, write_config
 from tests.test_history_reads import command
@@ -35,7 +36,7 @@ class HistoryTransportTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(stop_test_broker, self.config)
 
     async def cli(self, profile, args, *, expired=False):
-        process = await asyncio.create_subprocess_exec(sys.executable, str(test_mcp.REPO / "server.py"),
+        process = await asyncio.create_subprocess_exec(sys.executable, server_script(profile),
             "--config", str(self.config_file), "call", "--tool-profile", profile, HISTORY, "--args", "-",
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:

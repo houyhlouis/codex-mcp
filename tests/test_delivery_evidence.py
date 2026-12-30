@@ -20,6 +20,7 @@ from codex_local_mcp.platforms import IS_WINDOWS
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import WorkspaceBusy
 from codex_local_mcp.tools import dispatch
+from tests.history.transport import execute
 from tests.helpers import ControlledService, FaultGate, install_fake_codex, temp_root, write_config
 from tests.test_backend_backpressure import MemoryProcess, encoded
 from tests.test_mcp_errors import call
@@ -321,7 +322,7 @@ class BrokerDeliveryTest(unittest.IsolatedAsyncioTestCase):
                     command = SimpleNamespace(command="call", tool=name, tool_profile=profile, config=str(self.config_path),
                                               args=json.dumps(args))
                     with patch.object(cli, "ensure_broker"), patch.object(cli, "load_config", return_value=self.config):
-                        await cli.execute(command)
+                        await execute(command)
             return caught.exception.as_dict()
 
         async def exchange(config, method, **kwargs):

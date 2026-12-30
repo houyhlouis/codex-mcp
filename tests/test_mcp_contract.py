@@ -7,10 +7,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from codex_local_mcp.contract import MCP_LEGACY_VERSIONS as MCP_VERSIONS
-from codex_local_mcp.mcp import MCP
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import catalog_bytes
-from codex_local_mcp.tools import TOOLS, result_envelope, tool_catalog
+from codex_local_mcp.tools import TOOLS, result_envelope
+from tests.history import ToolProfile, catalog_for as tool_catalog
+from tests.history.transport import MCP
 from tests.mcp_wire import CATALOG_FIXTURE, capture_mcp_wire, message_shape, revision_fixture
 from tests.test_catalog_delivery import catalog_limit
 

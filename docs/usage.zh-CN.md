@@ -76,7 +76,7 @@
 | `user_input` | 需要用户回答的问题 | 人工 |
 | `elicitation` | 外部 MCP 工具的表单 | 人工；主代理可以拒绝 |
 
-被动查看待处理请求时，请将请求的 `id` 作为 `pending_request_id` 传给 `codex_requests`（`view: "details"`）。请求受信任客户端中的人工决定时，请传给 `codex_prompt_human`。回答、拒绝或经授权转交决定时，请传给 `codex_respond`。标准工具集下已核验的待处理摘要会附带被动的 `detail_tool` 和 `detail_arguments`（末页 `details` 会省略 `detail_arguments`），以及 `response_tool`（`codex_respond`）和按类型匹配的 `response_template`，其中的无效空占位符绝不授予接受权或权限。这三个工具都不接受 `operation_id`，后者仅用于需要操作标识的状态变更工具。当前的 `full` 和 `core` 工具集只接受 `pending_request_id`，传入 `request_id` 会返回 `invalid_arguments`。客户端仍发送 `request_id` 时，请在 `serve` 或 `call` 上使用 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core`。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)。
+被动查看待处理请求时，请将请求的 `id` 作为 `pending_request_id` 传给 `codex_requests`（`view: "details"`）。请求受信任客户端中的人工决定时，请传给 `codex_prompt_human`。回答、拒绝或经授权转交决定时，请传给 `codex_respond`。标准工具集下已核验的待处理摘要会附带被动的 `detail_tool` 和 `detail_arguments`（末页 `details` 会省略 `detail_arguments`），以及 `response_tool`（`codex_respond`）和按类型匹配的 `response_template`，其中的无效空占位符绝不授予接受权或权限。这三个工具都不接受 `operation_id`，后者仅用于需要操作标识的状态变更工具。当前的 `full` 和 `core` 工具集只接受 `pending_request_id`，传入 `request_id` 会返回 `invalid_arguments`（旧名 `request_id` 输入及 `v0.4-*` 工具集仅适用于 `v0.5.x`，并已在 `0.6.0` 退役）。见 [`request_id` 的两种含义](tools.zh-CN.md#request_id-的两种含义)与[迁移对照表](tools.zh-CN.md#迁移固定的-040-允许列表)。
 
 **主代理用 `codex_respond` 回答 Codex 的提问。**
 
@@ -84,7 +84,7 @@
 {"pending_request_id": "PENDING_ID", "response": {"text": "沿用现有的解析器接口，并运行它的单元测试。"}}
 ```
 
-当 `codex_plans` 的 `action: "inspect"` 在实时 `ask_parent` 问题上返回 `handoff_from` 时，请在 `nodes` 中查找每个列出的节点 ID，跟随其固定的 `result_ref`（标准 `codex_evidence` 的 `view: "result"`，或显式 `v0.4-full` 上 `codex_get` 的 `view: "result"`），再通过 `codex_respond` 仅发送获准的同项目摘录。`handoff_from` 绝不授予权限或提供答案，不会写入 `submit` 或 `cancel` 回执，且在作用域过期、账号切换、重启、`handoff: false`、待处理审批或证据不完整时不会返回。缺少上下文时切勿作答，切勿假定子任务可直接访问 MCP 或披露跨项目数据。见[计划](tools.zh-CN.md#计划)。
+当 `codex_plans` 的 `action: "inspect"` 在实时 `ask_parent` 问题上返回 `handoff_from` 时，请在 `nodes` 中查找每个列出的节点 ID，跟随其固定的 `result_ref`（`codex_evidence` 的 `view: "result"`），再通过 `codex_respond` 仅发送获准的同项目摘录。`handoff_from` 绝不授予权限或提供答案，不会写入 `submit` 或 `cancel` 回执，且在作用域过期、账号切换、重启、`handoff: false`、待处理审批或证据不完整时不会返回。缺少上下文时切勿作答，切勿假定子任务可直接访问 MCP 或披露跨项目数据。见[计划](tools.zh-CN.md#计划)。
 
 **需要人工决定时**，日常检查应默认使用 `codex_requests`（`view: "details"` 和 `pending_request_id`）被动查看，即使省略 `offset` 且客户端支持表单也绝不会弹出提示框或升级为交互流程。只有确实需要人工决定时，才显式调用 `codex_prompt_human` 并传入 `pending_request_id`（不接受调用方传入回答或授权）。绝不能把调用方文本当作人工同意。如果客户端支持 MCP 表单提示，你会看到请求并做出选择。关闭提示框或超时都不会批准任何操作，主代理仍可用 `codex_respond` 拒绝请求。如果客户端不支持表单提示，请求会保持待处理状态，你可以用以下命令在终端中回答。
 
@@ -113,8 +113,6 @@ python3 server.py review PENDING_ID
 **每个决定都会留下一条记录**，说明是谁做的决定、针对的是哪个补丁。见[请求涉及哪些权限、谁做了决定](tools.zh-CN.md#请求涉及哪些权限谁做了决定)。
 
 **列表会缩短大型请求的内容。** 较大的补丁只显示摘要和预览。调用 `codex_requests` 并传入 `view: "details"` 和 `pending_request_id`，即可分页读取完整内容而不会弹出提示框（即使省略 `offset` 且客户端支持表单也从 `0` 开始，并按既有单位保留 `detail_total_chars`、`detail_sha256`、`offset` 和 `limit`）。见[大型请求](tools.zh-CN.md#大型请求)。
-
-在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
 ## 后续指令、引导与中断
 
@@ -152,7 +150,7 @@ python3 server.py review PENDING_ID
 {"task_id": "TASK", "mode": "delegate", "prompt": "Review the parser changes.", "operation_id": "delegate-review-1", "contract": {"version": 1, "id": "parser-review", "goal": "Find defects in the parser changes", "deliverables": ["A list of defects with file and line"], "verification": ["Each defect has a failing test or a reproduction"], "ttl_seconds": 3600}}
 ```
 
-- 用 `codex_subagents` 确认已有的已验证子代理，每个子代理都有自己的 `task_id`。请将 `nextCursor` 原样作为 `cursor` 传回（也可原样跟随 `next_steps`），直至 `nextCursor` 为 `null`（`next_steps` 为 `[]`），即使中间页为空也继续传递，并保持 `task_id`、`refresh` 和 `archived` 不变。标准的 `codex_subagents` 既不接受也不返回数值扫描偏移量（显式的 `v0.4-full` 和 `v0.4-core` 保留数值偏移量和旧的两阶段子代理扫描）。使用 `refresh: true`（默认）时，原生同步阶段的页面可能为空（`discovery_complete: false`），期间会核验并接管或恢复子代理，完成后自动切换为返回已缓存摘要（`discovery_complete: true`）。使用 `refresh: false` 时直接读取已缓存摘要。如需查看子代理详情，请调用 `codex_get`。
+- 用 `codex_subagents` 确认已有的已验证子代理，每个子代理都有自己的 `task_id`。请将 `nextCursor` 原样作为 `cursor` 传回（也可原样跟随 `next_steps`），直至 `nextCursor` 为 `null`（`next_steps` 为 `[]`），即使中间页为空也继续传递，并保持 `task_id`、`refresh` 和 `archived` 不变。标准的 `codex_subagents` 既不接受也不返回数值扫描偏移量。使用 `refresh: true`（默认）时，原生同步阶段的页面可能为空（`discovery_complete: false`），期间会核验并接管或恢复子代理，完成后自动切换为返回已缓存摘要（`discovery_complete: true`）。使用 `refresh: false` 时直接读取已缓存摘要。如需查看子代理详情，请调用 `codex_get`。
 - 轮询父任务的事件时会包含子代理的事件和请求（`include_descendants` 默认为 true）。
 - 只有 `codex_events` 接受 `include_descendants`。将其设为 `false` 并传入 `task_id`，默认视图、精简视图和结果视图就只返回该任务的事件和待处理请求。单独调用 `codex_requests` 时没有 `include_descendants` 参数，查询范围仍是整个任务组。即使只观察一个任务，结果视图仍可能报告任务组的占用情况或用量变化。如果 `requests_cursor` 与当前范围不兼容，请省略该游标并重新开始。
 - 只要还有子代理在工作，`family_status` 就保持 `active`。父任务这一轮结束并不代表所有子代理都已完成。
@@ -160,8 +158,6 @@ python3 server.py review PENDING_ID
 - 委派 `contract` 仅作为指引提供目标、交付物、核验步骤和可选截止时间，不会授予任何权限。反过来，Codex 也可以给问题附上选项，由主代理选择其中一个来回答。见[结构化问题与委派约定](tools.zh-CN.md#结构化问题与委派约定)。
 - 如果取消子代理的审批后父任务一直在等待，请中断父任务的这一轮，等待 `interrupted`，再发送一条说明下一步做法的后续指令。
 - 使用 MCP 2026-07-28 Tasks 时，由父任务轮询 `tasks/get`，各子任务保留所有权和权限。完成后的轮询在 `result.structuredContent.summary` 返回有界终态输出，重试原启动调用仍返回其自身原始确认信息。`tasks/update` 发生部分失败后，请先调用 `tasks/get` 并检查 `codex_requests` 和 `codex_events` 再采取行动。详见 [MCP 2026-07-28 与 Tasks](tools.zh-CN.md#mcp-2026-07-28-与-tasks)。
-
-在 `0.5.x` 迁移期间，`serve` 和 `call` 上显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 会保留已发布 `v0.4.0` 的 `codex_delegate` 工具名和 `request_id` 输入。
 
 ## 设置：模型、计划模式、审核方式、访问权限
 
@@ -222,7 +218,7 @@ python3 server.py review PENDING_ID
 {"project_id":"PROJECT_ID","thread_id":"THREAD_ID","confirm_stopped":true,"access":"read","approval_mode":"ask","operation_id":"OPERATION_ID"}
 ```
 
-`access` 和 `approval_mode` 不适用于 `codex_list` 的 `source: "native"`，已保存的操作键会区分省略与显式传入的值。两个 `core` 工具集（`core` 和 `v0.4-core`）均不授权发现或导入原生会话。在 `0.5.x` 迁移期间，仅显式的 `--tool-profile v0.4-full` 保留 `codex_sessions`（`action: "list"` 和 `action: "import"`）。
+`access` 和 `approval_mode` 不适用于 `codex_list` 的 `source: "native"`，已保存的操作键会区分省略与显式传入的值。`core` 工具集不授权发现或导入原生会话。
 
 ### 哪些调用需要 `operation_id`
 
@@ -239,13 +235,13 @@ python3 server.py review PENDING_ID
 | `codex_requests`（`view: "details"`）、`codex_prompt_human`、`codex_respond` | 使用 `pending_request_id`（即待处理请求的 `id`，而非操作标识） |
 | `codex_projects`、`codex_list`（`source: "bridge"` 或 `"native"`）以及只读取信息的工具 | 不需要 |
 
-当前的 `full` 和 `core` 工具集只接受 `operation_id`（需要操作标识的状态变更）或 `pending_request_id`（`codex_requests` `view: "details"`、`codex_prompt_human` 和 `codex_respond`），传入 `request_id` 会返回 `invalid_arguments`。`serve` 和 `call` 上显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 在 `0.5.x` 期间接受 `request_id` 并保留已发布 `v0.4.0` 的 `codex_delegate`、`codex_review_request`、`codex_diff` 及 `codex_get` `view: "result"`/`"artifact"` 路径。仅显式的 `v0.4-full` 同时保留 `codex_usage`、`codex_sessions`（`action: "list"` 与 `action: "import"`）、`codex_rename` 和 `codex_archive`（旧版 `unarchive` 对应 `restore`）。两个 `core` 工具集均不授权发现、导入原生会话或整理对话，这些操作均需显式交接。投递结果不确定时，须先检查原始操作或请求，切勿盲目重放。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态。
+当前的 `full` 和 `core` 工具集只接受 `operation_id`（需要操作标识的状态变更）或 `pending_request_id`（`codex_requests` `view: "details"`、`codex_prompt_human` 和 `codex_respond`），传入 `request_id` 会返回 `invalid_arguments`。旧版 `v0.4-full` 和 `v0.4-core` 启动选项与工具拼写仅适用于 `v0.5.x`，并已在 `0.6.0` 退役（见[迁移对照表](tools.zh-CN.md#迁移固定的-040-允许列表)）。`core` 工具集不授权发现、导入原生会话或整理对话，这些操作均需显式交接给 `full`。投递结果不确定时，须先检查原始操作或请求，切勿盲目重放。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态。
 
 ## 重启或断开连接之后
 
 - **MCP 客户端断开或重启。** 不会丢失任何东西，broker 仍在运行。从保存的游标继续轮询 `codex_events` 即可。
 - **broker 或 Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突。** 受影响的实时审批会过期且不能重发。桥接服务在继续写入前要求重新核验（可以自动重新打开，`codex_resume` 是显式恢复路径）。请查看 `codex_history`，让 Codex 重新发起所需审批，如有需要再发送后续指令。不会自动重放任何内容。
-- **观测到账号变更或登录成功。** 实时授权、待处理表单以及受影响的发现、子代理和历史游标均会失效，工作区占用在不确定期间继续保留（排除 `success: false` 登录及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`）。等待或计划调度期间观测到账号变更也会触发作用域复核，因此你可能需要使用新的 `operation_id` 显式调用 `codex_resume` 核验受阻或被撤销授权的任务（支持时会复核根会话成员可见性）。请省略 `cursor` 重新开始原生列表（旧版 `v0.4-full` 的 `codex_sessions` `action: "list"` 在首次观测到切换后从原生原始位置改为返回绑定账号的 `nextCursor`，输入参数不变），仅需查看已缓存子代理时改用 `codex_subagents` `refresh: false`。未被观测到的切换无法检出，`currentAccountOnly` 也不保证身份或隔离全部共享本地历史。
+- **观测到账号变更或登录成功。** 实时授权、待处理表单以及受影响的发现、子代理和历史游标均会失效，工作区占用在不确定期间继续保留（排除 `success: false` 登录及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`）。等待或计划调度期间观测到账号变更也会触发作用域复核，因此你可能需要使用新的 `operation_id` 显式调用 `codex_resume` 核验受阻或被撤销授权的任务（支持时会复核根会话成员可见性）。请省略 `cursor` 重新开始原生列表，仅需查看已缓存子代理时改用 `codex_subagents` `refresh: false`。未被观测到的切换无法检出，`currentAccountOnly` 也不保证身份或隔离全部共享本地历史。
 - **状态为 `uncertain`。** 某个操作的确认丢失了。重试之前先查看 `codex_get` 和 `codex_history`，不要盲目重复工作。
 - **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.zh-CN.md#核对报告)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
 - **遗漏已绑定回合的精确回合恢复。** `codex_resume` 和 `codex_get`（`view: "reconciliation"`）包含 `reconciliation.execution_recovery`，列出 `checked` 和 `unresolved` 计数、逐回合结果、`source` 和 `next_steps`。如果回合 B 已开始或完成后遗漏了回合 A，绝不能从 B 推断 A。针对未解决 A 的非终态 `tasks/get` 会公开 `_meta["codex-local-mcp/recovery"]` 和 `statusMessage`。请先查看 `codex_history`（`kind: "turns"`，跟随 `nextCursor`）及该回合的 `items_read`，再用新的 `operation_id` 再次调用 `codex_resume` 推进有界恢复，不会自动重新提交。若没有经核验的最终文本，恢复后的终态 Tasks 结果会返回空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和绑定范围的 `codex_history` 条目下一步建议。不可变结果在重启后仍保持固定。
@@ -273,7 +269,7 @@ python3 server.py review PENDING_ID
 
 它保存返回的 `cursor`，并在下一次调用中作为 `after` 传入。
 
-如果同时运行着多个任务，一次调用就可以同时观察它们，见[同时观察多个任务](tools.zh-CN.md#同时观察多个任务)。标准的 `codex_list`、`codex_subagents` 和全局 `codex_events` `view: "outcome"` 不再接受或返回数值扫描偏移量（分别使用 `next_cursor` 传回 `cursor`、`nextCursor` 传回 `cursor` 以及 `tasks_next_cursor` 传回 `tasks_cursor`）。请将单任务 `cursors`、`requests_cursor` 和 `after` 保持相互独立。显式的 `v0.4-full` 和 `v0.4-core` 在 `0.5.x` 期间保留数值扫描偏移量，非扫描偏移量（日志分段 `event_offset`、`codex_get` 的 `subagents_offset`/`claims_offset`/`permissions` `offset`、`codex_projects` `offset`、`codex_evidence` 的记录/字节 `offset`、`codex_requests` `view: "details"` `offset`、`codex_worktrees` `inspect` `offset` 和 `codex_plans` `list` `offset`）继续可用。进行大规模重复巡检时，请先用 `codex_list` 的 `view: "compact"`（`limit` 不超过 `50`）枚举任务并跳过空页（切勿发送 `task_ids: []`），再按批传入显式 `task_ids` 和本地映射中仅与本批对应的已存 `cursors`（切勿通过 stdio 发送庞大的游标映射，不要混用 `tasks_cursor` 和显式 `task_ids`，仅合并已投递的游标，跨窗口对待处理请求 ID 去重以处理祖先和后代的重叠，并为每个新批次重置 `requests_cursor`）。
+如果同时运行着多个任务，一次调用就可以同时观察它们，见[同时观察多个任务](tools.zh-CN.md#同时观察多个任务)。标准的 `codex_list`、`codex_subagents` 和全局 `codex_events` `view: "outcome"` 不再接受或返回数值扫描偏移量（分别使用 `next_cursor` 传回 `cursor`、`nextCursor` 传回 `cursor` 以及 `tasks_next_cursor` 传回 `tasks_cursor`）。请将单任务 `cursors`、`requests_cursor` 和 `after` 保持相互独立。非扫描偏移量（日志分段 `event_offset`、`codex_get` 的 `subagents_offset`/`claims_offset`/`permissions` `offset`、`codex_projects` `offset`、`codex_evidence` 的记录/字节 `offset`、`codex_requests` `view: "details"` `offset`、`codex_worktrees` `inspect` `offset` 和 `codex_plans` `list` `offset`）继续可用。进行大规模重复巡检时，请先用 `codex_list` 的 `view: "compact"`（`limit` 不超过 `50`）枚举任务并跳过空页（切勿发送 `task_ids: []`），再按批传入显式 `task_ids` 和本地映射中仅与本批对应的已存 `cursors`（切勿通过 stdio 发送庞大的游标映射，不要混用 `tasks_cursor` 和显式 `task_ids`，仅合并已投递的游标，跨窗口对待处理请求 ID 去重以处理祖先和后代的重叠，并为每个新批次重置 `requests_cursor`）。
 
 **3. Codex 向主代理提问。** 某一页列出了一个 `"kind": "parent_question"` 的待处理请求。主代理知道答案，自己回答：
 
@@ -325,7 +321,7 @@ python3 server.py review PENDING_ID
 
 这个例子的要点：
 
-- 每个新的需标识操作都使用新的 `operation_id`（`checkout-start-1`、`checkout-resume-1` 等）。第 3 步和第 4 步将待处理请求的 ID 作为 `pending_request_id` 传入。当前的 `full` 和 `core` 工具集拒绝在输入中使用 `request_id`，仅显式的 `v0.4-full` 和 `v0.4-core` 兼容工具集接受它。
+- 每个新的需标识操作都使用新的 `operation_id`（`checkout-start-1`、`checkout-resume-1` 等）。第 3 步和第 4 步将待处理请求的 ID 作为 `pending_request_id` 传入。当前的 `full` 和 `core` 工具集拒绝在输入中使用 `request_id`。
 - 主代理回答向它提出的问题；审批只能由用户决定。
 - 重启之后：先 `codex_resume`，再 `codex_history`，然后再做决定。绝不要盲目地重新发送原来的提示词。
 

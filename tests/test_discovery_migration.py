@@ -6,11 +6,10 @@ from collections import defaultdict
 from pathlib import Path
 
 from codex_local_mcp import tools
-from codex_local_mcp.catalog_routes import frontend_call, present_result
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.operation_arguments import check
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile, catalog_for, check, frontend_call
+from tests.history.catalog_routes import present_result
 from tests.contract_clients import route
 from tests.test_result_contract import Draft202012Validator, check_schema
 

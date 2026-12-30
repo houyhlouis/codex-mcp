@@ -33,7 +33,7 @@ def _response(summary, identity, profile):
     for permissions would deliver a real denial and a nonempty text placeholder
     could send a real parent answer. Never copy live proposal or form values.
     """
-    if profile.legacy or summary.get("status", "pending") != "pending" or unverified_scope(summary):
+    if summary.get("status", "pending") != "pending" or unverified_scope(summary):
         return {}
     kind = summary.get("kind")
     if not isinstance(kind, str) or kind not in TEMPLATES:
@@ -75,7 +75,7 @@ def link(summary, profile, *, page=False):
     profile = ToolProfile(profile)
     # A detail page was already scrubbed before its validated next read
     # was attached. Nested summaries have no continuation of their own.
-    summary = without_guidance(summary, profile, keep_reads=page)
+    summary = without_guidance(summary, keep_reads=page)
     if summary.get("detail_tool") != REVIEW_OPERATION:
         return summary
     identity = summary.get("pending_request_id", summary.get("id"))
@@ -89,8 +89,8 @@ def link(summary, profile, *, page=False):
         args["offset"] = summary["next_offset"]
     shown = {**summary, **_response(summary, identity, profile),
              "detail_tool": operation.name, "detail_arguments": args}
-    if page and not profile.legacy and ("offset" not in args or type(summary.get("detail_offset")) is not int
-                                        or args["offset"] <= summary["detail_offset"]):
+    if page and ("offset" not in args or type(summary.get("detail_offset")) is not int
+                 or args["offset"] <= summary["detail_offset"]):
         # The final detail page is already open. Do not offer a restart
         # disguised as a continuation.
         del shown["detail_arguments"]
@@ -139,12 +139,12 @@ def result(name, value, profile, args=None):
 
 def protocol(value, profile):
     """Only mcp_tasks responses reach this hook. Issued forms and tokens stay opaque."""
-    value = without_guidance(value, profile)
+    value = without_guidance(value)
     if value.get("resultType") != "complete":
         return value
     meta = value.get("_meta")
     if value.get("status") in ("working", "input_required") and isinstance(meta, dict) and meta.get(_PENDING):
-        shown = _inbox(without_guidance(meta, profile), profile, _PENDING)
+        shown = _inbox(without_guidance(meta), profile, _PENDING)
         message = value.get("statusMessage", "")
         if any(isinstance(row, dict) and "detail_arguments" in row for row in shown[_PENDING]):
             message += f" Read a proposal via {_route('details', profile)} using pending_request_id."
@@ -158,7 +158,7 @@ def protocol(value, profile):
 def _wrapped(value, profile):
     # An unaugmented creation returns a task snapshot. Inline review can
     # return a pending proposal when no supported form is available.
-    value = without_guidance(value, profile)
+    value = without_guidance(value)
     body = value.get("structuredContent")
     if not isinstance(body, dict):
         return value
@@ -166,7 +166,7 @@ def _wrapped(value, profile):
         from . import continuations
         shown = continuations.present("codex_get", body, profile, {})
     else:
-        shown = without_guidance(body, profile)
+        shown = without_guidance(body)
     if body.get("ok") is not False:
         shown = result(REVIEW_OPERATION, shown, profile) if body.get("request_id_kind") == "pending_request" else _inbox(shown, profile)
     if shown is body:

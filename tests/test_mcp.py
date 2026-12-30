@@ -12,11 +12,12 @@ from pathlib import Path
 
 from codex_local_mcp.broker import rpc
 from codex_local_mcp.config import load_config
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import FRAME_LIMIT
 from tests.helpers import install_fake_codex, write_config, stop_test_broker, temp_root
 from codex_local_mcp.platforms import IS_WINDOWS, process_running
+from tests.history import ToolProfile
+from tests.history.transport import server_script
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -34,7 +35,7 @@ class Client:
         options = () if tool_profile is None else ("--tool-profile", tool_profile)
         if task_mode is not None:
             options += ("--task-mode", task_mode)
-        self.process = await asyncio.create_subprocess_exec(sys.executable, str(REPO / "server.py"),
+        self.process = await asyncio.create_subprocess_exec(sys.executable, server_script(tool_profile),
             "--config", str(self.config), "serve", *options, cwd=tempfile.gettempdir(), stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=FRAME_LIMIT)
         self.reader = asyncio.create_task(self.read())

@@ -5,14 +5,12 @@ import unittest
 from unittest.mock import patch
 
 from codex_local_mcp import __version__
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.results import result_envelope
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch, validate
+from tests.history import ToolProfile, catalog_for, frontend_call, instructions_for
 from tests.native_wire import RecordingAppServer
 from tests.test_catalog_delivery import listing
 from tests.test_event_observation import EventHarness

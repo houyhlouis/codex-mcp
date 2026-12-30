@@ -16,16 +16,10 @@ def frontend_call(name, values, profile):
     if not isinstance(values, dict):
         raise BridgeError("Tool arguments must be an object", code="invalid_arguments")
     op = profile.operations[name]
-    if profile.legacy:
-        from . import legacy_catalog
-        legacy_catalog.check_arguments(name, values, profile)
-    elif "request_id" in values:
+    if "request_id" in values:
         message = f"Use {op.identity} instead of request_id" if op.identity else "arguments: unknown field"
         raise BridgeError(message, code="invalid_arguments")
     args = arguments(name, values, registry=profile.operations)
-    if profile.legacy and name == "codex_subagents" and "cursor" in args and "offset" not in values:
-        # Omission resumes the signed offset. An explicit zero asserts zero.
-        args.pop("offset")
     if target := op.choices[op.select(args)].target:
         name, selected = target
         args.pop(op.field, None)
@@ -44,10 +38,9 @@ def public_route(name, selector, profile):
 
     profile = ToolProfile(profile)
     route = (name, selector)
-    if not profile.legacy:
-        if name == "codex_list" and selector in ("default", "compact"):
-            route = (name, None)
-        name, selector = PUBLIC_ROUTES.get(route, route)
+    if name == "codex_list" and selector in ("default", "compact"):
+        route = (name, None)
+    name, selector = PUBLIC_ROUTES.get(route, route)
     op = profile.operations[name]
     if profile.base not in op.profiles or selector is not None and selector not in op.choices:
         raise ValueError(f"{name} unavailable in {profile}")
@@ -173,7 +166,7 @@ def present_failure(failure, profile):
     from .profiles import ToolProfile
 
     profile = ToolProfile(profile)
-    failure = without_guidance(failure, profile)
+    failure = without_guidance(failure)
     error = failure["error"]
     code = error["code"]
     archive = organize_routes.failure(error, profile)
@@ -185,12 +178,9 @@ def present_failure(failure, profile):
     action = error.get("recovery_action")
     if code == "invalid_arguments" and isinstance(action, str) and action in _DISCOVERY:
         name = _DISCOVERY[action]
-        if profile.legacy and not available(name, profile):
-            advice = profile.restart
-        else:
-            op, selector = public_route(name, None, profile)
-            target = op.name if selector is None else f"{op.name} {op.field}={selector}"
-            advice = f"Check {target} for this project" if action == "discover_skills" else f"Check {target}"
+        op, selector = public_route(name, None, profile)
+        target = op.name if selector is None else f"{op.name} {op.field}={selector}"
+        advice = f"Check {target} for this project" if action == "discover_skills" else f"Check {target}"
         inspect = BridgeError.CODES["operation_uncertain"][3] if error["uncertain"] else ()
         return {**failure, "error": {**error, "message": error["message"] + " " + advice,
                                     "next_steps": [*inspect, advice]}}
@@ -246,9 +236,9 @@ _RESPONSE_FIELDS = _PRIVATE_FIELDS | {"response_tool", "response_template"}
 _PROJECTION_FIELDS = _RESPONSE_FIELDS | {"next_reads", "continuation_warning"}
 
 
-def without_guidance(value, profile, *, keep_reads=False):
+def without_guidance(value, *, keep_reads=False):
     """Reserve only the current projection's own slots. Never descend into native payloads."""
-    hidden = _PRIVATE_FIELDS if profile.legacy else _RESPONSE_FIELDS if keep_reads else _PROJECTION_FIELDS
+    hidden = _RESPONSE_FIELDS if keep_reads else _PROJECTION_FIELDS
     if hidden.isdisjoint(value):
         return value
     return {key: item for key, item in value.items() if key not in hidden}
@@ -276,24 +266,16 @@ def present_result(name, result, profile, args=None):
         return result
     if (name in _OPTIONS and (isinstance(result.get("native_methods"), dict) if name == "codex_capabilities"
                              else isinstance(result.get("data"), list))):
-        if not profile.legacy:
-            return {**result, "kind": _OPTIONS[name]}
-        if name == "codex_skills":
-            return {k: v for k, v in result.items() if k not in ("enabled_skills", "scope", "force_reload")}
-        return result
+        return {**result, "kind": _OPTIONS[name]}
     result = approval_routes.result(name, result, profile, args)
     result = evidence_routes.result(name, result, profile, args)
     result = organize_routes.result(name, result, profile, args)
-    if profile.legacy and name in ("codex_list", "codex_events"):
-        from . import legacy_catalog
-        return legacy_catalog.present_result(name, result)
-    if not profile.legacy:
-        if name == "codex_sessions" and args and args.get("action") == "list":
-            return native_listing(result)
-        if name == "codex_list":
-            return {**{k: v for k, v in result.items() if k != "next_offset"}, "source": "bridge"}
-        if name == "codex_subagents":
-            return {k: v for k, v in result.items() if k != "next_offset"}
-        if name == "codex_events" and result.get("view") == "outcome":
-            return {k: v for k, v in result.items() if k != "tasks_next_offset"}
+    if name == "codex_sessions" and args and args.get("action") == "list":
+        return native_listing(result)
+    if name == "codex_list":
+        return {**{k: v for k, v in result.items() if k != "next_offset"}, "source": "bridge"}
+    if name == "codex_subagents":
+        return {k: v for k, v in result.items() if k != "next_offset"}
+    if name == "codex_events" and result.get("view") == "outcome":
+        return {k: v for k, v in result.items() if k != "tasks_next_offset"}
     return result

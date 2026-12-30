@@ -9,8 +9,9 @@ from unittest.mock import MagicMock, patch
 from codex_local_mcp import tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION
 from codex_local_mcp.evidence_pages import CATEGORIES, PAGE_BYTES, canonical
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile
+from tests.history.dispatch import dispatch as archived_dispatch
 from tests import test_execution_plans as cases
 from tests.helpers import read_fake_history
 from tests.test_mcp_errors import call
@@ -46,7 +47,7 @@ class PlanHandoffsTest(ServiceHarness):
     async def invoke(self, profile, name, args):
         async def exchange(config, method, *, name, args):
             self.assertIn(method, ("tool", "v04_plans"))
-            return await tools.dispatch(self.service, name, args, legacy_plan=method == "v04_plans")
+            return await archived_dispatch(self.service, name, args, legacy_plan=method == "v04_plans")
 
         frame, starts, calls = await call(MCP_MODERN_VERSION, {"name": name, "arguments": args},
                                           profile=profile, exchange=exchange)

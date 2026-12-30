@@ -24,6 +24,17 @@ def plan(binding):
 
 
 class StudyRegistrationTests(unittest.TestCase):
+    def test_archived_frontend_and_discovery_inputs_are_bound_to_study_code(self):
+        read = Path.read_bytes
+        original = design._code_hash()
+        archive = "fixtures/audit-v0.5.0"
+        for path in ("history/transport.py", "history/catalog_routes.py", "history/dispatch.py",
+                     f"{archive}/instructions-v0.4-core.txt", f"{archive}/wire-v0.4-full.json"):
+            target = design.ROOT / "tests" / path
+            with self.subTest(path=path), patch.object(Path, "read_bytes",
+                    lambda p: read(p) + (b"changed" if p == target else b"")):
+                self.assertNotEqual(design._code_hash(), original)
+
     def test_mutable_snapshots_unknown_settings_and_zero_budget_rejected(self):
         settings = manifest("command")["settings"]
         design.settings_valid(settings)

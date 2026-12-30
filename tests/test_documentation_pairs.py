@@ -9,8 +9,8 @@ import unittest
 import zipfile
 from pathlib import Path
 
-from scripts import build_source_zip
-from tests.test_documentation_contract import CODE_SPAN, blank, documentation_paths, markdown
+from scripts import build_source_zip, migration_preview
+from tests.test_documentation_contract import CODE_SPAN, blank, documentation_paths, markdown, valid_launch_profiles
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md"
@@ -71,8 +71,12 @@ def inline_identifiers(visible):
     literals = set()
     for span in CODE_SPAN.finditer(visible):
         literals.update(re.findall(r"\bcodex_[a-zA-Z0-9_]+\b", span[2]))
-        if re.match(r"^(?:python3?|py -3|server\.py|claude mcp|codex) ", span[2]):
+        if re.match(r"^(?:python3?|py -3|server\.py|claude mcp|codex|--tool-profile|--from-version|--candidate-wheel) ", span[2]):
             literals.add(span[2])
+        if re.match(r"^(?:v0\.4-(?:full|core)$|scripts/migration[_-])", span[2]):
+            literals.add(span[2])
+        if span[2].startswith("{") and re.search(r'"(?:allowlist|selector)"\s*:', span[2]):
+            literals.add(json.dumps(json.loads(span[2]), sort_keys=True))
     return literals
 
 
@@ -118,16 +122,28 @@ class DocumentationPairsTest(unittest.TestCase):
                     if re.search(r"\b[a-z]{2,} [a-z]{2,} [a-z]{2,}\b", src):
                         self.assertTrue(HAN.search(dst), f"Missing translated prose in section {n} of {peer}")
                 self.assertEqual(inline_identifiers(en), inline_identifiers(cn))
-                self.assertEqual(list(examples(left)), list(examples(right)))
+                blocks = list(examples(left))
+                self.assertEqual(blocks, list(examples(right)))
+                for language, lines in blocks:
+                    if language in {"bash", "sh", "powershell"}:
+                        for command in lines:
+                            if "call" in command or "serve" in command:
+                                self.assertTrue(valid_launch_profiles(command), command)
 
     def test_source_zip_preserves_both_editions(self):
         pages = documents() | REQUIRED | {localized(page) for page in REQUIRED}
+        # The documented offline preview also works from a source archive.
+        pages.update(("scripts/migration_preview.py", "scripts/" + migration_preview.MANIFEST.name,
+                      "tests/fixtures/audit-v0.4.0/migration.json"))
+        pages.update(f"tests/fixtures/audit-v{version}/tools-list-{profile}.json"
+                     for version, profiles in migration_preview.COUNTS.items() for profile in profiles)
         with tempfile.TemporaryDirectory() as tmp:
             archive, _, _ = build_source_zip.build_archive(Path(tmp) / "source.zip")
             with zipfile.ZipFile(archive) as source:
                 expected = {build_source_zip.PREFIX + page for page in pages}
                 missing = expected - set(source.namelist())
                 self.assertFalse(missing, sorted(missing))
+                self.assertNotIn(build_source_zip.PREFIX + "codex_local_mcp/legacy_catalog.py", source.namelist())
                 for page in sorted(pages):
                     with self.subTest(page=page):
                         name = build_source_zip.PREFIX + page
@@ -148,4 +164,7 @@ class DocumentationPairsTest(unittest.TestCase):
         self.assertEqual(example("json", payload), example("json", other))
         self.assertNotEqual(example("json", payload), example("json", other.replace("TASK", "TURN")))
         self.assertNotEqual(inline_identifiers("`codex_get`"), inline_identifiers("`codex_start`"))
+        self.assertNotEqual(inline_identifiers("`--tool-profile full`"), inline_identifiers("`--tool-profile v0.4-full`"))
+        config = '`{"name":"codex_send","selector":{"mode":"steer"}}`'
+        self.assertNotEqual(inline_identifiers(config), inline_identifiers(config.replace("steer", "delegate")))
         self.assertNotEqual(outline("## X\n| A | B |"), outline("## X\n| A |"))

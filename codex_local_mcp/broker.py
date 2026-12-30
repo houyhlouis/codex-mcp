@@ -159,10 +159,6 @@ async def run_broker(config):
                 if not isinstance(args, dict) or "review_revision" not in args:
                     raise BridgeError("Review requires the displayed request revision", code="stale_request")
                 result = await dispatch(service, "codex_respond", args, human=True)
-            elif method == "v04_subagents" and request.get("name") == "codex_subagents":
-                result = await dispatch(service, "codex_subagents", request.get("args", {}), child_snapshots=True)
-            elif method == "v04_plans" and request.get("name") == "codex_plans":
-                result = await dispatch(service, "codex_plans", request.get("args", {}), legacy_plan=True)
             elif method == "native_discovery" and request.get("name") == "codex_sessions":
                 result = await dispatch(service, "codex_sessions", request.get("args", {}), native_discovery=True)
             elif method == "tool":

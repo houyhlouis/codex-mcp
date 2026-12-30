@@ -144,22 +144,55 @@ jobs:
           python-version: '3.14'
       - name: Install upgrade dependencies
         run: python -m pip install build 'setuptools>=77.0.3' wheel
+      - name: Verify migration manifest and build one upgrade wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          candidate=$(python -c 'from scripts.release_check import release_version; print(release_version())')
+          manifest=$(sha256sum < "scripts/migration-v$candidate.json" | cut -d' ' -f1)
+          python scripts/migration_preview.py --check | tee "$RUNNER_TEMP/migration-check.json"
+          jq -es --arg candidate "$candidate" --arg manifest "$manifest" \
+            'length == 1 and (.[0] | .status == "passed" and .grants == [] and
+            .to_version == $candidate and .manifest_sha256 == $manifest and
+            .choices == {"0.4.0":{"full":71,"core":31},"0.5.0":{"full":71,"core":33}})' \
+            "$RUNNER_TEMP/migration-check.json"
+          python -m build --no-isolation --wheel --outdir "$RUNNER_TEMP/upgrade-wheel"
       - name: Rehearse upgrade and rollback
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"
-          python scripts/check_upgrade.py --from-version 0.4.0 | tee "$RUNNER_TEMP/upgrade-0.4.0.json"
           candidate=$(python -c 'from scripts.release_check import release_version; print(release_version())')
-          for version in 0.3.0 0.4.0; do
+          wheel="$RUNNER_TEMP/upgrade-wheel/codex_local_mcp-$candidate-py3-none-any.whl"
+          digest=$(sha256sum < "$wheel" | cut -d' ' -f1)
+          python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"
+          for version in 0.4.0 0.5.0; do
+            python scripts/check_upgrade.py --from-version "$version" --candidate-wheel "$wheel" \
+              | tee "$RUNNER_TEMP/upgrade-$version.json"
+          done
+          for version in 0.3.0 0.4.0 0.5.0; do
             case "$version" in
               0.3.0) baseline=620a44e70ed50b1d7b6054f76a51e8fab21f5bc2 ;;
               0.4.0) baseline=55498873463dc6eb97123da183c8c443ac9b612a ;;
+              0.5.0) baseline=b8c5ae97be146649605d107f898bb7dc01de24ae ;;
             esac
-            jq -es --arg baseline "$baseline" --arg candidate "$candidate" \
-              'length == 1 and .[0].status == "passed" and .[0].native == "fixture" and
-               .[0].baseline == $baseline and .[0].candidate == $candidate and
-               .[0].rollback_from_backup == "passed" and .[0].replayed_writes == 0' \
+            jq -es --arg baseline "$baseline" --arg candidate "$candidate" --arg old "$version" --arg wheel "$digest" \
+              'length == 1 and (.[0] | .status == "passed" and .native == "fixture" and
+               .baseline == $baseline and .candidate == $candidate and .candidate_profiles == ["full","core"] and
+               .schema == 11 and .broker_mismatch == "refused" and .private_backup == "verified" and
+               .rollback_from_backup == "passed" and .replayed_writes == 0 and
+               .inflight_after_restart == "uncertain" and .journal_continuation == "passed" and
+               .explicit_interrupts == 1 and .fresh_turns == 1 and
+               (if $old == "0.3.0" then .old_reader_after_cancel == "passed"
+                else .same_config == true and .in_place_upgrade == "passed" and
+                  .upgrade_path == (if $old == "0.4.0" then [$old,"0.5.0",$candidate] else [$old,$candidate] end) and
+                  (.installed_wheels_sha256 | keys) == (.upgrade_path | sort) and
+                  all(.installed_wheels_sha256[]; type == "string" and test("^[0-9a-f]{64}$")) and
+                  .installed_wheels_sha256[$candidate] == $wheel and
+                  .replayed_answers == 0 and .unauthorized_acceptances == 0 and
+                  .approval_after_restart == "expired" and .partially_answered_form == "expired" and
+                  .never_started == "preserved" and .queued_entries == "preserved" and
+                  .tombstones == "preserved" and .pinned_artifact_bytes == 975 end))' \
               "$RUNNER_TEMP/upgrade-$version.json"
           done
       - name: Preserve upgrade and rollback reports
@@ -169,6 +202,9 @@ jobs:
           path: |
             ${{ runner.temp }}/upgrade-0.3.0.json
             ${{ runner.temp }}/upgrade-0.4.0.json
+            ${{ runner.temp }}/upgrade-0.5.0.json
+            ${{ runner.temp }}/migration-check.json
+            ${{ runner.temp }}/upgrade-wheel/*.whl
           if-no-files-found: error
 
   windows-wire:

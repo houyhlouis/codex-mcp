@@ -172,6 +172,8 @@ class Scenario(StudyFixture):
             expected = "codex_worktrees" if self.rule in GIT else "codex_plans"
             if config is not self.config or method not in ("tool", "v04_plans") or name != expected:
                 raise ValueError("Unexpected synthetic dispatch")
+            if method == "v04_plans":
+                return await fixture.archived_dispatch(self.service, name, self.bind(name, args), legacy_plan=True)
             return await tools.dispatch(self.service, name, self.bind(name, args))
 
         host.write = write

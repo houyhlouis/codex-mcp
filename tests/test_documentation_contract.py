@@ -12,15 +12,15 @@ from functools import cache
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from codex_local_mcp.catalog_routes import frontend_call
+from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION
-from codex_local_mcp.operation_arguments import check
 from codex_local_mcp.operation_contracts import OPERATIONS, PUBLIC_ROUTES
-from codex_local_mcp.profiles import ToolProfile, catalog_for
+from codex_local_mcp.profiles import ToolProfile as PublicProfile
 from codex_local_mcp.result_contracts import SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import ERROR_RESULT, RESULT_VERSION, TOOLS, validate
 from tests.helpers import temp_root
+from tests.history import ToolProfile, catalog_for, check, frontend_call
 
 ROOT = Path(__file__).resolve().parents[1]
 PLACEHOLDERS = {
@@ -123,6 +123,22 @@ def descriptors(profile):
     return {t["name"]: t for t in catalog_for(MCP_MODERN_VERSION, profile)}
 
 
+def valid_launch_profiles(args, profile=ToolProfile.FULL):
+    """Only explicitly labelled historical examples may launch the named old profile."""
+    for index, arg in enumerate(args):
+        if arg == "--tool-profile":
+            if index + 1 == len(args):
+                return False
+            selected = args[index + 1]
+        elif arg.startswith("--tool-profile="):
+            selected = arg.partition("=")[2]
+        else:
+            continue
+        if selected not in tuple(PublicProfile) and not (ToolProfile(profile).legacy and selected == profile):
+            return False
+    return True
+
+
 def example_shape(value, profile=ToolProfile.FULL):
     """Explicit non-argument shapes; no general JSON-object exemption."""
     if isinstance(value, dict):
@@ -151,6 +167,8 @@ def example_shape(value, profile=ToolProfile.FULL):
                         or not isinstance(config.get("args"), list) or not all(isinstance(arg, str) for arg in config["args"])
                         or not isinstance(config.get("env", {}), dict)
                         or not all(isinstance(v, str) for v in config.get("env", {}).values())):
+                    return None
+                if not valid_launch_profiles(config["args"], profile):
                     return None
             return "MCP client configuration"
         if type(value.get("result_version")) is int and value["result_version"] == RESULT_VERSION and type(value.get("ok")) is bool:
@@ -360,6 +378,20 @@ PROFILE_LABEL = re.compile(
 TOOL = re.compile(r"\bcodex_[A-Za-z0-9_]+\b")
 
 
+def crosswalk_rows(visible):
+    """Bind only a version-labelled migration table to three generations of routes."""
+    active = False
+    for number, line in enumerate(visible.splitlines(), 1):
+        cells = [cell.strip() for cell in line.split("|")[1:-1]]
+        if not line.startswith("|") or len(cells) != 3:
+            active = False
+        elif all(cell.startswith(f"`{version}`") for cell, version in
+                 zip(cells, ("0.4.0", "0.5.x", __version__), strict=True)):
+            active = True
+        elif active and not all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells):
+            yield number, cells
+
+
 def example_label(text, fallback):
     """A guide paragraph mentioning migration does not switch following calls."""
     text = text.strip().removeprefix("- ").strip(" `*")
@@ -414,7 +446,7 @@ HEALTH_FIELDS = re.compile(
     r'(?:`\w+`\s*(?:\([^)]*\)|（[^）]*）)?\s*(?:[,，、]\s*(?:and\s+)?|和\s*))*$', re.I)
 
 
-def reference_known(name, line, start, profile):
+def reference_known(name, line, start, profile, *, crosswalk=False):
     """Validate prose references, including both columns of a migration table."""
     if name in NON_TOOL_NAMES:
         return True
@@ -423,6 +455,10 @@ def reference_known(name, line, start, profile):
     if line.startswith("|"):
         cells = line.split("|")
         column = line.count("|", 0, start)
+        if crosswalk and column in (1, 3):
+            scopes = re.findall(r"`(full|core)`", cells[column])
+            prefix = "v0.4-" if column == 1 else ""
+            return bool(scopes) and all(name in descriptors(prefix + scope) for scope in scopes)
         if column + 1 < len(cells):
             labels = re.findall(rf"`({PROFILE})`", cells[column + 1])
             if labels and column in (1, 3) and len(cells) == 6:
@@ -446,6 +482,11 @@ def reference_known(name, line, start, profile):
     # Suffix labels such as "on v0.4-full" also bind locally.
     after = re.split(boundary, line[start:], maxsplit=1)[0].partition(name)[2]
     after = after.replace("`", "").replace("--tool-profile ", "")
+    # Bind explicit exclusions to this tool as well as its positive scope.
+    exclusive = (re.match(rf"\s*\((?:which )?belonged to historical ({PROFILE}) only, never ({PROFILE})\)", after)
+                 or re.search(rf"仅属于历史\s*({PROFILE})（从未属于\s*({PROFILE})）的\s*$", before))
+    if exclusive:
+        return name in descriptors(exclusive[1]) and name not in descriptors(exclusive[2])
     direct = re.match(r"\s*(?:on\s+|在\s*)(?:explicit\s+|显式\s*)?", after)
     if direct and not explicit:
         suffix = ROLE.match(after, direct.end())
@@ -475,7 +516,7 @@ TOOL_COUNT = re.compile(rf"""
             (?:tools\b|tool\s+names\b)
       | \s*[个個]\s*(?P<chinese>{PROFILE}|核心|完整|仅限\s*full\s*的|v0\.4\.0)?\s*(?:MCP\s*|当前|重叠(?:的)?)?工具
       | \s+(?P<paired>{PROFILE})(?=\s+(?:and|or)\s+\d+\s+{PROFILE}\s+tools\b)
-      | -tool\s+(?P<hyphen>{PROFILE})\b
+      | -tool\s+(?:(?:optional|default)\s+)?(?P<hyphen>{PROFILE})\b
       | \s*(?:工具\s*|on\s+(?:optional|explicit|default)\s+)(?P<suffix>{PROFILE})\b
     )
 """, re.VERBOSE | re.IGNORECASE)
@@ -562,6 +603,7 @@ def documentation_issues(root):
         visible, blocks, fence_errors = markdown(source)
         lines, raw = visible.splitlines(), source.splitlines()
         scopes = list(section_scopes(visible, relative))
+        crosswalk = dict(crosswalk_rows(visible))
         for line, reason in fence_errors:
             issues.append(Issue("fence", relative, line, source.splitlines()[line - 1], reason))
         for line, body in blocks:
@@ -582,7 +624,7 @@ def documentation_issues(root):
                 if reason:
                     issues.append(Issue("json", relative, line, span[2], reason))
             for name in TOOL.findall(span[2]):
-                if not reference_known(name, lines[line - 1], column, profile):
+                if not reference_known(name, lines[line - 1], column, profile, crosswalk=line in crosswalk):
                     issues.append(Issue("tool", relative, line, name, f"Unknown tool `{name}`"))
         prose = count_lines(visible)
         for line, context in enumerate(scopes, 1):
@@ -688,6 +730,7 @@ class DocumentationContractTest(unittest.TestCase):
             (f"`v0.4-full`（`{old_full}` 个）和 `v0.4-core`（`{old_core}` 个）", (old_full, old_core)),
             (f"发布标准的 `{full}` 工具 `full` 和 `{core}` 工具 `core` 目录", (full, core)),
             (f"`{full}` public tools on `full`, `{core}` on optional `core`", (full, core)),
+            (f"`{full}`-tool default `full` and `{core}`-tool optional `core`", (full, core)),
             (f"`{full - core}` 个仅限full的工具", (full - core,)),
         ):
             def inspect(text):
@@ -712,6 +755,9 @@ class DocumentationContractTest(unittest.TestCase):
              "codex_diff", "codex_options"),
             ("`v0.4-full`保留`codex_skills`，`v0.4-core`仅保留`codex_models`。", "codex_models", "codex_skills"),
             ("`codex_models` on `v0.4-core`", "codex_models", "codex_skills"),
+            ("`codex_archive` (which belonged to historical `v0.4-full` only, never `v0.4-core`)",
+             "codex_archive", "codex_models"),
+            ("仅属于历史 `v0.4-full`（从未属于 `v0.4-core`）的 `codex_archive`。", "codex_archive", "codex_models"),
         ):
             def invalid(text):
                 return [span[2] for span in CODE_SPAN.finditer(text) if TOOL.fullmatch(span[2])
@@ -830,6 +876,18 @@ class DocumentationContractTest(unittest.TestCase):
                 {"result_version": 1, "ok": False, "error": {}}, {"result_version": 99, "ok": True}, {"example": "..."}):
             with self.subTest(value=value):
                 self.assertIsNotNone(check_json(json.dumps(value)))
+
+    def test_client_configuration_requires_current_or_explicitly_archived_profiles(self):
+        self.assertFalse(valid_launch_profiles(["serve", "--tool-profile"]))
+        self.assertFalse(valid_launch_profiles(["serve", "--tool-profile=v0.4-core"], ToolProfile.V04_FULL))
+        for value in (*ToolProfile, "missing", ""):
+            for args in (["--tool-profile", value], ["--tool-profile=" + value]):
+                command = {"command": "py", "args": ["-3", "server.py", "serve", *args]}
+                config = json.dumps({"mcpServers": {"codex": command}})
+                with self.subTest(args=args):
+                    self.assertEqual(check_json(config) is None, value in tuple(PublicProfile))
+                    if value in (ToolProfile.V04_FULL, ToolProfile.V04_CORE):
+                        self.assertIsNone(check_json(config, value))
 
     def test_journal_fragment_rejects_changed_scope_units_and_embedded_authority(self):
         args = {"task_id": "TASK", "after": 12, "view": "default",

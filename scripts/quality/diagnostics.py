@@ -11,7 +11,7 @@ from .reference import INVENTORY, control
 from .scores import ARCHIVE, PROTOCOL, canonical, read
 
 
-def bm25(tools, arm):
+def bm25(tools, arm, *, target_for=None):
     """Appendix B. Use only names and summaries, one vote per distinct query term."""
     def terms(text):
         return re.findall("[a-z]+", text.lower())
@@ -32,7 +32,8 @@ def bm25(tools, arm):
             penalty = 1.5 * (.25 + .75 * doc.total() / mean)
             return fsum(idf[q] * doc[q] * 2.5 / (doc[q] + penalty) for q in query if q in doc)
 
-        target = v3.route(cid, arm)["tool"]
+        route = v3.route(cid, arm)
+        target = target_for(cid, route) if target_for else route["tool"]
         order = sorted(docs, key=lambda name: (-score(name), name))
         ranks[cid] = {"target": target, "rank": order.index(target) + 1, "first": order[0]}
     values = [r["rank"] for r in ranks.values()]
@@ -44,7 +45,7 @@ def bm25(tools, arm):
 
 def coverage(arm):
     """Direct choice coverage excludes refusals and authorized profile switches."""
-    from codex_local_mcp.profiles import ToolProfile
+    from tests.history import ToolProfile
 
     surface = v3.surfaces()[arm]
     ops = ToolProfile(surface.profile).operations

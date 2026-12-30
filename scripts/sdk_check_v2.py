@@ -12,8 +12,9 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from codex_local_mcp import __version__
-from scripts.sdk_fixture import (body, check_catalog, check_evidence, check_lazy_start, check_options, check_organization,
-                                 check_saved_history, history_read, prepare_project, sdk_bridge, start_shared_broker, wait_status)
+from scripts.sdk_fixture import (RETIRED_NAMES, body, check_catalog, check_evidence, check_lazy_start, check_options,
+                                 check_organization, check_retired_profiles, check_saved_history, history_read,
+                                 prepare_project, sdk_bridge, start_shared_broker, wait_status)
 from scripts.sdk_tasks import GET, UPDATE, CANCEL, Handle, Report, TaskId, TaskUpdate, Tasks, poll
 from tests.helpers import read_fake_history, stop_test_broker
 
@@ -113,6 +114,11 @@ async def discovery(client, probe, profile):
     listing = await client.list_tools()
     check_catalog(listing, PROTOCOL, profile, info.instructions)
     assert listing.ttl_ms == 0 and listing.cache_scope == "private" and listing.next_cursor is None
+    for name in RETIRED_NAMES:
+        await protocol_error(client.call_tool(name, {}), -32602, "invalid_arguments")
+    invalid = body(await client.call_tool("codex_prompt_human", {"request_id": "R"}), failed=True)["error"]
+    assert invalid["code"] == "invalid_arguments" and "pending_request_id" in invalid["message"]
+    assert not invalid["ids"] and not probe.reviewed and not probe.tasks.resolved
 
 
 async def check_errors(client, profile):
@@ -335,10 +341,12 @@ async def descendant_inputs():
 
 async def main():
     async with sdk_bridge("2.4.1") as (project, config, server):
+        await check_retired_profiles(server, config)
         core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
         initial_core = Probe()
         async with initial_core.client(core) as client:
             await discovery(client, initial_core, "core")
+            assert not config.state_dir.exists()
         first = Probe()
         async with first.client(server) as client:
             await discovery(client, first, "full")
@@ -389,7 +397,8 @@ async def main():
         assert [turn["fixture_response"] for turn in turns[:2]] == [{"decision": "accept"}, {"decision": "decline"}]
     await descendant_inputs()
     print(f"Official MCP SDK {version('mcp')}, MCP {PROTOCOL} with test Tasks extension passed "
-          "pre-install discovery, lazy startup, direct calls, both profiles, errors, capability changes, "
+          "pre-install discovery, lazy startup, direct calls, both profiles, retired profiles and calls rejected, "
+          "errors, capability changes, "
           "forms, completion, failure, cancellation, shared broker reconnect and restart with four native turns, "
           "cross-profile deferred history, stale cursors and images, plus grandchild review and mixed input "
           "responses with three separate native turns")

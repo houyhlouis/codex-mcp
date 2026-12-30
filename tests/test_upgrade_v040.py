@@ -19,6 +19,34 @@ from scripts import upgrade_v040 as rehearsal
 
 
 class UpgradeInstallTest(unittest.TestCase):
+    def test_direct_upgrade_pins_the_frozen_050_release_and_requires_it_locally(self):
+        with (patch.object(install.subprocess, "run", return_value=Mock(returncode=1)) as invoke,
+              redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(run.main(["--from-version", "0.5.0"]), 1)
+        invoke.assert_called_once()
+        self.assertEqual(invoke.call_args.args[0][:6], ["git", "--no-replace-objects", "archive", "--format=tar",
+                         "b8c5ae97be146649605d107f898bb7dc01de24ae", "--"])
+        self.assertEqual(json.loads(errors.getvalue()), {"status": "failed",
+            "reason": "The pinned v0.5.0 Git object must be present locally"})
+
+    def test_installed_cli_must_reject_both_retired_profile_names_for_serve_and_call(self):
+        installed = install.Installation(Path("python"), "0.6.0")
+        config = Path("original.toml")
+        for bad in (None, 0, 1):
+            def result(command, **kwargs):
+                self.assertEqual(command[:6], [*installed.command, "--config"])
+                self.assertEqual(command[-2], "--tool-profile")
+                code = bad if bad is not None and command[-1] == "v0.4-core" and "call" in command else 2
+                return Mock(returncode=code, stdout=b"", stderr=b"--tool-profile " + command[-1].encode())
+
+            with self.subTest(bad=bad), patch.object(rehearsal.subprocess, "run", side_effect=result) as invoke:
+                if bad is None:
+                    rehearsal.check_retired_profiles(installed, config)
+                    self.assertEqual(invoke.call_count, 4)
+                else:
+                    with self.assertRaisesRegex(run.CheckFailed, "Retired profile"):
+                        rehearsal.check_retired_profiles(installed, config)
+
     def test_pinned_release_must_be_local_before_any_install(self):
         output, errors = io.StringIO(), io.StringIO()
         with (patch.dict(os.environ, GIT_DIR="other", OPENAI_API_KEY="secret", PIP_INDEX_URL="other"),
@@ -104,9 +132,15 @@ class UpgradeInstallTest(unittest.TestCase):
 
     def test_allowlists_are_checked_independently_for_old_and_current_clients(self):
         from codex_local_mcp.profiles import catalog_for
+        from tests.history import catalog_for as historical_catalog
         for profile in (*rehearsal.PROFILES, *rehearsal.LEGACY):
             with self.subTest(profile=profile):
-                tools = catalog_for("2025-11-25", profile)
+                if profile in rehearsal.LEGACY:
+                    with self.assertRaises(ValueError):
+                        catalog_for("2025-11-25", profile)
+                    tools = historical_catalog("2025-11-25", profile)
+                else:
+                    tools = catalog_for("2025-11-25", profile)
                 rehearsal.check_catalog(profile, tools, old=False)
                 with self.assertRaises(run.CheckFailed):
                     rehearsal.check_catalog(profile, [*tools[:-1], tools[0]], old=False)
@@ -268,6 +302,32 @@ class UpgradeStateTest(unittest.TestCase):
                 with self.assertRaises(run.CheckFailed):
                     state.compare_executions(self.previous, self.current, "handle", cancelled=True)
                 self.current.rollback()
+
+    def test_poll_only_advances_one_expired_round_without_reopening_any_input(self):
+        self.previous.executescript("""
+            CREATE TABLE metadata (key, value);
+            CREATE TABLE requests (id, data, revision);
+            INSERT INTO metadata VALUES ('mcp_execution:working','{"state":"working"}');
+        """)
+        record = {"revision": 4, "updated_at": 20, "state": "input_required", "turn_id": "U",
+                  "inputs": {"answered": {"consumed": True}, "pending": {"consumed": False}}}
+        self.previous.execute("INSERT INTO metadata VALUES ('mcp_execution:polled',?)", (json.dumps(record),))
+        self.previous.commit()
+        self.previous.backup(self.current)
+        updated = {**record, "revision": 5, "updated_at": 21, "state": "working"}
+        for delta in ({}, {"state": "input_required"}, {"turn_id": "another"}, {"revision": 6}, {"updated_at": 19},
+                      {"inputs": {**record["inputs"], "pending": {"consumed": True}}},
+                      {"inputs": {**record["inputs"], "answered": {"consumed": False}}}):
+            with self.subTest(delta=delta):
+                self.current.execute("UPDATE metadata SET value=? WHERE key='mcp_execution:polled'",
+                                     (json.dumps({**updated, **delta}),))
+                if not delta:
+                    state.compare_executions(self.previous, self.current, "working", cancelled=False, polled="polled")
+                    with self.assertRaisesRegex(run.CheckFailed, "one-shot"):
+                        state.compare_executions(self.previous, self.current, "working", cancelled=False)
+                else:
+                    with self.assertRaisesRegex(run.CheckFailed, "partial"):
+                        state.compare_executions(self.previous, self.current, "working", cancelled=False, polled="polled")
 
 
 class UpgradeCursorTest(unittest.IsolatedAsyncioTestCase):

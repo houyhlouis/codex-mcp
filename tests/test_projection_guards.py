@@ -6,13 +6,13 @@ from copy import deepcopy
 from unittest.mock import patch
 
 from codex_local_mcp import approval_routes, continuations
-from codex_local_mcp.catalog_routes import present_failure, present_protocol, present_result
 from codex_local_mcp.contract import MCP_MODERN_VERSION
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.results import error_envelope, result_envelope, tool_result
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
 from codex_local_mcp.tools import dispatch, request_summary, validate
+from tests.history.catalog_routes import present_failure, present_protocol, present_result
 from tests.test_event_observation import EventHarness
 from tests.test_mcp_errors import call
 from tests.test_output_continuations import Client, PROFILES

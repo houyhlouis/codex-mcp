@@ -13,10 +13,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp.backend import AppServer
-from codex_local_mcp.catalog_routes import present_protocol
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
+from tests.history.catalog_routes import present_protocol
 from tests.helpers import ControlledService
 from tests.native_wire import RecordingAppServer, wait_for
 from tests.test_backend_backpressure import MemoryProcess, encoded

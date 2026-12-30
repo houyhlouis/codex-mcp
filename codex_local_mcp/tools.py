@@ -4,7 +4,7 @@ import hashlib
 
 from . import approval_routes, catalog_guidance, catalog_routes, forms
 from .operation_arguments import arguments, check, legacy_operation_arguments
-from .operation_contracts import LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS, PENDING, REVIEW_OPERATION, compact_schema, integer, string
+from .operation_contracts import OPERATIONS, PUBLIC_OPERATIONS, PENDING, REVIEW_OPERATION, compact_schema, integer, string
 from .profiles import ToolProfile
 from .result_contracts import (output_schema, object_schema, TEXT, FLAG, NUMBER, OBJECT, ARRAY,
                                NULLABLE_TEXT, NULLABLE_NUMBER, TASK_RESULT, ERROR_RESULT, SUCCESS_SCHEMAS)
@@ -95,9 +95,6 @@ SELECTORS = {op.name: op for op in PUBLIC_OPERATIONS.values() if op.field}
 
 def tool_catalog(version, profile="full"):
     profile = ToolProfile(profile)
-    if profile.legacy:
-        from . import legacy_catalog
-        return legacy_catalog.tool_catalog(version, profile)
     tools = TOOLS if profile == "full" else [
         _descriptor(op, profile) for op in profile.operations.values() if profile in op.profiles]
     if version < "2025-06-18":
@@ -141,8 +138,6 @@ def tool_failure(exc, name, args):
 def _option_result(name, result, args):
     """Never shorten a selectable value or drop a row behind a native cursor."""
     def fits(value):
-        # Both current profiles add a discriminator. The v0.4 replies omit
-        # it and the additional skill scope metadata.
         return result_size(catalog_routes.present_result(name, value, ToolProfile.FULL, args)) <= RESULT_BUDGET
 
     if fits(result):
@@ -174,10 +169,7 @@ def _option_result(name, result, args):
                       next_steps=[advice])
 
 
-async def dispatch(service, name, values, *, human=False, guard=None, child_snapshots=False, native_discovery=False,
-                   legacy_plan=False):
-    if child_snapshots and name != "codex_subagents":
-        raise BridgeError("Child snapshots require codex_subagents", code="invalid_arguments")
+async def dispatch(service, name, values, *, human=False, guard=None, native_discovery=False):
     review_source = None
     shown = human and name == "codex_respond" and "review_revision" in values
     if human and name == "codex_respond":
@@ -185,8 +177,6 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         review_source = values.pop("review_source", None)
         revision = values.pop("review_revision", None)
     args = arguments(name, values)
-    if legacy_plan and (name != "codex_plans" or args["action"] != "submit"):
-        raise BridgeError("The v0.4 plan route only accepts submit", code="invalid_arguments")
     if native_discovery and (name != "codex_sessions" or args.get("action") != "list"):
         raise BridgeError("Native discovery can only list conversations", code="invalid_arguments")
     try:
@@ -198,18 +188,8 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         if native_discovery:
             check(OPERATIONS[name], args)
             result = await service.sessions(**args, scoped_discovery=True)
-        elif child_snapshots:
-            from . import children
-            # arguments() validated the offset's type and bounds. For a v0.4
-            # discovery continuation it asserts the position in the signed
-            # token, so it must never also shift the local page.
-            if "cursor" in args and args["refresh"]:
-                args.pop("offset")
-            check(OPERATIONS[name], args)
-            result = await children.page(service, **args, snapshots=True, asserted_offset=values.get("offset"))
         else:
-            op = LEGACY_PLANS if legacy_plan else OPERATIONS[name]
-            result = await _dispatch(service, op, args, human=human, review_source=review_source, guard=guard)
+            result = await _dispatch(service, OPERATIONS[name], args, human=human, review_source=review_source, guard=guard)
     except BridgeError as exc:
         exc.retryable = _annotate_tool_error(name, args, exc.ids, exc.code, exc.retryable)
         raise
@@ -234,8 +214,7 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         elif name == "codex_requests":
             measured = max(result_size(present(profile)) for profile in ToolProfile)
         else:
-            legacy = child_snapshots or name == "codex_sessions" and not native_discovery
-            measured = result_size(present(ToolProfile.V04_FULL if legacy else ToolProfile.FULL))
+            measured = result_size(present(ToolProfile.FULL))
         if measured > RESULT_BUDGET:
             raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
         return result

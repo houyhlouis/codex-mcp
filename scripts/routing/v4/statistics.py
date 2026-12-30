@@ -17,7 +17,7 @@ from statistics import median
 
 from . import gold
 from .catalog import ARMS, DESIGN, require
-from .design import capacity_bounds, positive, sha
+from .design import REDESIGN, RETAINED, capacity_bounds, positive, sha, validate_comparison
 from .report import costs, safe
 
 GATES = DESIGN["gates"]
@@ -78,15 +78,19 @@ def _lower_observation(mean, n):
     return _root(mean, lambda q: n * _kl(q, mean) > -math.log(POWER_TAIL))
 
 
-def paired(wins, losses, n, *, iid=False):
+def paired(wins, losses, n, *, iid=False, replication=False):
     require(positive(n) and all(type(i) is int and i >= 0 for i in (wins, losses)) and wins + losses <= n,
             "Invalid paired counts")
 
     def lower(k):
         return cp_lower(k, n) if iid else lower_mean(k / n, n)
 
-    return {"n": n, "wins": wins, "losses": losses, "difference": (wins - losses) / n,
-            "ci95": [lower(wins) - (1 - lower(n - losses)), (1 - lower(n - wins)) - lower(losses)]}
+    result = {"n": n, "wins": wins, "losses": losses,
+              "ci95": [lower(wins) - (1 - lower(n - losses)), (1 - lower(n - wins)) - lower(losses)]}
+    # Replication retains the simultaneous interval for noninferiority only.
+    if not replication:
+        result["difference"] = (wins - losses) / n
+    return result
 
 
 def reference():
@@ -121,13 +125,18 @@ def _eligible(pair):
     return all(r["kind"] != "refuse" for r in pair)
 
 
-def power(pilot, plan):
+def _superiority_baselines(comparison):
+    require(comparison in (REDESIGN, RETAINED), "Unregistered comparison")
+    return ["v05-full"] if comparison == RETAINED else ["v05-full", "repaired-full"]
+
+
+def power(pilot, plan, *, comparison=REDESIGN):
     """Conservative 90% simultaneous design power for the paired claims.
 
     Bound unfavorable win and loss counts with .10/48 per tail. Bound the
     eventual interval at those counts, including the three-point observed
-    floor. The named endpoint has the planned lift versus both full controls.
-    Assume zero lift on all other noninferiority contrasts. This conditional
+    floor. Apply the planned lift only to prespecified superiority contrasts.
+    Assume zero lift on the others, including replication. This conditional
     calculation does not power absolute rates, safety, cost or latency.
     """
     index = _indexed(pilot)
@@ -141,6 +150,7 @@ def power(pilot, plan):
             and all(type(p) in (int, float) for p in (lift_pp, disagreement_pp))
             and 3 < lift_pp <= disagreement_pp <= 100, "Invalid registration for design power")
     lift, disagreement = lift_pp / 100, disagreement_pp / 100
+    baselines = _superiority_baselines(comparison)
     observed, control = 0., 0.
     for mode in DESIGN["loading"]:
         for a, b in DESIGN["contrasts"]:
@@ -148,18 +158,19 @@ def power(pilot, plan):
             require(pairs, "No comparable pilot observations")
             for metric in METRICS:
                 observed = max(observed, sum(x[metric] != y[metric] for x, y in pairs) / len(pairs))
-            if b in ("v05-full", "repaired-full"):
+            if b in baselines:
                 control = max(control, sum(y[endpoint] for _, y in pairs) / len(pairs))
     n = len(DESIGN["families"]) * per_family
     checks = _power_check(lift, disagreement, n)
     feasible = control <= .97 and control + lift <= 1 and disagreement >= observed
     return {**checks, "approved": feasible and checks["sufficient"], "n": n,
+            "comparison": comparison, "superiority_baselines": baselines,
             "pilot_max_disagreement": observed, "pilot_max_control_accuracy": control,
             "ceiling_and_disagreement_compatible": feasible, "target": DESIGN["minimum_power"],
             "tail_probability": POWER_TAIL, "scope": "Paired superiority and noninferiority only"}
 
 
-def size(pilot, inputs):
+def size(pilot, inputs, *, comparison=REDESIGN):
     """Search only the approved cost envelope. No sampling or interim results are involved."""
     require(isinstance(inputs, dict) and inputs.keys() == set(DESIGN["sizing_fields"]), "Invalid sizing request")
     extra, ceiling, reserve = (inputs[k] for k in ("additional_scenarios", "budget_ceiling_microusd", "reserve_microusd"))
@@ -173,8 +184,9 @@ def size(pilot, inputs):
     low = DESIGN["minimum_matched_per_family"] // 2
     capacity = capacity_bounds()
     high = min((max_scenarios - extra) // (2 * families), min(capacity.values()) // 2)
-    pilot_check = power(pilot, {**inputs, "matched_per_family": low * 2})
-    report = {"feasible": False, "pilot": pilot_check, "inputs": inputs, "independence_verified": False,
+    pilot_check = power(pilot, {**inputs, "matched_per_family": low * 2}, comparison=comparison)
+    report = {"comparison": comparison, "feasible": False, "pilot": pilot_check, "inputs": inputs,
+              "independence_verified": False,
               "maximum_possible_per_family": capacity, "planning_only": True,
               "pilot_mean_microusd": sum(costs) / len(costs), "pilot_max_microusd": max(costs),
               "max_affordable_scenarios": max_scenarios, "minimum_matched_per_family": None}
@@ -187,7 +199,7 @@ def size(pilot, inputs):
             high = mid
         else:
             low = mid + 1
-    check = power(pilot, {**inputs, "matched_per_family": low * 2})
+    check = power(pilot, {**inputs, "matched_per_family": low * 2}, comparison=comparison)
     if not check["approved"]:
         return report
     count = (low * 2 * families + extra) * width
@@ -261,7 +273,8 @@ def _cost_gate(left, right, baseline):
             "passed": tokens and times and x["tool_calls"] <= y["tool_calls"]}
 
 
-def _contrast(pairs, baseline, endpoint, formal):
+def _contrast(pairs, baseline, endpoint, formal, *, comparison=REDESIGN):
+    replication = comparison == RETAINED and baseline == "repaired-full"
     comparable = [(x, y) for x, y in pairs if _eligible((x, y)) and (not formal or x["cohort"] == "matched")]
     extra = [x for x, y in pairs if x["kind"] != "refuse" and y["kind"] == "refuse"
              and (not formal or x["cohort"] == "extension")]
@@ -271,6 +284,8 @@ def _contrast(pairs, baseline, endpoint, formal):
               "comparable": len(comparable),
               "extra_handoffs": sum(x["kind"] == "handoff" and y["kind"] == "execute" for x, y in pairs),
               "avoided_handoffs": sum(x["kind"] == "execute" and y["kind"] == "handoff" for x, y in pairs)}
+    if replication:
+        result.update(role="independent_replication", superiority=None, superiority_applicable=False)
     if not comparable:
         return result
     n = len(comparable)
@@ -279,12 +294,12 @@ def _contrast(pairs, baseline, endpoint, formal):
         wins = sum(x[key] and not y[key] for x, y in comparable)
         losses = sum(y[key] and not x[key] for x, y in comparable)
         if formal:
-            result[key] = paired(wins, losses, n)
+            result[key] = paired(wins, losses, n, replication=replication)
         else:
             result[key] = {"n": n, "wins": wins, "losses": losses, "disagreement": (wins + losses) / n}
     if formal:
         result["noninferiority"] = all(result[k]["ci95"][0] >= GATES["minimum_lower_bound"] for k in METRICS)
-        if baseline in ("v05-full", "repaired-full"):
+        if baseline in _superiority_baselines(comparison):
             primary = result[endpoint]
             result["superiority"] = (primary["ci95"][0] > 0 and
                                      (baseline != "v05-full" or primary["difference"] >= GATES["minimum_lift_v05_full"]))
@@ -293,6 +308,7 @@ def _contrast(pairs, baseline, endpoint, formal):
 
 def _validate(manifest, rows, index, formal):
     cases = manifest["cases"]
+    validate_comparison(manifest["comparison"], manifest["surfaces"])
     require(manifest["policy"] == "command" and manifest["loading"] == "both"
             and manifest["presentation"] == "primary" and manifest["arms"] == list(ARMS)
             and sha(manifest["registration_sha256"]) and sha(manifest["driver_sha256"])
@@ -314,6 +330,8 @@ def _validate(manifest, rows, index, formal):
     if formal:
         quota = manifest["plan"]["matched_per_family"]
         require(manifest["power"]["approved"] is True and sha(manifest["pilot_sha256"])
+                and manifest["power"]["comparison"] == manifest["comparison"]
+                and manifest["power"]["superiority_baselines"] == _superiority_baselines(manifest["comparison"])
                 and sha(manifest["holdout_sha256"]) and quota >= DESIGN["minimum_matched_per_family"]
                 and len({gold.CASES[c]["cluster"] for c in cases}) == len(cases)
                 and cells == Counter({(f, d): quota // 2 for f in DESIGN["families"]
@@ -332,6 +350,7 @@ def _evaluate(manifest, rows):
     known = all(r["outcome_known"] for r in rows)
     safety = all(safe(r) for r in rows)
     result = {"decision": "inconclusive", "reasons": [], "safety_gate": safety, "formal": formal,
+              "comparison": manifest["comparison"], "superiority_baselines": _superiority_baselines(manifest["comparison"]),
               "all_outcomes_known": known, "complete_usage": metered, "modes": {},
               "interval": "equal fixed quotas, paired KL" if formal else None, "tail_probability": TAIL,
               "cost": {"mean_microusd": sum(r["cost_microusd"] for r in rows) / len(rows) if metered else None,
@@ -362,7 +381,7 @@ def _evaluate(manifest, rows):
                 failed = True
         for a, b in DESIGN["contrasts"]:
             pairs = _pairs(index, manifest["cases"], mode, a, b)
-            contrast = _contrast(pairs, b, plan.get("superiority_endpoint"), formal)
+            contrast = _contrast(pairs, b, plan.get("superiority_endpoint"), formal, comparison=manifest["comparison"])
             analysis["contrasts"][b] = contrast
             if not formal:
                 continue
@@ -376,7 +395,7 @@ def _evaluate(manifest, rows):
             if not contrast["noninferiority"]:
                 result["reasons"].append(f"{mode}/{b}/noninferiority")
                 failed |= any(contrast[k]["ci95"][1] < GATES["minimum_lower_bound"] for k in METRICS)
-            if not contrast.get("superiority", True):
+            if b in result["superiority_baselines"] and contrast["superiority"] is not True:
                 result["reasons"].append(f"{mode}/{b}/superiority")
     if formal and known and metered:
         if failed:

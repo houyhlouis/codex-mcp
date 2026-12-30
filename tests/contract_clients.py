@@ -6,10 +6,10 @@ from unittest.mock import patch
 
 from codex_local_mcp import mcp, mcp_modern
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.protocol_tasks import ProtocolTasks
 from codex_local_mcp.result_contracts import output_schema
-from codex_local_mcp.tools import dispatch
+from tests.history import ToolProfile, catalog_for
+from tests.history.dispatch import dispatch
 from tests.helpers import ControlledService
 from tests.mcp_wire import RecordingMCP
 from tests.native_wire import RecordingAppServer

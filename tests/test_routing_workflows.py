@@ -5,7 +5,7 @@ import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
-from codex_local_mcp.profiles import catalog_for
+from tests.history import catalog_for
 from scripts import routing_eval as runner
 from scripts.routing import judging, policies, protocol
 

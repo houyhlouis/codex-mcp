@@ -9,13 +9,14 @@ from contextlib import closing
 from copy import deepcopy
 from unittest.mock import patch
 
-from codex_local_mcp import catalog_routes, outcomes, tools
+from codex_local_mcp import outcomes, tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.protocol_tasks import PREFIX
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
+from tests.history import ToolProfile, catalog_for, catalog_routes
+from tests.history.dispatch import dispatch as archived_dispatch
 from tests import test_audit_v040_baseline as audit, test_legacy_catalog
 from tests.helpers import read_fake_history, stop_test_broker
 from tests.test_mcp import Client
@@ -95,7 +96,7 @@ class EvidenceLinksTest(ServiceHarness):
 
     async def exchange(self, config, method, *, name, args):
         self.assertIn(method, ("tool", "v04_subagents"))
-        return await tools.dispatch(self.service, name, args, child_snapshots=method == "v04_subagents")
+        return await archived_dispatch(self.service, name, args, child_snapshots=method == "v04_subagents")
 
     async def invoke(self, profile, name, args, version=MCP_MODERN_VERSION):
         descriptor = next(t for t in catalog_for(version, profile) if t["name"] == name)

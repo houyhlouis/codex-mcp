@@ -19,8 +19,8 @@ _MISPLACED_REVIEW_FIELDS = {"view", "mode", "offset", "limit", "cursor", "task_i
 
 
 def prompts(name, args):
-    """Only normalized legacy omission or an explicit prompt can start a form."""
-    return name == REVIEW_OPERATION and args.get("mode", "prompt") == "prompt" and "offset" not in args
+    """Only an explicit human prompt can start a form."""
+    return name == REVIEW_OPERATION and args.get("mode") == "prompt" and "offset" not in args
 
 
 def has_form(capabilities):
@@ -71,7 +71,7 @@ async def invoke_tool(config, profile, version, params, ensure_broker, execute):
     name, values, responding = _identify(profile, version, params)
     try:
         name, args = frontend_call(name, values, profile)
-        # Explicit details and legacy paged reads both normalize to an offset.
+        # Only a prompt may carry a continuation for an issued form.
         if responding and not prompts(name, args):
             raise BridgeError("A detail read cannot answer a human review form", code="invalid_arguments")
     except BridgeError as exc:

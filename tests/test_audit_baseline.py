@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.results import encoded_size
+from tests.history import catalog_for
 from scripts.routing.protocol import compact
 from tests.test_tool_profiles import CORE_NAMES, FULL_NAMES, compare_profiles
 

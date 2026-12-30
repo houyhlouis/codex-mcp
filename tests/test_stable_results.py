@@ -7,16 +7,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp, mcp_modern
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_VERSIONS, MCP_MODERN_VERSION
 from codex_local_mcp.evidence import artifact
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.protocol_tasks import ProtocolTasks, TASK_TOOLS, read_execution
 from codex_local_mcp.result_contracts import ERROR_RESULT, SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.results import error_envelope, result_envelope
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from tests.history import ToolProfile, catalog_for, frontend_call
 from tests.mcp_wire import RecordingMCP
 from tests.test_result_contract import Draft202012Validator, check_result
 from tests.test_service import ServiceHarness

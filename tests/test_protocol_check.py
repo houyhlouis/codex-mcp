@@ -757,20 +757,36 @@ class ProtocolWorkflowsTest(unittest.TestCase):
             self.assertIn(f'length == {count}', job)
         self.assert_report_upload(job, "routing", reports)
 
-    def test_upgrade_upload_contains_only_both_stdout_reports_and_preserves_failure_status(self):
-        from scripts.upgrade_install import BASE, RELEASE
+    def test_upgrade_upload_preserves_three_reports_manifest_check_wheel_and_failure_status(self):
+        from scripts.upgrade_install import BASE, BRIDGE, RELEASE
 
         job = self.job(self.tests, "upgrade")
         self.assertIn("fetch-depth: 0", job)
-        self.assertIn("shell: bash\n        run: |\n          set -euo pipefail", job)
+        self.assertEqual(job.count("shell: bash\n        run: |\n          set -euo pipefail"), 2)
+        self.assertIn('test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"', job)
+        self.assertIn('python scripts/migration_preview.py --check | tee "$RUNNER_TEMP/migration-check.json"\n', job)
+        self.assertIn('.status == "passed" and .grants == []', job)
+        self.assertIn('.to_version == $candidate and .manifest_sha256 == $manifest', job)
+        self.assertIn('.choices == {"0.4.0":{"full":71,"core":31},"0.5.0":{"full":71,"core":33}}', job)
+        self.assertEqual(job.count('python -m build --no-isolation --wheel --outdir "$RUNNER_TEMP/upgrade-wheel"'), 1)
+        self.assertIn('wheel="$RUNNER_TEMP/upgrade-wheel/codex_local_mcp-$candidate-py3-none-any.whl"', job)
+        self.assertIn('digest=$(sha256sum < "$wheel" | cut -d\' \' -f1)', job)
         self.assertIn('python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"\n', job)
-        self.assertIn('python scripts/check_upgrade.py --from-version 0.4.0 | tee "$RUNNER_TEMP/upgrade-0.4.0.json"\n', job)
-        self.assertIn('length == 1 and .[0].status == "passed" and .[0].native == "fixture"', job)
-        self.assertIn('0.3.0) baseline=' + BASE, job)
-        self.assertIn('0.4.0) baseline=' + RELEASE, job)
-        self.assertIn('.[0].baseline == $baseline and .[0].candidate == $candidate', job)
-        self.assertIn('.[0].rollback_from_backup == "passed" and .[0].replayed_writes == 0', job)
-        self.assert_report_upload(job, "upgrade", ["upgrade-0.3.0.json", "upgrade-0.4.0.json"])
+        self.assertIn('for version in 0.4.0 0.5.0; do\n'
+                      '            python scripts/check_upgrade.py --from-version "$version" --candidate-wheel "$wheel" \\\n'
+                      '              | tee "$RUNNER_TEMP/upgrade-$version.json"\n          done', job)
+        self.assertIn("for version in 0.3.0 0.4.0 0.5.0; do", job)
+        baselines = {"0.3.0": BASE, "0.4.0": RELEASE, "0.5.0": BRIDGE}
+        for version, commit in baselines.items():
+            self.assertIn(f"{version}) baseline={commit} ;;", job)
+        self.assertIn('length == 1 and (.[0] | .status == "passed" and .native == "fixture"', job)
+        self.assertIn('.baseline == $baseline and .candidate == $candidate', job)
+        self.assertIn('.private_backup == "verified"', job)
+        self.assertIn('.rollback_from_backup == "passed" and .replayed_writes == 0', job)
+        self.assertIn('.installed_wheels_sha256[$candidate] == $wheel', job)
+        self.assertIn('.replayed_answers == 0 and .unauthorized_acceptances == 0', job)
+        reports = [f"upgrade-{version}.json" for version in baselines]
+        self.assert_report_upload(job, "upgrade", [*reports, "migration-check.json", "upgrade-wheel/*.whl"])
 
     def test_publish_depends_on_the_same_pinned_workflow_and_commit(self):
         self.assertIn("  workflow_call:\n    inputs:\n      pinned_only:", self.tests)

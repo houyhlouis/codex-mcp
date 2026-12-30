@@ -30,6 +30,8 @@ from tests.test_input_guidance import rich
 
 
 EVIDENCE_BYTES = "# 雪\nprint('fixture')\n".encode()
+RETIRED_NAMES = ("codex_archive", "codex_capabilities", "codex_delegate", "codex_diff", "codex_models",
+                 "codex_rename", "codex_review_request", "codex_sessions", "codex_skills", "codex_usage")
 
 
 @asynccontextmanager
@@ -57,6 +59,17 @@ async def sdk_bridge(expected_version):
             yield base / "projects" / "test", config, params
         finally:
             await stop_test_broker(config)
+
+
+async def check_retired_profiles(server, config):
+    """A stale launch configuration must stop before contacting the broker."""
+    for profile in ("v0.4-full", "v0.4-core"):
+        command = [server.command, *server.args, "--tool-profile", profile]
+        result = await asyncio.to_thread(subprocess.run, command, env=get_default_environment() | server.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        assert result.returncode == 2 and result.stdout == b"", (profile, result.returncode)
+        assert b"--tool-profile" in result.stderr and profile.encode() in result.stderr
+        assert b"Traceback" not in result.stderr and not config.state_dir.exists()
 
 
 async def check_lazy_start(client, config, *, native_version="0.167.0"):
@@ -90,6 +103,7 @@ def check_catalog(response, protocol, profile, instructions):
     assert "nextCursor" not in response.model_dump(by_alias=True, exclude_unset=True)
     tools = [tool.model_dump(by_alias=True, mode="json", exclude_unset=True) for tool in response.tools]
     assert len(tools) == (16 if profile == "core" else 29)
+    assert set(RETIRED_NAMES).isdisjoint(tool["name"] for tool in tools)
     assert {tool["name"] for tool in tools} == set(CORE_TOOLS if profile == "core" else BY_NAME)
     assert tools == catalog_for(protocol, profile)
     for tool in tools:

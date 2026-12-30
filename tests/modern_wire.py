@@ -5,8 +5,8 @@ import re
 
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
 from codex_local_mcp.mcp_modern import META_VERSION, META_CAPABILITIES, has_tasks, has_form
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.tools import dispatch
+from tests.history import ToolProfile
 from tests.helpers import normalise_bridge_version
 
 

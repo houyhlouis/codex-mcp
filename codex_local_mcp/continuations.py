@@ -227,8 +227,8 @@ def present(name, page, profile, args):
     """Strip supplied advice even on terminal, malformed and historical replies."""
     from .operation_contracts import OPERATIONS
 
-    shown = without_guidance(page, profile)
-    if profile.legacy or page.get("ok") is False:
+    shown = without_guidance(page)
+    if page.get("ok") is False:
         return shown
     if name == "codex_diff" and "diff" in page:
         return {**shown, "view": "diff"}

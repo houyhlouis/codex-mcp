@@ -20,13 +20,13 @@ The latest published GitHub release is [`v0.5.0`](https://github.com/houyhlouis/
 
 ## How the server is started
 
-Your MCP client launches `server.py serve` and talks to it over stdin/stdout. The server validates settings immediately. With valid settings, `full`, `core`, `v0.4-full` and `v0.4-core` support legacy `initialize` or MCP 2026-07-28 `server/discover`, followed by `tools/list`, without Codex installed.
+Your MCP client launches `server.py serve` and talks to it over stdin/stdout. The server validates settings immediately. With valid settings, `full` and `core` support legacy `initialize` or MCP 2026-07-28 `server/discover`, followed by `tools/list`, without Codex installed.
 
 The first request that needs the **broker** must find a trusted Codex executable. Then `serve` connects to the existing broker or starts one. The broker launches `codex app-server` and keeps it running. You can check `codex_status` while signed out. Sign in before asking Codex to run a model.
 
 | Command | Purpose |
 |---|---|
-| `server.py serve` | The MCP server for client configuration. Accepts optional `--tool-profile` (`full` default, `core`, `v0.4-full` or `v0.4-core`), plus `--task-mode` (`auto` default, or `acknowledgment`) on unreleased `0.6.0` only (unavailable on published `v0.5.0`). |
+| `server.py serve` | The MCP server for client configuration. Accepts optional `--tool-profile` (`full` default, or `core`), plus `--task-mode` (`auto` default, or `acknowledgment`) on unreleased `0.6.0` only (unavailable on published `v0.5.0`). |
 | `server.py status` | Start the broker if needed and show Codex version and sign-in status. |
 | `server.py start` | Start the broker if needed and print its process ID. |
 | `server.py stop` | Stop the broker and wait until it has exited. |
@@ -36,7 +36,7 @@ The first request that needs the **broker** must find a trusted Codex executable
 | `server.py prune` | Remove old data from the state database, after showing a plan. |
 | `server.py incident-export` | Write the structure of a task, without its content, for a bug report. See [reporting a problem](troubleshooting.md#reporting-a-problem). |
 | `server.py worktree` | Prepare, inspect, hand off, or remove a Git worktree from a terminal, using the same helper as [`codex_worktrees`](tools.md#worktrees). Use it while no Codex task works in the main checkout. |
-| `server.py call TOOL --args JSON` | Call one tool directly for diagnosis. Accepts optional `--tool-profile` (`full` default, `core`, `v0.4-full` or `v0.4-core`). |
+| `server.py call TOOL --args JSON` | Call one tool directly for diagnosis. Accepts optional `--tool-profile` (`full` default, or `core`). |
 | `server.py --version` | Print the version. |
 
 Global options such as `--config` go **before** the command, for example `server.py --config /path/config.toml serve`.
@@ -110,15 +110,12 @@ The bridge does not advertise experimental `requiredHumanApproval`. For [managed
 
 ### Tool profiles
 
-`server.py serve` and `server.py call` accept an optional `--tool-profile {full,core,v0.4-full,v0.4-core}` flag (with the installed package, `codex-local-mcp serve --tool-profile ...` and `codex-local-mcp call --tool-profile ...`). Invalid values are refused on the command line with exit code 2. Other commands (`review`, `doctor`, `status`, `stop`, …) do not take `--tool-profile`.
+`server.py serve` and `server.py call` accept an optional `--tool-profile {full,core}` flag (with the installed package, `codex-local-mcp serve --tool-profile ...` and `codex-local-mcp call --tool-profile ...`). Invalid values are refused on the command line with exit code 2. Other commands (`review`, `doctor`, `status`, `stop`, …) do not take `--tool-profile`.
 
 - `full` stays the default with `29` tools for general coding, control and operator workflows.
 - `core` is optional with `16` tools (including all `codex_options` kinds and `codex_status` `health`/`limits`, with `codex_list` restricted to `source: "bridge"`). Formal measured comparison has not passed for recommending `core` as default, though exploratory first-action pilots are recorded in [development](development.md#2026-12-25-stage-6-ordered-interface-comparisons).
-- `v0.4-full` and `v0.4-core` are explicit migration profiles that retain the released `34` and `17` `v0.4.0` public names, allowlists, input spellings and guidance. Their old descriptor catalogs remain unchanged. The only intentional compatibility instruction text difference is that `v0.4-core` restart guidance names `--tool-profile v0.4-full` explicitly, because `--tool-profile full` selects current names.
 
-See [Tool profiles](tools.md#tool-profiles) for the full tool lists, shared-name rule, and refusal details, and see the [migration table](tools.md#migrating-pinned-040-allowlists) for every `v0.4.0` route and paging change.
-
-Canonical `full` and `core` discovery omits legacy names. Canonical `full` and `core` clients use `operation_id` on keyed mutations (`codex_projects` selection and creation take no key) and `pending_request_id` on approval flows, and `full` and `core` reject `request_id` on tool inputs with `invalid_arguments`. Legacy profiles preserve old caller vocabulary, real receipts, and forms, while current runtime safety and argument rules still apply to fresh requests. For example, never supply `expected_turn_id` on a new `follow_up`, and `output_schema` (even `{}`) is invalid on steering. Affected clients include cached or typed tool schemas, generated clients, prompts, and allowlists.
+The `v0.4-full` (`34` tools) and `v0.4-core` (`17` tools) public launch options and legacy tool spellings existed only in tagged `v0.5.x` checkouts and are retired at `0.6.0`. Canonical `full` and `core` clients use `operation_id` on keyed mutations (`codex_projects` selection and creation take no key) and `pending_request_id` on approval flows, and reject `request_id` on tool inputs with `invalid_arguments`. See [Tool profiles](tools.md#tool-profiles) for full tool lists and refusal details, and see the [migration crosswalk](tools.md#migrating-pinned-040-allowlists) for the `0.4` → `0.5` → `0.6` mapping and offline allowlist preview helper (`python scripts/migration_preview.py --check` and `--config PATH`).
 
 To select a profile in a client configuration, add `"--tool-profile"` and the profile name right after `"serve"` in `args` and leave the rest of the entry unchanged (including `"-3"` on Windows or `"python3"` for WSL). For Claude Code:
 
@@ -128,7 +125,7 @@ claude mcp add --transport stdio --scope user codex -- python3 "$PWD/server.py" 
 
 The profile is fixed for each connection and stays out of shared broker settings. It is not a security boundary, so frontends with different profiles and the same settings share one broker and see the same tasks. To switch profiles, update the client command, let the client restart the MCP server, reconnect, and call `tools/list` again so cached schemas refresh. Update any generated clients, prompts or allowlists that reference the previous contract.
 
-The `v0.4-full` and `v0.4-core` profiles remain available from `0.5.x` for now, without promising legacy support in completed `0.6.0`. Any removal will be reevaluated in a later minor version with advance notice and measured compatibility. Existing broker receipts, key reservations, pending forms within their original binding and task handles keep their own lifetimes and remain independent of presentation retirement.
+Existing broker receipts, key reservations, pending forms within their original binding, and task handles keep their own lifetimes on storage layout `11`, with no consent migration and no automatic replay. Expired or unverified forms require fresh human review.
 
 ## Installing as a Python package (optional)
 
@@ -350,9 +347,9 @@ Never launch work, replay effects, or run `prune` on a cloned database. This cov
 
 ## Updating
 
-Before updating from [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) (published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`) to a reviewed `0.6.0` checkout, follow these steps.
+Before updating from [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0) (published `2026-12-27` at `b8c5ae97be146649605d107f898bb7dc01de24ae`) to a reviewed `0.6.0` checkout, follow these steps (operators on `v0.4.0` must drain old sessions and migrate through a tagged `v0.5.0` checkout first).
 
-1. Save an isolated [private backup](#backing-up-and-cleaning-up), inspect in-flight work, check `git status` if you use Git, and stop the old broker with its original settings. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`. Storage layout 11 stays intact.
+1. Inventory profiles and allowlists offline with `python scripts/migration_preview.py --config PATH` (input JSON such as `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}`, accepting `0.4.0` `full`/`core` or `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`, and run `python scripts/migration_preview.py --check` to verify `scripts/migration-v0.6.0.json`). The helper applies nothing, grants nothing, and flags broader mappings requiring explicit reauthorization or reliable per-selector limits. Pause new admissions, resolve active reviews or record their pending IDs, save an isolated verified [private backup](#backing-up-and-cleaning-up), check `git status` if you use Git, and stop the old broker with its original settings. If your client uses a settings file, pass that same `--config FILE` to `backup` and `stop`. Storage layout 11 stays intact, with no consent migration.
 
    ```bash
    cd codex-mcp
@@ -382,9 +379,11 @@ Before updating from [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases
 
 4. Restart your MCP client, reconnect, and refresh `tools/list` so cached or typed tools, generated clients, prompts, and allowlists load the current schemas. Inspect any in-flight or uncertain work with `codex_get` and `codex_history` before proceeding. If you skip `stop`, tool calls fail with *"A broker started by a different version or configuration is still running"* until you stop the old broker.
 
-Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` on keyed mutations (`codex_projects` selection and creation take no key) and `pending_request_id` on approval flows. Clients that still require `v0.4.0` names, allowlists, or `request_id` inputs can pass `--tool-profile v0.4-full` (`34` tools) or `--tool-profile v0.4-core` (`17` tools) to `serve` or `call` while those transitional `0.5.x` profiles remain available, without promising legacy support in completed `0.6.0`. Keep profiles out of shared broker settings. See the [migration table](tools.md#migrating-pinned-040-allowlists).
+Canonical `full` (`29` tools) and `core` (`16` tools) clients use `operation_id` on keyed mutations (`codex_projects` selection and creation take no key) and `pending_request_id` on approval flows. Retired `v0.4-full` and `v0.4-core` public launch options existed in tagged `v0.5.x` checkouts only and are rejected at `0.6.0`. Keep profiles out of shared broker settings. See the [migration crosswalk](tools.md#migrating-pinned-040-allowlists).
 
-A raw native child cursor kept from a pre-upgrade `0.4` broker must restart discovery. Migration clients can continue to use a discovery pass followed by a cached offset pass, while current callers use a single `nextCursor` to `cursor` sequence and keep `limit`, parent, and archive filters scoped. Restoring an older backup loses changes made after that backup. Active handles can expire, and mutations are never replayed automatically.
+A raw native child cursor kept from a pre-upgrade `0.4` broker must restart discovery, and current callers use a single `nextCursor` to `cursor` sequence keeping `limit`, parent, and archive filters scoped. To roll back, restore the original verified backup with the matching original binary and configuration. Never assume older readers can open newer state, and restoring an older backup loses changes made after that backup. Active handles can expire, expired or unverified forms require fresh human review, and mutations are never replayed automatically.
+
+Migrating historical `v0.4-full` `codex_sessions` import (`action: "import"`) to `codex_import` requires explicit scope review for newly available access and reviewer selection, even when selector-only. An old `v0.4` client keyed retry keeps the same logical operation, ID, and all applicable arguments, removes only known ignored old sibling defaults (for example `codex_queue` `action: "add"` with `limit` `50`), and applies documented prompt and pagination renaming. Never retry changed or uncertain work, and inspect first.
 
 If you are upgrading from `0.3.0` or earlier, also narrow any overly broad [toolchain paths](configuration.md#toolchain-paths) before starting the updated broker.
 
