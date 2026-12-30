@@ -544,7 +544,7 @@ exit "$PROBE_STATUS"
 
     def test_migration_check_requires_the_committed_manifest_complete_coverage_and_no_grants(self):
         from scripts import migration_preview
-        step = "Verify migration manifest and build one upgrade wheel"
+        step = "Verify migration manifest and build the release candidate"
         git = self.root / "git"
         git.write_text(f'#!/bin/bash\ntest "$*" = "rev-parse --verify HEAD" && echo {SHA}\n', encoding="utf-8")
         git.chmod(0o700)
@@ -553,7 +553,7 @@ exit "$PROBE_STATUS"
 set -eu
 if test "$1" = -c; then exec "$TEST_PYTHON" "$@"; fi
 if test "$1" = -m; then
-  test "$*" = "-m build --no-isolation --wheel --outdir $RUNNER_TEMP/upgrade-wheel"
+  test "$*" = "-m scripts.release_artifacts build $RUNNER_TEMP/candidate"
   touch "$RUNNER_TEMP/built"
   exit 0
 fi
@@ -572,6 +572,10 @@ cat "$RUNNER_TEMP/fixture.json"
                 (self.root / "fixture.json").write_text(json.dumps({**good, **change}), encoding="utf-8")
                 self.check_report_step(step, passed=not change, GITHUB_SHA=SHA)
                 self.assertEqual(built.exists(), not change)
+        built.unlink(missing_ok=True)
+        (self.root / "fixture.json").write_text(json.dumps(good), encoding="utf-8")
+        self.check_report_step(step, passed=False, GITHUB_SHA=OTHER)
+        self.assertFalse(built.exists())
 
     def test_upgrade_reports_reject_swapped_versions_bad_rollback_and_a_masked_pipeline_failure(self):
         from codex_local_mcp import __version__
@@ -594,8 +598,8 @@ if test "${FAIL_VERSION:-}" = "$version"; then exit 7; fi
 """, encoding="utf-8")
         stub.chmod(0o700)
         step = "Rehearse upgrade and rollback"
-        wheel = self.root / "upgrade-wheel" / f"codex_local_mcp-{__version__}-py3-none-any.whl"
-        wheel.parent.mkdir()
+        wheel = self.root / "candidate/dist" / f"codex_local_mcp-{__version__}-py3-none-any.whl"
+        wheel.parent.mkdir(parents=True)
         wheel.write_bytes(b"test artifact")
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
         good = dict(status="passed", native="fixture", candidate=__version__, schema=11, private_backup="verified",
@@ -634,6 +638,45 @@ if test "${FAIL_VERSION:-}" = "$version"; then exit 7; fi
                     fixture.write_text(json.dumps({**json.loads(original), **change}), encoding="utf-8")
                     self.check_report_step(step, passed=False)
             fixture.write_bytes(original)
+
+    def test_candidate_must_rebuild_and_match_both_installed_wheels_before_upload(self):
+        step = "Verify the release candidate against both installed upgrades"
+        stub = self.root / "python"
+        stub.write_text("""#!/bin/bash
+set -eu
+if test "$1" = -c; then exec "$TEST_PYTHON" "$@"; fi
+test "$*" = "-m scripts.release_artifacts verify $RUNNER_TEMP/candidate"
+exit "$VERIFY_STATUS"
+""", encoding="utf-8")
+        stub.chmod(0o700)
+        bundle = self.root / "candidate"
+        wheel = bundle / "dist" / f"codex_local_mcp-{VERSION}-py3-none-any.whl"
+        wheel.parent.mkdir(parents=True)
+        wheel.write_bytes(b"reviewed candidate")
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        identity = dict(revision=SHA, version=VERSION, wheel_sha256=digest)
+        retained = self.root / "upgrade-wheel"
+
+        def check(*, passed=False, status=0, changed=None, **patches):
+            if retained.exists():
+                shutil.rmtree(retained)
+            (bundle / "identity.json").write_text(json.dumps(identity | patches), encoding="utf-8")
+            for version in ("0.4.0", "0.5.0"):
+                report = {"installed_wheels_sha256": {VERSION: "0" * 64 if changed == version else digest}}
+                (self.root / f"upgrade-{version}.json").write_text(json.dumps(report), encoding="utf-8")
+            self.check_report_step(step, passed=passed, GITHUB_SHA=SHA, VERIFY_STATUS=str(status))
+
+        check(passed=True)
+        self.assertEqual((retained / wheel.name).read_bytes(), wheel.read_bytes())
+        check(status=1)
+        self.assertFalse(retained.exists())
+        check(revision=OTHER)
+        check(version="0.5.0")
+        check(wheel_sha256="f" * 64)
+        check(changed="0.4.0")
+        check(changed="0.5.0")
+        wheel.write_bytes(b"different candidate")
+        check()
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and all(shutil.which(cmd) for cmd in ("bash", "jq", "sha256sum")),

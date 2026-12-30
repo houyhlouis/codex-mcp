@@ -70,8 +70,10 @@ REQUIRED["routing"] = Job(
 )
 REQUIRED["upgrade"] = Job(
     "ci-upgrade", "CI upgrade and rollback", "ubuntu-latest",
-    SETUP + ("Install upgrade dependencies", "Verify migration manifest and build one upgrade wheel",
-             "Rehearse upgrade and rollback", "Preserve upgrade and rollback reports"),
+    SETUP + ("Install pinned release tools in an isolated environment",
+             "Verify migration manifest and build the release candidate", "Rehearse upgrade and rollback",
+             "Verify the release candidate against both installed upgrades", "Preserve upgrade and rollback reports",
+             "Preserve the verified release candidate"),
 )
 CANARY_JOB = Job(
     "latest", "Latest CLI canary", "ubuntu-latest",

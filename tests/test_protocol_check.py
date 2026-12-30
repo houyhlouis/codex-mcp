@@ -770,16 +770,24 @@ class ProtocolWorkflowsTest(unittest.TestCase):
     def test_upgrade_upload_preserves_three_reports_manifest_check_wheel_and_failure_status(self):
         from scripts.upgrade_install import BASE, BRIDGE, RELEASE
 
-        job = self.job(self.tests, "upgrade")
+        job, candidate = self.job(self.tests, "upgrade").split("      - name: Preserve the verified release candidate\n")
+        self.assertIn("ref: ${{ github.sha }}", job)
         self.assertIn("fetch-depth: 0", job)
-        self.assertEqual(job.count("shell: bash\n        run: |\n          set -euo pipefail"), 2)
+        self.assertIn("python-version: '3.14'", job)
+        self.assertEqual(job.count("shell: bash\n        run: |\n          set -euo pipefail"), 4)
+        self.assertIn('python -m venv --without-pip "$RUNNER_TEMP/builder"', job)
+        self.assertIn('python -m pip --python "$RUNNER_TEMP/builder/bin/python" install', job)
+        self.assertIn('--require-hashes --only-binary=:all: --force-reinstall -r scripts/requirements-release.txt', job)
+        self.assertIn('echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"', job)
         self.assertIn('test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"', job)
         self.assertIn('python scripts/migration_preview.py --check | tee "$RUNNER_TEMP/migration-check.json"\n', job)
         self.assertIn('.status == "passed" and .grants == []', job)
         self.assertIn('.to_version == $candidate and .manifest_sha256 == $manifest', job)
         self.assertIn('.choices == {"0.4.0":{"full":71,"core":31},"0.5.0":{"full":71,"core":33}}', job)
-        self.assertEqual(job.count('python -m build --no-isolation --wheel --outdir "$RUNNER_TEMP/upgrade-wheel"'), 1)
-        self.assertIn('wheel="$RUNNER_TEMP/upgrade-wheel/codex_local_mcp-$candidate-py3-none-any.whl"', job)
+        self.assertNotIn("python -m build", job)
+        self.assertEqual(re.findall(r'python -m scripts.release_artifacts (\w+) "\$RUNNER_TEMP/candidate"', job),
+                         ["build", "verify"])
+        self.assertIn('wheel="$RUNNER_TEMP/candidate/dist/codex_local_mcp-$candidate-py3-none-any.whl"', job)
         self.assertIn('digest=$(sha256sum < "$wheel" | cut -d\' \' -f1)', job)
         self.assertIn('python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"\n', job)
         self.assertIn('for version in 0.4.0 0.5.0; do\n'
@@ -795,6 +803,11 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         self.assertIn('.rollback_from_backup == "passed" and .replayed_writes == 0', job)
         self.assertIn('.installed_wheels_sha256[$candidate] == $wheel', job)
         self.assertIn('.replayed_answers == 0 and .unauthorized_acceptances == 0', job)
+        self.assertLess(job.index("scripts/check_upgrade.py"), job.index("scripts.release_artifacts verify"))
+        self.assertLess(job.index("scripts.release_artifacts verify"), job.index("uses: actions/upload-artifact@"))
+        self.assertIn('cp "$RUNNER_TEMP/candidate/dist/$name" "$RUNNER_TEMP/upgrade-wheel/$name"', job)
+        self.assertNotIn("if:", candidate)
+        self.assert_report_upload(candidate, "candidate", ["candidate/"])
         reports = [f"upgrade-{version}.json" for version in baselines]
         self.assert_report_upload(job, "upgrade", [*reports, "migration-check.json", "upgrade-wheel/*.whl"])
 
