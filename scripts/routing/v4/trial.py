@@ -158,14 +158,13 @@ async def run(manifest, trial, projections, command, manifest_hash, check_fixtur
 class Replay:
     """Start with the registered schedule and raw facts. Never branch on the stored grades."""
 
-    def __init__(self, manifest, projections):
+    def __init__(self, manifest, projections, usage=None):
         self.manifest = manifest
         self.manifest_hash = digest(compact(manifest))
         self.projections = projections
         self.states = {}
         self.observed_scenarios = {}
-        self.sessions = set()
-        self.receipts = set()
+        self.sessions, self.receipts = usage or (set(), set())
         self.spend = 0
 
     def check_fixture(self, cid, state, workspace):

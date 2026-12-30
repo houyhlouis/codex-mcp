@@ -16,6 +16,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ("tests/test_frontend_limits.py", "tests/test_service.py", "tests/helpers.py", "tests/fake_codex.py",
+            "tests/__init__.py")
+ORDER = "AB then BA per probe, baseline A, candidate B"
 
 
 def turns(samples):
@@ -119,35 +122,39 @@ def checks(baseline, candidate, samples):
     }
 
 
-async def run(options):
+def fingerprints(trees):
     if __package__ in (None, ""):
-        from benchmark_catalog import digest, source_digest, verify_release
+        from benchmark_catalog import digest, source_digest
     else:
-        from .benchmark_catalog import digest, source_digest, verify_release
+        from .benchmark_catalog import digest, source_digest
+    harness = {p.name: digest(p.read_bytes()) for p in sorted((ROOT / "scripts").glob("benchmark_*.py"))}
+    for name, tree in trees.items():
+        for test in FIXTURES:
+            harness[f"{name}/{test}"] = digest((tree / test).read_bytes())
+    harness["F19"] = digest((ROOT / "tests/fixtures/audit-v0.4.0/findings-workflows.json").read_bytes())
+    return {"source_sha256": {name: source_digest(tree) for name, tree in trees.items()}, "harness_sha256": harness}
+
+
+async def run(options, *, origin=None):
+    if __package__ in (None, ""):
+        from benchmark_catalog import verify_release
+    else:
+        from .benchmark_catalog import verify_release
     trees = {"baseline": options.baseline.resolve(), "candidate": options.candidate.resolve()}
-
-    def fingerprints():
-        harness = {p.name: digest(p.read_bytes()) for p in sorted((ROOT / "scripts").glob("benchmark_*.py"))}
-        for name, tree in trees.items():
-            for test in ("test_frontend_limits.py", "test_service.py", "helpers.py"):
-                harness[f"{name}/tests/{test}"] = digest((tree / "tests" / test).read_bytes())
-        harness["F19"] = digest((ROOT / "tests/fixtures/audit-v0.4.0/findings-workflows.json").read_bytes())
-        return {"source_sha256": {name: source_digest(tree) for name, tree in trees.items()}, "harness_sha256": harness}
-
-    inputs = fingerprints()
+    inputs = fingerprints(trees)
     report = {"python": sys.version, "platform": platform.platform(), "sqlite": sqlite3.sqlite_version,
-              "samples": options.samples, "order": "AB then BA per probe, baseline A, candidate B",
+              "samples": options.samples, "order": ORDER,
               "baseline_revision": verify_release(trees["baseline"]), **inputs}
+    if origin is not None:
+        report["origin"] = origin
     report.update(await interleave(trees, options.samples))
-    if fingerprints() != inputs:
+    if fingerprints(trees) != inputs:
         raise ValueError("A source tree or benchmark changed during the comparison")
     report["checks"] = checks(report["baseline"], report["candidate"], options.samples)
     with options.output.open("x", encoding="utf-8") as stream:
         json.dump(report, stream, indent=2, allow_nan=False)
         stream.write("\n")
-    if not all(report["checks"].values()):
-        raise SystemExit(f"Review failed checks in {options.output}")
-    print(f"Measured {options.samples} paired samples per timing probe. Review outliers in {options.output}")
+    return report
 
 
 if __name__ == "__main__":
@@ -163,4 +170,7 @@ if __name__ == "__main__":
         args = parser.parse_args()
         if args.samples < 101 or args.output.exists():
             parser.error("Use at least 101 paired samples and a new output path")
-        asyncio.run(run(args))
+        report = asyncio.run(run(args))
+        if not all(report["checks"].values()):
+            raise SystemExit(f"Review failed checks in {args.output}")
+        print(f"Measured {args.samples} paired samples per timing probe. Review outliers in {args.output}")

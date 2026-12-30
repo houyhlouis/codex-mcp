@@ -76,10 +76,11 @@ jobs:
   routing:
     if: github.event_name != 'schedule' && !inputs.pinned_only
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -128,6 +129,19 @@ jobs:
             ${{ runner.temp }}/routing/v3-eager-negative/results.json
             ${{ runner.temp }}/routing/v3-selective-oracle/results.json
             ${{ runner.temp }}/routing/v3-selective-negative/results.json
+          if-no-files-found: error
+      - name: Capture both profiles and run scripted v4 controls
+        shell: bash
+        run: python -m scripts.check_routing_v4 --sha "$GITHUB_SHA" --run "$RUNNER_TEMP/routing-v4"
+      - name: Independently replay all scripted v4 trials
+        shell: bash
+        run: python -m scripts.check_routing_v4 --sha "$GITHUB_SHA" --replay "$RUNNER_TEMP/routing-v4" --report "$RUNNER_TEMP/routing-v4.json"
+      - name: Preserve scripted v4 diagnostics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-v4-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/routing-v4.json
           if-no-files-found: error
 
   upgrade:

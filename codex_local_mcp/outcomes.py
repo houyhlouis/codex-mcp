@@ -87,11 +87,20 @@ def pending_counts(store):
         CROSS JOIN tasks t ON t.id=p.task_id WHERE t.deleted=0 ORDER BY t.project_id,t.project""")
     if db.in_transaction:
         return rows
-    prefix = tuple(islice(rows, OWNER_BATCH + 1))
-    if len(prefix) > OWNER_BATCH or sum(len(r[1] or "") + len(r[2] or "") for r in prefix) > 256 * 1024:
-        return chain(prefix, rows)
-    store._pending_counts = key, prefix
-    return prefix
+    # SQLite returns new strings per owner. Keep one copy per sorted
+    # project/path pair while applying both limits to the original rows.
+    prefix, size = [], 0
+    project = None
+    for rowid, project_id, path, count in rows:
+        if project != (project_id, path):
+            project = (project_id, path)
+        prefix.append((rowid, *project, count))
+        size += len(project_id or "") + len(path or "")
+        if len(prefix) > OWNER_BATCH or size > 256 * 1024:
+            return chain(prefix, rows)
+    snapshot = tuple(prefix)
+    store._pending_counts = key, snapshot
+    return snapshot
 
 
 def family_counts(db, heads):

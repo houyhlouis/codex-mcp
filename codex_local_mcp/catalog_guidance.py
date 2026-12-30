@@ -12,8 +12,8 @@ _DESCRIPTIONS = {
         "Root budgets apply immediately even on next. Pending approvals keep their reviewer."
     ),
     "events": (
-        "Wait up to 25s for task completion or blockers (view=outcome, reuse per-task tokens). "
-        "For journal replay, finish fragments before after=cursor. Includes children by default."
+        "Wait up to 25s for completion or blockers (view=outcome, reuse per-task tokens). Children by default. "
+        "For journal replay, finish fragments before after=cursor. Check fragment_complete."
     ),
     "goal": (
         "Get a task's persistent objective. Set, pause or clear only on explicit user request. "
@@ -28,7 +28,7 @@ _DESCRIPTIONS = {
         "File changes stay. Stop turns via {interrupt}."
     ),
     "resume": (
-        "Reconnect an owned task after restart. Check for surviving OS processes first. "
+        "Reconnect an owned task after restart. Check host for surviving OS processes first. "
         "Reconciles turns and claims without replay. New work via {send}."
     ),
     "get": (
@@ -53,12 +53,12 @@ _DESCRIPTIONS = {
         "List plans, inspect by ID or cancel to block new steps and request interrupts. One chat via {queue}."
     ),
     "projects": (
-        "List registered projects. Select registers an existing directory. Create also makes it. "
-        "Use project_id with {start}. No key."
+        "List registered projects. Select registers existing folders. Create can make one. "
+        "No operation_id. {start} uses project_id."
     ),
     "respond": (
-        "Answer a pending request by ID. Use response.text for ask_parent. Approvals and user_input need a human "
-        "or enabled relay. Denials exempt. File acceptance needs the reviewed hash. Check the receipt. Form via {prompt_human}."
+        "Answer pending_request_id. Use response.text for ask_parent. Approvals/user_input need a human "
+        "({prompt_human}) or enabled relay. Agent may deny approvals. File approvals need a reviewed hash. Check receipt."
     ),
     "queue": (
         "List queued prompts by chat. Update, delete or start by ID, or reorder. "
@@ -69,8 +69,8 @@ _DESCRIPTIONS = {
         "Requires an idle family. No work or copied goal. Rename via {organize}."
     ),
     "evidence": (
-        "Read turn output (result, pin result_id), artifact bytes or current Codex diff and reported files. No Git audit. "
-        "Result budget checks may stop work. Check gaps. State via {get}."
+        "Read turn output (pin result_id), artifact bytes or current Codex diff and file list. No Git audit. "
+        "Result reads may stop tasks at soft budget caps. Check gaps. State via {get}."
     ),
     "import": (
         "Take ownership of a native root from {list} in its project after all clients stop. "

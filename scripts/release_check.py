@@ -13,6 +13,7 @@ import email.parser
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
 import tarfile
@@ -68,12 +69,23 @@ def secret_member(member):
             or member.suffix.lower() in {".pem", ".key", ".db", ".sqlite", ".sqlite3", ".bak", ".pyc"})
 
 
-def inspect_wheel(path, version, modules=None, *, readme=None):
-    modules = expected_modules() if modules is None else modules
+def _source_files(root, files, expected, generated, read):
+    differences = set(files) ^ (expected | generated)
+    if differences:
+        raise ValueError("Unexpected package inventory: " + ", ".join(sorted(differences)))
+    for name in expected:
+        if read(name) != (root / name).read_bytes():
+            raise ValueError(f"Packaged file differs from source: {name}")
+
+
+def inspect_wheel(path, version, modules=None, *, readme=None, source=None, log=None):
+    modules = expected_modules(source or REPO) if modules is None else modules
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
             raise ValueError("Wheel contains duplicate paths")
+        if any(stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG) for entry in archive.infolist()):
+            raise ValueError("Wheel contains links or special files")
         for name in names:
             member = safe_member(name)
             lower = [part.lower() for part in member.parts]
@@ -99,11 +111,18 @@ def inspect_wheel(path, version, modules=None, *, readme=None):
         parser.read_string(archive.read(entries[0]).decode())
         if parser.get("console_scripts", "codex-local-mcp", fallback=None) != "codex_local_mcp.cli:main":
             raise ValueError("Wheel console entry point is incorrect")
-    print(f"OK wheel {path.name}: version {version}, LICENSE, entry point, {len(modules)} modules, no excluded content")
+        if source is not None:
+            prefix = f"codex_local_mcp-{version}.dist-info/"
+            generated = {"WHEEL", "METADATA", "RECORD", "top_level.txt", "entry_points.txt", "licenses/LICENSE"}
+            _source_files(source, names, modules, {prefix + name for name in generated}, archive.read)
+            if archive.read(prefix + "licenses/LICENSE") != (source / "LICENSE").read_bytes():
+                raise ValueError("Wheel LICENSE differs from source")
+    print(f"OK wheel {path.name}: version {version}, LICENSE, entry point, {len(modules)} modules, no excluded content",
+          file=log)
 
 
-def inspect_sdist(path, version, modules=None, *, readme=None):
-    modules = expected_modules() if modules is None else modules
+def inspect_sdist(path, version, modules=None, *, readme=None, source=None, log=None):
+    modules = expected_modules(source or REPO) if modules is None else modules
     with tarfile.open(path, "r:gz") as archive:
         members = archive.getmembers()
         names = [member.name for member in members]
@@ -130,7 +149,19 @@ def inspect_sdist(path, version, modules=None, *, readme=None):
         project = tomllib.loads(archive.extractfile(prefix + "pyproject.toml").read().decode())["project"]
         if project["version"] != version or project.get("dependencies"):
             raise ValueError("Sdist project metadata is incorrect")
-    print(f"OK sdist {path.name}: version {version}, LICENSE, metadata and complete build inputs")
+        if source is not None:
+            if prefix != f"codex_local_mcp-{version}/":
+                raise ValueError("Sdist root differs from release name")
+            tests = {p.relative_to(source).as_posix() for p in (source / "tests").glob("test*.py")}
+            expected = modules | tests | {"pyproject.toml", "README.md", "LICENSE"}
+            metadata = {"PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "top_level.txt"}
+            generated = {"PKG-INFO", "setup.cfg"} | {"codex_local_mcp.egg-info/" + name for name in metadata}
+            files = {member.name.removeprefix(prefix) for member in members if member.isfile()}
+            _source_files(source, files, expected, generated, lambda name: archive.extractfile(prefix + name).read())
+            directories = {str(parent) for name in files for parent in PurePosixPath(prefix + name).parents}
+            if any(member.isdir() and member.name not in directories for member in members):
+                raise ValueError("Unexpected sdist directory")
+    print(f"OK sdist {path.name}: version {version}, LICENSE, metadata and complete build inputs", file=log)
 
 
 def console_entry(target, *, windows=os.name == "nt"):
@@ -142,11 +173,12 @@ def console_entry(target, *, windows=os.name == "nt"):
     return found[0]
 
 
-def install_check(artifact, directory, version):
+def install_check(artifact, directory, version, *, environment=None, log=None):
     target, state = directory / "target", directory / "state-root"
     target.mkdir()
     state.mkdir(mode=0o700)
-    env = dict(os.environ, PIP_NO_INDEX="1", PYTHONPATH=str(target), PYTHONDONTWRITEBYTECODE="1",
+    env = dict(os.environ if environment is None else environment, PIP_NO_INDEX="1",
+               PIP_CONFIG_FILE=os.devnull, PIP_NO_CACHE_DIR="1", PYTHONPATH=str(target), PYTHONDONTWRITEBYTECODE="1",
                XDG_STATE_HOME=str(state), LOCALAPPDATA=str(state), CODEX_HOME=str(directory / "codex-home"))
     env.pop("PYTHONHOME", None)
     env.pop("CODEX_PROFILE", None)
@@ -162,7 +194,9 @@ def install_check(artifact, directory, version):
     if (doctor.returncode not in (0, 1, 2) or report.get("format") != 1 or report.get("bridge_version") != version
             or report.get("exit_code") != doctor.returncode or not isinstance(report.get("findings"), list)):
         raise ValueError("Installed doctor returned an invalid report")
-    print(f"OK install {artifact.name}: console --version and doctor --json (diagnostic exit {doctor.returncode})")
+    print(f"OK install {artifact.name}: console --version and doctor --json (diagnostic exit {doctor.returncode})",
+          file=log)
+    return target
 
 
 def check(root=REPO, *, dist_dir=None, require_build=False, require_install=False):
@@ -183,8 +217,8 @@ def check(root=REPO, *, dist_dir=None, require_build=False, require_install=Fals
         wheels, sdists = list(output.glob("*.whl")), list(output.glob("*.tar.gz"))
         if len(wheels) != 1 or len(sdists) != 1 or len(list(output.iterdir())) != 2:
             raise ValueError("Expected exactly one wheel and one sdist")
-        inspect_wheel(wheels[0], version, expected_modules(root), readme=readme)
-        inspect_sdist(sdists[0], version, expected_modules(root), readme=readme)
+        inspect_wheel(wheels[0], version, source=root, readme=readme)
+        inspect_sdist(sdists[0], version, source=root, readme=readme)
         if importlib.util.find_spec("pip") is None:
             print("SKIP install: optional development module 'pip' is not installed")
             return 1 if require_install else 0

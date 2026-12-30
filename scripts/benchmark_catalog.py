@@ -44,7 +44,7 @@ def source_digest(tree):
     return digest(compact([(f.relative_to(tree).as_posix(), digest(f.read_bytes())) for f in files]))
 
 
-def verify_release(tree):
+def verify_release(tree, *, fixtures=()):
     """Verify the supplied baseline code against the pinned commit, even in a dirty checkout."""
     release = json.loads((ARCHIVE / "release.json").read_bytes())
     git = ["git", "--no-replace-objects", "-C", str(ROOT)]
@@ -52,11 +52,14 @@ def verify_release(tree):
     revision = release["revision"]
     if subprocess.check_output([*git, "rev-parse", revision + "^{tree}"], env=env).decode().strip() != release["tree"]:
         raise ValueError("Wrong v0.5.0 Git tree")
-    archive = subprocess.check_output([*git, "archive", "--format=zip", revision, "server.py", "codex_local_mcp"], env=env)
+    archive = subprocess.check_output([*git, "archive", "--format=zip", revision, "server.py", "codex_local_mcp",
+                                       *fixtures], env=env)
     with zipfile.ZipFile(io.BytesIO(archive)) as files:
         paths = ["server.py", *sorted(p for p in files.namelist() if p.startswith("codex_local_mcp/") and p.endswith(".py"))]
         if source_digest(tree) != digest(compact([(p, digest(files.read(p))) for p in paths])):
             raise ValueError("Baseline code differs from v0.5.0")
+        if any((tree / name).read_bytes() != files.read(name) for name in fixtures):
+            raise ValueError("Baseline fixture differs from v0.5.0")
     return revision
 
 
@@ -183,6 +186,18 @@ def check_frame(frame, profile, version, *, baseline):
             "headroom_bytes": cap - size, "tool_count": len(tools)}
 
 
+def statistics_for(times, peaks):
+    return {"p50_ms": statistics.median(times) / 1e6,
+            "p95_ms": statistics.quantiles(times, n=100, method="inclusive")[94] / 1e6,
+            "python_peak_bytes": max(peaks)}
+
+
+def margins(rows):
+    a, b = rows["baseline"], rows["candidate"]
+    return {"memory_within_10_percent": b["python_peak_bytes"] * 10 <= a["python_peak_bytes"] * 11,
+            "latency_within_margin": all(b[k] <= a[k] + max(10, 0.1 * a[k]) for k in ("p50_ms", "p95_ms"))}
+
+
 async def pair(trees, profile, version, output, samples, traced):
     key = f"{profile}-{version}"
     rows, sessions = {}, {}
@@ -202,8 +217,7 @@ async def pair(trees, profile, version, output, samples, traced):
             if arm == "candidate" and len(instructions) > {"full": 3000, "core": 2200}[profile]:
                 raise ValueError("Instruction budget exceeded")
             row.update(hello_sha256=digest(hello), hello_bytes=len(hello), instructions_sha256=digest(instructions),
-                       instructions_bytes=len(instructions), elapsed_ns=[], python_peak_bytes=max(allocation["peaks"]),
-                       traced_bytes=allocation["peaks"])
+                       instructions_bytes=len(instructions), elapsed_ns=[], traced_bytes=allocation["peaks"])
             for label, raw in (("hello", hello), ("wire", frame)):
                 (output / arm / f"{label}-{key}.json").write_bytes(raw)
             if version == MODERN:
@@ -223,22 +237,20 @@ async def pair(trees, profile, version, output, samples, traced):
                     raise ValueError(f"Incomplete or unstable frame for {arm} {key} sample {index}")
                 rows[arm]["elapsed_ns"].append(elapsed)
     for row in rows.values():
-        times = row["elapsed_ns"]
-        row.update(p50_ms=statistics.median(times) / 1e6,
-                   p95_ms=statistics.quantiles(times, n=100, method="inclusive")[94] / 1e6)
-    a, b = rows["baseline"], rows["candidate"]
-    rows["memory_within_10_percent"] = b["python_peak_bytes"] <= a["python_peak_bytes"] * 1.1
-    rows["latency_within_margin"] = all(b[k] <= a[k] + max(10, 0.1 * a[k]) for k in ("p50_ms", "p95_ms"))
+        row.update(statistics_for(row["elapsed_ns"], row["traced_bytes"]))
+    rows.update(margins(rows))
     return rows
 
 
-async def benchmark(args):
+async def benchmark(args, *, origin=None):
     trees = {"baseline": args.baseline.resolve(), "candidate": args.candidate.resolve()}
     output = args.output
     output.mkdir(parents=True, exist_ok=False)
     report = {"python": sys.version, "platform": platform.platform(), "samples": args.samples,
               "baseline_revision": verify_release(trees["baseline"]),
               "benchmark_sha256": digest(Path(__file__).read_bytes()), "source_sha256": {}, "pairs": {}}
+    if origin is not None:
+        report["origin"] = origin
     if args.codex:
         report["probe_sha256"] = digest((ROOT / "tests" / "catalog_client_probe.py").read_bytes())
         with args.codex.open("rb") as binary:
@@ -270,9 +282,7 @@ async def benchmark(args):
                 if not (row["memory_within_10_percent"] and row["latency_within_margin"])]
     report["outside_margins"] = failures
     (output / "report.json").write_bytes(compact(report) + b"\n")
-    if failures:
-        raise SystemExit(f"Review out-of-margin pairs in {output / 'report.json'}: {', '.join(failures)}")
-    print(f"Verified {len(report['pairs'])} comparisons at {args.samples} samples each in {output / 'report.json'}")
+    return report
 
 
 if __name__ == "__main__":
@@ -290,4 +300,8 @@ if __name__ == "__main__":
         options = parser.parse_args()
         if options.samples < 101:
             parser.error("Use at least 101 paired samples")
-        asyncio.run(benchmark(options))
+        report = asyncio.run(benchmark(options))
+        path = options.output / "report.json"
+        if failures := report["outside_margins"]:
+            raise SystemExit(f"Review out-of-margin pairs in {path}: {', '.join(failures)}")
+        print(f"Verified {len(report['pairs'])} comparisons at {options.samples} samples each in {path}")

@@ -26,14 +26,14 @@ def _parse(path):
     return read_json(path.read_bytes())
 
 
-def _pilot(directory, bundle_dir, live, registration_sha, results_sha, retained_repair):
+def _pilot(directory, bundle_dir, live, registration_sha, results_sha, retained_repair, usage=None):
     if directory is None:
         require(registration_sha is results_sha is None, "Unexpected pilot fingerprints")
         return None, None, None
     header = _parse(directory / "run.json")
     require(header["phase"] == "pilot" and header["policy"] == "command", "Expected a registered pilot")
     result, rows = replay(directory, bundle_dir=bundle_dir, live=live, registration_sha256=registration_sha,
-                          results_sha256=results_sha, with_rows=True, retained_repair=retained_repair)
+                          results_sha256=results_sha, with_rows=True, retained_repair=retained_repair, _usage=usage)
     require(not result["stopped"] and result["complete_usage"] and result["all_outcomes_known"],
             "Missing or incomplete pilot measurements")
     return digest(compact([header, result])), rows, header
@@ -51,9 +51,9 @@ def size(path, *, pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_
 
 @contextmanager
 def _prepare(*, policy, phase, suite, arms, cases, loading, presentation, settings, driver, retained_repair,
-             bundle_dir, live, holdout, pilot_dir, pilot_registration_sha256, pilot_results_sha256):
+             bundle_dir, live, holdout, pilot_dir, pilot_registration_sha256, pilot_results_sha256, usage):
     pilot, rows, header = _pilot(pilot_dir, bundle_dir, live, pilot_registration_sha256, pilot_results_sha256,
-                                 retained_repair)
+                                 retained_repair, usage)
     with design.holdout(holdout) as unseen:
         arms, cases = design.selection(policy, phase, suite, arms, cases, loading, presentation, unseen)
         with bundle(arms, bundle_dir, live, presentation) as (metadata, projections):
@@ -105,9 +105,11 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
         require(binding or registration and registration_sha256, "Missing approved preregistration")
     suite = suite or ("historical" if phase == "control" else "development")
     driver = design.driver_sha256(command) if command else None
+    usage = set(), set()
     with _prepare(policy=policy, phase=phase, suite=suite, arms=arms, cases=cases, loading=loading,
                   presentation=presentation, settings=settings if settings is not None else {}, driver=driver,
-                  bundle_dir=bundle_dir, live=live, holdout=holdout, pilot_dir=pilot_dir, retained_repair=retained_repair,
+                  bundle_dir=bundle_dir, live=live, holdout=holdout, pilot_dir=pilot_dir, usage=usage,
+                  retained_repair=retained_repair,
                   pilot_registration_sha256=pilot_registration_sha256,
                   pilot_results_sha256=pilot_results_sha256) as (frozen, projections, pilot):
         if binding:
@@ -120,7 +122,7 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
         if raw:
             _save(output / "registration.json", raw)
         _save(output / "run.json", compact(manifest) + b"\n")
-        checked = trial.Replay(manifest, projections)
+        checked = trial.Replay(manifest, projections, usage)
         scores, checksum, stopped = [], hashlib.sha256(), None
         with _create(output / "trials.jsonl") as journal:
             for spec in design.schedule(manifest):
@@ -148,7 +150,7 @@ async def evaluate(*, output=None, policy="oracle", phase="control", suite=None,
 
 def replay(directory, *, bundle_dir=None, live=False, holdout=None, pilot_dir=None, retained_repair=False,
            registration_sha256=None, results_sha256=None, with_rows=False,
-           pilot_registration_sha256=None, pilot_results_sha256=None):
+           pilot_registration_sha256=None, pilot_results_sha256=None, _usage=None):
     """Verify the entire ordered schedule and byte-exact grades without querying the participant."""
     require(not (directory / "interrupted.json").exists(), "Interrupted run")
     record = _parse(directory / "run.json")
@@ -156,14 +158,16 @@ def replay(directory, *, bundle_dir=None, live=False, holdout=None, pilot_dir=No
     if record["policy"] == "command" or results_sha256 is not None:
         require(design.sha(results_sha256) and digest(original) == results_sha256, "Missing or wrong results digest")
     args = {k: record[k] for k in ("policy", "phase", "suite", "arms", "cases", "loading", "presentation", "settings")}
+    # Carry session and receipt identities across the pilot boundary, never the pilot spending total.
+    usage = _usage or (set(), set())
     with _prepare(**args, driver=record["driver_sha256"], bundle_dir=bundle_dir, live=live,
-                  holdout=holdout, pilot_dir=pilot_dir, retained_repair=retained_repair,
+                  holdout=holdout, pilot_dir=pilot_dir, retained_repair=retained_repair, usage=usage,
                   pilot_registration_sha256=pilot_registration_sha256,
                   pilot_results_sha256=pilot_results_sha256) as (frozen, projections, pilot):
         plan = directory / "registration.json"
         manifest = _manifest(frozen, plan.read_bytes() if plan.exists() else None, registration_sha256, pilot)
         require((directory / "run.json").read_bytes() == compact(manifest) + b"\n", "Changed manifest")
-        checked = trial.Replay(manifest, projections)
+        checked = trial.Replay(manifest, projections, usage)
         scores, checksum, stopped = [], hashlib.sha256(), None
         with (directory / "trials.jsonl").open("rb") as stream:
             for spec in design.schedule(manifest):

@@ -736,7 +736,8 @@ class ProtocolWorkflowsTest(unittest.TestCase):
                               ["${{ runner.temp }}/" + path for path in paths])
 
     def test_scripted_routing_reports_are_complete_and_exclude_unrelated_files(self):
-        job = self.job(self.tests, "routing")
+        job, v4 = self.job(self.tests, "routing").split(
+            "      - name: Capture both profiles and run scripted v4 controls\n")
         reports, commands = [], []
         for policy in ("oracle", "negative"):
             prefix = f"routing/v2-{policy}"
@@ -756,6 +757,15 @@ class ProtocolWorkflowsTest(unittest.TestCase):
         for count in (116, 288):
             self.assertIn(f'length == {count}', job)
         self.assert_report_upload(job, "routing", reports)
+        self.assertIn("ref: ${{ github.sha }}", job)
+        self.assertIn("timeout-minutes: 90", job)
+        self.assertNotIn("if:", v4)
+        command = 'python -m scripts.check_routing_v4 --sha "$GITHUB_SHA"'
+        self.assertEqual(re.findall(r"^        run: (.+)$", v4, re.M), [
+            command + ' --run "$RUNNER_TEMP/routing-v4"',
+            command + ' --replay "$RUNNER_TEMP/routing-v4" --report "$RUNNER_TEMP/routing-v4.json"',
+        ])
+        self.assert_report_upload(v4, "routing-v4", ["routing-v4.json"])
 
     def test_upgrade_upload_preserves_three_reports_manifest_check_wheel_and_failure_status(self):
         from scripts.upgrade_install import BASE, BRIDGE, RELEASE

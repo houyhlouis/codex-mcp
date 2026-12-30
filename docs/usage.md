@@ -130,7 +130,7 @@ Silence never means approval. Requests expire when the turn ends, when the Codex
 
 - **Delegate** through the parent conversation with `mode: "delegate"` (optional `contract`, and `expected_turn_id` only when steering an active parent turn). It rejects `model`, `effort`, `output_schema`, `images`, `context_files` and `skills`. See [Native subagents](#native-subagents).
 
-- **Interrupt** with `codex_interrupt` (`task_id`, `expected_turn_id`, `operation_id`). The task becomes `interrupting`, then `interrupted` once Codex confirms.
+- **Interrupt** with `codex_interrupt` (`task_id`, `expected_turn_id`, `operation_id`). The task becomes `interrupting`, then `interrupted` once Codex confirms. For a broad "stop everything" request, confirm which active turn, background terminals, future queued work, plan, and goal (`codex_terminals`, `codex_queue`, `codex_plans`, and `codex_goal`, all `full` only) are in scope, because interrupting one active turn does not cancel them all or revert files and never authorizes blanket termination.
 
 Only one independent task may be active in a directory (or a directory nested inside it) at a time. For parallel work, use separate directories, for example separate Git worktrees.
 
@@ -241,6 +241,7 @@ Current `full` and `core` profiles accept only `operation_id` (keyed state chang
 
 - **The MCP client disconnected or restarted.** Nothing is lost: the broker keeps running. Continue polling `codex_events` from your saved cursor.
 - **The broker or Codex restarted, a thread reported `thread/closed` or `notLoaded`, or settings were missing or conflicting.** Affected live approvals expire and cannot be re-sent. The bridge requires re-verification before further writes (reopening can happen automatically, and `codex_resume` is the explicit recovery path). Inspect `codex_history`, let Codex re-issue any needed approval, then send a follow-up if more work is needed. Nothing is replayed automatically.
+- **Check surviving host processes before resuming.** After an interrupted or restarted session, both profiles can consult `process_state` in `codex_get` and `view: "reconciliation"` if available. On Linux, the OS scan covers Codex sandbox processes only and carries a timestamp, so an unavailable, stale, or even zero count cannot prove everything stopped. `codex_terminals` (`full` only) covers native background terminals only. When uncertain, check the OS directly or request operator verification, keep workspace claims in place, and never terminate processes automatically. Then run `codex_resume`, inspect `codex_history`, and decide without automatic retry. See [Leftover processes on Linux](tools.md#leftover-processes-on-linux) and [After a restart or an update](tools.md#after-a-restart-or-an-update).
 - **An observed account update or login completed.** Live authority, pending forms, and affected discovery, subagent, and history cursors are invalidated while claims stay held through uncertainty (except `success: false` logins and reviewed same-owner `workspaceRoutingReady` on supporting builds). Observed account changes during waits or scheduled plan work also trigger scope rechecks, so you may need to verify blocked or revoked tasks with explicit `codex_resume` and a fresh `operation_id` (which rechecks scoped root membership when supported). Restart native listing without `cursor`, and use `codex_subagents` `refresh: false` if you only need cached descendants. Unobserved switches are not detected, and `currentAccountOnly` does not guarantee identity or isolate all shared local history.
 - **A status is `uncertain`.** The acknowledgement for an action was lost. Check `codex_get` and `codex_history` before trying again. Do not repeat the work blindly.
 - **What exactly happened?** The result of `codex_resume` contains a [reconciliation report](tools.md#the-reconciliation-report): what was requested, what Codex acknowledged, what was restored from its history, and what is still unknown, with the safe next steps.
@@ -323,7 +324,7 @@ What to remember from this example:
 
 - Choose a fresh `operation_id` for each new keyed action (`checkout-start-1`, `checkout-resume-1`, ...). In steps 3 and 4, pass the ID of the pending request as `pending_request_id`. Current `full` and `core` profiles reject `request_id` as an input field.
 - The main agent answers questions addressed to it, and only the user approves.
-- After a restart: `codex_resume`, then `codex_history`, then decide. Never send the original prompt again blindly.
+- After a restart, check surviving host processes (keeping claims in place and never terminating automatically), then run `codex_resume`, inspect `codex_history`, and decide without automatic retry. Never send the original prompt again blindly.
 
 ## Tips for good results
 

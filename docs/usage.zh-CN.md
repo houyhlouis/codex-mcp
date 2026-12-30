@@ -130,7 +130,7 @@ python3 server.py review PENDING_ID
 
 - **委派**：通过父对话使用 `mode: "delegate"`（可选 `contract`，仅在引导活动父回合时传入 `expected_turn_id`）。此模式拒绝 `model`、`effort`、`output_schema`、`images`、`context_files` 和 `skills`。见[原生子代理](#原生子代理)。
 
-- **中断**：使用 `codex_interrupt`（`task_id`、`expected_turn_id`、`operation_id`）。任务先变为 `interrupting`，Codex 确认后变为 `interrupted`。
+- **中断**：使用 `codex_interrupt`（`task_id`、`expected_turn_id`、`operation_id`）。任务先变为 `interrupting`，Codex 确认后变为 `interrupted`。面对宽泛的“全部停止”请求时，须先确认作用域是否包含活动回合、后台终端、后续排队工作、计划和目标（`codex_terminals`、`codex_queue`、`codex_plans` 与 `codex_goal` 均仅限 `full`），因为中断一个活动回合不会取消其余各项或还原文件，也绝不授权一揽子终止。
 
 同一目录（或其子目录）中同一时间只能有一个独立任务在运行。如需并行工作，请使用不同的目录，例如不同的 Git 工作树。
 
@@ -241,6 +241,7 @@ python3 server.py review PENDING_ID
 
 - **MCP 客户端断开或重启。** 不会丢失任何东西，broker 仍在运行。从保存的游标继续轮询 `codex_events` 即可。
 - **broker 或 Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突。** 受影响的实时审批会过期且不能重发。桥接服务在继续写入前要求重新核验（可以自动重新打开，`codex_resume` 是显式恢复路径）。请查看 `codex_history`，让 Codex 重新发起所需审批，如有需要再发送后续指令。不会自动重放任何内容。
+- **恢复前先核验残留宿主机进程。** 会话中断或重启后，两种工具集配置均可查阅 `codex_get` 中的 `process_state` 以及 `view: "reconciliation"`（如可用）。在 Linux 上，操作系统扫描仅覆盖 Codex 沙箱进程且带有时间戳，因此不可用、过期甚至为零的计数都不能证明所有进程已停止。`codex_terminals`（仅限 `full`）仅覆盖原生后台终端。不确定时请直接检查操作系统或请操作者核验，保持工作区占用不动，且绝不自动终止进程。随后再调用 `codex_resume`，查看 `codex_history`，在不作自动重试的前提下决定下一步。详见 [Linux 上的残留进程](tools.zh-CN.md#linux-上的残留进程)与[重启或更新之后](tools.zh-CN.md#重启或更新之后)。
 - **观测到账号变更或登录成功。** 实时授权、待处理表单以及受影响的发现、子代理和历史游标均会失效，工作区占用在不确定期间继续保留（排除 `success: false` 登录及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`）。等待或计划调度期间观测到账号变更也会触发作用域复核，因此你可能需要使用新的 `operation_id` 显式调用 `codex_resume` 核验受阻或被撤销授权的任务（支持时会复核根会话成员可见性）。请省略 `cursor` 重新开始原生列表，仅需查看已缓存子代理时改用 `codex_subagents` `refresh: false`。未被观测到的切换无法检出，`currentAccountOnly` 也不保证身份或隔离全部共享本地历史。
 - **状态为 `uncertain`。** 某个操作的确认丢失了。重试之前先查看 `codex_get` 和 `codex_history`，不要盲目重复工作。
 - **到底发生了什么？** `codex_resume` 的结果中有一份[核对报告](tools.zh-CN.md#核对报告)：请求了什么、Codex 确认了什么、从它的历史中恢复了什么、还有什么不清楚，以及接下来可以安全地做什么。
@@ -323,7 +324,7 @@ python3 server.py review PENDING_ID
 
 - 每个新的需标识操作都使用新的 `operation_id`（`checkout-start-1`、`checkout-resume-1` 等）。第 3 步和第 4 步将待处理请求的 ID 作为 `pending_request_id` 传入。当前的 `full` 和 `core` 工具集拒绝在输入中使用 `request_id`。
 - 主代理回答向它提出的问题；审批只能由用户决定。
-- 重启之后：先 `codex_resume`，再 `codex_history`，然后再做决定。绝不要盲目地重新发送原来的提示词。
+- 重启之后，先核验残留宿主机进程（保持占用不动且绝不自动终止），再运行 `codex_resume`，查看 `codex_history`，在不作自动重试的前提下做决定。绝不要盲目地重新发送原来的提示词。
 
 ## 获得好结果的建议
 

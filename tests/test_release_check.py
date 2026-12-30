@@ -72,12 +72,13 @@ class ReleaseCheckTest(unittest.TestCase):
                     archive.writestr(name, data)
         return path
 
-    def sdist(self, *, version=__version__, missing=None, readme=b"Readme", description=b"Readme"):
+    def sdist(self, *, version=__version__, missing=None, readme=b"Readme", description=b"Readme", changes=None):
         files = {name: b"# module" for name in self.modules}
         files["codex_local_mcp/__init__.py"] = f"__version__ = {version!r}\n".encode()
         files.update({"PKG-INFO": f"Name: codex-local-mcp\nVersion: {version}\n\n".encode() + description,
             "pyproject.toml": f'[project]\nname="codex-local-mcp"\nversion="{version}"\ndependencies=[]\n'.encode(),
             "README.md": readme, "LICENSE": b"MIT"})
+        files.update(changes or {})
         path = self.directory / "fixture.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
             for name, data in files.items():
@@ -244,6 +245,32 @@ class ReleaseCheckTest(unittest.TestCase):
                 inspect_sdist(self.sdist(missing=name), __version__, self.modules)
         with self.assertRaises(ValueError):
             inspect_sdist(self.sdist(version="9.0.0"), __version__, self.modules)
+
+    def test_source_checks_reject_same_version_stale_contents_or_unexpected_files(self):
+        info = f"codex_local_mcp-{__version__}.dist-info/"
+        generated = {info + name: b"" for name in ("WHEEL", "RECORD", "top_level.txt")}
+        metadata = ("PKG-INFO", "SOURCES.txt", "entry_points.txt", "top_level.txt", "dependency_links.txt")
+        source = {"codex_local_mcp.egg-info/" + name: b"" for name in metadata}
+        source.update({"setup.cfg": b"", "tests/test_example.py": b"# checked"})
+        with tarfile.open(self.sdist(changes=source)) as archive:
+            for member in archive:
+                output = self.directory / member.name.split("/", 1)[1]
+                output.parent.mkdir(exist_ok=True)
+                output.write_bytes(archive.extractfile(member).read())
+        for inspect, build in (
+            (inspect_wheel, lambda delta: self.wheel(generated | delta)),
+            (inspect_sdist, lambda delta: self.sdist(changes=source | delta)),
+        ):
+            inspect(build({}), __version__, source=self.directory)
+            for delta in ({"extra.pth": b"unused"}, {"codex_local_mcp/diagnostics.py": b"# stale"}):
+                with self.subTest(inspect=inspect.__name__, delta=delta), self.assertRaises(ValueError):
+                    inspect(build(delta), __version__, source=self.directory)
+        source["tests/test_example.py"] = b"# stale"
+        with self.assertRaisesRegex(ValueError, "differs from source"):
+            inspect_sdist(self.sdist(changes=source), __version__, source=self.directory)
+        generated[info + "licenses/LICENSE"] = b"Other"
+        with self.assertRaisesRegex(ValueError, "LICENSE"):
+            inspect_wheel(self.wheel(generated), __version__, source=self.directory)
 
     def test_build_absence_has_clear_skip_and_ci_can_require_it(self):
         with patch("scripts.release_check.importlib.util.find_spec", return_value=None), patch("builtins.print") as output:

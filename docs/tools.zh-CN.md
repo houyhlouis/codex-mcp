@@ -461,6 +461,8 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 每条观测记录都带有 `source`，其中包含来源事件在日志中的序号。各列表一起分页，`offset` 和 `limit` 按**记录数**计（默认 50 条，最多 200 条）。续查时请绑定 `task_id`、`turn_id` 和返回的 `result_id`，配合下一页的 `offset` 以保持同一版本。切勿假定完整证据始终存在。
 
+成功的 `view: "result"` 读取（包括固定 `result_id` 或 `turn_id` 的历史读取）绝不会启动新回合，但可能调度一次[任务组软预算检查](#任务组用量与预算)，并在返回 `result` 的同时附带 `family_usage` 和 `budget_stop`。若软预算已启用且被触发，整个任务组内正在运行的回合（不仅限当前读取的回合）都可能收到协作中断。在假定工作仍在运行或已结束之前，请先通过 `codex_get` 检查 `family_usage`、`budget` 和 `budget_stop`。产物分页读取（`view: "artifact"`）本身不会调度这项结果视图检查。
+
 **产物（`view: "artifact"`）。** 超过 16 KiB 的内容不会直接放入记录，记录中只保存引用，包括 `artifact_id`、`kind`、`sha256`、`size_bytes`，如果是文件还会包含相对路径 `path`。请显式传入 `view` 读取内容。
 
 ```json
@@ -803,7 +805,7 @@ Cooperative budget stop; may overshoot. Commands already executed are not rolled
 
 状态为 `failed`、`unknown` 或 `skipped` 时，`interrupt.next_steps` 会明确列出手动处理步骤，例如 `codex_get task_id=T1` 和 `codex_interrupt task_id=T1 expected_turn_id=U1`。调用 `codex_interrupt` 时请使用新的 `operation_id`。每次状态变化还会在 `codex_events` 中记录为 `bridge/budget_interrupt` 事件，包含 `state`、`task_id`、`turn_id`、`attempts` 和 `budget_stop_id`。
 
-软限制只在特定时机检查，因此在停止生效之前，任务组的用量可能已超过上限。例如，一次传来大块输出时，只有等整块数据到达后才会计入用量。已经执行的操作不会撤销。停止后，任务组内的新工作会被拒绝并返回 `budget_exceeded`。检查和恢复所需的操作仍然可用，包括读取、`codex_resume`、中断、回答或拒绝待处理请求、停止后台终端、归档、删除和更改预算。提高或移除上限可解除停止状态。
+与受理阶段的硬限制（`max_turns` 和 `max_children`）不同，软限制在 `max_active_seconds` 达到上限（`>=`）、可靠的 `tokens.total` 严格超过 `max_tokens`（`>`）或 `output_bytes.total` 严格超过 `max_output_bytes`（`>`）时触发。只要 `gaps` 存在不可靠的 token 缺口（`usage_*`、`tokens_*`、`token_*` 或 `inherited_token_baseline_unknown`）或总 token 数不可用，就会跳过 `max_tokens` 软检查。由于软限制只在特定时机检查（包括成功的 `codex_evidence` `view: "result"` 读取之后，但不包括 `view: "artifact"` 分页），因此在停止生效之前，任务组的用量可能已超过上限。例如，一次传来大块输出时，只有等整块数据到达后才会计入用量。已经执行的操作不会撤销。停止后，任务组内的新工作会被拒绝并返回 `budget_exceeded`。检查和恢复所需的操作仍然可用，包括读取、`codex_resume`、中断、回答或拒绝待处理请求、停止后台终端、归档、删除和更改预算。提高或移除上限可解除停止状态。
 
 Codex 为继续推进活动目标而自行启动的回合，无需经过服务器受理，因此回合数硬限制无法阻止这类回合。它们会计入 `native_turns`，也仍受软限制约束。在空闲对话中启动目标计作一个回合。原生目标自己的 token 预算（`codex_goal`）会在 `native_goal_budgets` 中报告，服务器绝不会更改该预算。
 

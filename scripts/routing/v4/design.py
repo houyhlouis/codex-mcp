@@ -61,14 +61,14 @@ def driver_sha256(path):
 
 
 def _clean_revision():
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=ROOT, stderr=subprocess.DEVNULL).decode().strip()
+    from scripts.release_evidence import git
 
     try:
         require(not git("status", "--porcelain", "--untracked-files=normal"), "Model runs require a clean checkout")
-        return {"commit": git("rev-parse", "HEAD"), "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
-                "tree": git("rev-parse", "HEAD^{tree}")}
-    except subprocess.CalledProcessError as exc:
+        # A tag checkout can be detached. Bind both immutable identifiers in one read.
+        commit, tree = git("show", "-s", "--format=%H %T", "HEAD").split()
+        return {"commit": commit, "tree": tree}
+    except subprocess.SubprocessError as exc:
         raise ValueError("Missing checked-out revision") from exc
 
 

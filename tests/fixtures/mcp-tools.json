@@ -582,7 +582,7 @@
         "destructiveHint": false,
         "readOnlyHint": false
       },
-      "description": "List registered projects. Select registers an existing directory. Create also makes it. Use project_id with codex_start. No key.",
+      "description": "List registered projects. Select registers existing folders. Create can make one. No operation_id. codex_start uses project_id.",
       "inputSchema": {
         "additionalProperties": false,
         "else": {
@@ -1848,7 +1848,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Wait up to 25s for task completion or blockers (view=outcome, reuse per-task tokens). For journal replay, finish fragments before after=cursor. Includes children by default.",
+      "description": "Wait up to 25s for completion or blockers (view=outcome, reuse per-task tokens). Children by default. For journal replay, finish fragments before after=cursor. Check fragment_complete.",
       "inputSchema": {
         "$defs": {
           "0": {
@@ -2445,7 +2445,7 @@
         "destructiveHint": true,
         "readOnlyHint": false
       },
-      "description": "Reconnect an owned task after restart. Check for surviving OS processes first. Reconciles turns and claims without replay. New work via codex_send.",
+      "description": "Reconnect an owned task after restart. Check host for surviving OS processes first. Reconciles turns and claims without replay. New work via codex_send.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -2957,7 +2957,7 @@
         "destructiveHint": true,
         "readOnlyHint": false
       },
-      "description": "Answer a pending request by ID. Use response.text for ask_parent. Approvals and user_input need a human or enabled relay. Denials exempt. File acceptance needs the reviewed hash. Check the receipt. Form via codex_prompt_human.",
+      "description": "Answer pending_request_id. Use response.text for ask_parent. Approvals/user_input need a human (codex_prompt_human) or enabled relay. Agent may deny approvals. File approvals need a reviewed hash. Check receipt.",
       "inputSchema": {
         "$defs": {
           "0": {
@@ -4869,7 +4869,7 @@
         "destructiveHint": true,
         "readOnlyHint": false
       },
-      "description": "Read turn output (result, pin result_id), artifact bytes or current Codex diff and reported files. No Git audit. Result budget checks may stop work. Check gaps. State via codex_get.",
+      "description": "Read turn output (pin result_id), artifact bytes or current Codex diff and file list. No Git audit. Result reads may stop tasks at soft budget caps. Check gaps. State via codex_get.",
       "inputSchema": {
         "additionalProperties": false,
         "else": {

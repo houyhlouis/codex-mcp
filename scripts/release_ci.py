@@ -64,7 +64,9 @@ REQUIRED.update({
 REQUIRED["routing"] = Job(
     "ci-routing", "CI routing controls", "ubuntu-latest",
     SETUP + ("Install routing dependencies", "Run positive routing controls", "Run negative routing controls",
-             "Verify scripted routing reports", "Preserve scripted routing reports"),
+             "Verify scripted routing reports", "Preserve scripted routing reports",
+             "Capture both profiles and run scripted v4 controls", "Independently replay all scripted v4 trials",
+             "Preserve scripted v4 diagnostics only"),
 )
 REQUIRED["upgrade"] = Job(
     "ci-upgrade", "CI upgrade and rollback", "ubuntu-latest",

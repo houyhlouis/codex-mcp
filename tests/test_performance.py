@@ -110,6 +110,16 @@ class PendingCountTest(ServiceHarness):
         self.store.update("tasks", "owner", {"deleted": True})
         self.assertEqual(await self.inbox(), (0, []))
 
+    async def test_snapshot_shares_project_text_without_merging_owners_or_paths(self):
+        for owner in ("one", "two", "moved"):
+            self.add(owner, self.root)
+        self.store.update("tasks", "moved", {"project": str(self.root / "other")})
+        first, second, moved = outcomes.pending_counts(self.store)
+        self.assertIs(first[1], second[1])
+        self.assertIs(first[2], second[2])
+        self.assertNotEqual(first[2], moved[2])
+        self.assertEqual(await self.inbox(), (2, ["Rone", "Rtwo"]))
+
     async def test_owner_snapshot_limit_is_never_a_result_limit(self):
         with self.store.transaction():
             for i in reversed(range(1026)):

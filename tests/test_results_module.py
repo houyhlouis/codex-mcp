@@ -2,8 +2,12 @@
 
 import unittest
 
-from codex_local_mcp import results, tools
+from codex_local_mcp import mcp_output, results, tools
 from codex_local_mcp.security import BridgeError
+
+
+def wire_size(value):
+    return len(mcp_output._encode({"jsonrpc": "2.0", "id": 0, "result": results.tool_result(value)}))
 
 
 class ResultsModuleTest(unittest.TestCase):
@@ -34,6 +38,28 @@ class ResultsModuleTest(unittest.TestCase):
                 frame = {"jsonrpc": "2.0", "id": 0, "result": wrapped}
                 self.assertEqual(results.encoded_size(frame) + 1, frame_size)
         self.assertEqual(results.result_size(value), 203)
+
+    def test_sizes_match_complete_modern_frames(self):
+        metadata = {"_meta": {"雪😃": ['"\\\n\t', None, True]}, "rows": [{"nested": [0, -1.25, {}]}]}
+        for value in (None, False, "", [], {}, metadata):
+            with self.subTest(value=value):
+                self.assertEqual(results.result_size(value), wire_size(value))
+
+        # Each plain ASCII character appears in both copies.
+        room = results.RESULT_BUDGET - wire_size({"text": ""})
+        for delta in (-1, 0, 1):
+            value = {"text": "x" * (room // 2 + delta)}
+            size = wire_size(value)
+            self.assertEqual(size, results.RESULT_BUDGET + 2 * delta)
+            self.assertEqual(results.result_size(value), size)
+
+    def test_sizing_rejects_the_same_invalid_values_as_output(self):
+        cycle = []
+        cycle.append(cycle)
+        for value, error in ((cycle, ValueError), ({"x": set()}, TypeError), (["\ud800"], UnicodeEncodeError)):
+            for size in (wire_size, results.result_size):
+                with self.subTest(size=size.__name__, error=error.__name__), self.assertRaises(error):
+                    size(value)
 
     def test_truncation_at_exact_byte_budgets(self):
         value = {"rows": ["雪" * 300, "two", "three"], "ok": True}
