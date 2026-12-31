@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import sys
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -23,7 +24,8 @@ sys.path.insert(0, str(REPO))
 from codex_local_mcp.tools import TOOLS
 from scripts.sdk_fixture import (RETIRED_NAMES, body, check_catalog, check_evidence, check_lazy_start, check_options,
                                  check_organization, check_retired_profiles, check_saved_history, prepare_project,
-                                 sdk_bridge, wait_status)
+                                 sdk_bridge, start_shared_broker, wait_status)
+from tests.helpers import managed_test_broker
 from tests.history import catalog_for as archived_catalog
 from tests.history.transport import server_script
 
@@ -113,7 +115,7 @@ async def main():
     sdk = version("mcp")
     if sdk not in ("1.26.0", "1.30.0"):
         raise RuntimeError("Use an isolated environment with mcp==1.26.0 or mcp==1.30.0")
-    async with sdk_bridge(sdk) as (project, config, params):
+    async with sdk_bridge(sdk) as (project, config, params), AsyncExitStack() as shared:
         reviewed = []
 
         async def elicit(context, params):
@@ -139,8 +141,10 @@ async def main():
                 assert init.serverInfo.name == "codex-local-mcp" and init.capabilities.tools.listChanged is False
                 check_catalog(await session.list_tools(), init.protocolVersion, "full", init.instructions)
                 await check_retired_calls(session)
-                await check_lazy_start(session, config)
-                await check_tool_errors(session, "codex_unknown", "invalid_arguments")
+                async with managed_test_broker(config):
+                    await check_lazy_start(session, config)
+                    await check_tool_errors(session, "codex_unknown", "invalid_arguments")
+                await start_shared_broker(params, config, shared)
                 skills = await prepare_project(session, project)
                 start = {"workdir": str(project), "prompt": "approval", "skills": skills}
                 task = body(await session.call_tool("codex_start", {**start, "operation_id": "sdk-start"}), "codex_start")
@@ -201,11 +205,11 @@ async def main():
                 await check_options(session, project, task["id"])
                 await check_tool_errors(session, "codex_review", "tool_not_in_profile")
                 await check_tool_errors(session, "codex_organize", "tool_not_in_profile")
-        print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
-              f"pre-install initialize, lazy startup, {len(TOOLS)} tool schemas, full and core errors, structured results, "
-              "retired profiles and calls rejected, coding lifecycle, import assertions and retries, "
-              "archived client replay, explicit review reads and forms, "
-              "cross-profile saved output and image reads passed")
+    print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
+          f"pre-install initialize, lazy startup, {len(TOOLS)} tool schemas, full and core errors, structured results, "
+          "retired profiles and calls rejected, coding lifecycle, import assertions and retries, "
+          "archived client replay, explicit review reads and forms, "
+          "cross-profile saved output and image reads passed")
 
 
 if __name__ == "__main__":

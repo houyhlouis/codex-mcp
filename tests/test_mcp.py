@@ -8,13 +8,15 @@ import stat
 import sys
 import tempfile
 import unittest
+from contextlib import AsyncExitStack
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
-from codex_local_mcp.broker import rpc
+from codex_local_mcp.broker import broker_lock_free, ensure_broker, rpc
 from codex_local_mcp.config import load_config
-from codex_local_mcp.security import BridgeError
+from codex_local_mcp.security import BridgeError, private_dir
 from codex_local_mcp.tools import FRAME_LIMIT
-from tests.helpers import install_fake_codex, write_config, stop_test_broker, temp_root
+from tests.helpers import install_fake_codex, managed_test_broker, write_config, stop_test_broker, temp_root
 from codex_local_mcp.platforms import IS_WINDOWS, process_running
 from tests.history import ToolProfile
 from tests.history.transport import server_script
@@ -384,6 +386,85 @@ class MCPTest(unittest.IsolatedAsyncioTestCase):
         # The state directory can be cleaned up immediately (Windows locks open files).
         (self.config.state_dir / "broker.log").unlink()
         self.assertEqual((await stop_test_broker(self.config))["stopping"], False)
+
+    async def test_sdk_broker_stops_before_its_frontend_and_shared_pid_survives_reconnect(self):
+        async def start():
+            return (await ensure_broker(self.config))["pid"]
+
+        async with AsyncExitStack() as shared:
+            client = await self.client()
+            async with managed_test_broker(self.config):
+                await client.tool("codex_projects")
+                lazy_pid = (await rpc(self.config, "ping"))["pid"]
+            self.assertIsNone(client.process.returncode)
+            self.assertTrue(broker_lock_free(self.config))
+            if IS_WINDOWS:
+                self.assertFalse(process_running(lazy_pid))
+            await shared.enter_async_context(managed_test_broker(self.config, start=start))
+            pid = (await rpc(self.config, "ping"))["pid"]
+            await client.close()
+            peer = await self.client(tool_profile="core")
+            await peer.tool("codex_projects")
+            await peer.close()
+            self.assertEqual((await rpc(self.config, "ping"))["pid"], pid)
+        self.assertTrue(broker_lock_free(self.config))
+        if IS_WINDOWS:
+            self.assertFalse(process_running(pid))
+
+    async def test_sdk_assertion_failure_cleans_up_while_frontend_is_alive(self):
+        client = await self.client()
+        with self.assertRaisesRegex(AssertionError, "failed SDK check"):
+            async with managed_test_broker(self.config):
+                await client.tool("codex_projects")
+                raise AssertionError("failed SDK check")
+        self.assertIsNone(client.process.returncode)
+        self.assertTrue(broker_lock_free(self.config))
+
+    async def test_sdk_stop_failure_and_wrong_pid_are_never_retried_or_hidden(self):
+        for outcome, error in ((BrokenPipeError("closed"), BrokenPipeError),
+                               ({"stopped": True, "pid": 22}, AssertionError),
+                               ({"stopping": False}, AssertionError)):
+            with self.subTest(outcome=outcome), patch("tests.helpers.stop_test_broker", side_effect=[outcome]) as stop:
+                with self.assertRaises(error):
+                    async with managed_test_broker(self.config, start=AsyncMock(return_value=11)):
+                        pass
+                stop.assert_awaited_once_with(self.config)
+
+    async def test_sdk_cancellation_drains_start_and_stop_before_releasing_ownership(self):
+        async def start():
+            if phase == "start":
+                entered.set()
+                await release.wait()
+            private_dir(self.config.state_dir)
+            events.append("ready")
+            return 11
+
+        async def stop(config):
+            if phase == "stop":
+                entered.set()
+                await release.wait()
+            events.append("stopped")
+            return {"stopped": True, "pid": 11}
+
+        async def check():
+            async with AsyncExitStack() as stack:
+                await stack.enter_async_context(managed_test_broker(self.config, start=start))
+                events.append("entered")
+
+        for phase in ("start", "stop"):
+            entered, release, events = asyncio.Event(), asyncio.Event(), []
+            with self.subTest(phase=phase), patch("tests.helpers.stop_test_broker", side_effect=stop) as shutdown:
+                task = asyncio.create_task(check())
+                await asyncio.wait_for(entered.wait(), 5)
+                task.cancel(phase)
+                await asyncio.sleep(0)
+                task.cancel("again")
+                release.set()
+                with self.assertRaisesRegex(asyncio.CancelledError, phase):
+                    await asyncio.wait_for(task, 5)
+                shutdown.assert_awaited_once_with(self.config)
+                expected = ["ready", "stopped"] if phase == "start" else ["ready", "entered", "stopped"]
+                self.assertEqual(events, expected)
 
     async def test_progress_is_optional_and_poll_cancel_keeps_task(self):
         client = await self.client()

@@ -24,7 +24,7 @@ from codex_local_mcp.profiles import CORE_TOOLS, ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import ERROR_RESULT, output_schema
 from codex_local_mcp.security import private_dir
 from codex_local_mcp.tools import BY_NAME
-from tests.helpers import install_fake_codex, read_fake_history, write_config, stop_test_broker, temp_root
+from tests.helpers import install_fake_codex, managed_test_broker, read_fake_history, write_config, temp_root
 from tests.test_history_reads import command, image, pictures
 from tests.test_input_guidance import rich
 
@@ -55,10 +55,9 @@ async def sdk_bridge(expected_version):
         environment = {"CODEX_HOME": config.codex_home, "HOME": str(home), "USERPROFILE": str(home)}
         params = StdioServerParameters(command=sys.executable, args=[str(server), "--config", str(config_path), "serve"],
             env=environment, encoding_error_handler="strict")
-        try:
-            yield base / "projects" / "test", config, params
-        finally:
-            await stop_test_broker(config)
+        # Each broker must be stopped by its owner before the SDK can
+        # terminate the frontend's Windows Job Object and its children.
+        yield base / "projects" / "test", config, params
 
 
 async def check_retired_profiles(server, config):
@@ -89,13 +88,16 @@ async def check_lazy_start(client, config, *, native_version="0.167.0"):
     assert (config.state_dir / "fake-history.json").is_file()
 
 
-async def start_shared_broker(server):
+async def start_shared_broker(server, config, shared):
     # On Windows the SDK closes a Job Object containing the stdio frontend
     # and all its children. Give the persistent broker its own lifetime.
-    command = [server.command, *server.args[:server.args.index("serve")], "start"]
-    result = await asyncio.to_thread(subprocess.run, command, env=get_default_environment() | server.env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=30)
-    return json.loads(result.stdout)["pid"]
+    async def start():
+        command = [server.command, *server.args[:server.args.index("serve")], "start"]
+        result = await asyncio.to_thread(subprocess.run, command, env=get_default_environment() | server.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=30)
+        return json.loads(result.stdout)["pid"]
+
+    await shared.enter_async_context(managed_test_broker(config, start=start))
 
 
 def check_catalog(response, protocol, profile, instructions):

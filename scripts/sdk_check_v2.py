@@ -2,6 +2,7 @@
 """Exercise modern MCP over stdio with mcp==2.4.1 and a fake Codex process."""
 import asyncio
 import sys
+from contextlib import AsyncExitStack
 from importlib.metadata import version
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from scripts.sdk_fixture import (RETIRED_NAMES, body, check_catalog, check_evide
                                  check_organization, check_retired_profiles, check_saved_history, history_read,
                                  prepare_project, sdk_bridge, start_shared_broker, wait_status)
 from scripts.sdk_tasks import GET, UPDATE, CANCEL, Handle, Report, TaskId, TaskUpdate, Tasks, poll
-from tests.helpers import read_fake_history, stop_test_broker
+from tests.helpers import managed_test_broker, read_fake_history
 
 PROTOCOL = "2026-07-28"
 CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
@@ -297,7 +298,7 @@ async def descendant_inputs():
     """Check the first Tasks poll after the separate inbox discovers a grandchild."""
     async with sdk_bridge("2.4.1") as (project, config, server):
         probe = Probe()
-        async with probe.client(server) as client:
+        async with probe.client(server) as client, managed_test_broker(config):
             await check_lazy_start(client, config)
             body(await client.call_tool("codex_projects", {"action": "create", "path": str(project)}))
             args = {"workdir": str(project), "prompt": "native_grandchildren", "operation_id": "sdk-family"}
@@ -332,7 +333,6 @@ async def descendant_inputs():
             receipt, = owner["decision_receipts"]
             assert receipt["pending_request_id"] == request["id"] and receipt["decision"] == "decline"
             assert receipt["one_shot"] and receipt["decision_source"] == "host_elicitation"
-            assert (await stop_test_broker(config))["stopped"]
         history = read_fake_history(config.state_dir)
         assert len(history) == 3 and all(len(thread["turns"]) == 1 for thread in history.values())
         child_turn, = history[receipt["thread_id"]]["turns"]
@@ -340,7 +340,7 @@ async def descendant_inputs():
 
 
 async def main():
-    async with sdk_bridge("2.4.1") as (project, config, server):
+    async with sdk_bridge("2.4.1") as (project, config, server), AsyncExitStack() as shared:
         await check_retired_profiles(server, config)
         core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
         initial_core = Probe()
@@ -350,10 +350,10 @@ async def main():
         first = Probe()
         async with first.client(server) as client:
             await discovery(client, first, "full")
-            await check_lazy_start(client, config, native_version="0.180.0")
-            await check_errors(client, "full")
-            assert (await stop_test_broker(config))["stopped"]
-            pid = await start_shared_broker(server)
+            async with managed_test_broker(config):
+                await check_lazy_start(client, config, native_version="0.180.0")
+                await check_errors(client, "full")
+            await start_shared_broker(server, config, shared)
             handle, key = await begin(client, first, project)
         second = Probe()
         async with second.client(server, mode=PROTOCOL) as client:
@@ -370,10 +370,9 @@ async def main():
             failed, cancelled, interrupted_turn = await failure_and_cancel(client, second, task["id"])
             await check_organization(client, task)
 
-        stopped = await stop_test_broker(config)
-        assert stopped["stopped"] and stopped["pid"] == pid
+        await shared.aclose()
         third = Probe()
-        async with third.client(core) as client:
+        async with third.client(core) as client, managed_test_broker(config):
             await discovery(client, third, "core")
             await history_read(client, link, expired=True)
             for previous in (done, failed, cancelled):
@@ -384,7 +383,6 @@ async def main():
             await check_errors(client, "core")
             await check_options(client, project, task["id"])
             body(await client.call_tool("codex_list", {"limit": 1}))
-            assert (await stop_test_broker(config))["stopped"]
 
         # Count actual native turns independently of all bridge responses.
         history = read_fake_history(config.state_dir)
