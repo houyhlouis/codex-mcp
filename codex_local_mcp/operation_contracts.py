@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 
-from . import decisions, forms, plans
+from . import catalog_nested, decisions, forms, plans
 from .resources import LIMITS
 from .results import DETAIL_CHARS
 
@@ -72,6 +72,9 @@ COLLABORATION = plans.START_SETTINGS["properties"]["collaboration_mode"]
 BUDGET = closed({key: integer(None, 1, limit) for key, limit in LIMITS.items()})
 KEY = "operation_id"
 PENDING = "pending_request_id"
+# Broker identity used by saved request summaries and one-shot form records.
+# Client prompts and detail reads resolve their own names through public_route.
+REVIEW_OPERATION = "codex_review_request"
 
 # '$' also matches before a trailing newline in several schema validators.
 # The portable negative lookahead requires the actual end of the string.
@@ -85,9 +88,9 @@ NODE = closed({
     "after": {"type": "array", "items": NODE_ID}, "priority": integer(0, -10, 10),
     "on_failure": enum("stop", "continue", default="stop"), "handoff": flag(True),
 }, ("id", "action", "target"), **{
-    # Require the caller's own prompt before any handoff text is appended.
-    "anyOf": [{"properties": {"action": {"const": "review"}}},
-              {"required": ["prompt"], "properties": {"prompt": {"minLength": 1}}}],
+    # "properties" also matches an absent prompt. Reject both absence and
+    # the empty string on start/send before any handoff text is appended.
+    "not": {"properties": {"action": enum("start", "send"), "prompt": {"const": ""}}},
     "if": {"properties": {"action": {"const": "start"}}},
     "then": {"properties": {"target": {"properties": {"node": False}}}},
     "else": {"required": ["after"], "properties": {"target": {"required": ["node"]}, "after": {"minItems": 1},
@@ -194,6 +197,23 @@ class Operation:
     def defaults(self):
         return {k: v["default"] for k, v in self.properties.items() if "default" in v}
 
+    @property
+    def branch_defaults(self):
+        """Single-valued defaults documented on fields with restricted scope.
+
+        The broker still computes identity from selected defaults. A host may
+        copy root annotations to *every* call, even through a local reference.
+        Different units on two branches need their own field guidance.
+        """
+        scoped = {k: v for k, v in self.defaults.items()
+                  if any(k not in self.allowed(c) for c in self.choices.values())}
+        for key in self.properties:
+            values = {c.limits[key]["default"] for c in self.choices.values()
+                      if "default" in c.limits.get(key, {})}
+            if len(values) == 1:
+                scoped[key], = values
+        return scoped
+
     def select(self, values):
         if self.field == "mode" and self.identity == PENDING and "mode" not in values:
             # Legacy offset zero is an explicit passive read.
@@ -214,15 +234,17 @@ class Operation:
     def annotations(self):
         effects = {choice.effect for choice in self.choices.values()}
         passive = effects == {"read"}
-        # MCP defaults are readOnly=false, destructive=true, idempotent=false, openWorld=true.
-        # Exact-key replay is distinct from retrying a mutation with a new key.
-        hints = {"readOnlyHint": True} if passive else {}
-        # Destructive/idempotent hints only apply to non-read-only tools.
-        if not passive and effects <= {"read", "register", "create_and_register", "fork", "rename"}:
-            hints["destructiveHint"] = False
+        # Advertise the strongest possible effect even when the selected
+        # default is a read. Hints never participate in authorization.
+        hints = {"readOnlyHint": passive}
+        if not passive:
+            hints["destructiveHint"] = not effects <= {"read", "register", "create_and_register", "fork", "rename"}
+        # Both omitted hints retain conservative protocol defaults. Native
+        # calls may reach the open world. A stored receipt for an identical
+        # retry does not make an operation with a new key idempotent.
         if self.local:
             hints["openWorldHint"] = False
-        return hints or None
+        return hints
 
     def input_schema(self):
         """Factor common requirements out of the closed selector branches."""
@@ -231,12 +253,19 @@ class Operation:
             common.append(self.field)
         if all(c.keyed for c in self.choices.values()):
             common.append(KEY)
-        schema = closed(dict(self.properties), common, **self.constraints)
+        # Keep shared declarations intact for fingerprinting and reference
+        # factoring. Strip defaults by scope, never by the supplied value.
+        scoped = self.branch_defaults
+        properties = {k: {key: value for key, value in spec.items() if key != "default"}
+                      if k in scoped and "default" in spec else spec for k, spec in self.properties.items()}
+        schema = closed(properties, common, **self.constraints)
         groups = []
         for value, choice in self.choices.items():
             allowed = self.allowed(choice)
             restrictions = {k: False for k in self.properties if k not in allowed}
-            restrictions.update(choice.limits)
+            for key, limit in choice.limits.items():
+                if rule := {k: v for k, v in limit.items() if k != "default"}:
+                    restrictions[key] = rule
             required = [k for k in self.required(choice) if k not in common]
             branch = {}
             # A non-default branch always has an explicit selector. If its
@@ -303,12 +332,10 @@ class Operation:
         if excluded and any(rule is False for rule in excluded.values()):
             allowed = [k for k in self.properties if excluded.get(k) is not False]
             positive = {"propertyNames": enum(*allowed)}
-            # A short allowlist can still carry the branch's page bounds
-            # and defaults. Keep these separate from its forbidden fields.
+            # A short allowlist can still carry the branch's page bounds.
             if limits := {k: v for k, v in excluded.items() if v is not False}:
                 positive["properties"] = limits
-            if len(json.dumps(positive, separators=(",", ":"))) < len(json.dumps(
-                    {"properties": excluded}, separators=(",", ":"))):
+            if len(_encoded(positive)) < len(_encoded({"properties": excluded})):
                 del branch["properties"]
                 branch.update(positive)
         return branch
@@ -372,46 +399,61 @@ class Operation:
         return result
 
 
-# Only repeated, owned fragments become local references. Descriptions at
-# their use sites remain specific to the field. Keep the expanded shapes in
-# the registry for broker checks and for clients of the Python API.
-_SHARED = {"s": TEXT, "t": SHORT_TEXT, "n": NODE_ID, "m": plans.SETTING_VALUE, "l": decisions.LINES, "i": decisions.IDENTIFIER,
-           "d": GUIDANCE_ID, "w": PATH, "p": POSITION, "r": PAGE, "o": OFFSET}
+def _encoded(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
 def compact_schema(op):
+    """Factor identical, self-contained rules after branch defaults are scoped."""
     schema = op.input_schema()
-    counts = Counter()
+    groups = {}
 
     def count(value):
         if isinstance(value, dict):
-            counts[id(value)] += 1
-            for child in value.values():
-                count(child)
+            # Never reference arbitrary objects or reference chains. The one
+            # shared array contains plain string constraints, no other refs.
+            if value.get("type") in ("string", "integer") or value is decisions.LINES:
+                groups.setdefault(_encoded(value), []).append(value)
+            else:
+                for child in value.values():
+                    count(child)
         elif isinstance(value, list):
             for child in value:
                 count(child)
 
     count(schema)
     references, definitions, originals = {}, {}, {}
-    for key, spec in _SHARED.items():
-        copies = counts[id(spec)]
-        if copies < 2:
+    for encoded, copies in groups.items():
+        occurrences = len(copies)
+        if occurrences < 2:
             continue
-        names = [k for k, value in schema["properties"].items() if value is spec]
-        if copies == len(names) <= 4 and spec.get("type") in ("string", "integer"):
-            # Only direct parameters with independent descriptions share a
-            # named scalar. Resolution never depends on JSON property order.
+        spec = copies[0]
+        key = str(len(definitions))
+        ref = {"$ref": "#/$defs/" + key}
+        # Count the new entry plus the container only for its first use.
+        entry = {key: spec}
+        cost = occurrences * len(_encoded(ref)) + len(_encoded(entry if definitions else {"$defs": entry})) - 1
+        names = [k for k, v in schema["properties"].items() if v == spec]
+        if len(names) == occurrences and spec.get("type") in ("string", "integer"):
+            # Only direct scalars with independent field descriptions may
+            # use another parameter. Keep the target explicit in any order.
             name = min(names, key=lambda k: (len(k), k))
-            originals[name] = spec
-            references[id(spec)] = {"$ref": "#/properties/" + name}
-        elif copies >= 3 or key in ("p", "w", "d"):
+            direct = {"$ref": "#/properties/" + name}
+            direct_cost = len(encoded) + (occurrences - 1) * len(_encoded(direct))
+            if direct_cost <= cost:
+                originals[name] = spec
+                ref, cost = direct, direct_cost
+        if cost >= occurrences * len(encoded):
+            continue
+        if ref["$ref"].startswith("#/$defs/"):
             definitions[key] = spec
-            references[id(spec)] = {"$ref": "#/$defs/" + key}
+        for rule in copies:
+            references[id(rule)] = ref
     compact = deepcopy(schema, references)
     compact["properties"].update(deepcopy(originals))
     if definitions:
         compact["$defs"] = deepcopy(definitions)
+    catalog_nested.describe(compact["properties"])
     return compact
 
 
@@ -521,7 +563,7 @@ OPERATIONS = {op.name: op for op in (
             "handoff": Choice("capture", ("task_id",)),
             "cleanup": Choice("remove_checkout", ("project_id",), ("keep_branch",), keyed=True),
         }),
-    operation("models", {"cursor": TEXT, "limit": LARGE_PAGE}, core=True, negative={"limit": 201}),
+    operation("models", {"cursor": TEXT, "limit": LARGE_PAGE, "task_id": TEXT}, core=True, negative={"limit": 201}),
     operation("start", {**PROJECT, "prompt": TEXT, **TURN, "access": {**ACCESS, "default": "write"},
         "approval_mode": {**APPROVAL, "default": "inherit"}, "collaboration_mode": {**COLLABORATION, "default": "default"},
         "service_tier": TEXT, "name": SHORT_TEXT, **ATTACHMENTS}, common=("prompt",), core=True,
@@ -652,19 +694,6 @@ OPERATIONS = {op.name: op for op in (
 )}
 
 
-def _legacy_plans():
-    # v0.4 published an opaque spec, but its graph parser rejected settings.
-    # Keep this check at the broker so older receipts can still be recovered.
-    operation = OPERATIONS["codex_plans"]
-    choices = {key: choice for key, choice in operation.choices.items() if key != "validate"}
-    spec = deepcopy(PLAN)
-    del spec["properties"]["nodes"]["items"]["properties"]["settings"]
-    return replace(operation, choices=choices, properties={**operation.properties, "action": enum(*choices), "spec": spec})
-
-
-LEGACY_PLANS = _legacy_plans()
-
-
 def _public_choice(source, field, value):
     """Move a standalone operation under a selector, including its examples."""
     choice = source.choices[None]
@@ -735,7 +764,7 @@ def _public_import():
 
 
 def _cursor_scan(name, offset):
-    """A numeric entry point remains part of the broker and v0.4 profiles."""
+    """Numeric entry points remain private to the broker."""
     source = OPERATIONS[name]
     choices = {view: replace(choice, optional=tuple(k for k in choice.optional if k != offset),
                              target=(name, view)) for view, choice in source.choices.items()}
@@ -753,7 +782,7 @@ def _cursor_scan(name, offset):
 
 
 def _public_requests():
-    inbox, review = OPERATIONS["codex_requests"], OPERATIONS["codex_review_request"]
+    inbox, review = OPERATIONS["codex_requests"], OPERATIONS[REVIEW_OPERATION]
     # The shared limit counts inbox rows or proposal characters, depending on
     # the view. Neither default belongs on the other branch.
     return operation("requests", {**inbox.properties, PENDING: review.properties[PENDING],
@@ -768,7 +797,7 @@ def _public_requests():
 
 
 def _public_prompt():
-    review = OPERATIONS["codex_review_request"]
+    review = OPERATIONS[REVIEW_OPERATION]
     return operation("prompt_human", {PENDING: review.properties[PENDING]}, core=True, common=(PENDING,),
         choices={None: replace(review.choices["prompt"], target=(review.name, "prompt"),
                                optional=(), example={}, negative={"offset": 0})})
@@ -798,7 +827,7 @@ def _inspection(name, views, *, default=None):
 # Tasks handles and the compatibility profiles continue to use OPERATIONS.
 def _public_operations():
     replacements = {"codex_send": _public_send(), "codex_status": _public_status(), "codex_models": _public_options(),
-                    "codex_requests": _public_requests(), "codex_review_request": _public_prompt(),
+                    "codex_requests": _public_requests(), REVIEW_OPERATION: _public_prompt(),
                     "codex_rename": _public_organize(),
                     "codex_list": _public_list(native=True), "codex_sessions": _public_import(),
                     "codex_events": _cursor_scan("codex_events", "tasks_offset"),

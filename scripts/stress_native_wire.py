@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import copy
 import hashlib
 import json
 import os
@@ -20,15 +21,21 @@ FIXTURE = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "native-w
 def expected_wire(*, windows):
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
     if windows:
-        # The checked-in transcript uses POSIX. Every Windows connection
-        # additionally checks the effective sandbox before accepting work.
+        # Windows adds one global sandbox check per connection. The normalized
+        # wire groups identical requests and keeps one identical reply per flow.
+        # Provider checks also read the global config and the project config.
         messages = fixture["messages"]
-        starts = {m["flow"] for m in messages if m["message"].get("method") == "initialize"}
+        starts = [m["flow"] for m in messages if m["direction"] == "outbound"
+                  and m["message"].get("method") == "initialize"]
         for flow in starts:
-            position, = [i for i, m in enumerate(messages)
-                          if m["flow"] == flow and m["message"].get("method") == "config/read"]
-            messages.insert(position + 1, {"direction": "outbound", "flow": flow,
-                "message": {"id": 0, "method": "config/read", "params": {"includeLayers": False}}})
+            for index, frame in enumerate(messages):
+                message = frame["message"]
+                if (frame["flow"] == flow and frame["direction"] == "outbound" and "id" in message
+                        and message.get("method") == "config/read" and message["params"] == {"includeLayers": False}):
+                    messages.insert(index + 1, copy.deepcopy(frame))
+                    break
+            else:
+                raise ValueError(f"Missing global config/read in the pinned {flow} flow")
         requests = (m["message"] for m in messages if m["direction"] == "outbound"
                     and "method" in m["message"] and "id" in m["message"])
         for rpc_id, message in enumerate(requests, 1):
@@ -56,7 +63,6 @@ def verify(path):
 
 async def stress(path):
     report = {"python": sys.version.split()[0], "platform": sys.platform, "completed": 0, "captures": []}
-    expected = digest(expected_wire(windows=sys.platform == "win32"))
 
     def save():
         path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -72,6 +78,12 @@ async def stress(path):
             os._exit(1)
 
     save()
+    try:
+        expected = digest(expected_wire(windows=sys.platform == "win32"))
+    except Exception as exc:
+        report["failure"] = {"number": 0, "kind": type(exc).__name__, "snapshot": {"phase": "expected_wire"}}
+        save()
+        raise
     for index in range(REPETITIONS):
         number = index + 1
         order = WIRE_ORDERS[index % len(WIRE_ORDERS)]

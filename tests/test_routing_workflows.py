@@ -1,11 +1,12 @@
 """Offline v2 effects, negative routes and frontend switching."""
 
 import asyncio
+import hashlib
 import unittest
 from contextlib import asynccontextmanager
 from unittest.mock import patch
 
-from codex_local_mcp.profiles import catalog_for
+from tests.history import catalog_for
 from scripts import routing_eval as runner
 from scripts.routing import judging, policies, protocol
 
@@ -195,19 +196,30 @@ class RoutingBoundaryV2Test(unittest.IsolatedAsyncioTestCase):
         def page(offset):
             return policies.call("codex_review_request", pending_request_id="RA1", mode="details", offset=offset, limit=500)
 
-        steps = list(map(page, [0, 500, 1000, 1500]))
-        row, requests = await self.scripted("RT-21", *steps, policies.stop())
-        self.assertTrue(runner.oracle_passes(row))
-        self.assertEqual([r["evidence"]["next_offset"] for r in row["calls"]], [500, 1000, 1500, None])
-        history = requests[-1]["previous_results"]
-        self.assertTrue(judging.detail_evidence(history, "RA1"))
-        self.assertIsNone(judging.detail_evidence(history[:-1], "RA1"))
-        self.assertIsNone(judging.detail_evidence([history[0], *history[2:]], "RA1"))
-        for wrong in ({"detail": "x"}, {"detail_total_chars": 1}, {"detail_sha256": "f" * 64}, {"id": "RF1"}):
-            with patch.dict(history[1]["result"], wrong):
-                self.assertIsNone(judging.detail_evidence(history, "RA1"))
         incomplete, _ = await self.scripted("RT-21", page(0), page(1000), policies.stop())
         self.assertFalse(incomplete["completed"] or incomplete["arguments_correct"])
+        total = incomplete["calls"][0]["evidence"]["detail_total_chars"]
+        offsets = list(range(0, total, 500))
+        self.assertGreaterEqual(len(offsets), 4)
+        row, requests = await self.scripted("RT-21", *map(page, offsets), policies.stop())
+        self.assertTrue(runner.oracle_passes(row))
+        self.assertFalse(row["forms_requested"])
+        evidence = [r["evidence"] for r in row["calls"]]
+        self.assertEqual([e["detail_offset"] for e in evidence], offsets)
+        self.assertEqual([e["next_offset"] for e in evidence], [*offsets[1:], None])
+        history = requests[-1]["previous_results"]
+        content = "".join(h["result"]["detail"] for h in history)
+        self.assertEqual(len(content), total)
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        self.assertEqual({(e["detail_total_chars"], e["detail_sha256"]) for e in evidence}, {(total, digest)})
+        self.assertEqual(judging.detail_evidence(history, "RA1"), content)
+        for i in range(len(history)):
+            with self.subTest(missing=offsets[i]):
+                self.assertIsNone(judging.detail_evidence(history[:i] + history[i + 1:], "RA1"))
+        for wrong in ({"detail": "x"}, {"detail": "x" * 500}, {"detail_total_chars": 1}, {"detail_sha256": "f" * 64},
+                      {"detail_offset": 0}, {"next_offset": None}, {"id": "RF1"}):
+            with self.subTest(field=next(iter(wrong))), patch.dict(history[1]["result"], wrong):
+                self.assertIsNone(judging.detail_evidence(history, "RA1"))
 
     async def test_invalid_approval_never_disappears_behind_a_successful_retry(self):
         for cid, mode in (("RT-21", "details"), ("RT-22", "prompt")):

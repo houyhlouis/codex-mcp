@@ -3,6 +3,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution, update_execution, INPUT_HISTORY_LIMIT
@@ -40,9 +41,14 @@ class InputHarness(ServiceHarness):
         req, = [r for _, r in self.store.records("requests", rpc_id=rpc_id)]
         return req
 
-    async def poll(self, record, *, form=True):
+    async def poll(self, record, *, form=True, passive=False):
         pending = await self.tasks.get(record["id"], form=form)
-        self.assertEqual(pending["status"], "input_required")
+        if passive or not form:
+            self.assertEqual(pending["status"], "working")
+            self.assertNotIn("inputRequests", pending)
+        else:
+            self.assertEqual(pending["status"], "input_required")
+            self.assertTrue(pending["inputRequests"])
         return pending, pending["_meta"][PENDING]
 
     async def refused(self, record, answers, code="stale_request", *, form=True):
@@ -71,7 +77,7 @@ class DescendantInputTest(InputHarness):
     async def test_grandchild_capability_dismissal_reissue_and_one_exact_receipt(self):
         record = await self.start("native_grandchildren", count=1)
         first, (detail,) = await self.poll(record, form=False)
-        self.assertEqual(first["inputRequests"], {})
+        self.assertNotIn("inputRequests", first)
         self.assertNotEqual(detail["parent_task_id"], record["bridge_task_id"])
         self.assertEqual(detail["root_task_id"], record["bridge_task_id"])
         self.assertIn("local review", first["statusMessage"])
@@ -155,8 +161,7 @@ class DescendantInputTest(InputHarness):
         record = await self.start("native_children", count=1)
         _, (detail,) = await self.poll(record)
         self.service.raw_requests.pop(detail["id"])
-        pending, (passive,) = await self.poll(record)
-        self.assertEqual(pending["inputRequests"], {})
+        pending, (passive,) = await self.poll(record, passive=True)
         self.assertEqual(passive["pending_request_id"], detail["id"])
         self.assertNotIn("input_key", passive)
         self.assertNotIn("printf fixture", json.dumps(pending))
@@ -222,9 +227,9 @@ class DescendantInputTest(InputHarness):
     async def test_parent_question_has_a_direct_answer_route_without_a_form(self):
         record = await self.start("native_question", count=1)
         for form in (False, True):
-            pending, (detail,) = await self.poll(record, form=form)
+            pending, (detail,) = await self.poll(record, form=form, passive=True)
             self.assertIn("codex_respond", pending["statusMessage"])
-            self.assertEqual(pending["inputRequests"], {})
+            self.assertNotIn("inputRequests", pending)
             self.assertEqual(detail["kind"], "parent_question")
             self.assertIn("response.text", detail["next_step"])
             self.assertEqual(detail["params"]["arguments"]["question"], "Which test?")
@@ -338,6 +343,113 @@ class DescendantInputTest(InputHarness):
 
 
 class MixedInputsTest(InputHarness):
+    async def test_no_supported_one_shot_decision_is_passive_even_for_a_form_client(self):
+        record = await self.start()
+        request = await self.request(record, 70, availableDecisions=["acceptForSession"])
+        pending, (detail,) = await self.poll(record, passive=True)
+        self.assertEqual(detail["pending_request_id"], request["id"])
+        self.assertIn("codex_requests", pending["statusMessage"])
+        prompt = await self.tasks.review_begin(request["id"], form=True)
+        self.assertEqual(prompt["resultType"], "complete")
+        self.assertNotIn("inputRequests", prompt)
+        self.assertEqual(self.frames(), [])
+
+    async def test_denial_only_fallback_has_only_live_native_choices(self):
+        record = await self.start()
+        await self.request(record, 72, availableDecisions=["decline"])
+        with patch("codex_local_mcp.mcp_presentation.RESULT_BUDGET", 1):
+            poll, (detail,) = await self.poll(record)
+            form = poll["inputRequests"][detail["input_key"]]["params"]
+            self.assertEqual(form["requestedSchema"]["properties"]["decision"]["enum"], ["decline"])
+            await self.tasks.update(record["id"], {detail["input_key"]: DENY}, form=True)
+        self.assertEqual(self.frames(), [{"id": 72, "result": {"decision": "decline"}}])
+
+    async def test_inflight_answer_has_no_round_and_preserves_the_writers_claim(self):
+        record = await self.start("approval", count=1)
+        _, (request,) = await self.poll(record)
+        key = request["input_key"]
+        # A concurrent poll from a different client cannot revoke an issued form.
+        await self.poll(record, form=False)
+        entered, respond = asyncio.Event(), self.service.backend.respond
+
+        async def waiting(*args, **kwargs):
+            entered.set()
+            await respond(*args, **kwargs)
+
+        with patch.object(self.service.backend, "respond", waiting):
+            async with self.service.backend.write_lock:
+                responding = asyncio.create_task(self.tasks.update(record["id"], {key: DENY}, form=True))
+                await asyncio.wait_for(entered.wait(), 5)
+                _, (passive,) = await self.poll(record, passive=True)
+                self.assertEqual(passive["pending_request_id"], request["id"])
+                self.assertEqual(passive["status"], "answering")
+                self.assertNotIn("input_key", passive)
+                self.assertIn("in progress", passive["next_step"])
+                await self.refused(record, {key: ACCEPT})
+                self.assertEqual(self.frames(), [])
+            await asyncio.wait_for(responding, 5)
+        await self.until(record["bridge_task_id"], ("completed",))
+        self.assertEqual([row["result"] for row in self.frames()], [{"decision": "decline"}])
+
+    async def test_full_passive_page_cannot_hide_later_direct_or_descendant_forms(self):
+        record = await self.start("native_question", count=1)
+        question, = self.service.requests(record["bridge_task_id"])
+        child = self.service.task(question["task_id"])
+        for rpc_id in range(100, 133):
+            await self.service.on_message({"id": rpc_id, "method": "item/tool/call", "params": {
+                "threadId": record["thread_id"], "turnId": record["turn_id"], "tool": "ask_parent",
+                "callId": f"parent-{rpc_id}", "arguments": {"question": "Which test?"}}})
+        a = await self.request(record, 201)
+        b = await self.request(child, 202)
+        pending, details = await self.poll(record)
+        self.assertEqual(len(details), 32)
+        self.assertIn("Page through codex_requests", pending["statusMessage"])
+        active = {d["id"]: d["input_key"] for d in details if "input_key" in d}
+        self.assertEqual(set(active), {a["id"], b["id"]})
+        self.assertEqual(set(active.values()), set(pending["inputRequests"]))
+        self.assertIn(question["id"], [d["pending_request_id"] for d in details])
+        await self.tasks.update(record["id"], {key: DENY for key in pending["inputRequests"]}, form=True)
+        self.assertEqual([f["id"] for f in self.frames()], [201, 202])
+        pending, details = await self.poll(record, passive=True)
+        self.assertEqual(len(details), 32)
+        self.assertTrue(all(d["kind"] == "parent_question" and "input_key" not in d for d in details))
+        self.assertIn("codex_respond", pending["statusMessage"])
+
+    async def test_real_consumer_fake_requests_and_responses_match_both_native_pins(self):
+        try:
+            import jsonschema
+        except ImportError:
+            self.skipTest("Optional development dependency: jsonschema")
+        from codex_local_mcp.contract import CODEX_TESTED_VERSIONS
+        from scripts.check_protocol import LOCAL_SCHEMAS, pinned_schema, schema_fixture, wire_shapes
+
+        record = await self.start("native_mixed", count=2)
+        pending, (child, parent) = await self.poll(record)
+        self.assertEqual((child["kind"], parent["kind"]), ("command_approval", "parent_question"))
+        self.assertEqual(list(pending["inputRequests"]), [child["input_key"]])
+        self.assertNotIn("input_key", parent)
+        await self.tasks.update(record["id"], {child["input_key"]: DENY}, form=True)
+        _, (remaining,) = await self.poll(record, passive=True)
+        self.assertEqual(remaining["id"], parent["id"])
+        await dispatch(self.service, "codex_respond", {"pending_request_id": parent["id"],
+                                                       "response": {"text": "Local fixture"}})
+        await self.until(record["bridge_task_id"], ("completed",))
+        record = await self.start("turnless", name="turnless", count=1)
+        _, (detail,) = await self.poll(record, passive=True)
+        await dispatch(self.service, "codex_respond", {"pending_request_id": detail["id"],
+                                                       "response": {"action": "decline", "content": None}})
+        await self.until(record["bridge_task_id"], ("completed",))
+        # Capture exactly the fake server requests and their real replies.
+        frames = [f for f in self.service.backend.frames if "id" in f["message"] and
+                  (f["direction"] == "inbound") == ("method" in f["message"])]
+        self.assertEqual(len(frames), 6)
+        for pin in CODEX_TESTED_VERSIONS:
+            path = Path(__file__).with_name("fixtures") / schema_fixture(pin)
+            schema = json.loads(path.read_text(encoding="utf-8"))
+            for key, msg in wire_shapes({"messages": frames}):
+                with self.subTest(pin=pin, key=key):
+                    jsonschema.Draft7Validator(pinned_schema(schema, key), registry=LOCAL_SCHEMAS).validate(msg)
+
     async def test_expired_form_is_ignored_in_a_mixed_batch_and_reissued_for_its_live_owner(self):
         record = await self.start()
         first, second = [await self.request(record, i) for i in (51, 52)]
@@ -529,8 +641,7 @@ class MixedInputsTest(InputHarness):
         record = await self.start("native_children", count=1)
         spent = {f"{i:032x}": {"consumed": True, "request_id": f"old-{i}"} for i in range(INPUT_HISTORY_LIMIT)}
         self.save_inputs(record, spent)
-        pending, (detail,) = await self.poll(record)
-        self.assertEqual(pending["inputRequests"], {})
+        pending, (detail,) = await self.poll(record, passive=True)
         self.assertIn("codex_requests", pending["statusMessage"])
         self.assertIn("history", detail["next_step"])
         self.assertNotIn("input_key", detail)

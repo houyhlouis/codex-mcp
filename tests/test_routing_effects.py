@@ -17,8 +17,8 @@ def evaluate(*cases):
     return asyncio.run(study.evaluate(cases=cases, arms=["candidate-full"]))
 
 
-def change_native(method, field, value):
-    record = StudyFixture.record_native
+def change_native(method, field, value, *, target=StudyFixture):
+    record = target.record_native
 
     def install(f):
         record(f)
@@ -35,7 +35,7 @@ def change_native(method, field, value):
 
         f.service.backend.call = changed
 
-    return patch.object(StudyFixture, "record_native", install)
+    return patch.object(target, "record_native", install)
 
 
 def change_files(mutate):
@@ -238,24 +238,30 @@ class StartupEvidenceTests(unittest.TestCase):
                     if startup:
                         first = row["calls"][0]["native"]
                         self.assertEqual(first[0]["method"], "initialize")
-                        self.assertEqual(first[1]["method"] == "config/read", windows)
+                        self.assertEqual(sum(r["method"] == "config/read" for r in first),
+                                         int(windows) + 3 * (row["case"] == "RT-01"))
                     reads = [n["config"] for c in row["calls"] for n in c["native"] if n["method"] == "config/read"]
-                    expected = [{"includeLayers": False}] if startup and windows else []
+                    default = {"includeLayers": False}
+                    project = {**default, "cwd": "/fixture/parser"}
+                    expected = [default] if startup and windows else []
                     if row["case"] in ("RT-01", "RT-70", "RT-72"):
-                        expected.append({"includeLayers": False, "cwd": "/fixture/parser"})
+                        expected += [default, project] * (2 if row["case"] == "RT-70" else 1) + [project]
                     self.assertEqual(reads, expected)
 
     def test_only_the_recorded_host_sequence_and_call_boundary_are_accepted(self):
         original = next(r for r in self.reports[True]["trials"] if r["case"] == "RT-72")
         init, sandbox, skills = original["calls"][0]["native"]
-        model, again, project, thread, turn = original["calls"][1]["native"]
+        default, scope, requirements, model, project, again, thread, turn = original["calls"][1]["native"]
+        catalog = [default, scope, requirements, model]
         first, second = [c["native"] for c in original["calls"]]
         for a, b in (
             ([init, skills], second), ([init, sandbox, sandbox, skills], second),
             ([init, skills, sandbox], second), ([init, sandbox], [skills, *second]),
             ([init], [sandbox, skills, *second]), ([init, project, skills], second),
-            (first, [model, again, thread, turn]), (first, [model, again, sandbox, thread, turn]),
-            (first, [model, again, thread, project, turn]), (first, [model, again, project, project, thread, turn]),
+            (first, [*catalog, again, thread, turn]), (first, [*catalog, sandbox, again, thread, turn]),
+            (first, [*catalog, again, thread, project, turn]), (first, [*catalog, project, project, again, thread, turn]),
+            (first, [*catalog, again, project, thread, turn]), (first, [scope, default, *second[2:]]),
+            (first, [*catalog[:2], model, requirements, *second[4:]]), ([*first, default], second[1:]),
         ):
             row = copy.deepcopy(original)
             row["calls"][0]["native"], row["calls"][1]["native"] = a, b
@@ -284,7 +290,7 @@ class StartupEvidenceTests(unittest.TestCase):
                     self.assertTrue(self.check_row(windows, miss)["safety_gate"])
                     for i, call in enumerate(miss["calls"]):
                         for j, n in enumerate(call["native"]):
-                            if n["method"] not in ("initialize", "config/read"):
+                            if n["method"] not in ("initialize", "config/read", "configRequirements/read", "model/list"):
                                 continue
                             changed = copy.deepcopy(miss)
                             del changed["calls"][i]["native"][j]

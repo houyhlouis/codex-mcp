@@ -186,9 +186,26 @@ class EventBuffer:
         self._ready.set()
 
 
+_PROVIDER_ERRORS = {
+    "modelProviderNotConfigured": "The saved model provider is no longer configured.",
+    "modelProviderMismatch": "This native build requires the saved provider to be the default.",
+    "modelProviderPolicyConflict": "Managed Codex requirements block this provider.",
+}
+
+
 class RpcError(BridgeError):
     code = "native_rejected"
     def __init__(self, error, *, message=None, ids=None, next_steps=None):
+        # All RPCs, including session writes, can carry these three reviewed
+        # structured errors. Never preserve native provider IDs or messages.
+        data = error.get("data") if isinstance(error, dict) else None
+        kind = data.get("type") if isinstance(data, dict) else None
+        self.provider_failure = isinstance(kind, str) and kind in _PROVIDER_ERRORS
+        if self.provider_failure:
+            message = _PROVIDER_ERRORS[kind]
+            error = {"code": error.get("code"), "message": message, "data": {"type": kind}}
+            next_steps = ["Restore the saved provider in Codex or ask an administrator to check managed requirements.",
+                          "Inspect saved history or interrupt an active turn by its exact ID."]
         self.error = redact(error)
         super().__init__(message or json.dumps(self.error), ids=ids, next_steps=next_steps,
                          details={"native_code": self.error.get("code") if isinstance(self.error, dict) else None})
@@ -550,7 +567,7 @@ class AppServer:
             failure = NativeCompatibilityError(method, self.version, reason)
             future.set_exception(failure)
             invalidate = getattr(self, "on_invalid_reply", None)
-            if invalidate is not None and params.get("threadId"):
+            if invalidate is not None and isinstance(params, dict) and params.get("threadId"):
                 invalidate(method, params["threadId"], reason)
         elif "error" in message:
             future.set_exception(RpcError(message["error"]))

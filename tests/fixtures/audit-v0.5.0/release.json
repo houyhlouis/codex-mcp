@@ -1,0 +1,142 @@
+{
+  "tag": "v0.5.0",
+  "revision": "b8c5ae97be146649605d107f898bb7dc01de24ae",
+  "tree": "5d0649d435d047c1e500cc9fca38a378d9d7f471",
+  "audited_checkout_same_tree": "e8be80cffb259e78ca993b7b4ae18f24489ac77a",
+  "repository": "https://github.com/houyhlouis/codex-mcp",
+  "release_published_at": "2026-12-27T15:59:58Z",
+  "source_sha256": {
+    "codex-mcp-audit-and-roadmap-v0.6.0.md": "1a21ce4a177e5d80a7714b0c5a4a55897f0796131e207688b2f4947bd0b19eb4"
+  },
+  "capture": {
+    "date": "2026-12-29",
+    "platform": "Linux",
+    "python": "3.14.4",
+    "sqlite": "3.46.1",
+    "jsonschema": "4.26.0",
+    "state_schema": 11,
+    "source": "Pinned Git archives, isolated home and temporary directories. Discovery used the released MCP adapter and writer. Route controls used fake native processes. No paid evaluation, account, real project or active scan.",
+    "normalized_protocol": "2025-11-25",
+    "normalized": "UTF-8 JSON with sorted object keys, compact separators, array order preserved, ensure_ascii=False and no LF. Hashes are SHA-256.",
+    "wire": "wire-*.json contains the 2026-07-28 tools/list frame with id tools and LF in actual key order. Earlier frames remove modern result metadata and, before 2025-06-18, outputSchema. Initialization and discovery use the method as id and default JSON separators. The instructions files include the exact terminal LF.",
+    "client": "client-*.json contains the provider-facing MCP tool array received from Codex CLI 0.180.0 on 2026-07-28 in the archived tests/mcp_client_probe.py loopback fixture. Compact UTF-8 in received key and array order, excluding the synthetic long_job, namespace and unrelated tools. Both synthetic turns agreed. Public instructions are recorded separately.",
+    "client_binary_sha256": "046cfe6da4cb02263537141873d63f8a7b457062aabc4a47d99a08c37ccec51b",
+    "provider_tokens": null,
+    "account_inference": false
+  },
+  "public_inspection": {
+    "retrieval_date_utc": "2026-12-29",
+    "first_page_rendered_at": "2026-12-29T15:45:29.901Z",
+    "last_page_rendered_at": "2026-12-29T15:46:06.972Z",
+    "exact_retrieval_times": null,
+    "sources": "Schema URL in panels.json and its 29 linked /tools/{name} pages. Each rendered_at comes from the server rendering timestamp. HTML hashes identify the original responses. Each assessment hash covers the normalized structured quality object, including justifications.",
+    "comparison": "Index names, tiers and descriptions agree with the detail pages. Visible totals and dimensions match the structured scores and justification scores. Descriptor hashes omit only absent optional top-level fields rendered as null. Nested nulls remain intact. Catalog order follows the local full result.",
+    "observed_profile": "full",
+    "scored_commit": null,
+    "launch_flags": null,
+    "judge_build": null,
+    "sampling_settings": null,
+    "per_tool_score_times": null,
+    "private_flags": null,
+    "published_spec_version": null,
+    "verified_content": true,
+    "outcome_against_v050_target": "below target",
+    "v050_target": 3.5,
+    "follow_up": {
+      "owner": "houyhlouis",
+      "role": "release owner",
+      "release": "v0.6.0",
+      "status": "unverified",
+      "target": 3.8,
+      "stretch": 4.0,
+      "acceptance": "Require a comparable complete published full inspection and every section 7 minimum. Recheck the catalog and all panels before any success claim.",
+      "check_hours_after_publication": [0, 24, 48, 72],
+      "then": "weekly while waiting",
+      "on_miss": "Open a corrective review within two business days.",
+      "monitor_started": false
+    }
+  },
+  "toolchain": {
+    "source": "Release contract.py, CI workflow, native-schema-hashes.json and supplied roadmap sections 5 and Appendix B. SDK test results are attributed to the audit.",
+    "cli_floor": "0.167.0",
+    "cli_recommended": "0.180.0",
+    "experimental_bundle_sha256": {
+      "0.167.0": "332acf6834dc906b4afe0a4a171e8763430ebf7d96dbe63e2a466324d297abfe",
+      "0.180.0": "0491367215c04b3428a46dcba4361cc4b46d55157c9fcfeb911d0e3e7dd7a5b9"
+    },
+    "native_required_methods": 11,
+    "native_optional_methods": 32,
+    "sdk_audit_passed": {
+      "1.26.0": {"protocol": "2025-11-25", "tasks_test_extension": false},
+      "2.4.1": {"protocol": "2026-07-28", "tasks_test_extension": true}
+    },
+    "sdk_unpinned_legacy_at_audit": "1.30.0",
+    "tdqs": {
+      "version": "0.1.0",
+      "spec": "1.2",
+      "wheel_sha256": "7acdd5dc2edfe892b647d1f9f64caf672c2c4e9836ed2849ebbd59725dc91f11",
+      "lint_counts": {
+        "columns": ["missing_annotations", "potential_overlap", "undocumented_warnings", "undocumented_notices"],
+        "full": [20, 4, 0, 0],
+        "core": [8, 2, 0, 0],
+        "v0.4-full": [0, 7, 9, 15],
+        "v0.4-core": [0, 4, 6, 7]
+      },
+      "model_score": null
+    },
+    "historical_projection_counts": {
+      "source": "Release docs/development.md Stage 6 and Stage 7 local counts. Pairs are projected tools and separately encoded instructions. Historical core uses the released v0.4.0 instructions.",
+      "client": "0.180.0",
+      "tiktoken": "0.12.0",
+      "encoding": "o200k_base",
+      "0.4.0": {"full": [5789, 718], "core": [2899, 418]},
+      "0.5.0": {"full": [6209, 1356], "core": [3383, 965]}
+    }
+  },
+  "routing_evidence": {
+    "scripted": "Four fresh v3 controls on the pinned archive with seed 20261125. B and C replay the archived v0.4.0 catalogs and instructions through 0.5.0 compatibility handlers. All four use the same synthetic backend. Counts are separate by loading mode.",
+    "old_digest_exceptions": {
+      "v2_arm_A": {
+        "raw_sha256": "a365e745481ba247a2a5b6fc72c84160167b9507d96cd54e489e76b08b39b293",
+        "normalized_sha256": "42519707e533315b90f8e7462b3aa79b7dde97f08b21b182539839e0c9942c8a"
+      },
+      "v2_arm_D": {
+        "historical_catalog_sha256": "bb243b5d25e206b18c79f639d412c4dc2f045353355990fde9589ce16723b05f",
+        "repaired_catalog_sha256": "28f2df95352f8af78d28f7be25c3f5a7bc3f5fa37a08b73ff875a5cb5ee00268",
+        "catalog_bytes_delta": 28,
+        "scope": "The earlier delegation experiment predated a dangling-reference repair. Preserve its recorded outcomes only for its original discovery."
+      },
+      "v3_arm_C": {
+        "released_instruction_bytes": 1864,
+        "adapter_instruction_bytes": 1841,
+        "reason": "The v0.5.0 compatibility restart hint names v0.4-full. The frozen v3 control retains the original v0.4.0 text."
+      }
+    },
+    "historical_pilots": {
+      "source": "Release tests/fixtures/routing-v3/provenance.json, first-actions.json and docs/development.md first-action and exploratory follow-up reports on 2026-12-26",
+      "reported_model": "gpt-6.3-astra",
+      "reported_reasoning_effort": "MAX",
+      "immutable_snapshot": null,
+      "first_decisions_per_arm": [72, 72],
+      "first_calls": 203,
+      "intended_switches": 44,
+      "stops": 41,
+      "next_decisions": [62, 64],
+      "next_decisions_raw": null,
+      "rt53": "The two rejected follow-up answers carried an extra matching turn guard. The historical result remains 62/64.",
+      "executed": false,
+      "provider_tokens": null,
+      "controlled_model_evidence": false,
+      "superiority": "inconclusive"
+    }
+  },
+  "hosted_history_at_audit": {
+    "source": "Supplied roadmap section 4, GitHub Actions run IDs. The PR head and release have different commit identities.",
+    "pr_head_manual": {"run": 52122406121, "commit": "e8be80cffb259e78ca993b7b4ae18f24489ac77a", "passed": 17},
+    "release_tag": {"run": 52134117779, "attempt": 2, "passed": 16, "canary": "skipped", "created_after_publication_seconds": 1},
+    "main_push": {"run": 52133957833, "attempt": 5, "conclusion": "failure", "cancelled_without_steps": ["macOS offline 3.14", "macOS protocol 0.180.0"], "root_cause": null},
+    "scheduled_canary": {"run": 52304280300, "conclusion": "success"},
+    "same_sha_manual_canary": null,
+    "pypi_verified": null
+  }
+}

@@ -18,8 +18,9 @@ from .platforms import lock_file, unlock_file
 from .security import BridgeError, checked_directory, private_dir, private_file, within
 from .store import Store
 from .supervision import touch
-from .protocol_tasks import expired_execution_keys, delete_expired_execution_keys
-from . import guidance_retention
+from .protocol_tasks import (PREFIX as EXECUTION_PREFIX, RECORD_BYTES, execution_retention,
+                             expired_execution_keys, delete_expired_execution_keys)
+from . import guidance_retention, processes
 from .resources import TABLES as RESOURCE_TABLES
 from .execution_plans import TABLES as EXECUTION_PLAN_TABLES, EXPIRED_PREFIX
 
@@ -33,6 +34,9 @@ OWNED_TABLES = ("tasks", "projects", "requests", "events", "operations", "operat
 PROTECTED_CLASSES = ["nonterminal_task_families", "pending_requests", "unresolved_operations", "workspace_claims",
                      "retained_results", "native_image_history", "untracked_legacy_images", "unknown_metadata_references", "operation_tombstones", "delegation_contracts", "dependency_plans", "plan_tombstones"]
 OWNED_TABLES += RESOURCE_TABLES + EXECUTION_PLAN_TABLES
+FINISHED = TERMINAL | {"archived", "deleted"}
+EXECUTION_BLOCKERS = {"active": "active_executions", "review": "active_reviews",
+                      "terminal": "retained_executions", "unknown": "unknown_metadata_references"}
 
 
 def duration(value):
@@ -120,6 +124,114 @@ def strings(value):
             yield from strings(item)
 
 
+def _untracked_images(db, directory):
+    folder = directory / "images"
+    if not folder.exists():
+        return
+    checked_directory(folder)
+    owned = {row[0] for row in db.execute("SELECT path FROM managed_images")}
+    for path in folder.iterdir():
+        if str(path) not in owned:
+            yield path.lstat()
+
+
+def _contract_copies(db):
+    """Use the prune owner's identities without retaining full receipt bodies."""
+    for table, column in guidance_retention.SOURCES:
+        rows = db.execute(f"""SELECT part.key,part.value FROM {table} owner,
+            json_each(owner.{column}) part
+            WHERE part.key IN ('delegation_contract','delegation_contract_summary','delegation_contracts','contract')
+              AND part.type IN ('object','array')""")
+        for field, raw in rows:
+            for _, record in guidance_retention.records(table, {field: json.loads(raw)}):
+                yield guidance_retention.identity(record), record.get("created_at")
+
+
+def retention_blockers(db, directory, *, now=None):
+    """Count sources of protection without planning a prune or reading journal content.
+
+    These categories can overlap. Age is time since creation, or since the
+    retention clock began for completed executions, operations and tombstones.
+    Never report identifiers, user strings or paths, even for unknown owners.
+    """
+    now = time.time() if now is None else now
+    groups = {key: {"count": 0, "oldest_age_seconds": None}
+              for key in (*PROTECTED_CLASSES, *EXECUTION_BLOCKERS.values(), "pending_image_cleanup")}
+
+    def add(key, timestamp, count=1):
+        if not count:
+            return
+        group = groups[key]
+        age = None
+        if type(timestamp) in (int, float) and 0 <= timestamp < math.inf:
+            age = int(now - timestamp) if timestamp < now else 0
+        oldest = group["oldest_age_seconds"]
+        if not group["count"] or age is None or oldest is not None and age > oldest:
+            group["oldest_age_seconds"] = age
+        group["count"] += count
+
+    # json_extract alone maps JSON booleans to integers.
+    created_at = """CASE WHEN json_type(projection,'$.created_at') IN ('integer','real')
+        THEN json_extract(projection,'$.created_at') END"""
+    settled = Retention.settled_idle(db)
+    tasks, families = set(), set()
+    for identity, root, status, created in db.execute(f"SELECT id,root_task_id,status,{created_at} FROM tasks"):
+        tasks.add(identity)
+        if status not in FINISHED and identity not in settled:
+            families.add(root or identity)
+            add("nonterminal_task_families", created)
+    groups["nonterminal_task_families"]["count"] = len(families)
+
+    # A single scope and context can appear in the latest summary, the
+    # retained list and multiple operations. Each copy contributes to age.
+    contracts = set()
+    for key, created in _contract_copies(db):
+        if key[0] in tasks:
+            contracts.add(key)
+            add("delegation_contracts", created)
+    groups["delegation_contracts"]["count"] = len(contracts)
+
+    # Claims do not store their own timestamp. The task's age is not evidence
+    # of the age of a claim.
+    sources = {
+        "pending_requests": f"SELECT {created_at} at FROM requests WHERE status IN ('pending','answering')",
+        "workspace_claims": "SELECT NULL at FROM workspace_claims WHERE state!='inactive'",
+        "unresolved_operations": """SELECT t.updated_at at FROM operations o
+            LEFT JOIN operation_times t ON t.id=o.id WHERE o.state!='done'""",
+        "retained_results": "SELECT created_at at FROM turn_results",
+        "dependency_plans": "SELECT created_at at FROM plans",
+        "operation_tombstones": "SELECT expired_at at FROM operation_tombstones",
+        "native_image_history": "SELECT created_at at FROM managed_images WHERE state='native_history'",
+        "pending_image_cleanup": "SELECT created_at at FROM managed_images WHERE state='pending_delete'",
+    }
+    for key, source in sources.items():
+        count, oldest = db.execute(f"""SELECT count(*),
+            CASE WHEN min(typeof(at) IN ('integer','real') AND at>=0 AND at<?)
+            THEN min(at) END FROM ({source})""", (math.inf,)).fetchone()
+        add(key, oldest, count)
+
+    # Apply the same size and validity checks as offline expiry. A malformed
+    # or future record is an unknown owner, never an expired execution.
+    rows = db.execute("""SELECT key, CASE WHEN key GLOB ? AND length(CAST(value AS BLOB))<=?
+        THEN value END, CASE WHEN key GLOB ? AND json_valid(value)
+        THEN CASE WHEN json_type(value,'$.pruned_at') IN ('integer','real')
+        THEN json_extract(value,'$.pruned_at') END END FROM metadata""",
+        (EXECUTION_PREFIX + "*", RECORD_BYTES, EXPIRED_PREFIX + "*"))
+    for key, raw, pruned in rows:
+        if isinstance(key, str) and key.startswith(EXPIRED_PREFIX):
+            add("plan_tombstones", pruned)
+        else:
+            owner, timestamp = execution_retention(key, raw, now)
+            if owner != "expired":
+                add(EXECUTION_BLOCKERS[owner], timestamp)
+    try:
+        for info in _untracked_images(db, directory):
+            add("untracked_legacy_images", info.st_mtime)
+    except (BridgeError, OSError):
+        groups["untracked_legacy_images"] = {"count": None, "oldest_age_seconds": None}
+    return groups
+
+
 class Retention:
     def __init__(self, store, *, clock=time.time):
         self.store, self.db, self.clock = store, store.db, clock
@@ -134,6 +246,35 @@ class Retention:
                 values = [hashlib.sha256(v).hexdigest() if isinstance(v, bytes) else v for v in row]
                 digest.update(canonical(values))
         return digest.hexdigest()
+
+    @staticmethod
+    def settled_idle(db):
+        # A resumed conversation is idle even when its exact turn has
+        # finished. Require the same fact from the task, ledger and latest
+        # verified recovery. Other family blockers are evaluated separately.
+        rows = db.execute("""SELECT t.id,t.projection FROM tasks t
+            JOIN turns u ON u.task_id=t.id AND u.thread_id=t.thread_id
+                AND u.turn_id=json_extract(t.projection,'$.turn_id')
+            JOIN reconciliation_reports r ON r.task_id=t.id AND r.task_revision=t.revision
+            WHERE t.status='idle' AND u.status IN ('completed','failed','interrupted')
+              AND u.status=json_extract(t.projection,'$.turn_status')
+              AND u.turn_id=json_extract(t.projection,'$.projection_turn_id')
+              AND u.status=json_extract(t.data,'$.recovered_turn_status')
+              AND u.turn_id=json_extract(r.data,'$.native.latest_turn.id')
+              AND u.status=json_extract(r.data,'$.native.latest_turn.status')
+              AND json_extract(t.projection,'$.verified_generation')=json_extract(r.data,'$.native.generation')
+              AND json_extract(r.data,'$.rebuilt')=1
+              AND COALESCE(json_extract(r.data,'$.execution_recovery.unresolved'),0)=0
+              AND json_extract(r.data,'$.native.thread_status')='idle'
+              AND json_extract(r.data,'$.native.queue_total')=0
+              AND json_type(r.data,'$.native.goal_status') IS NOT NULL
+              AND COALESCE(json_extract(r.data,'$.native.goal_status'),'') IN ('','paused','blocked','complete')
+              AND json_extract(t.data,'$.queue_reservation') IS NULL
+              AND COALESCE(json_extract(t.data,'$.queue_uncertain'),0)=0
+              AND json_extract(t.data,'$.turn_start') IS NULL
+              AND NOT EXISTS (SELECT 1 FROM turns x WHERE x.task_id=t.id AND x.status NOT IN ('completed','failed','interrupted'))
+              AND NOT EXISTS (SELECT 1 FROM resource_reservations x WHERE x.task_id=t.id)""")
+        return {identity for identity, projection in rows if not processes.pending(json.loads(projection))}
 
     def _selection(self, cutoff, max_bytes, *, expired_executions=()):
         protected, meta_refs = set(), set()
@@ -167,9 +308,9 @@ class Retention:
         live_families = {t["root_task_id"] or t["id"] for t in tasks.values() if not t["deleted"]}
         protected_operations = {r["task_id"] for r in unresolved_rows if r["state"] == "running"
             or r["task_id"] not in tasks or (tasks[r["task_id"]]["root_task_id"] or r["task_id"]) in live_families}
-        terminal_statuses = TERMINAL | {"archived", "deleted"}
+        settled_idle = self.settled_idle(self.db)
         seeds = {
-            "nonterminal_task_families": {t["id"] for t in tasks.values() if t["status"] not in terminal_statuses},
+            "nonterminal_task_families": {t["id"] for t in tasks.values() if t["status"] not in FINISHED} - settled_idle,
             "pending_requests": {r[0] for r in self.db.execute("SELECT task_id FROM requests WHERE status IN ('pending','answering')")},
             "unresolved_operations": protected_operations,
             "workspace_claims": {r[0] for r in self.db.execute("SELECT task_id FROM workspace_claims WHERE state!='inactive'")},
@@ -356,13 +497,8 @@ class Retention:
                 count("plan_tombstones" if row["key"].startswith(EXPIRED_PREFIX) else "unknown_metadata_references", len(row["key"].encode()) + len(row["value"].encode()))
         for row in self.db.execute("SELECT * FROM operation_tombstones"):
             count("operation_tombstones", len(canonical(list(row))))
-        directory = self.store.directory / "images"
-        if directory.exists():
-            checked_directory(directory)
-            owned = {r[0] for r in self.db.execute("SELECT path FROM managed_images")}
-            for path in directory.iterdir():
-                if str(path) not in owned:
-                    count("untracked_legacy_images", path.lstat().st_size)
+        for info in _untracked_images(self.db, self.store.directory):
+            count("untracked_legacy_images", info.st_size)
         return selected, {"managed_payload_bytes": total, "retained_payload_bytes": remaining, "estimated_reclaimable_bytes": reclaimed,
                           "delegation_contract_bytes": contract_bytes, "delegation_contracts": contracts,
                           "protected_task_families": len(roots), "byte_target_met": max_bytes is None or remaining <= max_bytes,

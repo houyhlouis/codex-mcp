@@ -3,7 +3,7 @@
 import json
 
 from . import forms
-from .authority import command_approval_limitation
+from .authority import command_approval_limitation, destination_notice
 from .tools import RESULT_BUDGET, encoded_size
 from .catalog_routes import ToolNames, available, example
 from .security import FULL_PROFILE_RESTART
@@ -15,71 +15,41 @@ def _instructions(profile):
     def call(operation, selector=None, **fields):
         return example("codex_" + operation, selector, profile=profile, **fields)
 
-    text = f"""{names["status"]} reports sign-in and compatibility. Account limits via {call("status", "limits")}.
-Models, efforts, tiers and defaults via {call("options", "models")}. Follow nextCursor. Visibility does not guarantee access.
-Before starting, check {call("options", "skills", project_id="P")}. Use exact enabled_skills names.
-Check direct input, collaboration and permissions via {call("options", "capabilities", task_id="T")}.
-{names["start"]} needs a {names["projects"]} id or existing absolute workdir. Use access="read" to inspect (default write).
-Save {names["list"]} tasks[].id as task_id. Follow next_cursor unchanged with the same source and filters until null.
-thread_id is native. taskId polls one MCP execution.
-Where supported, currentAccountOnly filters native listings without proving identity. Restart scans after account changes.
+    text = f"""Check {names["status"]}, {names["options"]} and {names["projects"]}. Use access="read" to inspect.
+{call("start", project_id="P", prompt="Inspect", operation_id="K", access="read", approval_mode="ask")}
+Use bridge id or {names["list"]} tasks[].id as task_id. thread_id is native. taskId polls one MCP execution.
+Use --task-mode acknowledgment when you must answer ask_parent yourself.
 Use a fresh operation_id for each keyed change. Reuse only with identical arguments.
-If delivery is uncertain, check task and events. Never replay blindly.
-requires_new_operation_id needs a fresh decision and key.
-
-Check workspace claims via {call("get", "compact", task_id="T")}. Page inbox, children and claims separately.
-Check truncated_fields. Current diff and reported files via {call("evidence", "diff", task_id="T")}.
-Agent claims, observed commands and gaps via {call("evidence", "result", task_id="T", turn_id="U1")}.
-Keep result_id and the original turn_id to pin an immutable revision. Follow result.next_offset in records to null.
-{call("evidence", "artifact", task_id="T", artifact_id="A1")} uses artifact.next_offset in bytes. Decode each base64 page separately.
-Poll {call("events", "outcome", task_ids=["T"], wait_seconds=25)}. Verify turn_status.
-Transient progress_message and acknowledgements prove neither completion nor approval.
-Reuse cursors unchanged per task and scope. Global scans use tasks_cursor=tasks_next_cursor.
-Replay via {call("events", "default", task_id="T", after=40, wait_seconds=25)}.
-Hold after and event_seq through next_event_offset until fragment_complete. Drain has_more.
+If uncertain check {names["get"]} and {names["events"]}. Never replay blindly.
 After restart use {names["resume"]} and inspect {names["history"]} before more work.
 
-Read {call("history", "turns", task_id="T")}. For items use the native id as turn_id.
-Pass returned items_read (also for null metadata), metadata.next, read (deferred output), after (past this item) or images[].read unchanged as {names["history"]} arguments.
-Set cursor=nextCursor unchanged until null, keeping task_id, kind and turn_id. On expiry restart without cursor.
-Join JSON chunks before parsing. Decode image chunks before joining. Verify sha256. Check for omissions and redactions.
+{call("events", "outcome", task_ids=["T"], wait_seconds=25)}
+Reuse cursors unchanged per task and scope. Verify turn_status before claiming completion.
+{call("events", "default", task_id="T", after=40, wait_seconds=25)}
+Hold after and event_seq through next_event_offset until fragment_complete. Drain has_more.
+{call("evidence", "result", task_id="T", turn_id="U1")}
+Pin result_id and turn_id. Follow next_reads. Check for gaps.
 
-When idle use {call("send", "follow_up", task_id="T", prompt="Add tests", operation_id="K1")}.
-Only follow_up takes model, effort and output_schema.
-Read active turn_id just before {names["interrupt"]} or {call("send", "steer", task_id="T", expected_turn_id="U1", prompt="Keep the API", operation_id="K2")}.
-Ask an idle parent with optional guidance via {call("send", "delegate", task_id="T", prompt="Delegate test triage", operation_id="K4", contract={"version": 1, "id": "triage", "ttl_seconds": 600})}.
-Add expected_turn_id for active parents. Delegation may use quota without spawning a child.
-Respect can_accept_direct_input. Check {names["subagents"]}, family_status and child statuses.
-Parent events include child requests by default.
+Check turn_id before {names["interrupt"]} or steering.
+{call("send", "steer", task_id="T", expected_turn_id="U1", prompt="Keep API", operation_id="K2")}
+For an idle parent use {call("send", "delegate", task_id="T", prompt="Delegate tests", operation_id="K4", contract={"version": 1, "id": "triage", "ttl_seconds": 600})}
+Verify via {names["subagents"]}.
 
-Find pending_request_id and kind in {names["requests"]}, {names["events"]} or {names["status"]}.
-Answer parent_question (ask_parent) via {call("respond", pending_request_id="R", response={"text": "Use SQLite."})}.
-Read without prompting via {call("requests", "details", pending_request_id="R", offset=0)}.
-Follow next_offset to null. Verify assembled text with detail_total_chars and detail_sha256.
-Ask a human via {call("prompt_human", pending_request_id="R")} or server.py review REQUEST_ID.
-Never infer approval from silence or timeout. Approvals and user_input need a human or configured approval_relay.
-File acceptance must match the reviewed proposal_hash. Redacted files require a person.
-approve_for_me uses the native sandbox reviewer. approval_relay governs bridge responses separately.
-Forms and delegation contracts cannot grant authority.
+{call("requests", "details", pending_request_id="R", offset=0)}
+Read to null next_offset. Verify detail_total_chars and detail_sha256.
+{call("prompt_human", pending_request_id="R")} or server.py review REQUEST_ID.
+Never infer approval from silence. Redacted files require a person.
+approve_for_me is native. Only a human or configured approval_relay can grant.
+Answer parent_question (ask_parent) via {call("respond", pending_request_id="Q", response={"text": "Use SQLite."})}
 """
     if available("codex_queue", profile):
         return text + f"""
-Queue via {call("queue", "add", task_id="T", prompt="Write release notes", operation_id="K3")}.
-Add may run now. Check queue, task and history before retrying. Queue start uses task settings.
-{names["review"]} may use quota. Findings via {names["evidence"]} view=result.
-Preview without running, saving or granting access via {call("plans", "validate")}.
-Check scope, settings and conflicts. If existing, inspect by plan_id.
-Submit the same spec only when ready, with a fresh operation_id. Submit rechecks and may start paid work immediately.
-Only {names["plans"]} inspect may show nodes[].pending_requests[].handoff_from for ask_parent. Review each listed node's pinned result_ref.
-Share only approved same-project excerpts via {names["respond"]}. Handoffs grant no access or approval.
-Family budgets apply immediately and may overshoot. Goal changes require explicit user instruction.
-Find native threads without registering via {call("list", "native", project_id="P")}.
-After all clients stop, use sessions[].thread_id with {call("import", project_id="P", thread_id="N", operation_id="K5", access="read", approval_mode="ask")}.
-Use {names["organize"]} action=rename with name or action=archive to hide an idle family.
-Restore via {call("organize", "restore", task_id="T", operation_id="K6")}. All three keep history and IDs.
-For {names["revert"]} confirm logical_turn_id as the inclusive before_turn_id.
-Only a verified never-started task uses its own id for {names["delete"]}.
-{names["worktrees"]} never merges or pushes. {names["terminals"]} cannot send shell input.
+{names["queue"]} start uses task settings. Check history before retrying.
+Preview and resolve conflicts before submission.
+{call("plans", "validate")}
+For handoff_from in plan inspect, share only approved same-project excerpts. Handoffs grant no authority.
+{call("list", "native", project_id="P")}
+Restart scans after account changes. Verify all clients stopped before {names["import"]}.
 """
     return text + f"""
 For unavailable work leave the requested operation pending. {FULL_PROFILE_RESTART} Refresh its cached tools.
@@ -93,9 +63,6 @@ CORE_INSTRUCTIONS = _instructions("core")
 def instructions_for(profile):
     from .profiles import ToolProfile
     profile = ToolProfile(profile)
-    if profile.legacy:
-        from . import legacy_catalog
-        return legacy_catalog.instructions_for(profile)
     return CORE_INSTRUCTIONS if profile is ToolProfile.CORE else INSTRUCTIONS
 
 
@@ -105,6 +72,9 @@ def review_notice(req):
         "redaction_count: " + str(req.get("redaction_count", 0))]
     if req.get("review_warning"):
         lines.append(req["review_warning"])
+    destination = destination_notice(req)
+    if destination and destination not in (req.get("review_warning") or ""):
+        lines.append(destination)
     return "\n".join(lines)
 
 
@@ -141,8 +111,12 @@ def _review_schema(req):
         choices.remove("accept")
     if kind in ("command_approval", "file_approval") and params.get("availableDecisions") is not None:
         choices = [x for x in choices if x in params["availableDecisions"]]
+    description = "accept grants this request once; decline denies it; cancel cancels it"
+    if destination := destination_notice(req):
+        description = destination + (" Decline or cancel grants nothing." if "accept" in choices
+                                     else " Acceptance is unavailable.")
     schema = {"type": "object", "properties": {"decision": {"type": "string", "enum": choices,
-        "description": "accept grants this request once; decline denies it; cancel cancels it"}}, "required": ["decision"]}
+        "description": description}}, "required": ["decision"]}
 
     def convert(content):
         decision = content["decision"]

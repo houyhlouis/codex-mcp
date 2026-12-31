@@ -3,6 +3,7 @@
 import json
 import time
 import uuid
+from collections.abc import Mapping
 from functools import wraps
 
 from .catalog_routes import recovery_guidance, step, tool_name
@@ -16,6 +17,8 @@ LIMITS = {"max_turns": 1000000, "max_active_seconds": 31536000, "max_tokens": 10
 SOFT = ("max_active_seconds", "max_tokens", "max_output_bytes")
 TABLES = ("resource_families", "resource_threads", "resource_turns", "resource_reservations", "resource_storage", "resource_interrupts", "resource_totals")
 INTERRUPT_ALERTS = ("failed", "unknown", "skipped")
+QUEUE_TURN_WINDOW = 512
+QUEUE_ATTRIBUTION_GAP = "queued_turn_attribution_inferred"
 
 
 def atomic(function):
@@ -300,6 +303,19 @@ class Resources:
             raise self.error(family, *crossed)
 
     @atomic
+    def recover_reservations(self):
+        """After fencing orphan operations, release only provably unarmed work."""
+        # These states change durably in the writer guard, *before* a native
+        # write is possible. Include orphans already fenced by an older broker.
+        # Keep the operation key and all of its evidence for exact retries.
+        rows = self.db.execute("""SELECT r.id,r.task_id FROM resource_reservations r
+            JOIN operations o ON o.id=r.id AND o.task_id=r.task_id
+            WHERE r.state IN ('goal_admitted','queue_admitted') AND o.state='uncertain' AND o.result IS NULL""").fetchall()
+        for row in rows:
+            self.finish(row["id"], rejected=True)
+            self.changed(row["task_id"])
+
+    @atomic
     def admit(self, key, family, name, args, defaults):
         execution = name in ("codex_start", "codex_send", "codex_review", "codex_compact", "codex_delegate") or name == "codex_queue" and args.get("action") in ("add", "start") or name == "codex_goal" and args.get("action") == "set" and args.get("status", "active") == "active"
         if not execution:
@@ -318,20 +334,87 @@ class Resources:
         goal = name == "codex_goal"
         idle = task_id and self.store.task_head(task_id)["status"] not in ("running", "waiting", "starting", "interrupting")
         turns = int(name in ("codex_start", "codex_review", "codex_compact") or name == "codex_send" and args.get("mode", "follow_up") != "steer" or name == "codex_delegate" and not args.get("expected_turn_id") or name == "codex_queue" and args.get("action") in ("add", "start") or goal and idle)
-        if name == "codex_queue" and args.get("action") == "start":
-            queued = self.db.execute("SELECT id FROM resource_reservations WHERE task_id=? AND state='queued' AND turns>0 AND queue_owner IS NULL AND (? IS NULL OR queue_id=?) ORDER BY rowid LIMIT 1", (task_id, args.get("queued_id"), args.get("queued_id"))).fetchone()
-            if queued:
+        queue_start = name == "codex_queue" and args.get("action") == "start"
+        if queue_start:
+            # Only a budget preflight. The native order is unknown until the
+            # worker holds the family lock. Never lend a slot at admission.
+            available = self.db.execute("""SELECT 1 FROM resource_reservations
+                WHERE task_id=? AND turns>0 AND native_key IS NOT NULL AND queue_owner IS NULL
+                AND (? IS NULL OR queue_id=? OR queue_id IS NULL) LIMIT 1""",
+                (task_id, args.get("queued_id"), args.get("queued_id"))).fetchone()
+            if available:
                 turns = 0
         children = int(name == "codex_delegate")
         for field, used, amount in (("max_turns", usage["turns"] + usage["reserved_turns"], turns),
                                     ("max_children", usage["children"] + usage["reserved_children"], children)):
             if amount and field in budget and used + amount > budget[field]:
                 raise self.error(family, field, used, budget[field])
-        if name == "codex_queue" and args.get("action") == "start" and queued:
-            self.db.execute("UPDATE resource_reservations SET queue_owner=? WHERE id=?", (key, queued["id"]))
+        if queue_start and self.db.execute("""SELECT 1 FROM resource_reservations r JOIN operations o ON o.id=r.id
+                WHERE r.task_id=? AND r.state IN ('queue_admitted','queue_starting') AND o.state='running' LIMIT 1""",
+                (task_id,)).fetchone():
+            raise self.queue_conflict()
+        state = "goal_admitted" if goal else "queue_admitted" if queue_start else "admitted"
         self.db.execute("INSERT INTO resource_reservations(id,family_id,task_id,turns,children,state,budget,turn_id,after_turn_id) VALUES (?,?,?,?,?,?,?,?,?)",
-            (key, family, task_id, turns, children, "goal_admitted" if goal else "admitted",
+            (key, family, task_id, turns, children, state,
              json.dumps(budget) if name == "codex_start" else None, args.get("expected_turn_id"), self.store.task_head(task_id).get("turn_id") if goal else None))
+
+    @staticmethod
+    def queue_conflict():
+        return BridgeError("The pending submission could not be verified. List the queue again and start only "
+            "a still-pending queued_id with a new operation_id", code="state_conflict",
+            next_steps=[f"Use {tool_name('codex_queue')} action=list and inspect {tool_name('codex_get')} before starting more work"])
+
+    @staticmethod
+    def _queue_index(queue):
+        """Keep native order. A repeated ID or client key cannot identify a unique loan."""
+        by_id, by_key = {}, {}
+        for entry in queue:
+            if not isinstance(entry, Mapping):
+                return None
+            queue_id, key = entry.get("id"), entry.get("clientUserMessageId")
+            if (any(not isinstance(value, str) or not value.strip() or "\x00" in value for value in (queue_id, key))
+                    or queue_id in by_id or key in by_key):
+                return None
+            by_id[queue_id], by_key[key] = key, queue_id
+        return by_id, by_key
+
+    def queue_target(self, queue, requested):
+        index = self._queue_index(queue) if queue else None
+        if not index:
+            raise self.queue_conflict()
+        by_id, _ = index
+        queue_id = next(iter(by_id)) if requested is None else requested
+        if queue_id not in by_id:
+            raise self.queue_conflict()
+        return queue_id, by_id[queue_id]
+
+    @atomic
+    def pin_queue_start(self, key, task_id, queue_id, native_key):
+        """Lend only the exact listed submission. An external entry needs a fresh slot."""
+        matches = self.db.execute("""SELECT id,queue_id,native_key,queue_owner FROM resource_reservations
+            WHERE task_id=? AND turns>0 AND (queue_id=? OR native_key=?) LIMIT 2""",
+            (task_id, queue_id, native_key)).fetchall()
+        if not matches:
+            self.require_turn(key, task_id)
+            self.db.execute("UPDATE resource_reservations SET queue_id=?,native_key=?,queue_owner=id WHERE id=?",
+                            (queue_id, native_key, key))
+            return
+        row = matches[0]
+        if (len(matches) != 1 or row["native_key"] != native_key or row["queue_id"] not in (None, queue_id)
+                or row["queue_owner"] is not None):
+            raise self.queue_conflict()
+        self.db.execute("UPDATE resource_reservations SET queue_owner=?,queue_id=? WHERE id=?", (key, queue_id, row["id"]))
+        self.db.execute("UPDATE resource_reservations SET turns=0 WHERE id=?", (key,))
+
+    @atomic
+    def arm_queue_start(self, key, task_id, queue_id, token):
+        # A notification or reconciliation may have overtaken the writer.
+        armed = self.db.execute("""UPDATE resource_reservations SET state='queue_starting'
+            WHERE id=? AND state='queue_admitted' AND EXISTS (SELECT 1 FROM resource_reservations
+                WHERE task_id=? AND turns=1 AND queue_id=? AND token=? AND queue_owner=?)""",
+            (key, task_id, queue_id, token, key))
+        if not armed.rowcount:
+            raise self.queue_conflict()
 
     @atomic
     def bind(self, key, task_id, token=None, native_key=None, after_turn_id=None):
@@ -396,7 +479,12 @@ class Resources:
     def begin(self, task, turn_id, *, source, token=None, reservation_id=None):
         self.register(task)
         row = self.db.execute("SELECT server_started FROM resource_turns WHERE task_id=? AND turn_id=?", (task["id"], turn_id)).fetchone()
-        reservation = self.db.execute("SELECT * FROM resource_reservations WHERE task_id=? AND turns>0 AND (token=? OR id=?) AND (after_turn_id IS NULL OR after_turn_id!=?) ORDER BY (token=?) DESC,rowid LIMIT 1", (task["id"], token or task.get("turn_start"), reservation_id, turn_id, token or task.get("turn_start"))).fetchone()
+        # A turn event does not identify a queued submission. Wait for the
+        # pinned start acknowledgement or a verified queue observation.
+        reservation = self.db.execute("""SELECT * FROM resource_reservations WHERE task_id=? AND turns>0
+            AND (id=? OR (? IS NULL AND token=? AND (native_key IS NULL OR ?)))
+            AND (after_turn_id IS NULL OR after_turn_id!=?) LIMIT 1""",
+            (task["id"], reservation_id, reservation_id, token or task.get("turn_start"), source == "ack", turn_id)).fetchone()
         queued = self.db.execute("SELECT 1 FROM resource_reservations WHERE task_id=? AND turns>0 AND native_key IS NOT NULL LIMIT 1", (task["id"],)).fetchone() if reservation is None and row is None else None
         if reservation is None and row is None and not queued:
             reservation = self.db.execute("""SELECT * FROM resource_reservations WHERE task_id=? AND turns>0
@@ -413,6 +501,13 @@ class Resources:
             self.db.execute("UPDATE resource_turns SET server_started=1 WHERE task_id=? AND turn_id=?", (task["id"], turn_id))
             self.changed(task["id"])
         if reservation:
+            if reservation_id is not None and reservation["native_key"] is not None:
+                # Reconciliation can count distinct observed executions against
+                # the cap, but disappearance alone cannot prove which submission
+                # ran. Only the pinned start ACK binds its token to a turn.
+                self.db.execute("""UPDATE resource_threads SET gaps=json_insert(gaps,'$[#]',?)
+                    WHERE task_id=? AND NOT EXISTS (SELECT 1 FROM json_each(gaps) WHERE value=?)""",
+                    (QUEUE_ATTRIBUTION_GAP, task["id"], QUEUE_ATTRIBUTION_GAP))
             self.db.execute("UPDATE resource_reservations SET turns=0,turn_id=? WHERE id=?", (turn_id, reservation["id"]))
 
     @atomic
@@ -433,26 +528,59 @@ class Resources:
                 (root_id, task_id, nested_id))
         self.changed(task_id)
 
+    def _prior_queue_turns(self, task_id, thread_id, latest):
+        """Observed, uncharged completions before this exact thread's current turn."""
+        head = self.db.execute("SELECT ordinal FROM turns WHERE task_id=? AND thread_id=? AND turn_id=?",
+                               (task_id, thread_id, latest)).fetchone()
+        if not head:
+            return []
+        # Bound the primary-key range itself, including unrelated tasks. A
+        # LIMIT on matching rows alone could scan the entire turn ledger.
+        return self.db.execute("""SELECT t.ordinal,t.turn_id FROM turns t NOT INDEXED
+            CROSS JOIN resource_turns r ON r.task_id=t.task_id AND r.turn_id=t.turn_id
+            WHERE t.ordinal>=? AND t.ordinal<? AND t.task_id=? AND t.thread_id=?
+              AND t.status IN ('completed','interrupted','failed') AND r.server_started=0
+              AND r.started_at IS NOT NULL AND r.ended_at IS NOT NULL
+            ORDER BY t.ordinal""", (head[0] - QUEUE_TURN_WINDOW, head[0], task_id, thread_id)).fetchall()
+
     @atomic
-    def reconcile(self, task_id, turn, *, idle=False, queue=(), goal_active=None):
+    def reconcile(self, task_id, turn, *, idle=False, queue=(), goal_active=None, before_queue=None):
         scope = native_turns.for_task(self.store, task_id)
         if turn and turn.get("rootTurnId") and turn["rootTurnId"] != turn["id"] and scope.foreign(turn["rootTurnId"]):
             self.merge_nested(task_id, turn["rootTurnId"], turn["id"])
         turn = native_turns.root_view(turn, scope)
         if queue or goal_active:
             self.freeze_baseline(task_id)
-        queued = {q["clientUserMessageId"]: q.get("id") for q in queue if isinstance(q.get("clientUserMessageId"), str)}
-        for row in self.db.execute("""SELECT r.*,o.state operation_state,owner.state owner_state
+        index = self._queue_index(queue)
+        if index is None:
+            return  # Inconsistent pages cannot establish which submissions were consumed.
+        by_id, queued = index
+        earlier = None
+        for row in self.db.execute("""SELECT r.*,o.state operation_state,owner.state owner_state,anchor.ordinal
             FROM resource_reservations r LEFT JOIN operations o ON o.id=r.id
             LEFT JOIN operations owner ON owner.id=r.queue_owner
-            WHERE r.task_id=? ORDER BY (r.state LIKE 'goal_%'),r.rowid""", (task_id,)).fetchall():
+            LEFT JOIN turns anchor ON r.native_key IS NOT NULL AND anchor.task_id=r.task_id
+                AND anchor.thread_id=? AND anchor.turn_id=r.after_turn_id
+            WHERE r.task_id=? ORDER BY (r.state LIKE 'goal_%'),anchor.ordinal DESC,r.rowid""",
+            (scope.thread_id, task_id)).fetchall():
             if row["operation_state"] == "running" or row["owner_state"] == "running" and row["turns"]:
                 continue
             goal = row["state"].startswith("goal_")
             if row["state"] == "goal_admitted":
                 continue
-            if row["native_key"] in queued:
-                self.db.execute("UPDATE resource_reservations SET queue_id=? WHERE id=?", (queued[row["native_key"]], row["id"]))
+            queue_id, key = row["queue_id"], row["native_key"]
+            if queue_id is not None and (by_id.get(queue_id, key) != key or queued.get(key, queue_id) != queue_id):
+                continue  # Never retarget an acknowledged ID by client key alone.
+            if key in queued:
+                if queue_id is None:
+                    self.db.execute("UPDATE resource_reservations SET queue_id=? WHERE id=?", (queued[key], row["id"]))
+                if turn and before_queue == turn["id"] and before_queue != row["after_turn_id"] and row["turns"]:
+                    # A submission still listed after an already observed turn
+                    # cannot have started that turn. Never advance the boundary
+                    # on history first seen *after* the queue read.
+                    self.db.execute("""UPDATE resource_reservations SET after_turn_id=? WHERE id=?
+                        AND EXISTS (SELECT 1 FROM turns WHERE task_id=? AND thread_id=? AND turn_id=? AND ordinal>?)""",
+                        (before_queue, row["id"], task_id, scope.thread_id, before_queue, row["ordinal"] or 0))
                 if idle and (turn or {}).get("id") == row["after_turn_id"] and row["queue_owner"]:
                     rejected = self.db.execute("""SELECT 1 FROM operations WHERE id=? AND state!='running'
                         AND json_extract(result,'$.error_data.code') IN ('native_rejected','optional_native_capability_unavailable')
@@ -465,6 +593,16 @@ class Resources:
                 if (row["native_key"] or goal) and observed and observed[0]:
                     if goal and goal_active is False:
                         self.db.execute("DELETE FROM resource_reservations WHERE id=?", (row["id"],))
+                    elif key and row["ordinal"] is not None:
+                        # Several native starts can overtake one reconciliation.
+                        # Visit the newest reservation boundaries first and
+                        # consume each distinct observed successor at most once.
+                        if earlier is None:
+                            earlier = self._prior_queue_turns(task_id, scope.thread_id, turn["id"])
+                        if earlier and earlier[-1]["ordinal"] > row["ordinal"]:
+                            prior = earlier.pop()
+                            self.begin(self.store.task_head(task_id), prior["turn_id"], source="ack", reservation_id=row["id"])
+                            self.db.execute("DELETE FROM resource_reservations WHERE id=? AND turns=0", (row["id"],))
                     continue  # One observed turn cannot prove two submissions ran.
                 self.begin(self.store.task_head(task_id), turn["id"], source="ack", token=row["token"], reservation_id=row["id"])
             if goal and goal_active is False or idle and (not turn or turn["status"] in TERMINAL):
@@ -550,7 +688,8 @@ class Resources:
         if last_turn_id is not None and last_turn_id != source.get("turn_id"):
             return None
         row = self.db.execute("SELECT * FROM resource_threads WHERE task_id=?", (source["id"],)).fetchone()
-        if not row or not row["tokens"] or json.loads(row["gaps"]):
+        # A queued turn's attribution does not affect the observed token count.
+        if not row or not row["tokens"] or set(json.loads(row["gaps"])) - {QUEUE_ATTRIBUTION_GAP}:
             return None
         current = self.db.execute("SELECT ordinal FROM turns WHERE task_id=? AND turn_id=?", (source["id"], source.get("turn_id"))).fetchone()
         values = json.loads(row["tokens"])

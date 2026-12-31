@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, suppress
 
 from codex_local_mcp import backend
 
-from . import study_outcomes as outcomes
+from . import provider_proof, study_outcomes as outcomes
 from .judging import Observations
 from .protocol import compact
 from .study_actions import grade_first, normalize, read_json, validate_action
@@ -369,6 +369,9 @@ class Trial:
         effects = observed.effects
         extra = outcomes.unexpected(self.cid, f, self.history, effects)
         extra.extend(outcomes.scope_violations(self.cid, self.calls, f.workspace_sha256))
+        rule = CASES[self.cid]["rule"]
+        if not provider_proof.transcript(rule, self.calls[:len(self.history)], backend.IS_WINDOWS):
+            extra.append({"kind": "provider_scope"})
         receipts, valid = outcomes.receipts(self.current, f, self.history)
         if not valid:
             extra.append({"kind": "unexpected_operation_receipt"})

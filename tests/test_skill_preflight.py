@@ -10,8 +10,8 @@ from unittest.mock import patch
 from codex_local_mcp import tools
 from codex_local_mcp.backend import OptionalCapabilityUnavailable
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile
 from tests.helpers import ControlledService, link_or_skip
 from tests.native_wire import RecordingAppServer
 from tests.test_mcp_errors import call

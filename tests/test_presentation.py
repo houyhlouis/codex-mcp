@@ -4,10 +4,12 @@ import hashlib
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from codex_local_mcp import mcp, mcp_modern, mcp_presentation
+from codex_local_mcp import approvals, mcp, mcp_modern, mcp_presentation
+from codex_local_mcp.contract import native_message_error
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.store import Store
 
@@ -31,6 +33,19 @@ def pending_reviews():
     yield "elicitation", {"kind": "elicitation", "params": {"mode": "form", "requestedSchema": {
         "type": "object", "properties": {"pages": {"type": "integer"}}, "required": ["pages"]}}}, {"pages": 2}
     yield "oversized", {"kind": "command_approval", "params": {"command": "x" * 4096}}, {"decision": "decline"}
+
+
+def native_parameters(request):
+    live = {"threadId": "thread", "turnId": "turn", "itemId": "item", **deepcopy(request["params"])}
+    if request["kind"] == "user_input":
+        live["isBlocking"] = True
+        for question in live["questions"]:
+            question.setdefault("header", question["id"])
+    elif request["kind"] == "elicitation":
+        live.update(serverName="offline", message="Select pages")
+    else:
+        live.update(startedAtMs=0, cwd="/fixture")
+    return live
 
 
 # SHA-256 of the ordered JSON snapshots below, generated with mcp.py and
@@ -74,8 +89,15 @@ class PresentationTest(unittest.IsolatedAsyncioTestCase):
         return adapter.write.await_args.args[0]["params"], None
 
     async def modern_review(self, store, request, content, response):
-        raw = {**request, "generation": 1}
-        service = Mock(store=store)
+        # The broker binds forms to live native parameters, independently
+        # of the public proposal whose presentation bytes are pinned here.
+        method, = [name for name, kind in approvals.REQUEST_KINDS.items() if kind == request["kind"]]
+        live = native_parameters(request)
+        self.assertIsNone(native_message_error({"id": 1, "method": method, "params": live}))
+        raw = {**request, "generation": 1, "method": method, "params": deepcopy(live)}
+        if request["kind"] != "file_approval":
+            raw["proposal_hash"] = approvals.proposal_hash(raw["generation"], method, live)
+        service = Mock(store=store, raw_requests={raw["id"]: live})
         service.backend.generation = raw["generation"]
         service.review_request.return_value = raw
         service.public_request.return_value = request
@@ -97,6 +119,7 @@ class PresentationTest(unittest.IsolatedAsyncioTestCase):
             record = read_execution(store, issued["requestState"])
             await adapter.call_tool({**params, "requestState": issued["requestState"],
                 "inputResponses": {key: {"action": "accept", "content": content}}}, caps)
+        service.respond.assert_awaited_once()
         sent = service.respond.await_args.kwargs
         self.assertEqual(sent["response"], response)
         self.assertEqual(sent["review_source"], "host_elicitation")

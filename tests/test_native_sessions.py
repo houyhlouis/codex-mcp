@@ -47,7 +47,7 @@ class NativeSessionsTest(ServiceHarness):
         with patch.object(self.service.backend, "call", return_value={"data": rows, "nextCursor": "opaque"}) as rpc:
             result = await self.service.sessions(workdir=str(self.root), cursor="previous", limit=20)
         rpc.assert_awaited_once_with("thread/list", {"cwd": str(self.root), "archived": False, "cursor": "previous",
-            "limit": 20, "sourceKinds": ["cli", "vscode", "exec", "appServer"]})
+            "limit": 20, "modelProviders": [], "sourceKinds": ["cli", "vscode", "exec", "appServer"]})
         self.assertEqual(result, {"sessions": [{k: thread[k] for k in
                           ("id", "name", "cwd", "updatedAt", "source", "status")}], "nextCursor": "opaque"})
         self.assertEqual(self.store.db.total_changes, changes)
@@ -143,7 +143,8 @@ class NativeSessionsTest(ServiceHarness):
             with self.assertRaises(BridgeError):
                 await self.service.sessions(**self.args(thread))
             self.assertTrue({call.args[0] for call in rpc.await_args_list}
-                            <= {"thread/list", "thread/read", "model/list", "thread/turns/list"})
+                            <= {"thread/list", "thread/read", "config/read", "configRequirements/read", "model/list",
+                                "thread/turns/list"})
         await self.service.backend.call("thread/unarchive", {"threadId": thread["id"]})
         with self.assertRaises(BridgeError):
             await self.service.sessions(**args)
@@ -153,6 +154,7 @@ class NativeSessionsTest(ServiceHarness):
         thread = await self.native()
         backend = self.service.backend
         backend.version = "codex-cli 0.180.0"
+        backend.compatibility = codex_compatibility(backend.version)
         original = backend.call
         visible = True
         methods = []
@@ -516,6 +518,7 @@ class NativeSessionsTest(ServiceHarness):
     async def test_archived_legacy_import_checks_lineage_before_unarchive_and_persists_matching_reply(self):
         task, source = await self.legacy_external_fork(archived=True)
         self.service.backend.version = "codex-cli 0.180.0"
+        self.service.backend.compatibility = codex_compatibility(self.service.backend.version)
         args = {"action": "unarchive", "task_id": task["id"], "operation_id": "restore-archive"}
         with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as rpc:
             restored = await dispatch(self.service, "codex_archive", args)
@@ -671,6 +674,7 @@ class NativeSessionsTest(ServiceHarness):
         with patch.object(self.service.backend, "call", missing_lineage):
             for pin in ("0.167.0", "0.180.0"):
                 self.service.backend.version = "codex-cli " + pin
+                self.service.backend.compatibility = codex_compatibility(self.service.backend.version)
                 if pin == "0.180.0":
                     self.store.claim(task["id"], "uncertain", "uncertain", {"reason": "prior_scope_check"})
                 claims = self.store.claims(task_id=task["id"])
@@ -866,6 +870,7 @@ class NativeSessionsTest(ServiceHarness):
     async def test_upgrade_confirms_legacy_external_fork_before_persisting_source(self):
         task, source = await self.legacy_external_fork()
         self.service.backend.version = "codex-cli 0.180.0"
+        self.service.backend.compatibility = codex_compatibility(self.service.backend.version)
         changes = self.store.db.total_changes
         with patch.object(self.service.backend, "call", wraps=self.service.backend.call) as rpc:
             self.assertEqual(await legacy_fork_source(self.service, task), source)

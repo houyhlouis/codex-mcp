@@ -21,11 +21,17 @@ TAG = "refs/tags/v" + VERSION
 def records(*, ci=False):
     data = evidence.template(SHA, VERSION)
     for name, row in data["gates"].items():
-        row["reference"] = f"checklist.md#{name}"
+        if not row["reference"]:
+            row["reference"] = f"checklist.md#{name}"
     if ci:
-        for number, name in enumerate(evidence.CI, 1):
+        for number, name in enumerate([*evidence.CI, "latest"], 1):
             link = f"https://github.com/houyhlouis/codex-mcp/actions/runs/111/job/{number}"
             data["gates"][name].update(status="passed", reference=link)
+        for name in ("offline", "packaging", "sdk", "pinned", "upgrade"):
+            data["gates"][name]["status"] = "passed"
+        for name, char in (("artifacts", "a"), ("performance", "b"), ("quality", "c"), ("routing", "c")):
+            data["gates"][name].update(status="passed", reference="sha256:" + char * 64)
+        data["gates"]["live"]["status"] = "skipped"
     return data
 
 
@@ -50,6 +56,10 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertIn(r"Local offline tests | passed | `offline.log \| run 1`", table)
         self.assertIn("Live account tests | skipped", table)
         self.assertIn("Official Glama inspection | pending", table)
+        self.assertIn("Controlled pilot and held-out routing (certificate) | pending", table)
+        self.assertIn("Glama is unverified. @houyhlouis checks at publication", table)
+        self.assertIn("after 24, 48 and 72 hours, then weekly", table)
+        self.assertIn("within two business days", table)
         self.assertIn("explicitly waived | `decisions.md#upgrade-waiver`", table)
         for name in ("latest", "sdk", "packaging", "pinned"):
             self.assertIn("checklist.md#" + name, table)
@@ -60,7 +70,7 @@ class ReleaseEvidenceTest(unittest.TestCase):
         self.assertEqual(git.call_args_list, [call("show-ref", "--verify", "--hash", TAG),
                                              call("rev-parse", "--verify", OTHER + "^{commit}")])
         self.assertIn(TAG, table)
-        self.assertEqual(table.count("| passed |"), 16)
+        self.assertEqual(table.count("| passed |"), len(evidence.GATES) - 2)
         self.assertIn("unverified", table)
         self.assertIn("does not establish release readiness", table)
 
@@ -79,8 +89,8 @@ class ReleaseEvidenceTest(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "full HEAD SHA"):
                 evidence.report({**data, field: value}, SHA, VERSION)
 
-    def test_every_ci_job_must_pass_at_the_tested_commit_for_tag_check(self):
-        for name in evidence.CI:
+    def test_every_required_gate_must_pass_at_the_tested_commit_for_tag_check(self):
+        for name in evidence.GATES.keys() - {"live", "glama"}:
             for change in (None, {"sha": OTHER}, {"status": "skipped"}, {"status": "waived"}, {"status": "pending"}):
                 with self.subTest(gate=name, change=change), patch.object(evidence, "git", return_value=SHA):
                     data = records(ci=True)
@@ -90,6 +100,36 @@ class ReleaseEvidenceTest(unittest.TestCase):
                         del data["gates"][name]
                     with self.assertRaises(ValueError):
                         evidence.report(data, SHA, VERSION, TAG)
+
+    def test_live_skip_needs_a_reference_and_glama_never_inherits_a_pass(self):
+        with patch.object(evidence, "git", return_value=SHA):
+            for change in ({"status": "pending"}, {"status": "waived"}, {"reference": ""}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    data = records(ci=True)
+                    data["gates"]["live"].update(change)
+                    evidence.report(data, SHA, VERSION, TAG)
+            for tag in (None, TAG):
+                for change in ({"status": "passed"}, {"status": "skipped"}, {"status": "waived"},
+                               {"reference": "achieved 3.8"}):
+                    with self.subTest(change=change, tag=tag), self.assertRaises(ValueError):
+                        data = records(ci=True)
+                        data["gates"]["glama"].update(change)
+                        evidence.report(data, SHA, VERSION, tag)
+                for change in ({"owner": ""}, {"check_hours_after_publication": [24, 48, 72]}, {"then": "later"},
+                               {"review_within_business_days": 3}, {"status": "achieved"}, {"score": 4}):
+                    with self.subTest(change=change, tag=tag), self.assertRaises(ValueError):
+                        data = records(ci=True)
+                        data["glama_follow_up"].update(change)
+                        evidence.report(data, SHA, VERSION, tag)
+
+    def test_digest_rows_require_matching_certificate_and_separate_artifacts_and_measurements(self):
+        for name in ("artifacts", "performance", "quality", "routing"):
+            for ref in ("scripted.json", "sha256:inconclusive", "sha256:" + "A" * 64,
+                        "sha256:" + ("c" if name == "artifacts" else "a") * 64):
+                with self.subTest(name=name, ref=ref), self.assertRaises(ValueError):
+                    data = records(ci=True)
+                    data["gates"][name]["reference"] = ref
+                    evidence.report(data, SHA, VERSION)
 
     def test_a_passed_ci_gate_needs_its_own_job_link(self):
         data = records(ci=True)

@@ -17,7 +17,7 @@ from codex_local_mcp import store as storage
 from codex_local_mcp.evidence import artifact
 from codex_local_mcp.lifecycle import Lifecycle
 from codex_local_mcp.platforms import lock_file, unlock_file
-from codex_local_mcp.retention import PLAN_SECONDS, Retention, backup, duration, offline, render
+from codex_local_mcp.retention import PLAN_SECONDS, Retention, backup, duration, offline, render, retention_blockers
 from codex_local_mcp.security import BridgeError, private_file
 from codex_local_mcp.tools import dispatch
 from tests.helpers import temp_root
@@ -519,6 +519,90 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual({r[0] for r in self.store.db.execute("SELECT key FROM metadata")}, {live, "other:owner"})
         self.assertEqual({r[0] for r in self.store.db.execute("SELECT task_id FROM events")}, {"live", "foreign", "claim"})
 
+    def test_diagnostic_counts_overlap_without_reading_evidence_or_releasing_a_family(self):
+        from codex_local_mcp.diagnostics import _BLOCKER_LABELS
+        secret = "PRIVATE_RETAINED_PAYLOAD_1907"
+        db = self.store.db
+        with self.store.transaction():
+            self.task(secret, "running", created_at=10)
+            self.task("child", "waiting", parent_task_id=secret, root_task_id=secret, created_at=20)
+            self.task("finished")
+            self.task("unrelated")
+            self.contract("child", created_at=61)
+            self.operation("write", "child", state="uncertain")
+            self.store.claim("child", "goal", "uncertain", {"description": secret})
+            for status, created in (("pending", 80), ("answering", 40), ("answered", 1)):
+                self.store.save("requests", {"id": status, "kind": "command_approval", "task_id": "child",
+                    "status": status, "created_at": created, "params": {"command": secret}})
+            self.event(secret, secret)
+            self.event("finished", secret)
+            unprotected = self.event("unrelated")
+            self.image("child", "native_history")
+            self.image("finished", "pending_delete")
+            legacy = self.state / "images" / (secret + ".png")
+            legacy.write_bytes(secret.encode())
+            os.utime(legacy, (321, 321))
+            self.execution("1" * 32, "finished", state="working", created_at=101)
+            self.execution("2" * 32, "child", state="input_required", created_at=99)
+            self.execution("3" * 32, "child", expired=False, terminal_at=400)
+            self.execution("4" * 32, "unrelated")  # Expired, eligible only on explicit apply.
+            self.execution("5" * 32, "child", tool_name="codex_review_request",
+                state="input_required", expires_at=self.clock + 1, created_at=self.clock - 299)
+            db.execute("INSERT INTO metadata VALUES (?,?)", ("mcp_execution:" + "6" * 32, secret))
+            db.execute("INSERT INTO metadata VALUES (?,?)", ("other:" + secret, json.dumps({"task_id": "child"})))
+            db.execute("INSERT INTO metadata VALUES (?,?)", ("dependency_plan_expired:" + secret,
+                json.dumps({"pruned_at": 701})))
+            db.execute("INSERT INTO operation_tombstones VALUES (?,?,?,?)", ("old-key", secret, "child", 42))
+            db.execute("INSERT INTO plans VALUES (?, ?, 51, 60, 1, 0, 'running', 0, '{}')",
+                       ("private-plan", json.dumps({"name": secret})))
+            db.execute("INSERT INTO turn_results VALUES ('res','child','turn',1,54,?,?)",
+                       (secret, json.dumps({"summary": secret})))
+        before = self.retention.snapshot()
+        queries = []
+        db.set_trace_callback(queries.append)
+        try:
+            groups = retention_blockers(db, self.state, now=self.clock)
+        finally:
+            db.set_trace_callback(None)
+        self.assertEqual(set(groups), set(_BLOCKER_LABELS))
+        for key, count, age in (
+                ("nonterminal_task_families", 1, 9990), ("pending_requests", 2, 9960),
+                ("workspace_claims", 1, None), ("unresolved_operations", 1, 9999),
+                ("active_executions", 2, 9901), ("active_reviews", 1, 299), ("retained_executions", 1, 9600),
+                ("retained_results", 1, 9946), ("dependency_plans", 1, 9949), ("delegation_contracts", 1, 9939),
+                ("operation_tombstones", 1, 9958), ("plan_tombstones", 1, 9299),
+                ("native_image_history", 1, 9999), ("untracked_legacy_images", 1, 9679),
+                ("pending_image_cleanup", 1, 9999), ("unknown_metadata_references", 2, None)):
+            self.assertEqual(groups[key], {"count": count, "oldest_age_seconds": age}, key)
+        self.assertNotIn(secret, json.dumps(groups))
+        self.assertNotIn(str(self.state), json.dumps(groups))
+        self.assertNotRegex(" ".join(queries).lower(), r"\b(events|artifacts|evidence_entries|retention_plans)\b")
+        self.assertEqual(self.retention.snapshot(), before)
+        plan = self.retention.plan(100)
+        selected = json.loads(db.execute("SELECT data FROM retention_plans WHERE id=?", (plan["plan_id"],)).fetchone()[0])
+        self.assertEqual(selected["selected"]["events"], [unprotected])
+        self.assertEqual(selected["selected"]["execution_metadata"], ["mcp_execution:" + "4" * 32])
+        self.assertEqual(plan["counts"]["managed_images"], 0)
+        self.assertEqual(self.retention.snapshot(), before)
+
+    def test_diagnostics_never_guess_ages_or_follow_unchecked_image_paths(self):
+        from codex_local_mcp import retention
+        db = self.store.db
+        self.task()
+        self.image("finished", "native_history")
+        self.store.save("requests", {"id": "legacy", "status": "pending", "task_id": "finished", "params": {}})
+        with self.store.transaction():
+            self.execution("1" * 32, "finished", state="working", created_at=self.clock + 1)
+            self.execution("2" * 32, "finished", state="working", inputs={"1": {"unknown": "a" * 70000}})
+        with (patch.object(retention, "checked_directory", side_effect=BridgeError("private path")),
+              patch.object(Path, "iterdir", side_effect=AssertionError("unchecked directory"))):
+            groups = retention_blockers(db, self.state, now=self.clock)
+        self.assertEqual(groups["active_executions"], {"count": 1, "oldest_age_seconds": 0})
+        self.assertEqual(groups["unknown_metadata_references"], {"count": 1, "oldest_age_seconds": None})
+        self.assertEqual(groups["pending_requests"], {"count": 1, "oldest_age_seconds": None})
+        self.assertEqual(groups["untracked_legacy_images"], {"count": None, "oldest_age_seconds": None})
+        self.assertEqual(groups["active_reviews"], {"count": 0, "oldest_age_seconds": None})
+
     def test_expiry_recheck_skips_are_refused_and_all_deletions_roll_back(self):
         with self.store.transaction():
             self.task()
@@ -559,6 +643,62 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(report["counts"]["delegation_contracts"], 0)
         self.assertEqual(report["protected"]["delegation_contracts"]["items"], 4)
         self.assertIn("Finish/reconcile the family", render(report))
+
+    def test_doctor_counts_distinct_delegations_across_all_durable_copies(self):
+        db = self.store.db
+        self.task("case", "waiting")
+        first = self.contract("case", created_at=1)
+        last = self.contract("case", created_at=10)
+        self.store.update("tasks", "case", {"delegation_contracts": [first, last]})
+
+        def check():
+            before = self.retention.snapshot()
+            groups = retention_blockers(db, self.state, now=self.clock)
+            self.assertEqual(groups["delegation_contracts"], {"count": 2, "oldest_age_seconds": 9999})
+            self.assertNotIn(first["context_hash"], json.dumps(groups))
+            self.assertNotIn(first["goal"], json.dumps(groups))
+            self.assertEqual(self.retention.snapshot(), before)
+            self.assertEqual(self.retention.plan(100)["protected"]["delegation_contracts"]["items"], 2)
+
+        check()  # Older copy exists only in the task's retained list.
+        with self.store.transaction():
+            self.operation("copy", "case")
+            db.execute("UPDATE operations SET result=? WHERE id='copy'",
+                       (json.dumps({"delegation_contracts": [first], "delegation_contract_summary": last}),))
+        check()  # A second copy does not count twice.
+        self.store.update("tasks", "case", {"delegation_contracts": [last]})
+        check()  # Only a saved operation now holds the first record.
+        with self.store.transaction():
+            db.execute("INSERT INTO operation_details VALUES ('copy','case','codex_delegate',1,?)",
+                       (json.dumps({"contract": first}),))
+            db.execute("UPDATE operations SET result='{}' WHERE id='copy'")
+        check()
+        with self.store.transaction():
+            db.execute("UPDATE operation_details SET data='{}' WHERE id='copy'")
+            db.execute("UPDATE operations SET result=? WHERE id='copy'", (json.dumps({"delegation_contract": first}),))
+        check()
+
+    def test_one_invalid_timestamp_makes_the_group_age_unknown(self):
+        db = self.store.db
+        self.task("case", "waiting")
+        record = self.contract("case", created_at=20)
+        for name in ("valid", "ambiguous"):
+            self.store.save("requests", {"id": name, "task_id": "case", "status": "pending", "params": {},
+                                         "created_at": 20})
+        self.operation("valid", "case", state="uncertain")
+        self.operation("ambiguous", "case", state="uncertain")
+        for value in ("unknown", "1", True, None, -1):
+            with self.subTest(value=value):
+                self.store.update("requests", "ambiguous", {"created_at": value})
+                self.store.update("tasks", "case", {"delegation_contracts": [{**record, "created_at": value}]})
+                groups = retention_blockers(db, self.state, now=self.clock)
+                self.assertEqual(groups["pending_requests"], {"count": 2, "oldest_age_seconds": None})
+                self.assertEqual(groups["delegation_contracts"], {"count": 1, "oldest_age_seconds": None})
+        for value in ("unknown", float("inf"), float("-inf")):
+            with self.subTest(value=value), self.store.transaction():
+                db.execute("UPDATE operation_times SET updated_at=? WHERE id='ambiguous'", (value,))
+                groups = retention_blockers(db, self.state, now=self.clock)
+                self.assertEqual(groups["unresolved_operations"], {"count": 2, "oldest_age_seconds": None})
 
     def test_contract_changes_between_plan_and_apply_refuse_the_plan(self):
         with self.store.transaction():

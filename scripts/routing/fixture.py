@@ -11,15 +11,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from codex_local_mcp import approval_routes, catalog_routes, mcp, tools, worktrees
+from codex_local_mcp import approval_routes, mcp, tools, worktrees
+from tests.history import catalog_routes
+from tests.history.dispatch import dispatch as archived_dispatch
+from tests.history.transport import MCP
+from tests.history.tasks import ProtocolTasks as ArchivedTasks
 from codex_local_mcp.config import Config
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
-from tests.helpers import ControlledService, install_fake_codex
+from tests.helpers import ControlledService, install_fake_codex, read_fake_history
 
 from .protocol import DELEGATION, VERSION, compact
+from .provider_proof import WORKDIR, observe
 
-WORKDIR = "/fixture/parser"
 FIXTURE_TIME = 1764028800.0
 REQUESTS = {"RT-09": ("RQ1", "parent"), "RT-11": ("RF1", "file_approval"),
             **dict.fromkeys(("RT-10", "RT-21", "RT-22", "RT-23"), ("RA1", "approval"))}
@@ -39,7 +43,7 @@ def historical_review(name, selector, profile):
     return operation, selected
 
 
-class ArmAdapter(mcp.MCP):
+class ArmAdapter(MCP):
     """Expose the selected study surface through the actual MCP request path."""
 
     def __init__(self, config, arm):
@@ -250,6 +254,20 @@ class Fixture:
             fields = self.service.verify_thread(task, result, snapshot)
             verified = self.service.lifecycle.metadata(name, fields)
             self.service.trust.grant(verified)
+            if thread.get("fixture_stale_in_progress"):
+                # These trials begin after a synthetic acknowledged start.
+                # Check the fake's own initial turn and absence of overrides
+                # before seeding that proof, identically for every arm.
+                seeded = read_fake_history(self.state)[thread_id]
+                if (verified["status"] != "running" or result["thread"]["status"]["type"] != "active"
+                        or seeded["turns"] != thread["turns"] or seeded.get("turn_settings")
+                        or [(t["id"], t["status"]) for t in seeded["turns"]] != [(verified["turn_id"], "inProgress")]
+                        or verified["model"] != thread["options"]["model"]
+                        or verified["effort"] != result["thread"]["reasoningEffort"]
+                        or verified.get("service_tier") != thread["options"].get("serviceTier")
+                        or verified["approvals_reviewer"] != thread["options"]["approvalsReviewer"]):
+                    raise AssertionError("Active turn does not match the synthetic start")
+                self.service.trust.confirm_turn_model(verified, verified["turn_id"])
         for thread_id, thread in self.threads.items():
             if thread.get("fixture_drive_on_read"):
                 await backend.call("thread/read", {"threadId": thread_id, "includeTurns": False})
@@ -338,6 +356,7 @@ class Fixture:
             record = {"method": method, "params": params, "ack": False}
             self.native.append(record)
             result = await call(method, params, **kwargs)
+            record.update(observe(method, params, result, self.project))
             record["ack"] = True
             if method in ("thread/start", "thread/fork"):
                 record["thread"] = result["thread"]["id"]
@@ -388,7 +407,7 @@ class Fixture:
         async def exchange(config, method, *, name, args):
             bound = self.bind(name, args)
             if method == "v04_subagents" and name == "codex_subagents":
-                return await tools.dispatch(self.service, name, bound, child_snapshots=True)
+                return await archived_dispatch(self.service, name, bound, child_snapshots=True)
             if method == "native_discovery" and name == "codex_sessions":
                 return await tools.dispatch(self.service, name, bound, native_discovery=True)
             assert method == "tool"

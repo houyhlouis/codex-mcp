@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
@@ -19,14 +19,15 @@ ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT)
-    parser.add_argument("--samples", type=int, default=25)
+    parser.add_argument("--samples", type=int, default=101)
+    parser.add_argument("--pending", action="store_true", help="Also measure dense outcome inboxes on v0.5.0 or newer")
     options = parser.parse_args()
     if options.samples < 2:
         parser.error("Use at least two latency samples")
     if not (options.source / "codex_local_mcp" / "__init__.py").is_file():
         parser.error("Use a checkout or extracted source archive")
     sys.dont_write_bytecode = True
-    sys.path.insert(0, str(options.source.resolve()))
+    sys.path[:0] = [str(ROOT / "scripts"), str(options.source.resolve())]
 
 import codex_local_mcp
 from codex_local_mcp.config import Config
@@ -35,7 +36,7 @@ from codex_local_mcp.service import Service
 from codex_local_mcp.store import Store
 from codex_local_mcp.tools import BY_NAME, dispatch
 
-if __package__ in (None, ""):
+if __name__ == "__main__" or not __package__:
     from benchmark_metrics import measure
 else:
     from .benchmark_metrics import measure
@@ -75,9 +76,11 @@ def seed_children(service, project):
 
 async def probe(service, name, args, field, expected, samples):
     operation = partial(dispatch, service, name, args)
+    def verify(page):
+        if [t["id"] for t in page[field]] != expected:
+            raise ValueError(f"{name} changed the delivered order or page boundary")
     page = await operation()
-    if [t["id"] for t in page[field]] != expected:
-        raise ValueError(f"{name} changed the delivered order or page boundary")
+    verify(page)
     if field == "subagents":
         for child in page[field]:
             if (child["parent_task_id"] != "parent" or child["can_accept_direct_input"] is not False
@@ -87,7 +90,7 @@ async def probe(service, name, args, field, expected, samples):
         if any(row["cursor"] != page["cursors"][row["id"]] or row["turn_id"] != "u-" + row["id"]
                for row in page[field]):
             raise ValueError("An outcome lost its matching turn or change cursor")
-    metrics = await measure(service, operation, samples)
+    metrics = await measure(service, operation, samples, verify=verify)
     return {**metrics, "delivered": len(expected),
             "ids_sha256": hashlib.sha256(json.dumps(expected).encode()).hexdigest()}
 
@@ -100,7 +103,6 @@ async def compare(service, project, samples):
               "children": 53, "grandchildren": 53, "child_summary_chars": 16384,
               "source_sha256": {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(source.glob("*.py"))}}
     seed_history(service, project)
-    await asyncio.sleep(0)
     for name, field, view, offset, cursor, token in (
             ("codex_list", "tasks", "compact", "offset", "cursor", "next_cursor"),
             ("codex_events", "outcomes", "outcome", "tasks_offset", "tasks_cursor", "tasks_next_cursor")):
@@ -113,7 +115,6 @@ async def compare(service, project, samples):
         report[name] = {"selector": cursor if current else offset, **await probe(service, name,
             {"view": view, "limit": 5, **position}, field, expected, samples)}
     seed_children(service, project)
-    await asyncio.sleep(0)
     for count in (1, 50):
         report[f"codex_subagents_{count}"] = await probe(service, "codex_subagents",
             {"task_id": "parent", "limit": count, "refresh": False}, "subagents",
@@ -121,7 +122,8 @@ async def compare(service, project, samples):
     return report
 
 
-async def run(samples):
+@asynccontextmanager
+async def offline():
     with tempfile.TemporaryDirectory(prefix="cmcp-scan-") as directory:
         root = Path(directory).resolve()
         project, home, state = root / "project", root / "home", root / "state"
@@ -132,12 +134,26 @@ async def run(samples):
             service = Service(config, store)
             try:
                 with patch.object(service.backend, "start", side_effect=AssertionError("Unexpected native launch")):
-                    return await compare(service, project, samples)
+                    yield service, project
             finally:
                 await service.close()
+
+
+async def run(samples, *, pending=False):
+    async with offline() as (service, project):
+        report = await compare(service, project, samples)
+    if pending:
+        if __name__ == "__main__" or not __package__:
+            from benchmark_pending import dense
+        else:
+            from .benchmark_pending import dense
+        for count in (1, 64):
+            async with offline() as (service, project):
+                report[f"pending_{count}_projects"] = await dense(service, project, count, samples)
+    return report
 
 
 if __name__ == "__main__":
     if Path(codex_local_mcp.__file__).resolve().parents[1] != options.source.resolve():
         parser.error("The selected checkout was not imported")
-    print(json.dumps(asyncio.run(run(options.samples)), indent=2))
+    print(json.dumps(asyncio.run(run(options.samples, pending=options.pending)), indent=2))

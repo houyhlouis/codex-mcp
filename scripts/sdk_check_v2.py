@@ -2,6 +2,7 @@
 """Exercise modern MCP over stdio with mcp==2.4.1 and a fake Codex process."""
 import asyncio
 import sys
+from contextlib import AsyncExitStack
 from importlib.metadata import version
 from pathlib import Path
 
@@ -12,10 +13,11 @@ from pydantic import ValidationError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from codex_local_mcp import __version__
-from scripts.sdk_fixture import (body, check_catalog, check_evidence, check_lazy_start, check_options, check_organization,
-                                 check_saved_history, history_read, prepare_project, sdk_bridge, start_shared_broker, wait_status)
+from scripts.sdk_fixture import (RETIRED_NAMES, body, check_catalog, check_evidence, check_lazy_start, check_options,
+                                 check_organization, check_retired_profiles, check_saved_history, history_read,
+                                 prepare_project, sdk_bridge, start_shared_broker, wait_status)
 from scripts.sdk_tasks import GET, UPDATE, CANCEL, Handle, Report, TaskId, TaskUpdate, Tasks, poll
-from tests.helpers import read_fake_history, stop_test_broker
+from tests.helpers import managed_test_broker, read_fake_history
 
 PROTOCOL = "2026-07-28"
 CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
@@ -23,18 +25,30 @@ TASKS = {"extensions": {Tasks.identifier: {}}}
 FORMS = {"elicitation": {"form": {}}}
 
 
+def reject(model, fields, defect):
+    try:
+        model.model_validate(fields, by_name=False)
+    except ValidationError:
+        return
+    raise AssertionError(f"{model.__name__} accepted {defect}")
+
+
 def check_required_fields(raw):
     """Exercise the test extension's parser on malformed copies of live replies."""
     model = Handle if raw["resultType"] == "task" else Report
     required = ["taskId", "ttlMs", "resultType"]
+    if model is Handle:
+        reject(Handle, {**raw, "status": "input_required"}, "an input round on a handle without forms")
     if model is Report and raw["status"] in ("input_required", "completed"):
         required.append("inputRequests" if raw["status"] == "input_required" else "result")
+    if model is Report and raw["status"] == "input_required":
+        assert raw["inputRequests"]
+        reject(Report, {**raw, "inputRequests": {}}, "an empty Tasks input round")
+        reject(TaskUpdate, {"taskId": raw["taskId"], "inputResponses": {}}, "an empty Tasks update")
+    else:
+        assert "inputRequests" not in raw
     for field in required:
-        try:
-            model.model_validate({k: v for k, v in raw.items() if k != field}, by_name=False)
-        except ValidationError:
-            continue
-        raise AssertionError(f"{model.__name__} accepted a response missing {field}")
+        reject(model, {k: v for k, v in raw.items() if k != field}, f"a response missing {field}")
 
 
 class Probe:
@@ -66,7 +80,7 @@ class Probe:
         if raw["resultType"] == "task":
             assert "extensions" in self.capabilities and message.method == "tools/call"
         elif raw["resultType"] == "input_required":
-            assert "elicitation" in self.capabilities and message.method == "tools/call"
+            assert "elicitation" in self.capabilities and message.method == "tools/call" and raw["inputRequests"]
         else:
             assert raw["resultType"] == "complete"
         if raw["resultType"] == "task" or message.method == "tasks/get":
@@ -99,8 +113,13 @@ async def discovery(client, probe, profile):
     assert info.capabilities.extensions == TASKS["extensions"]
     assert info.ttl_ms == 0 and info.cache_scope == "private"
     listing = await client.list_tools()
-    check_catalog(listing, PROTOCOL, profile)
+    check_catalog(listing, PROTOCOL, profile, info.instructions)
     assert listing.ttl_ms == 0 and listing.cache_scope == "private" and listing.next_cursor is None
+    for name in RETIRED_NAMES:
+        await protocol_error(client.call_tool(name, {}), -32602, "invalid_arguments")
+    invalid = body(await client.call_tool("codex_prompt_human", {"request_id": "R"}), failed=True)["error"]
+    assert invalid["code"] == "invalid_arguments" and "pending_request_id" in invalid["message"]
+    assert not invalid["ids"] and not probe.reviewed and not probe.tasks.resolved
 
 
 async def check_errors(client, profile):
@@ -133,8 +152,8 @@ async def begin(client, probe, project):
                                  -32021, "mcp_capability_required")
     assert error["requiredCapabilities"] == TASKS
     probe.capabilities = TASKS
-    waiting = await poll(client, handle, "input_required")
-    assert waiting.input_requests == {} and waiting.status_message
+    waiting = await poll(client, handle, "working", pending=True)
+    assert waiting.input_requests is None and waiting.status_message
     proposal, = waiting.meta["codex-local-mcp/pendingRequests"]
     update = TaskUpdate(task_id=handle.task_id, input_responses={proposal["input_key"]:
         types.ElicitResult(action="accept", content={"decision": "accept"})})
@@ -279,7 +298,7 @@ async def descendant_inputs():
     """Check the first Tasks poll after the separate inbox discovers a grandchild."""
     async with sdk_bridge("2.4.1") as (project, config, server):
         probe = Probe()
-        async with probe.client(server) as client:
+        async with probe.client(server) as client, managed_test_broker(config):
             await check_lazy_start(client, config)
             body(await client.call_tool("codex_projects", {"action": "create", "path": str(project)}))
             args = {"workdir": str(project), "prompt": "native_grandchildren", "operation_id": "sdk-family"}
@@ -293,7 +312,7 @@ async def descendant_inputs():
             probe.capabilities = TASKS
             query = TaskId(task_id=handle.task_id)
             passive = await client.request(GET, query)
-            assert passive.status == "input_required" and passive.input_requests == {}
+            assert passive.status == "working" and passive.input_requests is None
             assert "codex_requests view=details" in passive.status_message
             detail, = passive.meta["codex-local-mcp/pendingRequests"]
             assert detail["task_id"] == request["task_id"] and detail["pending_request_id"] == request["id"]
@@ -314,7 +333,6 @@ async def descendant_inputs():
             receipt, = owner["decision_receipts"]
             assert receipt["pending_request_id"] == request["id"] and receipt["decision"] == "decline"
             assert receipt["one_shot"] and receipt["decision_source"] == "host_elicitation"
-            assert (await stop_test_broker(config))["stopped"]
         history = read_fake_history(config.state_dir)
         assert len(history) == 3 and all(len(thread["turns"]) == 1 for thread in history.values())
         child_turn, = history[receipt["thread_id"]]["turns"]
@@ -322,17 +340,22 @@ async def descendant_inputs():
 
 
 async def main():
-    async with sdk_bridge("2.4.1") as (project, config, server):
+    async with sdk_bridge("2.4.1") as (project, config, server), AsyncExitStack() as shared:
+        await check_retired_profiles(server, config)
+        core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
+        initial_core = Probe()
+        async with initial_core.client(core) as client:
+            await discovery(client, initial_core, "core")
+            assert not config.state_dir.exists()
         first = Probe()
         async with first.client(server) as client:
             await discovery(client, first, "full")
-            await check_lazy_start(client, config, native_version="0.180.0")
-            await check_errors(client, "full")
-            assert (await stop_test_broker(config))["stopped"]
-            pid = await start_shared_broker(server)
+            async with managed_test_broker(config):
+                await check_lazy_start(client, config, native_version="0.180.0")
+                await check_errors(client, "full")
+            await start_shared_broker(server, config, shared)
             handle, key = await begin(client, first, project)
         second = Probe()
-        core = server.model_copy(update={"args": [*server.args, "--tool-profile", "core"]})
         async with second.client(server, mode=PROTOCOL) as client:
             task, done = await finish(client, second, handle, key)
             # Saved reads stay ordinary tool results even with Tasks and
@@ -347,10 +370,9 @@ async def main():
             failed, cancelled, interrupted_turn = await failure_and_cancel(client, second, task["id"])
             await check_organization(client, task)
 
-        stopped = await stop_test_broker(config)
-        assert stopped["stopped"] and stopped["pid"] == pid
+        await shared.aclose()
         third = Probe()
-        async with third.client(core) as client:
+        async with third.client(core) as client, managed_test_broker(config):
             await discovery(client, third, "core")
             await history_read(client, link, expired=True)
             for previous in (done, failed, cancelled):
@@ -361,7 +383,6 @@ async def main():
             await check_errors(client, "core")
             await check_options(client, project, task["id"])
             body(await client.call_tool("codex_list", {"limit": 1}))
-            assert (await stop_test_broker(config))["stopped"]
 
         # Count actual native turns independently of all bridge responses.
         history = read_fake_history(config.state_dir)
@@ -374,7 +395,8 @@ async def main():
         assert [turn["fixture_response"] for turn in turns[:2]] == [{"decision": "accept"}, {"decision": "decline"}]
     await descendant_inputs()
     print(f"Official MCP SDK {version('mcp')}, MCP {PROTOCOL} with test Tasks extension passed "
-          "pre-install discovery, lazy startup, direct calls, both profiles, errors, capability changes, "
+          "pre-install discovery, lazy startup, direct calls, both profiles, retired profiles and calls rejected, "
+          "errors, capability changes, "
           "forms, completion, failure, cancellation, shared broker reconnect and restart with four native turns, "
           "cross-profile deferred history, stale cursors and images, plus grandchild review and mixed input "
           "responses with three separate native turns")

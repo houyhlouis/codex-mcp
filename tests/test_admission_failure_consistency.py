@@ -11,12 +11,12 @@ from unittest.mock import patch
 
 from codex_local_mcp import cli, mcp, mcp_modern
 from codex_local_mcp.contract import MCP_LEGACY_VERSIONS, MCP_MODERN_VERSION, MCP_TASKS_EXTENSION
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
 from codex_local_mcp.store import Store
 from codex_local_mcp.tools import dispatch, error_envelope
+from tests.history import ToolProfile
 from tests.mcp_wire import RecordingMCP
 from tests.test_error_mapping import failure
 from tests.test_service import ServiceHarness

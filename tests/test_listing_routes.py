@@ -5,14 +5,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from codex_local_mcp.catalog_routes import frontend_call, public_route
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.results import result_envelope
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch, validate
+from tests.history import ToolProfile, frontend_call, instructions_for, public_route
 from tests.test_catalog_delivery import listing
 from tests.test_mcp_errors import call
 from tests.test_result_contract import Draft202012Validator, check_schema

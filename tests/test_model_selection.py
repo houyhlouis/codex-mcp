@@ -1,7 +1,9 @@
 """Model selection follows native page and row order on every operation."""
 
-from unittest.mock import call, patch
+from contextlib import contextmanager
+from unittest.mock import AsyncMock, call, patch
 
+from codex_local_mcp.model_catalog import Context
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch
 from tests.test_service import ServiceHarness
@@ -17,6 +19,23 @@ def catalog():
 
 
 class ModelSelectionTest(ServiceHarness):
+    @contextmanager
+    def model_pages(self, pages):
+        # Exercise the same config and requirements reads as production.
+        # Supply only synthetic model pages, never a synthetic session grant.
+        models = AsyncMock(side_effect=pages)
+        native = self.service.backend.call
+
+        async def lookup(method, params, **kwargs):
+            if method in ("config/read", "configRequirements/read"):
+                return await native(method, params, **kwargs)
+            self.assertEqual(method, "model/list")
+            kwargs["before_send"]()
+            return await models(method, params)
+
+        with patch.object(self.service.backend, "call", lookup):
+            yield models
+
     async def test_model_page_rejects_invalid_rows_and_unusable_continuations_before_presentation(self):
         await self.service.ensure_backend(passive=True)
         row, = catalog()[None]["data"]
@@ -25,11 +44,15 @@ class ModelSelectionTest(ServiceHarness):
                  {"data": [{**row, "supportedReasoningEfforts": [{"reasoningEffort": False}]}]}]
         cases.extend({"data": [row], "nextCursor": value} for value in
                      ("", 0, False, [], {}, "x" * 100001, "password=PRIVATE", "previous", "\ud800"))
+        cases.extend({"data": [{**row, "inputModalities": v}]} for v in (None, "image", [True], ["unknown"]))
         changes = self.store.db.total_changes
+        with self.model_pages([{"data": [], "nextCursor": "previous"}]):
+            first = await dispatch(self.service, "codex_models", {"limit": 1})
+        self.assertNotIn("previous", first["nextCursor"])
         for i, page in enumerate(cases):
-            with (self.subTest(case=i), patch.object(self.service.backend, "call", return_value=page) as read,
+            with (self.subTest(case=i), self.model_pages([page]) as read,
                   self.assertRaises(BridgeError) as caught):
-                await dispatch(self.service, "codex_models", {"cursor": "previous", "limit": 1})
+                await dispatch(self.service, "codex_models", {"cursor": first["nextCursor"], "limit": 1})
             self.assertEqual(caught.exception.code, "native_protocol_incompatible")
             self.assertIn("without a cursor", str(caught.exception))
             self.assertNotIn("PRIVATE", str(caught.exception.as_dict()))
@@ -42,9 +65,10 @@ class ModelSelectionTest(ServiceHarness):
         for terminal in ({}, {"nextCursor": None}):
             first = {"data": [], "nextCursor": after}
             final = {"data": catalog()["second"]["data"], **terminal}
-            with patch.object(self.service.backend, "call", side_effect=[first, final, first, final]) as read:
+            with self.model_pages([first, final, first, final]) as read:
                 result = await dispatch(self.service, "codex_models", {})
-                self.assertEqual(result["nextCursor"], after)
+                self.assertNotEqual(result["nextCursor"], after)
+                self.assertLess(len(result["nextCursor"]), 128)
                 last = await dispatch(self.service, "codex_models", {"cursor": result["nextCursor"]})
                 self.assertEqual("nextCursor" in last, "nextCursor" in terminal)
                 self.assertIsNone(last.get("nextCursor"))
@@ -58,7 +82,7 @@ class ModelSelectionTest(ServiceHarness):
         for i, tokens in enumerate((("",), ("password=PRIVATE",), ("0", "0"), ("a", "b", "a"))):
             pages = [{"data": [], "nextCursor": token} for token in tokens]
             pages[-1]["data"] = [row]
-            with self.subTest(case=i), patch.object(self.service.backend, "call", side_effect=pages) as read:
+            with self.subTest(case=i), self.model_pages(pages) as read:
                 args = {"operation_id": f"bad-cursor-{i}", "prompt": "Do not start", "project_id": project["id"]}
                 for _ in range(2):
                     with self.assertRaises(BridgeError) as rejected:
@@ -75,7 +99,7 @@ class ModelSelectionTest(ServiceHarness):
         pages["third"]["data"][0]["isDefault"] = True
         for model, expected, count in (("id1", "model1", 1), ("model1", "model1", 1),
                                        (None, "model2", 2), ("id3", "model3", 3)):
-            with self.subTest(model=model), patch.object(self.service, "models", side_effect=pages.__getitem__) as read:
+            with self.subTest(model=model), patch.object(Context, "page", side_effect=pages.__getitem__) as read:
                 self.assertEqual(await self.service.choose_model(model), (expected, "low"))
                 self.assertEqual(read.await_args_list, [call(None), call("second"), call("third")][:count])
 
@@ -85,7 +109,7 @@ class ModelSelectionTest(ServiceHarness):
                      "supportedReasoningEfforts": [{"reasoningEffort": "high"}], "serviceTiers": [{"id": "fast"}]}
         pages[None]["data"].append(duplicate)
         pages["second"]["data"] = [duplicate]
-        with patch.object(self.service, "models", side_effect=pages.__getitem__) as read:
+        with patch.object(Context, "page", side_effect=pages.__getitem__) as read:
             self.assertEqual(await self.service.choose_model("model1", service_tier="default"), ("model1", "low"))
             for option, message in (({"effort": "high"}, "reasoning effort"), ({"service_tier": "fast"}, "tier")):
                 with self.assertRaisesRegex(BridgeError, message) as rejected:
@@ -97,13 +121,13 @@ class ModelSelectionTest(ServiceHarness):
         pages = catalog()
         pages["second"]["data"] = []
         for model in ("missing", None):
-            with patch.object(self.service, "models", side_effect=pages.__getitem__) as read:
+            with patch.object(Context, "page", side_effect=pages.__getitem__) as read:
                 with self.assertRaisesRegex(BridgeError, "visible Codex catalog") as missing:
                     await self.service.choose_model(model)
                 self.assertEqual(missing.exception.code, "invalid_arguments")
                 self.assertEqual(read.await_args_list, [call(None), call("second"), call("third")])
         pages["third"]["nextCursor"] = "second"
-        with patch.object(self.service, "models", side_effect=pages.__getitem__) as read:
+        with patch.object(Context, "page", side_effect=pages.__getitem__) as read:
             with self.assertRaisesRegex(BridgeError, "pagination") as loop:
                 await self.service.choose_model("missing")
             self.assertEqual(loop.exception.code, "invalid_arguments")
@@ -113,7 +137,7 @@ class ModelSelectionTest(ServiceHarness):
         def page(cursor):
             return {"data": [], "nextCursor": str(int(cursor or 0) + 1)}
 
-        with patch.object(self.service, "models", side_effect=page) as read:
+        with patch.object(Context, "page", side_effect=page) as read:
             with self.assertRaisesRegex(BridgeError, "pagination") as loop:
                 await self.service.choose_model("missing")
             self.assertEqual(loop.exception.code, "invalid_arguments")

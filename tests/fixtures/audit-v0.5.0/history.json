@@ -1,0 +1,181 @@
+{
+  "source": "Each catalog came from tool_catalog('2025-11-25') in its own pinned Git archive. The protocol identifies the local comparison. Public observations are recorded separately in each panel file.",
+  "spec": "https://tdqs.dev/spec",
+  "version": "1.2",
+  "weights_percent": {
+    "Purpose": 25,
+    "Usage Guidelines": 20,
+    "Behavior": 20,
+    "Parameters": 15,
+    "Conciseness": 10,
+    "Completeness": 10
+  },
+  "calculation": "Half-up to tenths after each weighted stage. Use the arithmetic mean of displayed scores without rounding it first. The recorded means are shown to three decimals.",
+  "verified_high_water": {
+    "version": "0.4.0",
+    "overall": 3.2
+  },
+  "releases": {
+    "0.2.3": {
+      "revision": "20ce434ca6cde95bc12d93bcf1024d774befb7c9",
+      "tree": "cf6b77b868bd248027405912e2130eaf871ae8a8",
+      "catalog": "tests/fixtures/audit-v0.5.0/tools-list-v0.2.3.json",
+      "catalog_bytes": 47731,
+      "catalog_sha256": "59050946eda9a4084b66ea2681936e1e071657eb42a1db33a054aae74069653f",
+      "panels": "tests/fixtures/audit-v0.5.0/panels-v0.2.3.json",
+      "panels_sha256": "65117ec31b134ec653b866a518df206da42e333984caa528a21941c6d7be0858",
+      "observed": [
+        "B",
+        3.0
+      ],
+      "reconstructed": {
+        "tools": 34,
+        "mean": 3.312,
+        "median": 3.35,
+        "minimum": 2.2,
+        "quality": 2.9,
+        "coherence": null,
+        "overall": null,
+        "grades": {
+          "A": 13,
+          "B": 14,
+          "C": 7
+        },
+        "cells_below_3": 31
+      },
+      "rounding_exceptions": {
+        "codex_requests": {
+          "exact": "3.65",
+          "half_up": 3.7,
+          "displayed": 3.6
+        }
+      }
+    },
+    "0.2.4": {
+      "revision": "290b5cd20f4c0f0de8c9328337874be7d47b6443",
+      "tree": "d0bda94b19487d83f7e5a5f5782a8c8af708ce86",
+      "catalog": "scripts/routing/unchanged_full.json",
+      "catalog_bytes": 49228,
+      "catalog_sha256": "42519707e533315b90f8e7462b3aa79b7dde97f08b21b182539839e0c9942c8a",
+      "panels": null,
+      "panels_sha256": null,
+      "observed": null,
+      "reconstructed": null,
+      "reason": "No complete verified publication was recovered."
+    },
+    "0.3.0": {
+      "revision": "620a44e70ed50b1d7b6054f76a51e8fab21f5bc2",
+      "tree": "72460b800a346bc5fc6b703fa56a561135b5ee91",
+      "catalog": "tests/fixtures/audit-v0.3.0/tools-list-full.json",
+      "catalog_bytes": 49224,
+      "catalog_sha256": "11a1b995521b8eac5595c592eca7c8bb47fe02f57638c063309b683b007e6322",
+      "panels": "tests/fixtures/audit-v0.3.0/panels.json",
+      "panels_sha256": "7d8a68c56bf123a61f312207956f86da3f931160ec03309a5359469c277d319e",
+      "observed": [
+        "C",
+        2.9
+      ],
+      "reconstructed": {
+        "tools": 34,
+        "mean": 3.326,
+        "median": 3.4,
+        "minimum": 2.4,
+        "quality": 3.0,
+        "coherence": 2.8,
+        "overall": 2.9,
+        "grades": {
+          "A": 16,
+          "B": 9,
+          "C": 9
+        },
+        "cells_below_3": 31
+      },
+      "rounding_exceptions": {
+        "codex_requests": {
+          "exact": "3.65",
+          "half_up": 3.7,
+          "displayed": 3.6
+        },
+        "codex_respond": {
+          "exact": "3.65",
+          "half_up": 3.7,
+          "displayed": 3.6
+        },
+        "codex_delegate": {
+          "exact": "2.45",
+          "half_up": 2.5,
+          "displayed": 2.4
+        }
+      }
+    },
+    "0.4.0": {
+      "revision": "55498873463dc6eb97123da183c8c443ac9b612a",
+      "tree": "c786d4b4bc7aac650882164d25ec1855b5579296",
+      "catalog": "tests/fixtures/audit-v0.4.0/tools-list-full.json",
+      "catalog_bytes": 49177,
+      "catalog_sha256": "049384530e267ce4bd67dcbf7c4fd52e67be3715844473bcea73deb0a1f16dc1",
+      "panels": "tests/fixtures/audit-v0.4.0/panels.json",
+      "panels_sha256": "7ead81e653596ba8ae1af61babcf7cddd8372dda813ef9a4017cd7cdf6246799",
+      "observed": [
+        "B",
+        3.2
+      ],
+      "reconstructed": {
+        "tools": 34,
+        "mean": 3.565,
+        "median": 3.6,
+        "minimum": 2.4,
+        "quality": 3.1,
+        "coherence": 3.5,
+        "overall": 3.2,
+        "grades": {
+          "A": 22,
+          "B": 7,
+          "C": 5
+        },
+        "cells_below_3": 22
+      },
+      "rounding_exceptions": {}
+    },
+    "0.5.0": {
+      "revision": "b8c5ae97be146649605d107f898bb7dc01de24ae",
+      "tree": "5d0649d435d047c1e500cc9fca38a378d9d7f471",
+      "catalog": "tests/fixtures/audit-v0.5.0/tools-list-full.json",
+      "catalog_bytes": 53414,
+      "catalog_sha256": "2896edded82960622c7dd0ee86dca3a167de16ba4825b37d92370d166cf2987b",
+      "panels": "tests/fixtures/audit-v0.5.0/panels.json",
+      "panels_sha256": "d299b934d5df6ecf79d80fff32af56381a26d67e526ec392beca3decd05f92a9",
+      "observed": [
+        "B",
+        3.0
+      ],
+      "reconstructed": {
+        "tools": 29,
+        "mean": 3.097,
+        "median": 3.2,
+        "minimum": 2.3,
+        "quality": 2.8,
+        "coherence": 3.5,
+        "overall": 3.0,
+        "grades": {
+          "A": 8,
+          "B": 7,
+          "C": 14
+        },
+        "cells_below_3": 38
+      },
+      "rounding_exceptions": {
+        "codex_events": {
+          "exact": "2.45",
+          "half_up": 2.5,
+          "displayed": 2.4
+        },
+        "codex_review": {
+          "exact": "3.65",
+          "half_up": 3.7,
+          "displayed": 3.6
+        }
+      }
+    }
+  }
+}

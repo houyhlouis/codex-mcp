@@ -10,15 +10,13 @@ Codex MCP 是面向**本地单用户**的集成工具。它假定主代理、bro
 - `serve` 通过 **Unix 套接字**（macOS/Linux）或**命名管道**（Windows）与 broker 通信。服务器不监听 TCP 或 HTTP 端口。
 - Unix 套接字的权限为 `0600`，所在文件夹的权限为 `0700`，连接时还会检查对端的用户 ID。Windows 命名管道为你的账户和 SYSTEM 显式设置了 DACL，拒绝远程客户端，并检查对端进程是否属于你的账户且未受限。
 - 在运行任何工具之前，broker 会检查客户端是否与自己的身份标识匹配。除了服务器版本和设置，身份标识还包括实际生效的 Codex 主目录（由 `CODEX_HOME` 指定，未设置或为空时使用 `~/.codex`）。
-- broker 仅接受九条内部路由（`ping`、`health`、`tool`、`review`、`mcp_tasks`、`stop`、`v04_subagents`、`native_discovery` 和 `v04_plans`）。服务器不透传 Codex 底层协议，不提供 shell 工具，也不提供不受支持的授权。
+- broker 仅接受七条内部路由（`ping`、`health`、`tool`、`review`、`mcp_tasks`、`stop` 和 `native_discovery`）。服务器不透传 Codex 底层协议，不提供 shell 工具，也不提供不受支持的授权。
   - `ping` 返回 broker PID 与配置身份，`stop` 请求停止，`health` 返回供 `doctor` 使用的只读版本与设置快照（绝不含任务内容或凭据）。
-  - `tool` 分派所选工具集的已登记操作。`full` 公开 `29` 个工具，`core` 公开 `16` 个工具（将 `codex_list` 限制为 `source: "bridge"` 并隐藏 `codex_plans`），`v0.4-full` 保留 `34` 个工具，`v0.4-core` 保留 `17` 个工具。
+  - `tool` 分派所选公开工具集的已登记操作。`full` 公开 `29` 个工具，`core` 公开 `16` 个工具（将 `codex_list` 限制为 `source: "bridge"` 并隐藏 `codex_plans`）。公开的 `v0.4-full` 和 `v0.4-core` 启动选项仅存在于 `v0.5.x`，已在 `0.6.0` 退役。
   - `review` 处理人工交互后的本地 CLI 与 MCP 表单答复。它要求传入 `review_revision`，用于确认当前请求与已展示的修订号及提案哈希一致（适用于命令与权限审批）。该路由本身不授予审批权限，也不针对同一操作系统账户构成安全边界。
   - `mcp_tasks` 处理 MCP `2026-07-28` Tasks。
-  - `v04_subagents` 仅用于旧版 `v0.4-*` `codex_subagents` 快照。
   - `native_discovery` 仅用于标准 `full` 的被动原生会话发现（内部 `codex_sessions` 的 `action: "list"`）。
-  - `v04_plans` 仅为旧版 `v0.4-full` `codex_plans` 的 `action: "submit"` 提供的私有适配路由。旧版的 `inspect`、`list` 和 `cancel` 仍走 `tool`，且 `v0.4-full` 拒绝 `validate` 并在新提交的 `action: "start"` 节点上拒绝 `settings`。
-- 前端工具集选择与允许列表过滤（包括 `--tool-profile core`）**不构成安全边界**。它们在 MCP 前端执行，与 broker 分离，仅筛选单个连接列出的工具（并将 `codex_list` 限制为 `source: "bridge"`）。通过 `full` 前端和命令行（`server.py call --tool-profile ...`）仍能使用全部 `29` 个当前工具。在前端之后，broker 维护并分派共享的操作标识。
+- 前端工具集选择与允许列表过滤（包括 `--tool-profile core`）**不构成安全边界**。它们在 MCP 前端执行，与 broker 分离，仅筛选单个连接列出的工具（并将 `codex_list` 限制为 `source: "bridge"`）。通过 `full` 前端和命令行（`server.py call --tool-profile ...`，仅接受 `full` 或 `core`）仍能使用全部 `29` 个当前工具。在前端之后，broker 维护并分派共享的操作标识。
 
 ## 项目边界与沙箱
 
@@ -73,13 +71,14 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 2. 由本人使用终端命令 `server.py review REQUEST_ID` 作答。
 3. 操作者设置了 `approval_relay = true`，授权主代理代为决定。
 
-通过 `codex_requests` 的 `view: "details"` 和 `pending_request_id` 进行被动查看时，即使省略 `offset` 且客户端支持表单也绝不会弹出提示框或升级为人工审核。调用方文本绝不构成人工同意。在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
+通过 `codex_requests` 的 `view: "details"` 和 `pending_request_id` 进行被动查看时，即使省略 `offset` 且客户端支持表单也绝不会弹出提示框或升级为人工审核。调用方文本绝不构成人工同意。公开的 `v0.4-full` 和 `v0.4-core` 启动选项及 `codex_review_request` 仅存在于 `0.5.x` 迁移期间，已在 `0.6.0` 退役。
 
 主代理始终可以拒绝请求，也始终可以回答 `ask_parent` 提出的问题。这些回答只提供上下文，不授予权限。在 `codex_plans` 的 `action: "inspect"` 中，`handoff_from` 仅在精确实时 `ask_parent` 问题上列出符合条件的同项目直接前置已完成依赖节点，不授予任何权限，不写入 `submit` 或 `cancel` 回执，且在作用域过期、账号切换、内存核验丢失、broker 重启、`handoff: false`、待处理审批或证据不完整时不会返回。将 `approval_mode` 设为 `inherit` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核（`auto_review` 或旧版 `guardian_subagent`）。在 Codex `0.180.0` 上，继承的审核方式可能在符合条件的写入会话中使用自动决定（[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)）。不要将 `inherit` 视为确定由人工审核。进行敏感或需要人工监督的检查时，请显式将 `access` 设为 `read`，并将 `approval_mode` 设为 `ask`。*Approve for me*（`approve_for_me`）使用 Codex 自带的自动审核器，绝不会伪造批准决定。
 
 审批还受以下限制。
 
 - 只支持一次性批准。不支持在整个会话期间有效的批准、更改规则或设置持久生效的网络规则。
+- 涉及网络目标的命令审批会在被动详情和摘要的 `review_warning` 中附上提示，与人工表单和终端提示保持一致。写入前网络审批会在发送时绑定当前展示的精确目标。提示会保留所请求的主机与协议，绝不凭空补造端口。一次决定可能放行多个排队连向该目标的连接，但绝非会话级授权，绝不把缺失命令或展示提示当作同意，拒绝也不授予任何权限。仅经审阅的人工决定或明确启用的 `approval_relay`（适用时）可批准请求。
 - 桥接服务不会通告实验性的 `requiredHumanApproval`。[托管的 `humanCommand` 检查点](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/README.md#managed-human-command-checkpoints)需要具备能力且受信任的原生客户端，并为每次回调提供新的人工决定。自动审核、`approval_relay`、已保存的授权和普通表单审批都不能替代。省略了 `kind` 字段的旧式普通回调即使带有有效回调 ID，仍按普通回调处理。用户必须使用支持该功能的原生客户端完成这一步。
 - 文件审批涉及的每一条路径都必须位于项目内，包括修改的文件、重命名后的目标路径和请求指定的任何根目录。检查前会先解析符号链接。无法识别格式的补丁不能获批。
 - 文件审批通过哈希值与审核时展示的那份补丁精确绑定。如果 Codex 在答复发出前更改了补丁，服务器会拒收答复，让请求保持待处理状态，等待重新审核。向 Codex 写入答复的那一刻还会再次检查。
@@ -89,7 +88,7 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 - 授予的权限必须是所请求权限的子集，仅在当前回合有效，且不得超出项目范围。
 - 回合结束、Codex 重启、线程报告 `thread/closed` 或 `notLoaded`，或设置缺失、相互冲突导致实时信任失效时，请求会过期。信任失效后绝不能重发待处理决定，请先用 `codex_resume` 重新核验会话，再让 Codex 重新发起请求。关闭提示框、超时或缺少交互界面都不会导致任何请求获批。
 - 所有审核路径对 `user_input` 和 `elicitation` 统一采用非凭据表单策略。启发式检测可以识别已知字段和输入，但无法辨别所有机密信息。不受支持、涉及机密、敏感或发生变更的普通表单（包括 URL 模式的正向接受）会被拒绝，最多保留带警告的脱敏待处理占位记录，并保留 `elicitation` 的安全 `decline`/`cancel` 路径（审批和权限请求仍可拒绝）。用户切勿将凭据或支付信息粘贴到普通表单中。请引导用户前往原生 Codex 或提供方流程。
-- MCP 2026-07-28 同样遵循上述规则。下发表单要求客户端声明支持表单，5 分钟后过期且只能使用一次。工具参数绝不能携带人工答复。Tasks 句柄上的子代理阻塞项仅覆盖已核验的关联工作，各子任务保留所有权和权限。活跃的 `tasks/update` 输入须通过当前身份、授权、过期与一次性检查（仅 Tasks 更新可跳过过期键，内联审核绝不允许）。部分投递返回 `uncertain: true`，须先检查状态再采取行动。新版 `codex_prompt_human` 后续响应仍单独绑定到 `requestState`、单个输入键和 `pending_request_id`（`codex_review_request` 在 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 上保留原有 `mode` 绑定）。取消 MCP 任务会中断回合，不会批准任何请求。
+- MCP 2026-07-28 同样遵循上述规则。下发表单要求客户端声明支持表单，5 分钟后过期且只能使用一次。工具参数绝不能携带人工答复。`python3 server.py serve --task-mode acknowledgment` 仅改变受理返回方式（返回带 `id` 的普通桥接记录，已有 Tasks 句柄仍可使用，且不转移同意权限）。被动阻塞项（无已下发的可操作键，例如 `parent_question`、无回合的 `elicitation`、正在提交的答复、作用域未核验或客户端不支持表单）保持 `working` 并省略 `inputRequests`，仅在下发一个或多个可操作表单键时才返回 `input_required`。混合子代理阻塞项保留各自的作用域和归属方，`tasks/update` 仅适用于已下发的键。`parent_question` 需使用服务器下发的 `pending_request_id` 和 `response.text` 调用 `codex_respond`，无人工表单且不转移同意权限。活跃的 `tasks/update` 输入须通过当前身份、授权、过期与一次性检查（仅 Tasks 更新可跳过过期键，内联审核绝不允许）。在 5 分钟过期临界点已确认送达的审查会返回已存回执，不会因过期而显得失败，部分投递或结果不确定的投递仍保持 `uncertain: true`，须先检查而绝不能盲目重试。新版 `codex_prompt_human` 后续响应仍单独绑定到 `requestState`、单个输入键和 `pending_request_id`。取消 MCP 任务会中断回合，不会批准任何请求。
 
 ## 凭据
 
@@ -111,7 +110,7 @@ Codex 负责执行自己的策略，服务器只转发请求。要对审批请�
 - 首次读取已保存的产物时，broker 会完整核对其大小和 SHA-256。校验后的副本只缓存在 broker 进程的内存中，绝不写入磁盘（最多 128 个产物，总计不超过 64 MiB，优先淘汰最久未使用的项，broker 停止或重启时清空）。已存储的内容如果原本就已损坏，首次读取会失败并返回 `artifact_version_mismatch`（`Captured artifact failed its integrity check`）。实时文件（`live_file`）仍会逐页重新读取并校验。如果已校验的副本进入内存后，数据库中保存的字节或日志事件的内容才在原处受损，broker 会继续提供已校验的原始字节，绝不会返回损坏的内容。副本被移出内存或 broker 重启后，下次读取就会失败并返回 `artifact_version_mismatch`。
 - 所有数据均未加密。除了旧的升级备份，服务器不会自动删除任何数据。请将状态文件夹、它的备份和 Codex 在 `~/.codex` 中保存的历史记录都视为敏感数据。
 - `server.py incident-export` 可导出任务结构，供报告问题时使用。它会直接省略全部内容（提示词、输出、路径、命令），无需从中识别机密信息。它会先展示预览，只写入你确认过的数据。
-- 由你决定保留哪些数据。`server.py backup` 会创建一份经过校验的副本，broker 运行时也可以备份。`server.py prune` 会先列出计划，再清理旧数据。它绝不会清理运行中的任务、待处理的审批或结果未明的操作仍需使用的数据。主代理不能运行这两条命令。见[备份与清理](installation.zh-CN.md#备份与清理)。broker 运行期间，请勿手动复制或删除数据库文件。
+- 由你决定保留哪些数据。`server.py backup` 会创建一份经过校验的副本，broker 运行时也可以备份。`server.py prune` 会先列出计划，再清理旧数据。它绝不会清理运行中的任务、待处理的审批或结果未明的操作仍需使用的数据。空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件，不可变结果在重启后仍保持固定，结果未知的写入也不会自动释放预留。主代理不能运行这两条命令。见[备份与清理](installation.zh-CN.md#备份与清理)。broker 运行期间，请勿手动复制或删除数据库文件。
 
 ## 报告漏洞
 

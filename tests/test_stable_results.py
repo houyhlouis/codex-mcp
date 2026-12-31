@@ -7,16 +7,15 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp, mcp_modern
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_VERSIONS, MCP_MODERN_VERSION
 from codex_local_mcp.evidence import artifact
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.protocol_tasks import ProtocolTasks, TASK_TOOLS, read_execution
 from codex_local_mcp.result_contracts import ERROR_RESULT, SUCCESS_SCHEMAS, output_schema
 from codex_local_mcp.results import error_envelope, result_envelope
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from tests.history import ToolProfile, catalog_for, frontend_call
 from tests.mcp_wire import RecordingMCP
 from tests.test_result_contract import Draft202012Validator, check_result
 from tests.test_service import ServiceHarness
@@ -31,7 +30,8 @@ class EvidenceVariantTest(unittest.TestCase):
         page = {"id": "T", "status": "completed"}
         common = {"task_id": "T", "turn_id": "U", "next_offset": None}
         replies = {
-            "diff": {"task_id": "T", "turn_id": "U", "diff_turn_id": "U", "diff": "", "files": [], "source": "events"},
+            "diff": {"view": "diff", "task_id": "T", "turn_id": "U", "diff_turn_id": "U",
+                     "diff": "", "files": [], "source": "events"},
             "result": {**page, "view": "result", "result": {**common, "result_id": "R",
                         "evidence_completeness": {"complete": True, "gaps": []}}},
             "artifact": {**page, "view": "artifact", "artifact": {**common, "artifact_id": "A", "offset": 0}},
@@ -40,7 +40,7 @@ class EvidenceVariantTest(unittest.TestCase):
             valid = result_envelope({**fields, "future_extension": ["allowed"]})
             check_result(name, valid)
             invalid = [{**valid, "view": view} for view in ("diff", "result", "artifact", "permissions", False, None)
-                       if kind == "diff" or view != kind]
+                       if view != kind]
             if "view" in valid:
                 invalid.append({k: v for k, v in valid.items() if k != "view"})
             # Each conflicting payload is well formed on its own.

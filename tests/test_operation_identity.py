@@ -6,12 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import plans, tools
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.mcp_call import prompts
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.service import Service
+from tests.history import ToolProfile, frontend_call
+from tests.history.transport import prompts as archived_prompts
 from tests.contract_clients import route
 from tests.test_result_contract import check_result, check_schema
 from tests.test_service import ServiceHarness
@@ -93,8 +93,11 @@ class LegacyArgumentsTest(unittest.TestCase):
         check_schema(supplied, schema, "arguments")
         expected = dict(normalized)
         if name == "codex_review_request":
-            self.assertEqual(prompts(name, normalized), public == "codex_prompt_human")
+            self.assertEqual(archived_prompts(name, normalized), public == "codex_prompt_human")
+            if "mode" not in normalized:
+                self.assertFalse(prompts(name, normalized))
             expected.setdefault("mode", selector)
+            self.assertEqual(prompts(name, expected), public == "codex_prompt_human")
         self.assertEqual(frontend_call(public, supplied, "full"), (name, expected))
         if "request_id" in normalized:
             wrong = {**supplied, "request_id": normalized["request_id"]}
@@ -255,13 +258,17 @@ class StoredOperationTest(ServiceHarness):
             with (patch.object(self.service, "_admit", side_effect=AssertionError("replay admitted")),
                   patch.object(self.service, "queue", side_effect=AssertionError("queue write repeated"))):
                 for profile, supplied in (("full", values), ("v0.4-full", {**old, "request_id": "retry"}),
-                                          ("v0.4-full", {**values, "request_id": "retry"})):
+                                          ("v0.4-full", {**values, "request_id": "retry"}),
+                                          ("v0.4-full", {**old, "request_id": "retry", "limit": 50})):
                     target, private = frontend_call(name, supplied, profile)
                     self.assertEqual(await tools.dispatch(self.service, target, private), replay)
+                    changed, other = frontend_call(name, {**supplied, "prompt": "Different"}, profile)
                     with self.assertRaises(BridgeError) as mismatch:
-                        await tools.dispatch(self.service, target, {**private, "prompt": "Different"})
+                        await tools.dispatch(self.service, changed, other)
                     self.assertEqual(mismatch.exception.code, "operation_conflict")
                     self.assertEqual(mismatch.exception.ids, conflict.exception.ids)
+                with self.assertRaises(BridgeError):
+                    frontend_call(name, {**values, "limit": 50}, "full")
             self.assertEqual(self.store.db.total_changes, changes)
             self.assertIsNone(self.store.db.execute("SELECT 1 FROM admissions").fetchone())
             self.assertFalse(self.service.operation_tasks)

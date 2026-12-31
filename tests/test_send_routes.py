@@ -10,15 +10,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import cli
-from codex_local_mcp.catalog_routes import example, frontend_call, present_failure
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_arguments import arguments, check
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch, validate
+from tests.history import ToolProfile, frontend_call, instructions_for
+from tests.history.catalog_routes import example, present_failure
+from tests.history.transport import cli_profile
 from tests.contract_clients import route
 from tests.test_catalog_clarity import calls as instruction_calls
 from tests.test_catalog_delivery import listing
@@ -70,9 +70,11 @@ class SendRouteTest(unittest.IsolatedAsyncioTestCase):
                             validate({**BASE, "mode": "delegate"}, schema)
                         continue
                     self.assertIn("mode=delegate", catalog["codex_subagents"]["description"])
-                    guidance = schema["properties"]["contract"]["description"]
-                    for phrase in ("no authority", "ttl_seconds", "60", "604800", "seconds"):
-                        self.assertIn(phrase, guidance)
+                    guidance = schema["properties"]["contract"]
+                    self.assertIn("Guidance only", guidance["description"])
+                    self.assertIn("32768 UTF-8 bytes", guidance["description"])
+                    for phrase in ("60", "604800", "seconds"):
+                        self.assertIn(phrase, guidance["properties"]["ttl_seconds"]["description"])
                     example, = (a for n, a in instruction_calls(instructions_for(profile))
                                 if n == "codex_send" and a.get("mode") == "delegate")
                     validate(example, schema)
@@ -244,7 +246,7 @@ class SendReceiptTest(ServiceHarness):
             argv = ["server.py", "--config", str(self.config_file), "call", "codex_send",
                     "--tool-profile", profile, "--args", json.dumps(args)]
             stdout, stderr = io.StringIO(), io.StringIO()
-            with (self.subTest(profile=profile, key=key), patch.object(sys, "argv", argv),
+            with (self.subTest(profile=profile, key=key), cli_profile(profile), patch.object(sys, "argv", argv),
                   patch.object(sys, "stdin", io.StringIO()), patch.object(cli, "ensure_broker"),
                   patch.object(cli, "rpc", self.exchange), redirect_stdout(stdout), redirect_stderr(stderr)):
                 with self.assertRaises(SystemExit) as stopped:

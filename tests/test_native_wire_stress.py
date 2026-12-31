@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +24,47 @@ class WireStressTest(unittest.IsolatedAsyncioTestCase):
         self.orders.append(order)
         diagnostics["slowest_callback_ms"] = 2
         return self.fixture
+
+    def test_windows_adds_only_the_sandbox_read_at_start_and_both_reconnects(self):
+        def frames(wire):
+            ids = []
+            for frame in wire["messages"]:
+                message = frame["message"]
+                if frame["direction"] == "outbound" and "method" in message and "id" in message:
+                    ids.append(message.pop("id"))
+            self.assertEqual(ids, list(range(1, len(ids) + 1)))
+            return Counter(json.dumps(frame, sort_keys=True) for frame in wire["messages"])
+
+        posix = json.loads(stress.FIXTURE.read_bytes())
+        self.assertEqual(stress.expected_wire(windows=False), posix)
+        expected = frames(posix)
+        for flow in ("initialize", "interrupt-and-recovery", "crash-and-stored-recovery"):
+            check = {"flow": flow, "direction": "outbound",
+                     "message": {"method": "config/read", "params": {"includeLayers": False}}}
+            expected[json.dumps(check, sort_keys=True)] += 1
+        self.assertEqual(frames(stress.expected_wire(windows=True)), expected)
+
+    async def test_windows_branch_matches_prediction_on_every_host(self):
+        with patch("codex_local_mcp.backend.IS_WINDOWS", True):
+            wire = await stress.capture_native_wire(order="ack-first")
+        self.assertEqual(wire, stress.expected_wire(windows=True))
+
+    async def test_missing_global_read_cannot_duplicate_a_project_read_or_lose_the_report(self):
+        fixture = stress.expected_wire(windows=False)
+        fixture["messages"] = [frame for frame in fixture["messages"] if not (
+            frame["flow"] == "initialize" and frame["message"].get("method") == "config/read"
+            and frame["message"]["params"] == {"includeLayers": False})]
+        path = self.report.with_name("fixture.json")
+        path.write_text(json.dumps(fixture), encoding="utf-8")
+        with (patch.object(stress, "FIXTURE", path), patch.object(stress, "sys", platform="win32", version=sys.version),
+              patch.object(stress, "capture_native_wire", self.capture), self.assertRaisesRegex(ValueError, "global")):
+            await stress.stress(self.report)
+        self.assertEqual(self.orders, [])
+        report = json.loads(self.report.read_bytes())
+        self.assertEqual((report["completed"], report["captures"]), (0, []))
+        self.assertEqual(report["failure"], {"number": 0, "kind": "ValueError", "snapshot": {"phase": "expected_wire"}})
+        with self.assertRaises(ValueError):
+            stress.verify(self.report)
 
     async def test_require_exact_count_order_and_digest(self):
         with patch.object(stress, "capture_native_wire", self.capture):

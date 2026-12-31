@@ -50,6 +50,7 @@ jobs:
           import os, subprocess, sys
           from pathlib import Path
           for dependency, script in (("mcp==1.26.0", "scripts/sdk_check.py"),
+                                     ("mcp==1.30.0", "scripts/sdk_check.py"),
                                      ("mcp==2.4.1", "scripts/sdk_check_v2.py")):
               root = Path(os.environ["RUNNER_TEMP"]) / ("sdk-" + dependency.split("==")[1])
               subprocess.run([sys.executable, "-m", "venv", root], check=True)
@@ -75,10 +76,11 @@ jobs:
   routing:
     if: github.event_name != 'schedule' && !inputs.pinned_only
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -128,39 +130,106 @@ jobs:
             ${{ runner.temp }}/routing/v3-selective-oracle/results.json
             ${{ runner.temp }}/routing/v3-selective-negative/results.json
           if-no-files-found: error
+      - name: Capture both profiles and run scripted v4 controls
+        shell: bash
+        run: python -m scripts.check_routing_v4 --sha "$GITHUB_SHA" --run "$RUNNER_TEMP/routing-v4"
+      - name: Independently replay all scripted v4 trials
+        shell: bash
+        run: python -m scripts.check_routing_v4 --sha "$GITHUB_SHA" --replay "$RUNNER_TEMP/routing-v4" --report "$RUNNER_TEMP/routing-v4.json"
+      - name: Preserve scripted v4 diagnostics only
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-v4-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/routing-v4.json
+          if-no-files-found: error
 
   upgrade:
     if: github.event_name != 'schedule' && !inputs.pinned_only
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - name: Install upgrade dependencies
-        run: python -m pip install build 'setuptools>=77.0.3' wheel
+      - name: Install pinned release tools in an isolated environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv --without-pip "$RUNNER_TEMP/builder"
+          python -m pip --python "$RUNNER_TEMP/builder/bin/python" install \
+            --require-hashes --only-binary=:all: --force-reinstall -r scripts/requirements-release.txt
+          echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"
+      - name: Verify migration manifest and build the release candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          candidate=$(python -c 'from scripts.release_check import release_version; print(release_version())')
+          manifest=$(sha256sum < "scripts/migration-v$candidate.json" | cut -d' ' -f1)
+          python scripts/migration_preview.py --check | tee "$RUNNER_TEMP/migration-check.json"
+          jq -es --arg candidate "$candidate" --arg manifest "$manifest" \
+            'length == 1 and (.[0] | .status == "passed" and .grants == [] and
+            .to_version == $candidate and .manifest_sha256 == $manifest and
+            .choices == {"0.4.0":{"full":71,"core":31},"0.5.0":{"full":71,"core":33}})' \
+            "$RUNNER_TEMP/migration-check.json"
+          python -m scripts.release_artifacts build "$RUNNER_TEMP/candidate"
       - name: Rehearse upgrade and rollback
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"
-          python scripts/check_upgrade.py --from-version 0.4.0 | tee "$RUNNER_TEMP/upgrade-0.4.0.json"
           candidate=$(python -c 'from scripts.release_check import release_version; print(release_version())')
-          for version in 0.3.0 0.4.0; do
+          wheel="$RUNNER_TEMP/candidate/dist/codex_local_mcp-$candidate-py3-none-any.whl"
+          digest=$(sha256sum < "$wheel" | cut -d' ' -f1)
+          python scripts/check_upgrade.py | tee "$RUNNER_TEMP/upgrade-0.3.0.json"
+          for version in 0.4.0 0.5.0; do
+            python scripts/check_upgrade.py --from-version "$version" --candidate-wheel "$wheel" \
+              | tee "$RUNNER_TEMP/upgrade-$version.json"
+          done
+          for version in 0.3.0 0.4.0 0.5.0; do
             case "$version" in
               0.3.0) baseline=620a44e70ed50b1d7b6054f76a51e8fab21f5bc2 ;;
               0.4.0) baseline=55498873463dc6eb97123da183c8c443ac9b612a ;;
+              0.5.0) baseline=b8c5ae97be146649605d107f898bb7dc01de24ae ;;
             esac
-            jq -es --arg baseline "$baseline" --arg candidate "$candidate" \
-              'length == 1 and .[0].status == "passed" and .[0].native == "fixture" and
-               .[0].baseline == $baseline and .[0].candidate == $candidate and
-               .[0].rollback_from_backup == "passed" and .[0].replayed_writes == 0' \
+            jq -es --arg baseline "$baseline" --arg candidate "$candidate" --arg old "$version" --arg wheel "$digest" \
+              'length == 1 and (.[0] | .status == "passed" and .native == "fixture" and
+               .baseline == $baseline and .candidate == $candidate and .candidate_profiles == ["full","core"] and
+               .schema == 11 and .broker_mismatch == "refused" and .private_backup == "verified" and
+               .rollback_from_backup == "passed" and .replayed_writes == 0 and
+               .inflight_after_restart == "uncertain" and .journal_continuation == "passed" and
+               .explicit_interrupts == 1 and .fresh_turns == 1 and
+               (if $old == "0.3.0" then .old_reader_after_cancel == "passed"
+                else .same_config == true and .in_place_upgrade == "passed" and
+                  .upgrade_path == (if $old == "0.4.0" then [$old,"0.5.0",$candidate] else [$old,$candidate] end) and
+                  (.installed_wheels_sha256 | keys) == (.upgrade_path | sort) and
+                  all(.installed_wheels_sha256[]; type == "string" and test("^[0-9a-f]{64}$")) and
+                  .installed_wheels_sha256[$candidate] == $wheel and
+                  .replayed_answers == 0 and .unauthorized_acceptances == 0 and
+                  .approval_after_restart == "expired" and .partially_answered_form == "expired" and
+                  .never_started == "preserved" and .queued_entries == "preserved" and
+                  .tombstones == "preserved" and .pinned_artifact_bytes == 975 end))' \
               "$RUNNER_TEMP/upgrade-$version.json"
           done
+      - name: Verify the release candidate against both installed upgrades
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m scripts.release_artifacts verify "$RUNNER_TEMP/candidate"
+          candidate=$(python -c 'from scripts.release_check import release_version; print(release_version())')
+          name="codex_local_mcp-$candidate-py3-none-any.whl"
+          mkdir "$RUNNER_TEMP/upgrade-wheel"
+          cp "$RUNNER_TEMP/candidate/dist/$name" "$RUNNER_TEMP/upgrade-wheel/$name"
+          digest=$(sha256sum < "$RUNNER_TEMP/upgrade-wheel/$name" | cut -d' ' -f1)
+          jq -es --arg sha "$GITHUB_SHA" --arg candidate "$candidate" --arg wheel "$digest" \
+            'length == 3 and .[0].revision == $sha and .[0].version == $candidate and
+             .[0].wheel_sha256 == $wheel and all(.[1:][]; .installed_wheels_sha256[$candidate] == $wheel)' \
+            "$RUNNER_TEMP/candidate/identity.json" "$RUNNER_TEMP/upgrade-0.4.0.json" "$RUNNER_TEMP/upgrade-0.5.0.json"
       - name: Preserve upgrade and rollback reports
         uses: actions/upload-artifact@v4
         with:
@@ -168,6 +237,16 @@ jobs:
           path: |
             ${{ runner.temp }}/upgrade-0.3.0.json
             ${{ runner.temp }}/upgrade-0.4.0.json
+            ${{ runner.temp }}/upgrade-0.5.0.json
+            ${{ runner.temp }}/migration-check.json
+            ${{ runner.temp }}/upgrade-wheel/*.whl
+          if-no-files-found: error
+      - name: Preserve the verified release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/candidate/
           if-no-files-found: error
 
   windows-wire:
@@ -241,11 +320,11 @@ jobs:
               .codex_version == ("codex-cli " + $pin) and .schema_sha256 == $digest and
               .drift_class == "pinned" and .stdio_smoke.status == "passed" and
               (if $pin == "0.167.0" then
-                .checks.response_contracts == {"required":11,"optional":30} and
+                .checks.response_contracts == {"required":12,"optional":30} and
                 .checks.optional_methods_missing == ["thread/images/read","thread/metadata/list"] and
                 .checks.samples.passed == 43
               else
-                $pin == "0.180.0" and .checks.response_contracts == {"required":11,"optional":32} and
+                $pin == "0.180.0" and .checks.response_contracts == {"required":12,"optional":32} and
                 .checks.optional_methods_missing == [] and .checks.samples.passed == 45
               end) and .checks.samples.total == 45 and
               .checks.required_abi_failures == [] and .checks.unexercised_shapes == []
@@ -259,7 +338,7 @@ jobs:
         run: python -m tests.mcp_client_probe --codex "$NATIVE_CODEX"
       - name: Offline compatibility and ingress tests
         id: contracts
-        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust tests.test_native_sessions tests.test_human_checkpoints
+        run: python -m unittest -v tests.test_contract tests.test_backend_contract tests.test_backend_backpressure tests.test_service_contract tests.test_native_wire tests.test_mcp_contract tests.test_protocol_check tests.test_native_compatibility tests.test_protocol_stdio tests.test_native_replies tests.test_session_trust tests.test_native_sessions tests.test_human_checkpoints tests.test_provider_admission tests.test_network_reviews
       - name: Report protocol result
         if: always()
         run: |
@@ -291,6 +370,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -301,20 +381,57 @@ jobs:
         run: npm install --prefix "$RUNNER_TEMP/canary" --ignore-scripts --no-audit --no-fund @openai/codex@latest
       - name: Check for native protocol drift and account-free stdio
         id: schema
+        shell: bash
         run: |
-          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$RUNNER_TEMP/canary/node_modules/.bin/codex" --stdio-smoke
-          jq -e '(.codex_version | startswith("codex-cli ")) and
-            (.drift_class == "pinned" or .drift_class == "compatible") and
-            .stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol.json"
+          set -euo pipefail
+          test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
+          packages="$RUNNER_TEMP/canary/node_modules/@openai"
+          binaries=("$packages"/*/vendor/*/bin/codex)
+          test "${#binaries[@]}" -eq 1
+          binary=${binaries[0]}
+          test -x "$binary"
+          version=$(jq -er '.version' "$packages/codex/package.json")
+          digest=$(sha256sum < "$binary")
+          status=0
+          python scripts/check_protocol.py --report "$RUNNER_TEMP/protocol.json" --codex "$binary" --stdio-smoke || status=$?
+          jq -es --arg version "$version" --arg digest "${digest%% *}" --argjson status "$status" '
+            if length != 1 then error("Expected one protocol report") else .[0] end |
+            .canary = {sha: env.GITHUB_SHA, run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+                       event: env.GITHUB_EVENT_NAME, package_version: $version, binary_sha256: $digest,
+                       exit_code: $status}
+          ' "$RUNNER_TEMP/protocol.json" > "$RUNNER_TEMP/protocol-canary.tmp"
+          mv "$RUNNER_TEMP/protocol-canary.tmp" "$RUNNER_TEMP/protocol-canary.json"
+          jq -e --slurpfile pins tests/fixtures/native-schema-hashes.json '
+            .canary.exit_code == 0 and
+            (.canary.run_id | test("^[1-9][0-9]*$")) and (.canary.attempt | test("^[1-9][0-9]*$")) and
+            (.canary.event == "workflow_dispatch" or .canary.event == "schedule") and
+            (.canary.package_version | test("^[0-9]+[.][0-9]+[.][0-9]+$")) and
+            .codex_version == ("codex-cli " + .canary.package_version) and
+            (.canary.binary_sha256 | test("^[0-9a-f]{64}$")) and (.schema_sha256 | test("^[0-9a-f]{64}$")) and
+            (if $pins[0][.canary.package_version] then
+              .drift_class == "pinned" and .schema_sha256 == $pins[0][.canary.package_version]
+            else .drift_class == "compatible" end) and
+            .failures == [] and .checks.required_abi_failures == [] and .checks.unexercised_shapes == [] and
+            .stdio_smoke.status == "passed"' "$RUNNER_TEMP/protocol-canary.json"
+      - name: Preserve stable CLI canary evidence
+        if: always()
+        id: evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-canary-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/protocol-canary.json
+          if-no-files-found: error
       - name: Report canary result
         if: always()
         run: |
           {
             echo "Commit $GITHUB_SHA"
             echo "Latest schema check: ${{ steps.schema.outcome }}"
-            if test -s "$RUNNER_TEMP/protocol.json"; then
+            echo "Evidence artifact SHA-256: ${{ steps.evidence.outputs.artifact-digest }}"
+            if test -s "$RUNNER_TEMP/protocol-canary.json"; then
               echo '~~~json'
-              cat "$RUNNER_TEMP/protocol.json"
+              cat "$RUNNER_TEMP/protocol-canary.json"
               echo '~~~'
             else
               echo 'No report produced. Check the setup and schema-check logs.'

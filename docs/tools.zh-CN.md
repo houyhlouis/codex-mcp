@@ -2,6 +2,16 @@
 
 [English](tools.md) | 简体中文 · [返回 README](../README.zh-CN.md) · [使用指南](usage.zh-CN.md)
 
+<!-- release-status:start -->
+- 本检出目录包含版本 `0.6.0` 的带日期源码快照（定稿于 `2026-12-30`），GitHub 发布仍待完成。
+- 最新 GitHub 发布版为 [`v0.5.0`](https://github.com/houyhlouis/codex-mcp/releases/tag/v0.5.0)，发布于 `2026-12-27`，提交为 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
+- `2026-12-30` 查询 PyPI 时，`codex-local-mcp` 项目 JSON 以及 `0.6.0` 和 `0.5.0` 两个版本接口均返回 HTTP `404`，未核验到任何软件包发布。
+- `0.6.0` 的 CI 须在精确提交上通过，并包含经人工审阅的 CLI 金丝雀结果。
+- 源码定稿时，`0.6.0` 的受控模型路由尚无定论，未运行付费研究。
+- 源码定稿时，`0.6.0` 的本地 TDQS 未认证，静态检查本身不构成评分。
+- 源码定稿时，`0.6.0` 的 Glama TDQS 仍未验证，评级 `A`（`≥3.8`）且无任何工具为 `C` 或更低的目标尚未达成。`@houyhlouis` 应在发布时、`24/48/72` 小时后以及此后每周检查，未达标时在 `2` 个工作日内启动整改审阅。后续证据请查阅独立的发布记录。
+<!-- release-status:end -->
+
 默认的 `full` 工具集公开 `29` 个工具。可选的 `core` 工具集公开 `16` 个重叠工具，其中 `codex_list` 仅接受 `source: "bridge"`。见[工具集配置](#工具集配置)。每次调用都用 JSON 对象传递参数，未知字段会被拒绝。JSON Schema 允许用 `1.0` 这类数值等价的浮点数表示整数，而桥接参数和计划中的整数字段要求使用 `1` 这样的 JSON 整数写法，不能传入 `1.0` 或 `true`。请为分页限制、优先级和其他整数字段使用十进制整数标记，因为带版本的指纹可能依赖精确的 JSON 类型。结果以 JSON 文本返回。在 MCP 2025-06-18 及更新版本中，服务器还会以 `structuredContent` 返回结果，每个工具也都会公布输出 schema。调用失败时会返回稳定的 `code`，见[结果与错误](#结果与错误)。
 
 服务器有意不提供用于执行任意 shell 命令、读取文件、更改配置、登录或退出登录、管理令牌或直接调用 Codex 底层协议的工具。
@@ -31,7 +41,7 @@
 | `operation_id` | 调用方为需要操作标识的状态变更操作指定的防重复标识 | 需要操作标识的状态变更操作（`codex_projects` 的 `select` 和 `create` 为确定性操作，无需标识） |
 | `pending_request_id` | 服务器为单个实时问题或审批返回的句柄 | `codex_requests`（`view: "details"`）、`codex_prompt_human`、`codex_respond` |
 
-当前的 `full` 和 `core` 工具集在工具输入上拒绝 `request_id` 并返回 `invalid_arguments`（`Use operation_id instead of request_id`、`Use pending_request_id instead of request_id`，或在无标识工具上返回 `arguments: unknown field`）。`serve` 和 `call` 上显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 保留旧名 `request_id` 输入及同名校验。响应中保留实际返回键，包括 `pending_request_id` 或 `operation_id`，以及 `request_id_kind`（`"operation"` 或 `"pending_request"`）。
+当前的 `0.6.0` `full` 和 `core` 工具集在工具输入上拒绝 `request_id` 并返回 `invalid_arguments`（`Use operation_id instead of request_id`、`Use pending_request_id instead of request_id`，或在无标识工具上返回 `arguments: unknown field`）。输入字段 `request_id` 仅存在于 `v0.4.0` 和 `v0.5.x` 的旧版迁移工具集（`--tool-profile v0.4-full` 和 `--tool-profile v0.4-core`）中，在标准 `0.6.0` 上一律拒绝（见[迁移固定的 0.4.0 允许列表](#迁移固定的-040-允许列表)）。响应中保留实际返回键，包括 `pending_request_id` 或 `operation_id`，以及 `request_id_kind`（`"operation"` 或 `"pending_request"`）。
 
 请区分以下六个标识。
 
@@ -48,7 +58,7 @@
 
 **重放、校验与恢复。** 用同一个 `operation_id` 和完全相同的参数重复调用会返回已保存的响应，绝不会再次分派。用同一个标识传入不同参数会被拒绝。如果标识已存在于存储的 `operations` 或 `operation_tombstones` 表中，回执查找会在更严格的新静态校验之前执行，确保原有回执、冲突、不确定记录和过期墓碑记录仍按原样返回。确定的派发前拒绝会将 `uncertain` 设为 `false`。没有部分生效的明确原生拒绝同样将 `uncertain` 设为 `false`，用同一标识原样重试时会保留已知失败结果。发生不确定或部分生效的情况（`uncertain: true`）后，请先检查 `codex_get`、`codex_events` 和 `codex_history` 再行动，切勿盲目重放。仅在安全且参数未变时复用 `operation_id`。已过期的标识仍保持保留状态，新工作需使用新的 `operation_id`。
 
-支持多种操作的工具中，`codex_settings`、`codex_queue`、`codex_terminals`、`codex_goal`、`codex_worktrees` 和 `codex_plans` 仅在执行需要操作标识的状态变更操作时要求 `operation_id`，仅限 `full` 的 `codex_import` 始终要求 `operation_id`（显式的 `v0.4-full` 保留 `codex_sessions`）。`codex_projects` 的 `select` 和 `create` 行为确定，所有操作均无需操作标识。当前的选择器契约严格校验每种操作，误传其他操作的参数会被拒绝，并收到类似 `codex_queue action=delete: argument prompt does not apply` 的提示。已保存的早期回执在重放时仍保留历史指纹匹配规则。
+支持多种操作的工具中，`codex_settings`、`codex_queue`、`codex_terminals`、`codex_goal`、`codex_worktrees` 和 `codex_plans` 仅在执行需要操作标识的状态变更操作时要求 `operation_id`，仅限 `full` 的 `codex_import` 始终要求 `operation_id`。`codex_projects` 的 `select` 和 `create` 行为确定，所有操作均无需操作标识。当前的选择器契约严格校验每种操作，误传其他操作的参数会被拒绝，并收到类似 `codex_queue action=delete: argument prompt does not apply` 的提示。已保存的早期回执在重放时仍保留历史指纹匹配规则。
 
 新调用在参数校验阶段被拒绝时，服务器不会将它记在 `operation_id` 下。这个标识仍未使用，改正参数后可以继续用它调用。如果该标识已在此前的调用中登记，仍会返回已保存的结果、冲突或拒绝信息。
 
@@ -120,7 +130,7 @@
 | `person_review_required` | 包含隐藏值的文件修改只能由人工批准，即使启用了 `approval_relay` 也一样 | 使用 `codex_prompt_human` 或 `server.py review`，并阅读警告 |
 | `workspace_busy` | 其他任务仍占用项目，或已达到 `max_tasks` 上限 | 见[项目为何一直被占用](#项目为何一直被占用) |
 | `workspace_read_unavailable` | 服务器无法检查项目中还有哪些工作在运行，因此保留了项目占用 | 调用 `codex_resume`，并使用经过测试的 Codex 版本 |
-| `scope_unverified` | 服务器无法确认对话属于这个项目 | 调用 `codex_resume` 并查看 `codex_history` |
+| `scope_unverified` | 服务器无法确认对话属于这个项目，或当前活跃回合的设置来源尚未确认 | 先用 `codex_get` 检查已核验任务，对运行中的工作查看 `effective.turn_verified`，作用域未核验时调用 `codex_resume` 并查看 `codex_history`，并按[设置与子代理](#设置与子代理)中的纠正指引处理，切勿盲目重试或推定权限 |
 | `artifact_version_mismatch` | 文件或保存的内容已与引用不符 | 读取当前结果，不要使用旧内容 |
 
 **旧数据已清理**
@@ -182,7 +192,7 @@
 
 在 macOS 和 Linux 上，MCP 前端通过私有 Unix 套接字与 broker 通信（Windows 仍使用命名管道，行为不变）。建立连接、发送请求和等待回复共用一个时限，工具调用为 90 秒，内部 `ping` 为 2 秒。关闭连接最多等待 1 秒，随后强制断开。在 broker 一端，读取请求限时 10 秒，发送回复限时 5 秒，关闭连接限时 1 秒。因此，即使客户端停止读取回复，也无法阻塞 `stop` 或关停流程。
 
-客户端放弃等待后，broker 已接受的工作会继续运行。使用相同的 `operation_id` 重复同一次调用会返回已保存的结果，工作不会执行两次（`request_id` 输入仅在 `v0.4-full` 和 `v0.4-core` 上接受）。
+客户端放弃等待后，broker 已接受的工作会继续运行。使用相同的 `operation_id` 重复同一次调用会返回已保存的结果，工作不会执行两次。
 
 | 超时发生的时机 | 错误代码与消息 | 含义 |
 |---|---|---|
@@ -190,7 +200,7 @@
 | 正在等待 broker 回复 | `native_timeout`，`Timed out waiting for the broker reply. Inspect task state before retrying.` | 请求可能已经执行（`uncertain: true`）。对于会改变状态的工具，`retryable` 为 `false`，对于只读工具则为 `true`。重复调用前请先检查任务（`codex_get`、`codex_events`），也可以用相同的 `operation_id` 重复调用，取回已保存的结果 |
 | broker 断开连接或回复被截断 | `transport_unavailable`，`Broker disconnected; reconnect and inspect task state before retrying` | 涵盖连接中断和回复在传输完成前被截断两种情况 |
 
-通过 MCP 表单进行人工审核时（调用 `codex_prompt_human` 并传入 `pending_request_id`，或在 `v0.4-full` 和 `v0.4-core` 上调用旧版 `codex_review_request` 且 `mode: "prompt"` 不传 `offset` 或两者皆省），如果人工决定提交后 broker 的回复丢失，调用会失败并报告上述 broker 超时，此时结果不确定。只有审核者在 300 秒内未答复表单时，才会返回 `Review timed out; no approval was sent`（没有发出任何内容）。使用 MCP 2026-07-28 的任务句柄时，等待 broker 回复超时会带上错误代码 `native_timeout`（JSON-RPC 错误代码仍为 `-32603`）。
+通过 MCP 表单进行人工审核时（调用 `codex_prompt_human` 并传入 `pending_request_id`），如果人工决定提交后 broker 的回复丢失，调用会失败并报告上述 broker 超时，此时结果不确定。只有审核者在 300 秒内未答复表单时，才会返回 `Review timed out; no approval was sent`（没有发出任何内容）。使用 MCP 2026-07-28 的任务句柄时，等待 broker 回复超时会带上错误代码 `native_timeout`（JSON-RPC 错误代码仍为 `-32603`）。
 
 派发请求之前的启动或连接超时会设置 `uncertain: false` 和 `retryable: true`（访问 broker 出错时为 `retryable: false`），重新连接后可以重试。对于已发出但结果不确定的写入操作和答复，必须先检查状态才能安全地重试。调用 `codex_prompt_human` 或 `codex_respond` 时，如果 `tools/call` 的回复丢失，错误中会带上 `pending_request_id`，方便调用方检查对应请求是否仍待处理。若丢失的是 `tasks/update` 的回复，错误中会带上 `mcp_task_id`。
 
@@ -198,7 +208,7 @@
 
 每个 stdio 连接都会强制执行固定的准入上限与输出边界，防止积压的轮询或缓慢的客户端读取阻塞紧急输入、取消、中断和恢复操作。
 
-- **单连接并发上限。** 总计最多 `12` 个在途请求。普通请求最多 `8` 个，普通请求加上审核与列表请求（不含 `inputResponses` 的 `codex_prompt_human` 以及 `codex_requests`）合计最多 `10` 个，预留 `2` 个槽位专门用于紧急操作（`tasks/update`、`tasks/cancel`、`codex_respond`、`codex_interrupt`、`codex_resume`、包含 `inputResponses` 的 `codex_prompt_human`，以及 `action: "cancel"` 的 `codex_plans`）。在 `v0.4-full` 和 `v0.4-core` 上，`codex_review_request` 适用同样的审核与紧急槽位划分。
+- **单连接并发上限。** 总计最多 `12` 个在途请求。普通请求最多 `8` 个，普通请求加上审核与列表请求（不含 `inputResponses` 的 `codex_prompt_human` 以及 `codex_requests`）合计最多 `10` 个，预留 `2` 个槽位专门用于紧急操作（`tasks/update`、`tasks/cancel`、`codex_respond`、`codex_interrupt`、`codex_resume`、包含 `inputResponses` 的 `codex_prompt_human`，以及 `action: "cancel"` 的 `codex_plans`）。
 - **派发前过载（`frontend_overloaded`）。** 达到准入上限或普通请求遇到输出队列已满时，前端会在派发前以 JSON-RPC `-32050`（`MCP frontend is busy. This request was not dispatched.`）、`retryable: true` 和 `uncertain: false` 拒绝该请求。请先读取待接收回复或取消多余轮询（`notifications/cancelled`），适用时再原样重复带操作键的调用。
 - **派发后断连。** 派发后丢失 stdio 连接与 `frontend_overloaded` 不同。请先检查任务状态、事件（`codex_get`、`codex_events`、`codex_history`）以及原始操作的结果，再决定下一步操作。切勿仅因连接关闭就发起新的执行。
 - **有序写入线程与输出上限。** 单个与事件循环隔离的阻塞写入线程（`mcp-stdout`）按 FIFO 顺序写出响应帧。响应队列最多容纳 `12` 帧和 `64 MiB` 序列化字节（含正在写入的那一帧）。独立的拒收保留区最多容纳 `256` 个小型协议或错误帧（合计 `2 MiB`），耗尽该保留区会关闭会话。
@@ -213,18 +223,18 @@
 | 参数组合 | 错误代码 | 消息 |
 |---|---|---|
 | `codex_start`、`codex_list`（`source: "native"`）或 `codex_import` 同时传入 `workdir` 和 `project_id`，或两者都没传 | `invalid_arguments` | `Supply exactly one existing workdir or selected project_id` |
-| `codex_import`（或 `v0.4-full` 上的旧版 `codex_sessions` `action: "import"`）没有传入 `confirm_stopped: true` | `invalid_arguments` | `Confirm that this conversation is stopped in other Codex clients before importing it` |
+| `codex_import` 没有传入 `confirm_stopped: true` | `invalid_arguments` | `Confirm that this conversation is stopped in other Codex clients before importing it` |
 | `codex_send` 使用 `mode: "steer"` 时没有传入 `expected_turn_id` | `stale_turn` | `Steering requires the current active expected_turn_id` |
 | `codex_send` 使用 `mode: "steer"` 时传入 `model`、`effort` 或 `output_schema`（包括 `{}`） | `state_conflict` | `Change model/effort on a follow-up turn, not during steering` |
 | `codex_send` 使用 `mode: "follow_up"` 时传入 `expected_turn_id` | `invalid_arguments` | `codex_send mode=follow_up: argument expected_turn_id does not apply` |
 | `codex_send` 使用 `mode: "delegate"` 时传入 `model`、`effort`、`output_schema`、`images`、`context_files` 或 `skills` | `invalid_arguments` | `codex_send mode=delegate: argument <field> does not apply` |
 | 在 `full` 或 `core` 的工具输入中传入 `request_id` | `invalid_arguments` | `Use operation_id instead of request_id` / `Use pending_request_id instead of request_id` / `arguments: unknown field` |
+| `codex_events` 使用 `view: "outcome"` 时传入 `after`、`event_seq` 或 `event_offset`（即使值为 `0`） | `invalid_arguments` | `For codex_events view=outcome omit after, event_seq and event_offset, even when zero. Reuse per-task tokens in cursors.`（含 `details.omit_fields`） |
 | `codex_events` 使用 `view: "outcome"` 时同时传入 `task_id` 和 `task_ids` | `invalid_arguments` | `Use task_id or between 1 and 50 task_ids for outcome observation` |
-| `codex_events` 使用 `view: "outcome"` 时既传入 `task_id`/`task_ids`，又传入非零的 `tasks_offset`（仅 `v0.4-full`/`v0.4-core`） | `invalid_arguments` | `tasks_offset applies only to outcome observation without task_id or task_ids` |
+| `codex_events` 使用 `view: "outcome"` 时传入 `tasks_offset` | `invalid_arguments` | `arguments: unknown field tasks_offset` |
 | `codex_events` 使用 `view: "outcome"` 时，`cursors` 中包含未选中的任务 | `invalid_arguments` | `Outcome cursors must name only the selected task_ids` |
-| 在 `v0.4-full`/`v0.4-core` 上向 `codex_list` 传入 `cursor`，或在 `full`/`core` 上传入 `offset` | `invalid_arguments` | `arguments: unknown field` / `arguments: unknown field offset`（使用 `OPERATIONS["codex_list"]` 的直接 broker 调用在同时传入 `cursor` 和非零 `offset` 时返回 `codex_list: use cursor or offset separately`） |
-| 在 `v0.4-full`/`v0.4-core` 的 `refresh: false` 上向 `codex_subagents` 同时传入 `cursor` 和非零 `offset`，或在 `full`/`core` 上传入 `offset` | `invalid_arguments` | `codex_subagents: use cursor or offset separately` / `arguments: unknown field offset`（在 `refresh: true` 时，`v0.4` 允许同时传入 `offset` 和 `cursor` 以校验发现令牌中的偏移位置，不一致时返回 `cursor_expired`） |
-| 在 `v0.4-full`/`v0.4-core` 上向 `codex_events` 传入 `tasks_cursor`，或在 `full`/`core` 上传入 `tasks_offset` | `invalid_arguments` | `arguments: unknown field` / `arguments: unknown field tasks_offset`（使用 `OPERATIONS["codex_events"]` 的直接 broker 调用在同时传入 `tasks_cursor` 和非零 `tasks_offset` 时返回 `Use tasks_cursor or tasks_offset separately`） |
+| 向 `codex_list` 传入 `offset` | `invalid_arguments` | `arguments: unknown field offset` |
+| 向 `codex_subagents` 传入 `offset` | `invalid_arguments` | `arguments: unknown field offset` |
 | `codex_evidence` 缺少 `view` | `invalid_arguments` | `codex_evidence: argument view is required` |
 | `codex_evidence` 使用 `view: "result"` 时 `limit` 大于 200，或使用 `view: "artifact"` 时 `limit` 大于 262144 | `invalid_arguments` | `arguments.limit: number outside bounds` |
 | `codex_evidence` 使用 `view: "artifact"` 时缺少 `artifact_id` | `invalid_arguments` | `codex_evidence view=artifact: argument artifact_id is required` |
@@ -234,13 +244,13 @@
 | `codex_review` 使用新的 `operation_id`，同时传入属于其他 `target` 的字段 | `invalid_arguments` | `codex_review target=<target>: argument <field> does not apply` |
 | `codex_queue` 的 `action: "reorder"` 操作中，`ordered_ids` 为空或含有重复 ID | `invalid_arguments` | `Provide a nonempty list of unique ordered_ids` |
 
-这类新调用在校验参数时就被拒绝，因此不会记在它的 `operation_id` 下。修正后可以复用该标识。如果该标识已在此前的调用中登记，仍会返回已保存的结果、冲突或拒绝信息。如果一次调用存在多个问题，与任务不存在等后续检查发现的错误相比，上述参数错误可能会优先报告。
+这类新调用在校验参数时就被拒绝，因此不会记在它的 `operation_id` 下。修正后可以复用该标识。标准公开 Schema 仅公布当前分支适用的默认值，并拒绝其他分支的显式字段（即使取值等于默认值）。如果该标识已在此前的调用中登记，仍会返回已保存的结果、冲突或拒绝信息。如果一次调用存在多个问题，与任务不存在等后续检查发现的错误相比，上述参数错误可能会优先报告。
 
 ## 工具集配置
 
-`serve` 和 `call` 接受可选参数 `--tool-profile {full,core,v0.4-full,v0.4-core}`，用法为 `python3 server.py [--config FILE] serve [--tool-profile {full,core,v0.4-full,v0.4-core}]` 或 `python3 server.py [--config FILE] call [--tool-profile {full,core,v0.4-full,v0.4-core}] TOOL --args JSON`（以软件包方式安装时同样支持 `codex-local-mcp`）。默认值为 `full`。命令行会拒绝无效值，并以退出码 2 退出。其他命令（`review`、`doctor`、`status`、`stop` 等）不接受 `--tool-profile`。
+`serve` 和 `call` 接受可选参数 `--tool-profile {full,core}`，用法为 `python3 server.py [--config FILE] serve [--tool-profile {full,core}]` 或 `python3 server.py [--config FILE] call [--tool-profile {full,core}] TOOL --args JSON`（以软件包方式安装时同样支持 `codex-local-mcp`）。默认值为 `full`。命令行会拒绝无效值，并以退出码 2 退出。其他命令（`review`、`doctor`、`status`、`stop` 等）不接受 `--tool-profile`。
 
-显式的 `v0.4-full` 保留 `34` 个工具，`v0.4-core` 保留 `17` 个工具，在整个 `0.5.x` 期间保留已发布 `v0.4.0` 的允许列表、输入拼写（含 `request_id`）和指引。兼容说明文本唯一有意保留的差异是 `v0.4-core` 的重启指引会显式指定 `--tool-profile v0.4-full`，因为 `--tool-profile full` 会选用当前名称。旧版工具集保留原有的调用方词汇、真实回执和表单，同时对新请求仍执行当前的运行时安全与参数规则。例如，新的 `follow_up` 绝不能传入 `expected_turn_id`，引导请求也不允许传入 `output_schema`（包括 `{}`）。在当前的 `full` 和 `core` 上，`codex_send` 的 `mode: "delegate"` 替代了 `codex_delegate`，`codex_status` 的 `view: "limits"` 替代了独立的 `codex_usage`，`codex_requests` 的 `view: "details"` 与 `codex_prompt_human` 替代了 `codex_review_request`，`codex_evidence`（`view: "result"`、`view: "artifact"` 或 `view: "diff"`）替代了 `codex_get` 的 `view: "result"`/`"artifact"` 与 `codex_diff`，`codex_options`（`kind: "models"`、`"skills"` 或 `"capabilities"`）替代了独立的 `codex_models`、`codex_skills` 和 `codex_capabilities`，输入中的 `request_id` 会被拒绝。仅在当前的 `full` 上，`codex_list` 的 `source: "native"` 负责被动发现原生会话，`codex_import` 负责导入已停止的根会话，`codex_organize`（`action` 为 `rename`、`archive` 或 `restore`）替代了独立的 `codex_rename` 和 `codex_archive`（旧版 `unarchive` 对应 `restore`）。两个 `core` 工具集均不授权原生发现、导入或对话整理，这些操作必须显式交接给 `full`（旧版客户端交接给 `v0.4-full`）。标准的 `codex_list`、`codex_subagents` 和全局 `codex_events` `view: "outcome"` 也已移除数值扫描偏移量并改用不透明游标。显式的 `v0.4-full` 和 `v0.4-core` 在 `0.5.x` 期间保留上述已发布 `v0.4.0` 名称、路径和数值扫描偏移量，其中 `v0.4-full` 保留 `codex_sessions`、`codex_models`、`codex_skills`、`codex_capabilities`、`codex_rename` 和 `codex_archive`，`v0.4-core` 仅保留 `codex_models`。
+由于缺少改变路由所需的合格模型证据，版本 `0.6.0` 采用低迁移成本方案。完整的 `29` 工具 `full` 默认配置与 `16` 工具可选 `core` 配置保持不变，保留 `v0.5.0` 的标准操作名称、选择器及默认值（含 `follow_up` 和 `refresh`）。此前提出的 `29`/`17` 拆分与重命名方案仅属于开发实验，生产版不包含独立的等待工具，不作独立的获取操作合并，也不放宽授权范围。公开的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 启动选项（`serve` 与 `call`）以及旧版工具拼写仅适用于 `v0.5.x`，并已在 `0.6.0` 退役。标准公开输入使用 `operation_id` 标识需要操作键的状态变更操作，使用 `pending_request_id` 标识实时请求，并拒绝旧名 `request_id`。已存回执、历史、墓碑记录、固定标识、任务、排队条目和部分审核均完整保留在存储结构 `11` 上，不会自动重放，也不迁移用户同意状态。过期或未核验的表单须经全新的人工审核。
 
 已有配置和新配置的默认值都保持为 `full`。`core` 工具集**可选，暂不推荐设为默认**，因为尚未通过正式的实测对比（探索性的首步操作试点记录见[开发指南](development.zh-CN.md#2026-12-25-第-6-阶段有序接口对比)）。
 
@@ -254,43 +264,60 @@
 
 ### 迁移固定的 0.4.0 允许列表
 
-固定使用 `0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）的客户端在 `0.5.x` 期间可显式保留 `--tool-profile v0.4-full`（`34` 个工具）或 `--tool-profile v0.4-core`（`17` 个工具）。下表列出迁往标准 `--tool-profile full`（`29` 个工具）或 `--tool-profile core`（`16` 个工具）时的全部路由和分页变更。
+公开的 `--tool-profile v0.4-full`（`34` 个工具）和 `--tool-profile v0.4-core`（`17` 个工具）启动选项及旧版工具拼写仅存在于标记的 `v0.5.x` 检出中（`v0.5.0` 对应提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`），已在 `0.6.0` 退役并被当前检出拒绝。仍停留在 `v0.4.0`（`55498873463dc6eb97123da183c8c443ac9b612a`）的操作者必须先排空旧会话并经由 `v0.5.x` 迁移，再升级至 `0.6.0`。
 
-| 旧版路由 | 旧版范围 | 标准路由 | 标准范围 |
-|---|---|---|---|
-| `codex_delegate` | `v0.4-full`、`v0.4-core` | `codex_send`（新增 `mode: "delegate"`） | `full`、`core` |
-| `codex_usage` | `v0.4-full` | `codex_status`（新增 `view: "limits"`） | `full`、`core` |
-| `codex_models` | `v0.4-full`、`v0.4-core` | `codex_options`（`kind: "models"`） | `full`、`core` |
-| `codex_skills` | `v0.4-full` | `codex_options`（`kind: "skills"`，在 `task_id`、`project_id` 或 `workdir` 中恰好传一项） | `full`、`core` |
-| `codex_capabilities` | `v0.4-full` | `codex_options`（`kind: "capabilities"`，传 `task_id`） | `full`、`core` |
-| `codex_sessions`（`action: "list"`） | `v0.4-full` | `codex_list`（新增 `source: "native"`） | 仅 `full` |
-| `codex_sessions`（`action: "import"`） | `v0.4-full` | `codex_import`（`confirm_stopped: true`、`operation_id`） | 仅 `full` |
-| `codex_get`（`view: "result"` 或 `"artifact"`） | `v0.4-full`、`v0.4-core` | `codex_evidence`（显式传 `view: "result"` 或 `"artifact"`） | `full`、`core` |
-| `codex_diff` | `v0.4-full`、`v0.4-core` | `codex_evidence`（`view: "diff"`，不传 `offset`） | `full`、`core` |
-| `codex_review_request`（`mode: "details"`，或传入含 `0` 的任意 `offset`） | `v0.4-full`、`v0.4-core` | `codex_requests`（新增 `view: "details"` 和 `pending_request_id`，省略 `offset` 仍为被动读取） | `full`、`core` |
-| `codex_review_request`（`mode: "prompt"` 且不传 `offset`，或同时省略 `mode` 与 `offset`） | `v0.4-full`、`v0.4-core` | `codex_prompt_human`（仅传 `pending_request_id`） | `full`、`core` |
-| `codex_rename` | `v0.4-full` | `codex_organize`（`action: "rename"` 和 `name`） | 仅 `full` |
-| `codex_archive`（`action: "archive"` 或省略） | `v0.4-full` | `codex_organize`（必填 `action: "archive"`） | 仅 `full` |
-| `codex_archive`（`action: "unarchive"`） | `v0.4-full` | `codex_organize`（必填 `action: "restore"`） | 仅 `full` |
-| `codex_status`（`v0.4.0` 无 `view` 参数） | `v0.4-full`、`v0.4-core` | `codex_status`（新增默认 `view: "health"`） | `full`、`core` |
-| `codex_requests`（`v0.4.0` 无 `view` 参数） | `v0.4-full`、`v0.4-core` | `codex_requests`（新增默认 `view: "list"`） | `full`、`core` |
-| `codex_list`（`offset`、`next_offset`，`v0.4.0` 无 `source` 参数） | `v0.4-full`、`v0.4-core` | `codex_list`（新增默认 `source: "bridge"`，`cursor`/`next_cursor`） | `full`、`core` |
-| `codex_subagents`（先 `refresh: true` 配 `cursor`，再 `refresh: false` 配 `offset`/`next_offset`） | `v0.4-full`、`v0.4-core` | `codex_subagents` 单一 `cursor`/`nextCursor` 序列 | `full`、`core` |
-| `codex_events` 全局 `view: "outcome"`（`tasks_offset`、`tasks_next_offset`） | `v0.4-full`、`v0.4-core` | `codex_events` 全局 `view: "outcome"`（`tasks_cursor`、`tasks_next_cursor`） | `full`、`core` |
+| `0.4.0` 路由与范围 | `0.5.x` 过渡 / 标准路由 | `0.6.0` 标准路由与范围 |
+|---|---|---|
+| `codex_delegate`（`full`、`core`） | 仅 `v0.4-full`/`v0.4-core`，或标准 `codex_send`（`mode: "delegate"`） | `codex_send`（`mode: "delegate"`）（`full`、`core`） |
+| `codex_usage`（`full`） | 仅 `v0.4-full`，或标准 `codex_status`（`view: "limits"`） | `codex_status`（`view: "limits"`）（`full`、`core`） |
+| `codex_models`（`full`、`core`） | 仅 `v0.4-full`/`v0.4-core`，或标准 `codex_options`（`kind: "models"`） | `codex_options`（`kind: "models"`）（`full`、`core`） |
+| `codex_skills`（`full`） | 仅 `v0.4-full`，或标准 `codex_options`（`kind: "skills"`） | `codex_options`（`kind: "skills"`，在 `task_id`、`project_id` 或 `workdir` 中恰好传一项）（`full`、`core`） |
+| `codex_capabilities`（`full`） | 仅 `v0.4-full`，或标准 `codex_options`（`kind: "capabilities"`） | `codex_options`（`kind: "capabilities"`，`task_id`）（`full`、`core`） |
+| `codex_sessions`（`action: "list"`）（`full`） | 仅 `v0.4-full`，或标准 `codex_list`（`source: "native"`） | `codex_list`（`source: "native"`）（仅 `full`） |
+| `codex_sessions`（`action: "import"`）（`full`） | 仅 `v0.4-full`，或标准 `codex_import` | `codex_import`（`confirm_stopped: true`、`operation_id`）（仅 `full`） |
+| `codex_get`（`view: "result"` 或 `"artifact"`）（`full`、`core`） | 仅 `v0.4-full`/`v0.4-core`，或标准 `codex_evidence` | `codex_evidence`（`view: "result"` 或 `"artifact"`）（`full`、`core`） |
+| `codex_diff`（`full`、`core`） | 仅 `v0.4-full`/`v0.4-core`，或标准 `codex_evidence`（`view: "diff"`） | `codex_evidence`（`view: "diff"`，不传 `offset`）（`full`、`core`） |
+| `codex_review_request`（`mode: "details"`，或传入含 `0` 的任意 `offset`）（`full`、`core`） | 仅 `v0.4-full`/`v0.4-core`，或标准 `codex_requests`（`view: "details"`） | `codex_requests`（`view: "details"` 和 `pending_request_id`，省略 `offset` 仍为被动读取）（`full`、`core`） |
+| `codex_review_request`（`mode: "prompt"` 且不传 `offset`，或两者皆省）（`full`、`core`） | 仅 `v0.4-full`/`v0.4-core`，或标准 `codex_prompt_human` | `codex_prompt_human`（仅传 `pending_request_id`）（`full`、`core`） |
+| `codex_rename`（`full`） | 仅 `v0.4-full`，或标准 `codex_organize`（`action: "rename"`） | `codex_organize`（`action: "rename"` 和 `name`）（仅 `full`） |
+| `codex_archive`（`action: "archive"` 或省略）（`full`） | 仅 `v0.4-full`，或标准 `codex_organize`（`action: "archive"`） | `codex_organize`（必填 `action: "archive"`）（仅 `full`） |
+| `codex_archive`（`action: "unarchive"`）（`full`） | 仅 `v0.4-full`，或标准 `codex_organize`（`action: "restore"`） | `codex_organize`（必填 `action: "restore"`）（仅 `full`） |
+| `codex_status`（无 `view`）（`full`、`core`） | `v0.4-full`/`v0.4-core`，或标准默认 `view: "health"` | `codex_status`（默认 `view: "health"`）（`full`、`core`） |
+| `codex_requests`（无 `view`）（`full`、`core`） | `v0.4-full`/`v0.4-core`，或标准默认 `view: "list"` | `codex_requests`（默认 `view: "list"`）（`full`、`core`） |
+| `codex_list`（`offset`、`next_offset`，无 `source`）（`full`、`core`） | `v0.4-full`/`v0.4-core` 数值扫描，或标准 `source: "bridge"` 配 `cursor` | `codex_list`（默认 `source: "bridge"`，`cursor` / `next_cursor`）（`full`、`core`） |
+| `codex_subagents`（两阶段 `refresh: true` 配 `cursor`，再 `refresh: false` 配 `offset`）（`full`、`core`） | `v0.4-full`/`v0.4-core` 两阶段扫描，或标准单一 `cursor` | `codex_subagents` 单一 `cursor` / `nextCursor` 序列（`full`、`core`） |
+| `codex_events` 全局 `view: "outcome"`（`tasks_offset`、`tasks_next_offset`）（`full`、`core`） | `v0.4-full`/`v0.4-core` 数值偏移，或标准 `tasks_cursor` | `codex_events` 全局 `view: "outcome"`（`tasks_cursor`、`tasks_next_cursor`）（`full`、`core`） |
 
-上表已覆盖所有重命名、合并、拆分或调整分页方式的 `v0.4.0` 路由。其余保留了工具名的 `v0.4.0` 工具按用途和当前范围列于下方，与上表合计覆盖全部 `34` 个 `v0.4.0` 工具。
+上表已覆盖从 `0.4.0` 经 `0.5.x` 迁往 `0.6.0` 的全部重命名、合并、拆分或调整分页方式的路由。其余 `v0.4.0` 工具名在 `0.5.x` 与 `0.6.0` 中均保持不变，合计覆盖全部 `34` 个历史 `v0.4.0` 工具。
 
 - **共享保留工具名（`full` 和 `core`）。** 项目与任务生命周期使用 `codex_projects`、`codex_start`、`codex_resume` 和 `codex_interrupt`。历史记录与请求应答使用 `codex_history` 和 `codex_respond`。
 - **仅限 `full` 的保留工具名。** 计划、工作树与设置使用 `codex_plans`、`codex_worktrees` 和 `codex_settings`。对话控制使用 `codex_fork`、`codex_delete`、`codex_compact` 和 `codex_revert`。队列、审查、终端与目标使用 `codex_queue`、`codex_review`、`codex_terminals` 和 `codex_goal`。
-- **标准选择参数补充。** `v0.4.0` 历史描述符中 `codex_status` 和 `codex_requests` 没有 `view`，`codex_list` 没有 `source`，`codex_send` 没有 `mode: "delegate"`。各工具的选择参数和输入字段可能随版本演进。
-- **旧版 `offset` 与 `refresh` 规则。** 在显式的 `v0.4-full` 和 `v0.4-core` 上，`codex_list` 仅接受 `offset`（拒绝 `cursor`），`codex_events` 仅接受 `tasks_offset`（拒绝 `tasks_cursor`）。`codex_subagents` 在 `refresh: true` 时允许将 `offset` 与 `cursor` 并传以校验发现令牌位置（不一致时返回 `cursor_expired`），在 `refresh: false` 时拒绝将 `cursor` 与非零 `offset` 并传。
+- **标准选择参数补充。** `v0.4.0` 历史描述符中 `codex_status` 和 `codex_requests` 没有 `view`，`codex_list` 没有 `source`，`codex_send` 没有 `mode: "delegate"`。
 - **兼容的非扫描偏移量。** `event_offset`、`subagents_offset`、`claims_offset`、`permissions` 的 `offset`、`codex_projects` 的 `offset`、`codex_evidence` 的 `offset`、`codex_requests` `details` 的 `offset`、`codex_worktrees` `inspect` 的 `offset` 以及 `codex_plans` `list` 的 `offset` 继续可用。
+- **离线允许列表预览（[`scripts/migration_preview.py`](../scripts/migration_preview.py)）。** 运行 `python scripts/migration_preview.py --check` 校验 [`scripts/migration-v0.6.0.json`](../scripts/migration-v0.6.0.json)，确认覆盖 `0.4.0` 的 `71` 个 `full` 和 `31` 个 `core` 选项、`0.5.0` 的 `71` 个 `full` 和 `33` 个 `core` 选项，且 `grants` 为空数组（`[]`）。运行 `python scripts/migration_preview.py --config PATH` 读取预览 JSON（支持 `0.4.0` `full`/`core` 或 `0.5.0` `full`/`core`/`v0.4-full`/`v0.4-core`）。输入 `{"version":"0.5.0","profile":"core","allowlist":["codex_send"]}` 会映射全部三个未变更的发送选择器，因此 `requires_reauthorization` 为 `false`。较窄的条目 `{"name":"codex_send","selector":{"mode":"steer"}}` 会将 `requires_reauthorization` 设为 `true` 并在 `additional_selectors_by_name` 中列出同名兄弟选择器，因此若客户端无法强制执行按选择器限制，则须经过更严格的显式重新授权后才能放行更宽泛的工具名。脚本仅读取本地文件并输出 JSON，不修改任何客户端、不启动 broker、不执行调用，每次预览均须操作者审阅（`requires_review` 为 `true`）且不授予任何权限（`grants` 始终为 `[]`）。禁止复制更宽泛的权限或转移既有同意，因为合并后的名称可能暴露原授权从未覆盖的操作，且一次性审核决定仅绑定到当时展示给审核人的精确实时请求与提案。与 `operations` 中保留回执匹配的完全相同重试仍会按历史指纹（仅归档的 `0.4` 拼写接受 `request_id`）返回原有回执或冲突而不会重放，而 `operation_tombstones` 中的墓碑会以 `operation_expired` 拒绝重试且不重放，绝不会再次执行工作。
+- **`codex_options` `kind: "models"` 作用域扩展（`0.5.0` → `0.6.0`，`full` 和 `core`）。** 在 `0.5.0` 中，`full` 和 `core` 上的 `codex_options` `kind: "models"` 仅接受 `cursor` 和 `limit`，而 `0.6.0` 还允许在该选择器上传入 `task_id` 以查看已保存任务所用的不同提供方。离线预览现会针对整名授权和仅限 `models` 的选择器同时标记此作用域，要求审阅并重新授权。若要保留此前获批的仅限 broker 默认提供方的限制，请省略 `task_id` 并在客户端强制执行该限制，因为仅靠工具名或选择器已无法限制它。批准此前允许的默认项不会授予新的提供方访问权限，预览脚本也不会自动应用任何更改或授予任何权限。
+- **仅限 `v0.5.x` 的历史命令。** 传入 `--tool-profile v0.4-full` 或 `--tool-profile v0.4-core` 的命令仅适用于标记的 `v0.5.0` 检出（`b8c5ae97be146649605d107f898bb7dc01de24ae`），当前的 `0.6.0` 检出会拒绝这两个选项。
 
-标准 `full` 和 `core` 在需要操作标识的状态变更调用上接受 `operation_id`，在实时请求调用上接受 `pending_request_id`，并拒绝将 `request_id` 作为输入字段。显式 `v0.4-full` 和 `v0.4-core` 保留 `request_id` 输入和同名校验。响应保留实际返回键（`operation_id` 或 `pending_request_id`，以及 `request_id_kind`）。已保存的 `operations` 和 `operation_tombstones` 在标准工具集与旧版工具集之间保留历史指纹匹配，确保原样重试仍返回原有的回执、拒绝、不确定记录或过期墓碑记录。`uncertain` 为 `true` 时绝不能盲目重放。
+**不可逆影响、不可迁移状态与回滚。**
 
-工具集在单次连接期间固定不变。在 `v0.4-*` 与标准工具集之间切换，或从 `core` 切至 `full` 时，必须先获得明确许可再以选定的 `--tool-profile` 重启 MCP 服务器、重新连接客户端并刷新缓存的工具 schema，然后才能调用新名称。已下发的审批和表单绑定单个提案修订版及单个 `requestState`，只能使用一次且不可重放。旧版省略 `mode` 的表单只能在 `v0.4` 工具集上沿用原始省略 `mode` 路径继续。
+- 不存在用户同意状态迁移。过期或未核验的表单须经全新的人工审核，一次性审批与表单绝不会重放。
+- 将历史 `v0.4-full` `codex_sessions` 导入（`action: "import"`）迁移至 `codex_import` 时，即使看似仅涉及选择器变更，也必须就新增可用的访问权限和审核方选择执行显式作用域审阅。
+- 旧版 `v0.4` 客户端的带键重试须保持相同的逻辑操作、标识以及全部适用参数，仅移除已知会被忽略的旧兄弟分支默认值（例如 `codex_queue` `action: "add"` 上的 `limit` `50`），并按文档完成提示与分页字段重命名。切勿重试已变更或结果不确定的工作，务必先检查状态。
+- 现有回执、历史、墓碑记录、固定标识、任务、排队条目和部分审核继续保留在存储结构 `11` 上，已存的 `operations` 与 `operation_tombstones` 在原样重试时保留历史指纹匹配。结果不确定的投递绝不会自动重放。
+- 回滚时须使用与原始备份匹配的旧版二进制文件和原配置恢复经校验的原始备份。切勿假设旧版读取器可以打开新版状态，恢复备份也会丢失备份之后产生的所有变更。
 
-**服务器指令。** 客户端连接时（`initialize` 和 `server/discover`），服务器会发送与所选工具集相符的指令。`core` 的指令较短，不会点名隐藏工具。遇到不可用工作时，它会保留请求操作处于待处理状态，给出切换到 `full` 的交接提示，并说明如何用 `--tool-profile full`（或不带 `--tool-profile`）重启 MCP 服务器、重新连接客户端并刷新缓存的 schema。在 `core` 中，两种工具集共有的工具说明不会给出调用隐藏工具的方式。在 `core` 连接上，服务器自有的失败指引（`budget_exceeded`、`worktree_plan_mismatch`、`worktree_interrupted` 以及由 broker 标记的 `recovery_profile: "full"`）以及 `codex_get` 和 `codex_resume` 的 `reconciliation.next_steps` 会将仅限 `full` 的操作（包括需先调用 `codex_organize` `action: "restore"` 的归档任务 `codex_resume`，在 `v0.4-full` 上为 `codex_archive`）收束为附带重启指引的 `full` 交接提示，且不会改写任意原生数据、证据或错误文本。两组指令的安全规则相同，均要求客户端绝不能把沉默或超时当作批准，仅在安全且原样重试时复用 `operation_id`，并在重启后先调用 `codex_resume` 和读取 `codex_history`，再发送新的工作。
+**操作者升级检查清单（`0.5.x` → `0.6.0`，以及 `0.4.0` → `0.5.x` → `0.6.0`）。**
+
+1. 先准备一份独立的已审核 `0.6.0` 检出或源码副本，在其中针对独立的 JSON 允许列表运行 `python scripts/migration_preview.py --config PATH`（`0.5.0` 和 `0.4.0` 不包含该脚本）且不修改在线状态，然后暂停新任务受理。`--check` 仅校验随附的发布清单，绝不校验操作者的允许列表。
+2. 停机前处理活跃审核或记录其待处理请求 ID。
+3. 回到原始安装目录并使用其原有配置，保存经核验的私有备份（`python3 server.py --config FILE backup --json`，确认 `integrity_check` 为 `ok`），并在替换文件前使用原有 `--config` 停止原 broker。
+4. 若当前仍为 `0.4.0`，先排空旧会话并经由标记的 `v0.5.0` 检出迁移，再升级到 `0.6.0`。
+5. 替换为 `0.6.0` 文件，仅使用标准 `--tool-profile full` 或 `--tool-profile core` 重启客户端，并刷新缓存的工具列表。
+6. 在发起任何新的 `operation_id` 前，先检查待处理工作、工作区占用和回执，并用 `codex_get` 和 `codex_history` 核对结果不确定的投递。
+
+工具集在单次连接期间固定不变。在 `core` 与 `full` 之间切换时，必须先获得明确许可再以选定的 `--tool-profile` 重启 MCP 服务器、重新连接客户端并刷新缓存的工具 schema，然后才能调用新名称。
+
+**服务器指令。** 客户端连接时（`initialize` 和 `server/discover`），服务器会发送与所选工具集相符的指令，`0.6.0` 通过将分支专属细节移入工具说明、嵌套字段指引和这些文档来缩短启动指令。`core` 的指令较短，不会点名隐藏工具。遇到不可用工作时，它会保留请求操作处于待处理状态，给出切换到 `full` 的交接提示，并说明如何用 `--tool-profile full`（或不带 `--tool-profile`）重启 MCP 服务器、重新连接客户端并刷新缓存的 schema。在 `core` 中，两种工具集共有的工具说明不会给出调用隐藏工具的方式。在 `core` 连接上，服务器自有的失败指引（`budget_exceeded`、`worktree_plan_mismatch`、`worktree_interrupted` 以及由 broker 标记的 `recovery_profile: "full"`）以及 `codex_get` 和 `codex_resume` 的 `reconciliation.next_steps` 会将仅限 `full` 的操作（包括需先调用 `codex_organize` `action: "restore"` 的归档任务 `codex_resume`）收束为附带重启指引的 `full` 交接提示，且不会改写任意原生数据、证据或错误文本。两组指令的安全规则相同，均要求客户端绝不能把沉默或超时当作批准，仅在安全且原样重试时复用 `operation_id`，并在重启后先调用 `codex_resume` 和读取 `codex_history`，再发送新的工作。
 
 **调用隐藏的工具。** 如果在 `core` 服务器上调用 `13` 个仅限 `full` 的工具之一（或在 `codex_list` 上传入 `source: "native"`），服务器会**在向 broker 或 Codex 发送任何内容之前**拒绝调用，返回 JSON-RPC 错误代码 `-32602`（与工具名未知时相同）。错误数据中 `error.code` 的值为 `tool_not_in_profile`，还包含 `retryable: false`、`uncertain: false`。`next_steps` 的值为 `["Restart the MCP server with --tool-profile full (or without --tool-profile) and reconnect the client."]`。以下是消息示例。
 
@@ -306,19 +333,21 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 **工具集在一次连接期间固定不变，也不构成安全边界。** 工具集只是筛选器，并不具备独立授权。连接期间无法切换工具集。要切换，请更新客户端配置，让客户端重启 MCP 服务器，重新连接并刷新客户端缓存的工具列表。所选工具集不会写入设置文件，也不会改变 broker 的身份标识。在这一边界之后，broker 按原有的稳定内部标识存储和分派，因此设置相同的 `core` 前端和 `full` 前端会共享同一个 broker，并看到相同的任务。
 
-**当前工具目录大小表（`29` 个 `full` 工具和 `16` 个 `core` 工具，UTF-8 字节数，第 7 阶段，`2026-12-26`）**
+**工具目录大小与交付（`29` 个 `full` 工具和 `16` 个 `core` 工具，UTF-8 字节数，`2026-12-29` 同名修复检查点对比历史 `v0.5.0`）**
 
-仅 `tools/list` 使用紧凑 JSON 分隔符，其余 JSON 封装保持不变。标准输入结构较第 6 阶段未变，新增的作用域历史说明使当前两个工具集的工具列表各增加 `4` 个 UTF-8 字节。第 5 阶段合并前的历史字节数仍保留在[开发](development.zh-CN.md#2026-12-25-第-5-阶段同条件对比)中，第 6 阶段 F23 测量结果仍保留在[开发](development.zh-CN.md#2026-12-26-第-6-阶段-f16-目录与投影测量)中。
+`tools/list` 在登录前返回单个确定性的紧凑 JSON 页面。下表字节数统计 JSON-RPC 封包前的紧凑 `tools/list` 结果（新版 `2026-07-28` 列包含响应元数据）。为保留依赖关系、完善效果与分支指引并新增保持作用域安全的 `next_reads`，单页上限由 `40,000`（纯文本）和 `54,000`（新版）提升至 `45,056` 和 `61,440`，并至少保留 `400` 字节新版余量（`full` 预留 `404` 字节）。详细测量与对比运行归档于[开发指南](development.zh-CN.md#2026-12-29-060-同名修复检查点)。
 
-| MCP 版本 | `full` 规范化紧凑格式 | `core` 规范化紧凑格式 | `full` 的 `tools/list` 结果 | `core` 的 `tools/list` 结果 |
+| MCP 版本 | `0.6.0` `full` / `core` | 历史 `v0.5.0` `full` / `core` | 差值（`full` / `core`） | 单页上限 |
 |---|---:|---:|---:|---:|
-| `2024-11-05, 2025-03-26` | 36,928 | 19,256 | 36,928 | 19,256 |
-| `2025-06-18, 2025-11-25` | 53,414 | 29,564 | 53,414 | 29,564 |
-| `2026-07-28` | 53,414 | 29,564 | 53,563 | 29,713 |
+| `2024-11-05, 2025-03-26` | 42,414 / 21,869 | 36,928 / 19,256 | +5,486 / +2,613 | 45,056 |
+| `2025-06-18, 2025-11-25` | 60,887 / 33,784 | 53,414 / 29,564 | +7,473 / +4,220 | 61,440 |
+| `2026-07-28` | 61,036 / 33,933 | 53,563 / 29,713 | +7,473 / +4,220 | 61,440 |
 
-`2026-07-28` 的结果列包含响应元数据。`full` 距 `54,000` 字节硬上限仍保留 `437` 字节余量（要求预留 `400` 字节），两个工具集均未声称达到 `48,000` / `27,000` 软目标。按 `2025-11-25` 计算，紧凑 `core` 规范化工具目录字节数比 `full` 少 `44.7%`。服务器指令在所有受支持版本上单独计量，`full` 占 `6,093` UTF-8 字节，`core` 占 `4,446` UTF-8 字节。两个已发布的旧版兼容工具集描述符（`v0.4-full` 和 `v0.4-core`）仍与 `v0.4.0` 逐字节一致。
+服务器指令单独计量，`full` 为 `2,529` 个 UTF-8 字节，`core` 为 `2,074` 字节（历史 `v0.5.0` 为 `6,093` 和 `4,446`）。在历史 `v0.5.x` 中，现已退役的 `v0.4-full` 和 `v0.4-core` 描述符仍与 `v0.4.0` 逐字节一致。顶层输入字段说明覆盖 `full` `187/187` 和 `core` `100/100`，`full` 嵌套字段说明覆盖 `23` 个计划、`16` 个委派和 `5` 个预算字段。每个工具均显示 `readOnlyHint`，写入工具显示 `destructiveHint`，仅限本地的工具带 closed-world 提示，其余采用保守默认（非幂等 `false` 与开放世界 `true`）。这些提示绝不授予任何权限。
 
-顶层输入字段说明覆盖率为 `full` `187/187` 和 `core` `100/100`（已发布的 `v0.4.0` 含别名时为 `124/206` 和 `60/102`）。已发布的 `v0.4.0` 有一条历史已发布 Glama TDQS 检查记录，保留在[开发](development.zh-CN.md#已冻结的-v040-审计基线)中。针对 `0.5.0` 的可比已发布检查仍未验证。字节数变化与模型评测相互独立，只有使用真实模型进行配对评估，才能衡量工具选择的质量。
+基于本地 `tiktoken` `0.12.0`（`o200k_base`）对 Codex `0.180.0` 投影工具数组加独立指令的计数，`full` 由 `7,565` 升至 `7,848`（`+283`，`7,253` + `595`），`core` 由 `4,348` 升至 `4,428`（`+80`，`3,946` + `482`），不含提供方或计费实测。在 Linux Python `3.11.18` 同宿主 `101` 组配对样本中，新版 `full` 峰值 Python 内存分配由 `481,313` 降至 `456,510` 字节、p50/p95 由 `3.630 / 5.081` 变为 `3.499 / 5.443` ms，较小的 `core` 峰值由 `383,290` 降至 `374,714` 字节、p50/p95 由 `3.725 / 4.690` 变为 `4.474 / 5.748` ms（两者峰值均下降，`full` 中位数下降，两者 p95 均略高，全部十组均在计划容差内），因此不作性能优化声明。参考 TDQS `0.1.0` lint 无硬性标记或错误，缺失标注警告由 `20/8` 降至 `0/0`，潜在重叠警告保持 `4/2`。
+
+[Glama schema](https://glama.ai/mcp/servers/houyhlouis/codex-mcp/schema) 上针对 `v0.5.0`（`29` 个工具的 `full` 目录）的历史记录于 `2026-12-28` 评分为 `B 3.0`（此前 `v0.4.0` 为 `B 3.2`），未独立证实所检查的 Git SHA。不推断任何 `0.6.0` TDQS 结果。
 
 ## 项目、状态与模型
 
@@ -328,7 +357,7 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 | `codex_projects` | `path`（用于 `select`/`create`） | `action`（`list`）、`offset`（0）、`limit`（100） | 之前选过的项目，或本次选择或创建的项目及其 `project_id` |
 | `codex_options` | `kind`（`models`、`skills` 或 `capabilities`），`capabilities` 需传 `task_id`，`skills` 需在 `task_id`、`project_id` 或已有绝对路径 `workdir` 中恰好传一项 | `cursor` 和 `limit`（100，`1–200`，仅 `models`）、`force_reload`（`false`，仅 `skills`） | `kind: "models"` 返回模型目录页（模型 ID、推理强度、服务层级、默认值和 `nextCursor`，可见不代表账户有权使用）。`kind: "capabilities"` 返回协作模式、权限配置、兼容性与可用性、任务专属设置，以及子代理是否接受直接输入（`can_accept_direct_input`，若为 `false`，请对其父代理调用 `codex_send` 并指定 `mode: "delegate"`）。`kind: "skills"` 可在启动任务或登记目录前发现技能，除原生数据外还返回 `kind`、`enabled_skills`（唯一精确名称）、`scope`（`{workdir, task_id?, project_id?}`）和 `force_reload` |
 
-读取 broker 健康状况和待处理请求分页时使用 `view: "health"`（默认）。要继续读取 `codex_status` 返回的待处理请求，请调用 `codex_requests`，把 `pending_requests_next_cursor` 作为 `cursor` 传入（不传 `task_id`）。读取可选的账户级速率限制时传入 `view: "limits"`，不要同时传入 `requests_cursor` 或 `requests_limit`。任务和任务组用量仍通过 `codex_get`（`usage` 和 `family_usage`）查看，与本地任务组预算（`codex_settings` 的 `budget`）和账户限制彼此独立，不会产生任何计费变更。
+读取 broker 健康状况和待处理请求分页时使用 `view: "health"`（默认），它会返回 `bridge_version`（当前 broker 包版本）、`codex_version`（原生 CLI 版本）和 `state_schema_version`。要继续读取 `codex_status` 返回的待处理请求，请调用 `codex_requests`，把 `pending_requests_next_cursor` 作为 `cursor` 传入（不传 `task_id`）。读取可选的账户级速率限制时传入 `view: "limits"`，不要同时传入 `requests_cursor` 或 `requests_limit`。两种视图都可能启动原生连接，但会推迟占用核对，占用核对仍须通过显式恢复或活跃操作完成。任务和任务组用量仍通过 `codex_get`（`usage` 和 `family_usage`）查看，与本地任务组预算（`codex_settings` 的 `budget`）和账户限制彼此独立，不会产生任何计费变更。
 
 ```json
 {"view": "health", "requests_limit": 50}
@@ -350,9 +379,9 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 {"workdir": "/Users/me/projects/demo", "prompt": "检查失败的测试并汇报发现。", "access": "read", "approval_mode": "ask", "skills": ["SKILL_NAME"], "operation_id": "preflight-start-1"}
 ```
 
-在 `0.5.x` 迁移期间，显式指定的 `--tool-profile v0.4-full` 保留独立的 `codex_usage`、`codex_models`、`codex_skills` 和 `codex_capabilities`，`--tool-profile v0.4-core` 仅保留 `codex_models`。
-
 **技能范围校验与大型发现结果。** `codex_options` 的 `kind: "skills"` 会对照项目边界、凭据与私有路径边界校验恰好一项 `task_id`、`project_id` 或已有绝对路径 `workdir`，且不会登记目录。实际使用时，服务器会为该范围重新获取目录，并复核归属方、后端代次和技能文件身份（绝不单凭先前的预检结果放行）。已禁用、存在歧义、空白、不可打印、超长或已脱敏的技能名称和路径会被排除。原生及全局已启用技能通过元数据校验继续可用，不会为沙箱授予新的文件读取根目录。对于较大的 `codex_options` 响应，服务器仅在 `models` 和 `skills` 上缩短超过 `256` 个字符的 `description` 字符串（返回 `truncated: true`、最多 `100` 项的 `truncated_fields`、`truncated_fields_more` 和 `original_bytes`）。当完整的可选数据、`capabilities` 或游标仍无法放入 `8 MiB` 响应预算时，调用会失败并返回 `result_too_large` 及安全处理建议。对于 `kind: "models"` 分页，`nextCursor` 缺失或为 `null` 表示扫描结束。遇到格式错误的行或无效、不安全、重复、超长的游标时，调用会在使用前失败，此时应不带游标重新开始扫描。
+
+**按提供方限定范围的模型发现与输入兼容性。** `codex_options` 的 `kind: "models"` 可接受已有的 `task_id` 以查看该任务已保存并核验的提供方，不传 `task_id` 时使用 broker 默认提供方（不接受用户自行指定提供方）。模型发现与准入检查会核验 `config/read`（要求存在 `model_provider` 字段，值为 `null` 表示 `"openai"`）、`configRequirements/read`（在两个已审核固定版本 `0.167.0` 和 `0.180.0` 上均以原生参数 `null` 调用，并执行 `allowLocal`、`modelProvider`、`allowedModelProviders`、`allowedApprovalsReviewers`、`autoReview.requiredOnModels`、`allowedApprovalPolicies`、`allowedSandboxModes` 和 `allowedPermissionProfiles` 等策略限制）以及 `model/list`。较旧的 Codex CLI `0.167.0` 在 `model/list` 上会忽略 `modelProvider`，因此冲突的非默认提供方会显式失败且不回退。对按任务限定范围的模型列表翻页时，须在每一页重复完全相同的 `task_id`、范围、设置及已核验的 broker 本地游标（由 broker 进程保存的 `models:` 令牌，而非浏览器存储，上限 `128` 条、`2 MiB`、有效期 `300` 秒），在游标过期或账号、提供方、配置变更后省略游标重新开始。更换模型后，保留的服务层级仍须有效，针对不支持层级的更正设置仅适用于已核验的空闲工作。未实测真实服务层级权益，合成提供方可能返回 `null`。即使配置了不同的后续默认值，当前回合既有的限制在重连后仍然保留。显式仅支持文本的模型会在暂存或启动工作前拒绝图片输入并与待处理的排队图片冲突，缺少模态信息的模型沿用原有的文本与图片假设。可见不保证获得授权或具备访问权。`2026-12-29` 已核对稳定版 CLI `0.180.0` 为最新版本，未发起真实模型调用。
 
 ### 兼容性信息
 
@@ -367,7 +396,7 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 | `os_process_check` | [残留进程检查](#linux-上的残留进程)的状态，包括 `enabled`、`available` 和 `reason`（`ok`、`not_linux`、`proc_unreadable` 或 `disabled`） |
 | `ingress_backlog` | 来自 Codex、正等待存储的事件统计，包括 `events`、`bytes`、`oldest_age_seconds`、`dropped_events` |
 
-在 `compatibility` 中，`optional_methods_missing` 和 `optional_fields_missing` 仅针对精确匹配的已审核版本推断已知缺失项（`REVIEWED_METHOD_LIMITS` 和 `REVIEWED_FIELD_LIMITS`），并在 `optional_method_guidance` 和 `optional_field_guidance` 中给出可执行建议。当前连接上被明确拒绝的可选方法与参数单独记录在 `unavailable_optional_methods` 和 `compatibility.unavailable_optional_fields` 中，重连后重置。桥接契约覆盖 `11` 个必需和 `32` 个可选客户端方法。Codex `0.167.0` 支持 `11` 个必需和 `30` 个可选方法（43/45 个样本），仅 `thread/images/read` 和 `thread/metadata/list` 为经审核缺失的可选方法，另含 `12` 个经审核缺失字段（`account/updated.reason`、`thread/items/list.data.*.outputDeferred`、`thread/items/list.deferImages`、`thread/items/list.deferOutput`、`thread/items/read.data.*.outputDeferred`、`thread/items/read.deferImages`、`thread/items/read.deferOutput`、`thread/list.currentAccountOnly`、`thread/list.includedThreadIds`、`thread/settings/updated.threadSettings.environments`、`thread/turns/list.data.*.metadata` 和 `thread/turns/list.deferImages`）。Codex `0.180.0` 支持全部 `11` 个必需和 `32` 个可选方法（45/45 个样本），无经审核缺失的方法或字段。两个固定版本均支持有界的 `thread/items/read`、`thread/items/list` 的 `cursor.itemId` 锚点、通知抑制（`capabilities.optOutNotificationMethods`）以及 `item/mcpToolCall/progress`。如需 `0.167.0` 缺少的可选方法与字段，请升级到 `0.180.0` 并运行 `server.py stop`（如使用配置文件，带上相同 `--config`）。与配置相关的限制仍会保持可见，切勿绕过项目或账号检查。
+在 `compatibility` 中，`optional_methods_missing` 和 `optional_fields_missing` 仅针对精确匹配的已审核版本推断已知缺失项（`REVIEWED_METHOD_LIMITS` 和 `REVIEWED_FIELD_LIMITS`），并在 `optional_method_guidance` 和 `optional_field_guidance` 中给出可执行建议。当前连接上被明确拒绝的可选方法与参数单独记录在 `unavailable_optional_methods` 和 `compatibility.unavailable_optional_fields` 中，重连后重置。桥接契约覆盖 `12` 个必需和 `32` 个可选客户端方法（含两个已审核固定版本上原生参数为 `null` 的必需方法 `configRequirements/read`）。Codex `0.167.0` 支持 `12` 个必需和 `30` 个可选方法（由于仅接受 `null` 的 `configRequirements/read` 没有独立的请求参数对象，代表性请求样本仍为 `43/45`），仅 `thread/images/read` 和 `thread/metadata/list` 为经审核缺失的可选方法，另含 `15` 个经审核缺失字段（`account/updated.reason`、`configRequirements/read.requirements.allowLocal`、`configRequirements/read.requirements.allowedModelProviders`、`model/list.modelProvider`、`thread/items/list.data.*.outputDeferred`、`thread/items/list.deferImages`、`thread/items/list.deferOutput`、`thread/items/read.data.*.outputDeferred`、`thread/items/read.deferImages`、`thread/items/read.deferOutput`、`thread/list.currentAccountOnly`、`thread/list.includedThreadIds`、`thread/settings/updated.threadSettings.environments`、`thread/turns/list.data.*.metadata` 和 `thread/turns/list.deferImages`）。Codex `0.180.0` 支持全部 `12` 个必需和 `32` 个可选方法（代表性请求样本仍为 `45/45`），无经审核缺失的方法或字段。两个固定版本均支持有界的 `thread/items/read`、`thread/items/list` 的 `cursor.itemId` 锚点、通知抑制（`capabilities.optOutNotificationMethods`）以及 `item/mcpToolCall/progress`。如需 `0.167.0` 缺少的可选方法与字段，请升级到 `0.180.0` 并运行 `server.py stop`（如使用配置文件，带上相同 `--config`）。与配置相关的限制仍会保持可见，切勿绕过项目或账号检查。
 
 如果工具需要的某项 Codex 可选功能在已安装的 Codex 中不可用，调用会失败并返回 `optional_native_capability_unavailable: METHOD is unavailable in VERSION`，后面附有下一步建议。不会有工作处于部分启动的状态。可以改用其他控制方式，也可以安装经过测试的 Codex 版本，然后运行 `server.py stop`。
 
@@ -393,11 +422,13 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 `summary` 是 Codex 写下的最新一条代理消息，在工作期间可能只是一条进度消息。断开连接后，`codex_resume` 会按 Codex 保存的历史顺序，将 `summary` 设为本轮最新的代理消息（如果服务器的事件日志里同一条消息的文本更完整，则采用日志副本）。恢复期间读取 Codex 历史仍受原有的 5 秒时限约束。服务器会按顺序读取本轮前 100 项，如果回合更长，还会从最新记录往回读，最多两页，每页 100 项。仅凭命令的退出码为 0，无法证明所有要求运行的测试都已通过。请阅读输出和最终报告。
 
-**`codex_list` 分页。** 标准的 `codex_list` 将返回的 `next_cursor` 作为 `cursor` 传入，既不接受也不返回数值扫描偏移量。同一查询下请原样传回 `next_cursor` 直至为 `null`，即使中间页为空也继续传递。若项目、连接或查询范围变化，请跟随重启指引。在 `source: "bridge"` 下，每个签名的 `page:` 扫描令牌（最多 2,048 个字符）绑定数据库身份、保留纪元、`rowid-desc` 排序和 `view`。在 `source: "native"`（仅 `full`）下，请对同一查询原样传回不透明的原生续查令牌。更改 `view`、维护操作（`VACUUM`）推进保留纪元，或传入无效令牌，都会失败并返回 `cursor_expired`。高于水位线的新增任务不会移动当前分页位置，删除操作保留墓碑记录以保持位置稳定，每页都会重新核验项目和受保护路径的访问权限。显式的 `v0.4-full` 和 `v0.4-core` 在 `0.5.x` 期间为桥接扫描保留数值 `offset` 和 `next_offset`。非扫描偏移量（`event_offset`、`codex_get` 的 `subagents_offset`、`claims_offset` 与 `permissions` `offset`、`codex_projects` `offset`、`codex_evidence` 的记录/字节 `offset`、`codex_requests` `view: "details"` 的 `offset`、`codex_worktrees` `inspect` 的 `offset` 和 `codex_plans` `list` 的 `offset`）继续可用。
+在 MCP `2026-07-28` 上，默认的 `--task-mode auto` 可能在符合条件的启动回合调用上返回 Tasks 句柄，部分客户端会在交回控制权前自动等待终态输出。进行交互式委派且调用方代理必须亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment` 启动服务器以获取带 `id` 的普通桥接记录。该选项仅影响新受理的调用，已有 Tasks 句柄仍可继续使用。见 [MCP 2026-07-28 与 Tasks](#mcp-2026-07-28-与-tasks)。
+
+**`codex_list` 分页。** 标准的 `codex_list` 将返回的 `next_cursor` 作为 `cursor` 传入，既不接受也不返回数值扫描偏移量。同一查询下请原样传回 `next_cursor` 直至为 `null`，即使中间页为空也继续传递。若项目、连接或查询范围变化，请跟随重启指引。在 `source: "bridge"` 下，每个签名的 `page:` 扫描令牌（最多 2,048 个字符）绑定数据库身份、保留纪元、`rowid-desc` 排序和 `view`。在 `source: "native"`（仅 `full`）下，请对同一查询原样传回不透明的原生续查令牌。更改 `view`、维护操作（`VACUUM`）推进保留纪元，或传入无效令牌，都会失败并返回 `cursor_expired`。高于水位线的新增任务不会移动当前分页位置，删除操作保留墓碑记录以保持位置稳定，每页都会重新核验项目和受保护路径的访问权限。非扫描偏移量（`event_offset`、`codex_get` 的 `subagents_offset`、`claims_offset` 与 `permissions` `offset`、`codex_projects` `offset`、`codex_evidence` 的记录/字节 `offset`、`codex_requests` `view: "details"` 的 `offset`、`codex_worktrees` `inspect` 的 `offset` 和 `codex_plans` `list` 的 `offset`）继续可用。
 
 **引导（调用 `codex_send` 并指定 `mode: "steer"`）。** 请将正在运行的回合 ID 作为 `expected_turn_id` 传入。缺少它时，调用会失败并返回 `stale_turn`（`Steering requires the current active expected_turn_id`）。对于新调用，`mode: "steer"` 会拒绝 `model`、`effort` 和 `output_schema`（包括 `{}`），返回 `state_conflict`（`Change model/effort on a follow-up turn, not during steering`）。对于新调用，`mode: "follow_up"` 会拒绝 `expected_turn_id`，返回 `invalid_arguments`（`codex_send mode=follow_up: argument expected_turn_id does not apply`）。已存储结果的匹配仍沿用历史路径，可识别早先被忽略的字段，包括引导时传入的 `{}` 和后续回合中多余的 `expected_turn_id`。
 
-**委派（调用 `codex_send` 并指定 `mode: "delegate"`）。** 请求父任务创建或控制其原生子代理（是否创建由父任务决定，不保证创建子代理）。请用 `codex_subagents` 确认已有子代理。当且仅当引导活动父回合时传入 `expected_turn_id`，并可附带仅作指引用的类型化 `contract`。`mode: "delegate"` 拒绝 `model`、`effort`、`output_schema`、`images`、`context_files` 和 `skills`。在 `0.5.x` 迁移期间，显式的 `v0.4-full` 和 `v0.4-core` 工具集保留旧工具名 `codex_delegate`。
+**委派（调用 `codex_send` 并指定 `mode: "delegate"`）。** 请求父任务创建或控制其原生子代理（是否创建由父任务决定，不保证创建子代理）。请用 `codex_subagents` 确认已有子代理。当且仅当引导活动父回合时传入 `expected_turn_id`，并可附带仅作指引用的类型化 `contract`。`mode: "delegate"` 拒绝 `model`、`effort`、`output_schema`、`images`、`context_files` 和 `skills`。
 
 **`codex_get` 的视图与分页。** `default` 和 `compact` 读取任务快照（见[精简视图](#精简视图)）。`permissions` 返回 `decision_receipts`、`permission_view` 和 `receipts_next_offset`（`offset` 和 `limit` 按记录数计，默认 50 条，最多 200 条）。`reconciliation` 读取[恢复时生成的核对报告](#核对报告)。待处理请求、子代理和项目占用情况分别用 `requests_cursor` / `requests_limit`、`subagents_offset` / `subagents_limit` 和 `claims_offset` / `claims_limit` 控制分页，继续读取时分别用 `pending_requests_next_cursor`、`subagents_next_offset` 和 `workspace_claims_next_offset`。回合结果、产物和最新原生差异统一由 `codex_evidence` 提供。
 
@@ -441,6 +472,10 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 每条观测记录都带有 `source`，其中包含来源事件在日志中的序号。各列表一起分页，`offset` 和 `limit` 按**记录数**计（默认 50 条，最多 200 条）。续查时请绑定 `task_id`、`turn_id` 和返回的 `result_id`，配合下一页的 `offset` 以保持同一版本。切勿假定完整证据始终存在。
 
+成功的 `view: "result"` 读取（包括固定 `result_id` 或 `turn_id` 的历史读取）绝不会启动新回合，但可能调度一次[任务组软预算检查](#任务组用量与预算)，并在返回 `result` 的同时附带 `family_usage` 和 `budget_stop`。若软预算已启用且被触发，整个任务组内正在运行的回合（不仅限当前读取的回合）都可能收到协作中断。在假定工作仍在运行或已结束之前，请先通过 `codex_get` 检查 `family_usage`、`budget` 和 `budget_stop`。产物分页读取（`view: "artifact"`）本身不会调度这项结果视图检查。
+
+**终态摘要与不可变性。** 过程进度或评论消息绝不会被当作最终答复。实时完成事件若仅含过程评论而无最终答复，或完成事件被遗漏且缺少经核验的最终文本，都可能产生 `summary_status: "unavailable"`、空 `summary`、`summary_may_be_stale` 缺口、`evidence_complete: false` 以及限定范围的 `codex_history` 指引。缺少摘要并不代表操作失败，请分别查看 `status` 和限定范围的原生历史。已发布的终态记录及其 `terminal_preview` 在保存后保持不可变。
+
 **产物（`view: "artifact"`）。** 超过 16 KiB 的内容不会直接放入记录，记录中只保存引用，包括 `artifact_id`、`kind`、`sha256`、`size_bytes`，如果是文件还会包含相对路径 `path`。请显式传入 `view` 读取内容。
 
 ```json
@@ -449,7 +484,7 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 返回结果中有一个 `artifact` 对象，包含 `data`（base64）、`sha256`、`size_bytes` 和 `next_offset`。将 `offset` 设为 `next_offset`，反复调用直到后者为 `null`。这里 `offset` 和 `limit` 按**字节**计（默认 65,536 字节，最多 262,144 字节）。请先拼接各页解码后的字节并校验 SHA-256，再解码文本或 JSON。缺少 `artifact_id` 时会失败并返回 `invalid_arguments`（`codex_evidence view=artifact: argument artifact_id is required`）。`view: "result"` 的 `limit` 大于 200 或 `view: "artifact"` 的 `limit` 大于 262,144 时，会返回 `invalid_arguments`（`arguments.limit: number outside bounds`）。
 
-**最新原生差异（`view: "diff"`）。** 显式传入 `view: "diff"` 可读取最新原生回合报告的差异与文件列表，并附带 `diff_turn_id`。
+**最新原生差异（`view: "diff"`）。** 显式传入 `view: "diff"` 可读取最新原生回合报告的差异与文件列表，附带 `diff_turn_id` 并返回 `view: "diff"`。
 
 ```json
 {"task_id": "TASK", "view": "diff"}
@@ -457,7 +492,7 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 
 它不是独立的 Git diff 或审计记录，绝不会把早先回合的差异当作当前回合的差异展示。查看更早回合报告的改动，请使用带 `turn_id` 的固定回合结果（`view: "result"`）。原生对话记录请使用 `codex_history`，实时变更请使用 `codex_events`。在 `view: "diff"` 中传入 `offset` 会失败并返回 `invalid_arguments`（`codex_evidence view=diff: argument offset does not apply`）。
 
-请跟随返回的工具集感知链接，不要自行猜测操作名。显式的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 在 `0.5.x` 期间保留 `codex_get`（`view: "result"` 的 `limit` 为 `1` 到 `200` 条记录，`view: "artifact"` 的 `limit` 为 `1` 到 `262,144` 字节）和 `codex_diff`。
+请跟随返回的工具集感知链接，不要自行猜测操作名。
 
 对于 `captured` 产物，首次读取时会一次性核验完整大小和 SHA-256，后续页面直接取自 broker 内存中已核验的副本，因此能快速分页读取大型产物。对于项目中的实时文件（`live_file`），仍会在每次翻页时重新读取并核验。如果产物属于其他任务，或已因删除任务或清理数据而被移除，读取时仍会失败并返回 `artifact_not_found`（`Artifact is not retained for this task`）。
 
@@ -499,16 +534,18 @@ Native discovery needs the full tool profile. Restart the MCP server with --tool
 - 如果事件日志与 Codex 历史记录不一致，两者都会保留，差异会列在 `unknown` 下。服务器不会凭空补出缺失的 diff。
 - 如果保存的参数或结果过大，报告会将其省略（`requested_omitted`、`cached_result_omitted`），此时 `unknown` 中会包含 `operation_record_budget`。
 
+**精确回合执行恢复（`reconciliation.execution_recovery`）。** `codex_resume` 和 `codex_get`（`view: "reconciliation"`）包含 `reconciliation.execution_recovery`，列出 `checked`、`unresolved`、`history_has_more`、逐回合结果、`source`（`native_history`）以及 `next_steps`。当回合 B 已开始或完成后遗漏了已绑定回合 A 时，绝不能从 B 推断 A。每次显式扫描最多检查 5 页、每页 100 条回合头（为核验错误文本而重读页面同样计入该上限），保存的检查点仅在 broker 内部私有保留，不会作为公开游标返回。扫描未完成时，之前已看到的回合也可能保持未解决状态，因为跨页扫描尚无法排除重复身份或谱系歧义。`history_has_more` 表示仍可通过另一次显式扫描继续，`history_window_incomplete` 表示本轮有界扫描在结算或错误核验完成前提前结束，而 `ambiguous_turn` 表示重复身份、隐藏内容、与当前回合头不匹配或谱系歧义阻碍了安全结算。恢复过程绝不会重放原始操作。针对未解决 A 的非终态 `tasks/get` 会公开 `_meta["codex-local-mcp/recovery"]` 和 `statusMessage`。请先查看精确限定范围的 `codex_history`（`kind: "turns"`，跟随 `nextCursor`，再读该回合的 `items_read`），再使用新的 `operation_id` 发起另一次经核验的 `codex_resume`，以推进恢复或在归属方、连接、回合头、授权或保留纪元变更后从最新页面重新开始扫描。当 A 已结算但更新的活跃回合 B 在已保存历史中不可见，或已绑定的终态回合头缺少足够历史或存在歧义时，`codex_resume` 仍可能返回带 `execution_recovery` 详情的 `state_conflict` 并保留既有工作区占用，直至该回合头得到核验。其他经独立核验的较早回合可在完整扫描后结算。只含过程评论而无最终答复的实时完成事件，以及缺少经核验最终文本的遗漏完成，都可能产生空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和限定范围的 `codex_history` 条目指引，但这并不代表操作失败。已发布的终态记录在重启后仍保持不可变，空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件。
+
 ## 进度与历史记录
 
 | 工具 | 必填参数 | 可选参数（默认值） | 返回内容 |
 |---|---|---|---|
 | `codex_events` | 无 | `task_id`、`after`（0）、`limit`（100）、`wait_seconds`（0，最大 25）、`view`（`default`、`compact` 或 `outcome`）、`task_ids`、`cursors`、`tasks_cursor`、`include_descendants`（true）、`requests_cursor`、`requests_limit`（50）、`event_seq`、`event_offset` | 游标之后的日志事件、下一个 `cursor`、`has_more` 和当前的待处理请求 |
-| `codex_history` | `task_id` | `kind`（`turns` 或 `items`，默认 `turns`）、`cursor`、`limit`（50）、`turn_id` | 在全部 4 种工具集配置下使用相同输入参数名与不透明作用域 `cursor` 读取 Codex 持久化历史。`kind: "turns"` 列出回合摘要并拒绝 `turn_id`。`kind: "items"` 读取选定原生 `turn_id` 的条目（或复用 `items_read`），受 `16 KiB` 列表预览、脱敏、省略及构建能力限制 |
+| `codex_history` | `task_id` | `kind`（`turns` 或 `items`，默认 `turns`）、`cursor`、`limit`（50）、`turn_id` | 在两种工具集配置（`full` 和 `core`）下使用相同输入参数名与不透明作用域 `cursor` 读取 Codex 持久化历史。`kind: "turns"` 列出回合摘要并拒绝 `turn_id`。`kind: "items"` 读取选定原生 `turn_id` 的条目（或复用 `items_read`），受 `16 KiB` 列表预览、脱敏、省略及构建能力限制 |
 
-查看最新原生回合报告的差异与文件列表，请使用 `codex_evidence` 并指定 `view: "diff"`（含 `diff_turn_id`）。显式的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 在 `0.5.x` 期间保留独立的 `codex_diff`。
+查看最新原生回合报告的差异与文件列表，请使用 `codex_evidence` 并指定 `view: "diff"`（含 `diff_turn_id`）。
 
-**已保存历史的使用流程（`codex_history`）。** 全部 4 种工具集配置（`full`、`core`、`v0.4-full`、`v0.4-core`）均提供该工具，保留相同输入参数名并引入新的不透明作用域 `cursor`。首次调用省略 `cursor` 以列出回合摘要。
+**已保存历史的使用流程（`codex_history`）。** 两种工具集配置（`full` 和 `core`）均提供该工具，保留相同输入参数名并引入新的不透明作用域 `cursor`。首次调用省略 `cursor` 以列出回合摘要。
 
 ```json
 {"task_id": "TASK", "kind": "turns", "limit": 5}
@@ -588,11 +625,12 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 ```
 
 - 第一次调用不带 `cursors`。首次结果描述当前状态。
-- 如果既不传 `task_id` 也不传 `task_ids`，服务器会按从新到旧的顺序报告可访问的任务，每页最多 50 个（实际数量可能少于上限，或受 2 MiB 大小限制）。标准的全局 `codex_events` `view: "outcome"` 将 `tasks_next_cursor` 作为 `tasks_cursor` 传入（最多 2,048 个字符）直至 `null`，既不接受也不返回数值 `tasks_offset` 或 `tasks_next_offset`。请将 `tasks_cursor` 与单任务 `cursors`、待处理请求续查（`requests_cursor` 设为 `pending_requests_next_cursor`）以及详细日志或分段重放（`after`、`event_seq`、`event_offset`，日志分段 `event_offset` 继续可用）保持相互独立。显式的 `v0.4-full` 和 `v0.4-core` 在 `0.5.x` 期间保留数值 `tasks_offset` 和 `tasks_next_offset`。请按任务 ID 汇集所有页面返回的 `cursors`，供下一轮检查使用（只保留最后一页会漏掉前面的任务）。常规情况下，后续窗口会前向保留已存游标，且不确认任何变化。如果全局扫描收到超过 `512` 条游标、包含超过 `2,048` 个字符的键，或回显全部游标会使响应超出 `2 MiB` 预算，响应会设置 `cursors_partial: true` 并附带 `cursor_guidance`，仅返回本页已投递任务的游标。全局 `tasks_cursor` 是签名的 `page:` 令牌，绑定数据库身份、保留纪元、`rowid-desc` 排序和 `include_descendants` 范围。若将其与显式 `task_id`/`task_ids` 混用、更改范围或因维护推进保留纪元，调用会失败并返回 `cursor_expired`。高于水位线的新增条目不会移动当前全局窗口，删除操作保留墓碑记录，每页都会重新核验任务及待处理请求对应的项目与受保护路径访问权限。仅在全局查找时才会滤掉不可访问的项目，显式传入 `task_id` 或 `task_ids` 访问这类项目仍会失败。在结果视图中，`pending_requests_next_cursor` 同样绑定数据库身份、保留纪元、请求纪元、任务范围和 `include_descendants`。即使只观察指定任务（`include_descendants: false`），仍可能收到任务组占用情况或用量的变化。
+- 如果既不传 `task_id` 也不传 `task_ids`，服务器会按从新到旧的顺序报告可访问的任务，每页最多 50 个（实际数量可能少于上限，或受 2 MiB 大小限制）。标准的全局 `codex_events` `view: "outcome"` 将 `tasks_next_cursor` 作为 `tasks_cursor` 传入（最多 2,048 个字符）直至 `null`，既不接受也不返回数值 `tasks_offset` 或 `tasks_next_offset`。请将 `tasks_cursor` 与单任务 `cursors`、待处理请求续查（`requests_cursor` 设为 `pending_requests_next_cursor`）以及详细日志或分段重放（`after`、`event_seq`、`event_offset`，日志分段 `event_offset` 继续可用）保持相互独立。请按任务 ID 汇集所有页面返回的 `cursors`，供下一轮检查使用（只保留最后一页会漏掉前面的任务）。常规情况下，后续窗口会前向保留已存游标，且不确认任何变化。如果全局扫描收到超过 `512` 条游标、包含超过 `2,048` 个字符的键，或回显全部游标会使响应超出 `2 MiB` 预算，响应会设置 `cursors_partial: true` 并附带 `cursor_guidance`，仅返回本页已投递任务的游标。全局 `tasks_cursor` 是签名的 `page:` 令牌，绑定数据库身份、保留纪元、`rowid-desc` 排序和 `include_descendants` 范围。若将其与显式 `task_id`/`task_ids` 混用、更改范围或因维护推进保留纪元，调用会失败并返回 `cursor_expired`。高于水位线的新增条目不会移动当前全局窗口，删除操作保留墓碑记录，每页都会重新核验任务及待处理请求对应的项目与受保护路径访问权限。仅在全局查找时才会滤掉不可访问的项目，显式传入 `task_id` 或 `task_ids` 访问这类项目仍会失败。在结果视图中，`pending_requests_next_cursor` 同样绑定数据库身份、保留纪元、请求纪元、任务范围和 `include_descendants`。即使只观察指定任务（`include_descendants: false`），仍可能收到任务组占用情况或用量的变化。
 - **大规模重复巡检（避免触发 1 MiB stdio 帧上限）。** 面对 `10,000` 个任务等规模时，切勿通过 stdio 提交庞大的 `cursors` 映射。请在本地维护按任务 ID 索引的游标映射，仅合并本页已投递的游标，即使响应返回空的 `outcomes` 也保留原有记录不变。如需可重复的大规模巡检，请先用 `codex_list` 的 `view: "compact"` 和不超过 `50` 的 `limit` 配合 `next_cursor` 传回 `cursor` 分页枚举任务，并跳过空的 `codex_list` 页面（切勿发送 `task_ids: []`）。然后对每个非空窗口调用 `codex_events` `view: "outcome"`，传入显式 `task_ids` 以及仅适用于这些 ID 的已存 `cursors`（切勿同时传入全局 `tasks_cursor` 和显式 `task_ids`）。在每个批次内，只要 `pending_requests_has_more` 为 `true` 就推进 `requests_cursor`，继续读取更多变化时保留最后一个非空 `pending_requests_next_cursor`，在批次内及跨窗口按 ID 对待处理请求去重（祖先任务与后代任务的请求可能重叠），在 `has_more` 为 `false` 时结束当前批次（即使仍有未解决的待处理请求），并在开始下一批次时重置 `requests_cursor`。
 - 条目中的 `result_ref` 是可直接使用的 `codex_evidence`（`view: "result"`）调用，用来取回[回合结果](#回合结果与产物)。请跟随返回的工具集感知链接，不要自行猜测操作名。
 - `suggested_wait_seconds` 给出下次调用前的建议等待时间。有待处理请求时为 0 秒，任务运行中为 1 秒，其他情况为 5 秒。
-- 流式文本和命令输出不算变化。仍可通过常规事件重放读取它们，重放有自己独立的数字游标 `after`。本视图不使用 `after`、`event_seq` 和 `event_offset`。
+- 流式文本和命令输出不算变化。仍可通过常规事件重放读取它们，重放有自己独立的数字游标 `after`（日志分段仍保留 `event_seq` 和 `event_offset`）。使用 `view: "outcome"` 时，即使为零也须完全省略 `after`、`event_seq` 和 `event_offset`。
+- **桥接续查投影（`next_reads`）。** 标准工具集的部分已完成页面可能附带可选的 `next_reads` 数组，每项包含 `tool`、`arguments` 和 `unit`（`unit` 取自 `cursor`、`records`、`sequence`、`characters`、`bytes` 或 `outcome`）。工具发现在分页工具上声明这一包含必填 `tool`、`arguments` 和 `unit` 的紧凑 `next_reads` 属性，部分变更操作快照也可能返回经核验的链接，且所有链接在发出前都会经过完整的针对性类型、目标、作用域与选择器校验。返回条目本身既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_worktrees` `action: "inspect"` 可能核对本地状态，`codex_evidence` `view: "result"` 可能触发预算记账），被动查看提案也仍不授予任何权限。请保持原始范围、效果与授权，绝不续执行调用方未授权的效果，核对后仅原样执行返回参数而不修改不透明令牌、偏移、固定的 `turn_id` 或 `result_id`、页面范围或默认值，并保持各条续查独立（`codex_events` `view: "outcome"` 在 `cursors_partial: true` 时会省略 `next_reads`）。页面不完整并返回 `continuation_warning` 时（包括缺少已消费游标的旧版已存任务快照），绝不猜测或执行盲目、不安全的重试。
 - 游标还涵盖任务组对项目的占用情况。当本任务或关联任务新增、变更或解除占用时，下一次调用会立即返回。
 - 结果视图的每个游标都只适用于一个任务、一种 `include_descendants` 范围和一个数据库。数据[清理](installation.zh-CN.md#备份与清理)后、换用其他任务时或更改 `include_descendants` 后，沿用原有游标会导致调用失败并返回 `cursor_expired`。请去掉不兼容的结果视图游标或 `requests_cursor`，重新开始。
 
@@ -604,7 +642,7 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 | `codex_prompt_human` | `pending_request_id` | 无 | 请求受信任客户端中的人工对已有待处理请求作出决定。不接受交互式回答、`offset`、调用方 `mode` 或授权字段。客户端不支持表单时保持 `pending`，可用 `server.py review PENDING_ID` 审核或用 `codex_respond` 拒绝 |
 | `codex_respond` | `pending_request_id`、`response` | `proposal_hash` | 向待处理的指导或审核请求发送已校验的答复。`response` 必须符合请求类型，任何回答格式本身都不会赋予答复者相应权限。见[回答格式](#codex_respond-的回答格式)。只有在同意文件审批请求时才需要 `proposal_hash` |
 
-在 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond` 中，请将从 `codex_requests`、`codex_events` 或 `codex_status` 获取的待处理请求 ID 作为 `pending_request_id` 传入。当前的 `full` 和 `core` 工具集拒绝在输入中使用 `request_id`。仅显式的 `v0.4-full` 和 `v0.4-core` 兼容工具集接受 `request_id` 并保留 `codex_review_request`（`mode: "details"` 或任何含 `0` 的 `offset` 为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径）。每个待处理请求还带有 `pending_request_id`（与 `id` 值相同）、`content_redacted` 和 `redaction_count`。`content_redacted: true` 表示服务器在展示请求前已将看起来像凭据的内容替换为 `[REDACTED]`，`redaction_count` 表示替换了多少个值。已持久化的数据和 Codex 实际执行时使用的请求不会被改写。
+在 `codex_requests`（`view: "details"`）、`codex_prompt_human` 和 `codex_respond` 中，请将从 `codex_requests`、`codex_events` 或 `codex_status` 获取的待处理请求 ID 作为 `pending_request_id` 传入。当前的 `0.6.0` `full` 和 `core` 工具集拒绝在输入中使用 `request_id`（见[迁移固定的 0.4.0 允许列表](#迁移固定的-040-允许列表)）。每个待处理请求还带有 `pending_request_id`（与 `id` 值相同）、`content_redacted` 和 `redaction_count`。`content_redacted: true` 表示服务器在展示请求前已将看起来像凭据的内容替换为 `[REDACTED]`，`redaction_count` 表示替换了多少个值。已持久化的数据和 Codex 实际执行时使用的请求不会被改写。
 
 ### 请求涉及哪些权限、谁做了决定
 
@@ -628,6 +666,8 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 | `inherited` | 对设为 `null` 的字段或设为 `inherit` 的 `approval_mode` 所继承的有效值（子代理通过 `inherited_from_task_id` 标明父任务） |
 | `effective` | `access`、`approval_mode`、`model`、`effort`、`collaboration_mode` 和 `service_tier` 的当前生效值，另含 `approvals_reviewer`、`permission_profile`、`approval_policy` 和 `cwd` |
 | `effective.verified` | 仅当项目仍然存在、线程在当前 Codex 连接和失效修订号下持有实时信任、任务已加载且未被删除、归档或隔离，以及可识别的审核方与 `approval_mode` 匹配时才为 `true` |
+| `effective.turn_verified` | 仅在状态为 `running`、`waiting` 或 `interrupting` 时出现。仅当 `effective.verified` 为 `true` 且当前回合具备已证实的模型、推理强度、服务层级和审核方证据时才为 `true` |
+| `effective.thread_defaults` | 仅在状态为 `running`、`waiting` 或 `interrupting` 且 `effective.turn_verified` 为 `false` 时出现。列出当前仅作为线程默认值已知的字段（`approval_mode` 和 `approvals_reviewer`，若当前回合的模型作用域也未证实，另含 `model`、`effort` 和 `service_tier`） |
 
 `unknown` 和 `scope_verified` 仅出现在待处理提案各自的权限视图中（例如通过 `codex_requests` 的 `view: "details"` 查看），不会出现在 `codex_get` 的 `view: "permissions"` 中。在待处理提案的权限视图中，未核验的线程会在 `unknown` 中加入 `native_thread_unverified`，并将 `scope_verified` 设为 `false`。未知的原生审核方值（即 `user`、`auto_review` 或旧版 `guardian_subagent` 之外的值）或错误的原生线程、会话、父任务、根任务、分叉身份均无权获信，服务器不会信任它们。
 
@@ -651,7 +691,7 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 
 **包含隐藏值的文件修改。** 如果补丁中有看起来像凭据的内容，供审核的副本会在相应位置显示 `[REDACTED]`，请求也会带上 `content_redacted`、`person_review_required: true` 和 `review_warning`。这类补丁只能由人工批准，可在客户端的提示框中接受，也可通过 `server.py review` 接受。两种方式都会显示警告和隐藏值的数量。即使启用了 `approval_relay`，主代理也无法接受这种补丁，尝试接受会导致调用失败并返回 `person_review_required`。主代理仍可拒绝。
 
-要批准请求，需由审核者在提示框或终端（`server.py review PENDING_ID`）中做出决定，或由操作者设置 `approval_relay = true`。主代理始终可以发送拒绝决定，也可以回答 `parent_question`。桥接服务不会通告实验性的 `requiredHumanApproval`。托管的 `humanCommand` 检查点需要支持该功能的原生客户端，不能用自动审核、`approval_relay`、已保存的授权或普通表单替代。详见[审批](security.zh-CN.md#审批)。
+要批准请求，需由审核者在提示框或终端（`server.py review PENDING_ID`）中做出决定，或由操作者设置 `approval_relay = true`。主代理始终可以发送拒绝决定，也可以回答 `parent_question`。桥接服务不会通告实验性的 `requiredHumanApproval`。托管的 `humanCommand` 检查点需要支持该功能的原生客户端，不能用自动审核、`approval_relay`、已保存的授权或普通表单替代。涉及网络目标的命令审批会在被动详情和摘要的 `review_warning` 中附上提示，与人工表单和终端提示保持一致，并保留所请求的主机与协议而不凭空补造端口。写入前网络审批会在发送时绑定当前展示的精确目标。一次决定可能放行多个排队连向该目标的连接，但绝非会话级授权，绝不把缺失命令或展示提示当作同意，拒绝也不授予任何权限，且仅经审阅的人工决定或明确启用的 `approval_relay`（适用时）可批准请求。详见[审批](security.zh-CN.md#审批)。
 
 ### 大型请求
 
@@ -659,9 +699,8 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 
 `codex_requests` 的 `view: "details"` 用于被动读取已有的待审批提案，`codex_prompt_human` 用于在受信任客户端中请求人工决定，`codex_review` 用于发起独立的原生代码审查。
 
-- **被动读取详情（`codex_requests` `view: "details"`）。** 调用 `codex_requests {"view":"details","pending_request_id":"R"}`。`offset` 默认为 `0`，即使省略 `offset` 且客户端支持表单，此路径也绝不会弹出提示框。`details` 调用不能用来回答提示表单。每页最多返回 `limit` 个字符（默认 65,536，最多 262,144），包含 `detail`、`next_offset`、`detail_total_chars`、`detail_sha256` 和 `detail_complete`。按 `next_offset` 翻页，直到它为 `null`。依次拼接 `detail` 片段，核对总字符数是否与 `detail_total_chars` 一致，再核对按 UTF-8 编码计算出的 SHA-256 是否与 `detail_sha256` 一致。只有单页容纳了整个请求时，`detail_complete` 才为 `true`，因此遇到更长的请求时不要等待它变为真。待处理任务摘要提供现成的 `detail_tool` 和 `detail_arguments` 链接（含被动 `view: "details"` 和 `pending_request_id`）。旧版客户端引用仍显式保持被动，与先前的值一致，并在可用时额外提供安全的 `detail_arguments`。
+- **被动读取详情（`codex_requests` `view: "details"`）。** 调用 `codex_requests {"view":"details","pending_request_id":"R"}`。`offset` 默认为 `0`，即使省略 `offset` 且客户端支持表单，此路径也绝不会弹出提示框。`details` 调用不能用来回答提示表单。每页最多返回 `limit` 个字符（默认 65,536，最多 262,144），包含 `detail`、`next_offset`、`detail_total_chars`、`detail_sha256` 和 `detail_complete`。按 `next_offset` 翻页，直到它为 `null`。依次拼接 `detail` 片段，核对总字符数是否与 `detail_total_chars` 一致，再核对按 UTF-8 编码计算出的 SHA-256 是否与 `detail_sha256` 一致。只有单页容纳了整个请求时，`detail_complete` 才为 `true`，因此遇到更长的请求时不要等待它变为真。待处理任务摘要提供现成的 `detail_tool` 和 `detail_arguments` 链接（含被动 `view: "details"` 和 `pending_request_id`），标准 `details` 在末页（`next_offset` 为 `null`）会省略 `detail_arguments`，以免把重新读取伪装成续页。对于标准工具集下已核验的待处理摘要，桥接服务还会补充 `response_tool`（`codex_respond`）以及按类型匹配的 `response_template`，内含刻意设为无效的空占位符（`parent_question` 为 `{"text": ""}`，审批类为 `{"decision": null}` 且 `file_approval` 附带 `proposal_hash` 占位符，`permissions` 为 `{"permissions": "<requested subset or {}>", "scope": "turn"}`，`user_input` 为 `{"answers": {"<each question ID>": {"answers": []}}}`，`elicitation` 为 `{"action": null, "content": {}}`）。这些模板绝不授予接受权或权限，也绝不复制实时提案或表单值，当权限作用域明确未核验（`scope_verified` 为 `false`）时，桥接服务会隐藏 `response_tool` 和 `response_template`，同时保留被动的 `detail_tool` 和 `detail_arguments` 供查阅。旧版客户端引用仍显式保持被动，与先前的值一致，并在可用时额外提供安全的 `detail_arguments`。
 - **人工审核（`codex_prompt_human`）。** 调用 `codex_prompt_human {"pending_request_id":"R"}`。它不接受交互式回答、`offset`、调用方 `mode` 或授权字段。在旧版客户端中，只有支持表单的 `2025-06-18` 和 `2025-11-25` 客户端会显示 `elicitation/create` 表单，更早的客户端会让请求保持 `pending`。支持表单的 MCP `2026-07-28` 客户端收到的 `resultType` 为 `"input_required"`，还会带上服务器下发的状态。批准请求必须经过人工决定或启用 `approval_relay`，不能绕过审批或重放决定。若客户端不支持表单，请求会保持 `pending`，等待通过 `server.py review PENDING_ID` 审核，或通过 `codex_respond` 拒绝。
-- **迁移说明（`v0.4-full` / `v0.4-core`）。** 显式指定的 `--tool-profile v0.4-full` 和 `--tool-profile v0.4-core` 在 `0.5.x` 期间保留 `codex_review_request`，其中 `mode: "details"` 或任何 `offset`（含 `0`）为被动读取，`mode: "prompt"` 禁止传入 `offset`，两者皆省时沿用旧版交互路径。
 
 人工审核提示框和终端审核都会先加载并校验完整请求。如果在人工审核时校验失败，服务器会禁止接受该请求并返回 `invalid_response`（`Request detail integrity check failed; acceptance is disabled`）。如果请求太大，无法在客户端提示框中展示，提示框就不会提供接受选项，必须在终端里审核。
 
@@ -680,12 +719,18 @@ Codex `0.167.0` 支持有界的目标条目读取（`thread/items/read`）和条
 - **读取缓存（`refresh: false`）。** 跳过原生 `thread/list` 发现，直接分页读取已缓存的已验证子代理，`discovery_complete` 为 `true`。
 - **范围、重启与环路规则。** 每个签名的 `page:` 令牌绑定数据库身份、保留纪元、`id-asc` 排序、父任务范围（`id`、`thread_id`、`session_id`、`parent_task_id`、`root_task_id`、`project_id`、`project`、`archived`）、`refresh` 和 `archived`。在原生发现阶段，令牌还会绑定当前存活的 Codex 连接、后端代次和 broker 本地 `account_epoch`，在 `0.180.0` 及更新版本上发送 `currentAccountOnly: true` 且绝不放宽被拒绝的筛选条件，同时检测重复的原生游标。任务组安全扫描不带 `currentAccountOnly` 和 `includedThreadIds`，确保仍能看到所有活跃后代。更改范围、切换账号、Codex 重启、出现原生游标环路或保留纪元递增时，调用会失败并返回 `cursor_expired`。
 - **页面未满与大小限制。** 每页结果控制在约 6 MiB 以内，因此记录较大时返回的子代理数量可能少于 `limit`。如果单个子代理的元数据就超出页面预算，调用会失败并返回 `result_too_large`。
-- **升级前的 `0.4` 游标。** 升级前 `0.4` broker 保留的原始原生子代理游标必须重新开始发现。显式的 `v0.4-full` 和 `v0.4-core` 保留数值 `offset`、`next_offset` 以及旧的两阶段子代理扫描（先以 `refresh: true` 配合 `cursor` 执行发现遍历，再以 `refresh: false` 配合 `offset` 执行缓存偏移遍历）。当前调用方使用单一的 `nextCursor` 到 `cursor` 序列，并保持 `limit`、父任务（`task_id`）和归档（`archived`）筛选条件不变。
+- **升级前的 `0.4` 游标。** 升级前 `0.4` broker 保留的原始原生子代理游标必须重新开始发现。当前调用方使用单一的 `nextCursor` 到 `cursor` 序列，并保持 `limit`、父任务（`task_id`）和归档（`archived`）筛选条件不变。
 - **已归档子代理与能力缺失。** `archived: true` 会列出此前已验证且已归档的子代理，不会接管未经验证的已归档原生对话线程。如果已安装的 Codex 不支持原生子代理列表查询（`optional_native_capability_unavailable`），`next_steps` 会提示使用 `refresh=false` 且不带游标重新开始，仅读取已缓存子代理。
 
-每个子代理都有 `can_accept_direct_input`。当它为 `false` 时，请对该子代理的父任务（`parent_task_id`）调用 `codex_send` 并指定 `mode: "delegate"`。显式的 `v0.4-full` 和 `v0.4-core` 迁移工具集在 `0.5.x` 期间保留 `codex_delegate`。对父任务调用 `codex_events` 和 `codex_requests` 时，也会看到子代理的请求。`codex_get` 使用 `subagents_offset`、`subagents_limit` 和 `subagents_next_offset` 对子代理摘要单独分页。
+每个子代理都有 `can_accept_direct_input`。当它为 `false` 时，请对该子代理的父任务（`parent_task_id`）调用 `codex_send` 并指定 `mode: "delegate"`。对父任务调用 `codex_events` 和 `codex_requests` 时，也会看到子代理的请求。`codex_get` 使用 `subagents_offset`、`subagents_limit` 和 `subagents_next_offset` 对子代理摘要单独分页。
 
 `approval_mode` 的取值包括 `inherit`（可用于 `codex_start` 和 `codex_import`，把审核方选择交给原生 Codex，符合条件时可能启用自动审核。在 `0.180.0` 上，符合条件的写入会话可能使用自动决定，见[上游发布说明](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。不要将其视为确定的人工审核）、`ask`（人工审核 `user`）和 `approve_for_me`（Codex 自动审核器 `auto_review` 或旧版 `guardian_subagent`）。进行敏感或需要人工监督的检查时，请显式传入 `access: "read"` 和 `approval_mode: "ask"`。`codex_settings` 不接受 `inherit`，传入时会返回 `invalid_arguments`，请在此处选择 `ask` 或 `approve_for_me`。服务层级必须由所选模型提供，使用 `default` 可清除已设置的层级。
+
+**未核验的当前回合设置。** 对于 `running`、`waiting` 或 `interrupting` 状态的任务，`permission_view.effective.verified` 仅反映会话信任，而 `effective.turn_verified` 表明当前回合是否同时具备已证实的模型、推理强度、服务层级和审核方证据。当 `effective.turn_verified` 为 `false` 时，即使线程本身已核验，`effective.thread_defaults` 也会列出仅作为线程默认值已知的字段。丢失设置确认、账号变更或重新接入但缺少新证明的回合，都可能以 `scope_unverified` 阻止引导或当前回合更新。切勿从线程默认值推断审核方授权或活跃服务层级，也切勿盲目重试结果不确定的写入。在归属方和任务重新核验后，请先通过 `codex_get` 检查，仅在获得明确授权且使用 `full` 工具集时（`codex_settings` 仅限 `full`），针对处于 `running` 或 `waiting` 状态的回合发送纠正性更新（绝不承诺更改处于 `interrupting` 状态的回合，该操作会以 `stale_turn` 失败），传入 `scope: "current"`、实时 `expected_turn_id`、全新的 `operation_id`，以及显式的 `model`、`service_tier`（`"default"` 会清除已设层级）和 `approval_mode`。若仅缺少审核方证明（`thread_defaults` 仅列出 `approval_mode` 和 `approvals_reviewer`），仅显式传入 `approval_mode` 即可。此处不存在静默回退。在 `core` 工具集上，请等待回合完成或寻求授权中断，仅在获准时才重新连接到 `full`。
+
+```json
+{"task_id": "TASK", "scope": "current", "expected_turn_id": "TURN", "model": "MODEL", "service_tier": "default", "approval_mode": "ask", "operation_id": "settings-current-1"}
+```
 
 ### 结构化问题与委派约定
 
@@ -734,7 +779,7 @@ Codex 提出的问题和交给子代理的委派通常都是纯文本。两者�
 | `children`、`reserved_turns`、`reserved_children` | 子代理数，以及为已受理但尚未确认的工作预留的回合和子代理名额 |
 | `complete`、`gaps` | 某项数值无法完全确定时，前者为 `false`，后者列出原因 |
 
-`gaps` 中的原因说明缺失了什么，例如 `not_counted_before_upgrade`（升级至此版本之前的用量）、`active_time_unknown`（重启后）、`tokens_not_reported`、`usage_delayed`、`inherited_token_baseline_unknown`（分叉时的初始用量尚不清楚）或 `queued_turn_unconfirmed`。服务器绝不会将用量折算为预估金额。
+`gaps` 中的原因说明缺失了什么，例如 `not_counted_before_upgrade`（升级至此版本之前的用量）、`active_time_unknown`（重启后）、`tokens_not_reported`、`usage_delayed`、`inherited_token_baseline_unknown`（分叉时的初始用量尚不清楚）、`queued_turn_unconfirmed`（某个排队回合槽位仍未确认）或 `queued_turn_attribution_inferred`（排队条目消失，桥接服务保守地将观测到的工作计入硬回合上限，因此 `turns` 与 `native_turns` 的划分即使在重启后仍不确定）。可选客户端 ID 不能证明回合来自桥接服务还是原生启动，且不会自动重放。继续发起新工作前，请先通过 `codex_get` 检查 `family_usage`，并用 `codex_history`（先用 `kind: "turns"`，再按需读取 `items_read`）核验已保存的回合。服务器绝不会将用量折算为预估金额。
 
 **预算**限制整个任务组。请在根任务上设置。
 
@@ -781,7 +826,7 @@ Cooperative budget stop; may overshoot. Commands already executed are not rolled
 
 状态为 `failed`、`unknown` 或 `skipped` 时，`interrupt.next_steps` 会明确列出手动处理步骤，例如 `codex_get task_id=T1` 和 `codex_interrupt task_id=T1 expected_turn_id=U1`。调用 `codex_interrupt` 时请使用新的 `operation_id`。每次状态变化还会在 `codex_events` 中记录为 `bridge/budget_interrupt` 事件，包含 `state`、`task_id`、`turn_id`、`attempts` 和 `budget_stop_id`。
 
-软限制只在特定时机检查，因此在停止生效之前，任务组的用量可能已超过上限。例如，一次传来大块输出时，只有等整块数据到达后才会计入用量。已经执行的操作不会撤销。停止后，任务组内的新工作会被拒绝并返回 `budget_exceeded`。检查和恢复所需的操作仍然可用，包括读取、`codex_resume`、中断、回答或拒绝待处理请求、停止后台终端、归档、删除和更改预算。提高或移除上限可解除停止状态。
+与受理阶段的硬限制（`max_turns` 和 `max_children`）不同，软限制在 `max_active_seconds` 达到上限（`>=`）、可靠的 `tokens.total` 严格超过 `max_tokens`（`>`）或 `output_bytes.total` 严格超过 `max_output_bytes`（`>`）时触发。只要 `gaps` 存在不可靠的 token 缺口（`usage_*`、`tokens_*`、`token_*` 或 `inherited_token_baseline_unknown`）或总 token 数不可用，就会跳过 `max_tokens` 软检查。由于软限制只在特定时机检查（包括成功的 `codex_evidence` `view: "result"` 读取之后，但不包括 `view: "artifact"` 分页），因此在停止生效之前，任务组的用量可能已超过上限。例如，一次传来大块输出时，只有等整块数据到达后才会计入用量。已经执行的操作不会撤销。停止后，任务组内的新工作会被拒绝并返回 `budget_exceeded`。检查和恢复所需的操作仍然可用，包括读取、`codex_resume`、中断、回答或拒绝待处理请求、停止后台终端、归档、删除和更改预算。提高或移除上限可解除停止状态。
 
 Codex 为继续推进活动目标而自行启动的回合，无需经过服务器受理，因此回合数硬限制无法阻止这类回合。它们会计入 `native_turns`，也仍受软限制约束。在空闲对话中启动目标计作一个回合。原生目标自己的 token 预算（`codex_goal`）会在 `native_goal_budgets` 中报告，服务器绝不会更改该预算。
 
@@ -793,7 +838,7 @@ Codex 为继续推进活动目标而自行启动的回合，无需经过服务�
 |---|---|---|
 | `codex_review` | `target`（默认为 `uncommittedChanges`，无需额外的目标参数。其他组合为 `baseBranch` + `branch`、`commit` + `commit`、`custom` + `instructions`） | 启动一个原生代码审查回合。被动查看待审批请求请用 `codex_requests`（`view: "details"`），请求人工决定请用 `codex_prompt_human`，回答或拒绝请用 `codex_respond`。代码审查和人工审核是相互独立的工具 |
 | `codex_fork` | `name`、`last_turn_id`（可选） | 将对话历史复制到一个新任务，不会启动工作 |
-| `codex_organize` | `action`（`rename`、`archive` 或 `restore`，每次调用必填）、`name`（1–200 个字符，仅 `rename`） | 仅限 `full` 工具集（两个 `core` 工具集均需显式交接）。`rename` 更新显示名称并保留线程和任务标识（与 `codex_fork` 不同）。`archive` 和 `restore` 保留空闲任务组与项目检查、保留对话记录和标识，绝不删除历史。遵循恢复指引前先恢复已归档任务，绝不自动重放 |
+| `codex_organize` | `action`（`rename`、`archive` 或 `restore`，每次调用必填）、`name`（1–200 个字符，仅 `rename`） | 仅限 `full` 工具集（`core` 需显式交接）。`rename` 更新显示名称并保留线程和任务标识（与 `codex_fork` 不同）。`archive` 和 `restore` 保留空闲任务组与项目检查、保留对话记录和标识，绝不删除历史。遵循恢复指引前先恢复已归档任务，绝不自动重放 |
 | `codex_delete` | `confirm_thread_id`（必须与任务的 `thread_id` 相同。对于[未送达 Codex 的任务](#未送达-codex-的任务)，则填任务 ID） | 永久删除原生对话和子代理。桥接服务的审计记录会保留。也可用来移除[对话在 Codex 中已不存在](#对话已不存在的任务)的任务 |
 | `codex_compact` | 无 | 压缩对话历史，可能会消耗模型额度 |
 | `codex_revert` | `before_turn_id`（即 `logical_turn_id`，可从 `codex_history` 获取）、`confirm_history_only: true` | 从原生对话历史中删除选定的逻辑根回合本身及后续所有回合。仅在任务组空闲且显式确认时允许。文件及桥接服务的本地审计记录均保持不变。请先用 `codex_history` 预览边界，如需保留当前历史请使用 `codex_fork`。如果传入 `confirm_history_only: false`，调用会失败并返回 `invalid_arguments`，消息为 `Confirm that this removes conversation history, not filesystem changes` |
@@ -802,13 +847,15 @@ Codex 为继续推进活动目标而自行启动的回合，无需经过服务�
 | `codex_goal` | `action`（`get`、`set`、`clear`）、`objective`、`status`、`token_budget`、`user_requested` | 管理原生持久目标。`get` 读取目标（无需 `operation_id`），`set` 接受 `objective`、`status` 或 `token_budget`，`clear` 移除目标。活动目标可能使 Codex 持续工作并消耗额度。`token_budget` 是原生目标自己的预算，独立于[任务组预算](#任务组用量与预算)（通过 `codex_settings` 设置）。两者都不能限制总费用。`set` 和 `clear` 需要用户明确指示，并传入 `user_requested: true` 和 `operation_id`（否则返回 `user_request_required`，消息为 `Goal mutations require an explicit user request; do not infer one from a coding task`） |
 | `codex_import` | `workdir` 或 `project_id`、`thread_id`、`confirm_stopped: true`、新的 `operation_id`，可选 `access`、`approval_mode`、`archived` | 仅限 `full` 工具集。显式导入启动目录与本项目目录完全一致且已停止的原生 Codex 根对话（来自 Codex CLI、VS Code 扩展、`codex exec` 或 app-server 客户端）。被动发现请使用 `codex_list`（`source: "native"`，仅限 `full`）。详见下文 |
 
+**队列启动与目标预留恢复。** 精确的桥接启动会匹配经核验的待处理提交，并为每次观测到的启动仅扣减其自身的预算预留一次，同时保留精确回执且绝不盲目重试。在 `full` 工具集的 `codex_queue` 执行 `action: "start"` 时，恢复期间（含重启后）的首次经核验队列观测会锚定隐式队首或显式 `queued_id`。模型与输入校验涵盖排队图片，未知或不支持的排队输入类型不能视作安全，会失败并返回 `state_conflict`。模型校验完成后，即使 ID 未变，桥接服务仍会重新核对完整的选定条目，任何已观测到的队列、账号或任务变化都会在写入前否决过期启动。由于原生 `thread/queue/start` 仅接受线程 ID 与排队提交 ID 且不带修订号条件，最终读取之后若出现未产生观测变化的并发外部修改则无法被原子排除，因此在 `start` 期间应避免竞争客户端同时操作或重排队列。遇到冲突后，请先检查队列 `list`、`codex_history` 及先前操作，仅在执行新获授权的操作时携带经重新核验的 `queued_id` 和新 `operation_id`，切勿盲目重放或静默改选下一条。在缺少匹配桥接确认时恢复的原生启动会分开记录，可选客户端 ID 不能证明其来源。若排队条目消失，持久化的 `family_usage.gaps` 值 `queued_turn_attribution_inferred` 表示桥接服务保守地将观测到的工作计入硬回合上限，且 `turns` 与 `native_turns` 的划分即使在重启后仍不确定，而 `queued_turn_unconfirmed` 表示某个槽位仍未确认且不会自动重放。目标写入器就绪前的崩溃会释放遗留的孤立目标槽位。在丢失回复后重试或继续发起新工作前，请先用 `codex_get` 检查 `family_usage` 与回执，并用 `codex_history` 核验已保存的回合，也不要假定所有未知写入都会释放预留。
+
 `codex_organize` 显式调用示例（仅限 `full` 工具集，每次都需要 `action`、`task_id` 和新的 `operation_id`）。
 
 - `codex_organize {"task_id":"T","action":"rename","name":"Parser fix","operation_id":"org-1"}`
 - `codex_organize {"task_id":"T","action":"archive","operation_id":"org-2"}`
 - `codex_organize {"task_id":"T","action":"restore","operation_id":"org-3"}`
 
-只有 `action: "rename"` 接受 `name`。对未归档的对话发起新的 `restore`，或对已归档的对话发起新的 `archive`，都会在启动任何新的原生工作前被拒绝并返回 `state_conflict`。决定前请先用 `codex_get` 检查已记录的状态。由于已存回执查找先于该检查执行，使用原始 `operation_id` 和相同参数重试仍可取回已保存的确认信息，跨显式 `v0.4-full` 兼容路径也适用。若先前结果不确定，请先检查恢复状态与事件记录。对话整理保留精确 `name`、空闲任务组检查与历史保留，与 `codex_fork`、`codex_revert` 及 `codex_delete` 相互独立。标准的 `codex_organize` 始终要求传入 `action`，仅显式 `--tool-profile v0.4-full` 上的 `codex_archive` 保留省略 `action` 时默认归档的行为（其 `unarchive` 对应 `restore`）。两个 `core` 工具集均需显式交接给 `full`（旧版客户端交接给 `v0.4-full`）。
+只有 `action: "rename"` 接受 `name`。对未归档的对话发起新的 `restore`，或对已归档的对话发起新的 `archive`，都会在启动任何新的原生工作前被拒绝并返回 `state_conflict`。决定前请先用 `codex_get` 检查已记录的状态。由于已存回执查找先于该检查执行，使用原始 `operation_id` 和相同参数重试仍可取回已保存的确认信息。若先前结果不确定，请先检查恢复状态与事件记录。对话整理保留精确 `name`、空闲任务组检查与历史保留，与 `codex_fork`、`codex_revert` 及 `codex_delete` 相互独立。标准的 `codex_organize` 始终要求传入 `action`，`core` 需显式交接给 `full`。
 
 以下四种写法都为 `codex_review` 显式指定了目标。每次使用新的 `operation_id`，并且只传入与所选目标匹配的选择字段。
 
@@ -823,7 +870,7 @@ Codex 为继续推进活动目标而自行启动的回合，无需经过服务�
 {"task_id": "TASK", "operation_id": "OPERATION_ID", "target": "commit", "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
 ```
 
-**发现与导入原生会话（`codex_list` `source: "native"` 和 `codex_import`）。** 两者均要求使用 `full` 工具集，必须在 `workdir` 和 `project_id` 中二选一，并支持布尔型 `archived` 选择参数（默认 `false`）。两个 `core` 工具集（`core` 和 `v0.4-core`）均不授权发现或导入原生会话。
+**发现与导入原生会话（`codex_list` `source: "native"` 和 `codex_import`）。** 两者均要求使用 `full` 工具集，必须在 `workdir` 和 `project_id` 中二选一，并支持布尔型 `archived` 选择参数（默认 `false`）。`core` 工具集不授权发现或导入原生会话。
 
 - **被动发现（`codex_list` `source: "native"`）。** 要求传入 `workdir` 或 `project_id`，接受可选的 `archived`（`false`）、`limit`（`1–200`，默认 `50`）和 `cursor`，不接受 `view`。列出持久化的根对话，绝不登记归属方或项目，也不会导入、发送提示、恢复、加载线程或启动工作。结果仅保留规范路径与项目 `cwd` 完全一致、`source` 属于 `cli`、`vscode`、`exec` 或 `appServer`、无父线程或附着线程、`ephemeral: false` 且 `archived` 状态匹配的会话。响应返回 `source: "native"`、`sessions` 和 `next_cursor`，其中 `sessions[].id` 与 `sessions[].thread_id` 指向同一原生根 ID。同一查询下请将 `next_cursor` 原样作为 `cursor` 传回直至为 `null`，即使中间页为空也继续传递。若项目、连接或范围变化，请跟随重启指引。
 - **导入要求（`codex_import`）。** 要求传入一个项目选择器（`workdir` 或 `project_id`）、已停止的原生根对话 `thread_id`、`confirm_stopped: true`（确认该对话已在所有其他 Codex 客户端中停止，传入 `confirm_stopped: false` 时返回 `invalid_arguments`，消息为 `Confirm that this conversation is stopped in other Codex clients before importing it`）以及新的 `operation_id`。可选参数 `access`（`read` 或 `write`）、`approval_mode`（`inherit`、`ask` 或 `approve_for_me`）和 `archived`（`false`）仅用于 `codex_import`。新导入时省略它们会默认使用 `write` 和 `inherit`。已保存的操作键会区分省略与显式传入的值。进行需要人工监督的检查时，请先明确确认对话已在其他客户端中停止，再显式传入 `access: "read"` 和 `approval_mode: "ask"`。
@@ -835,8 +882,7 @@ Codex 为继续推进活动目标而自行启动的回合，无需经过服务�
   线程必须通过根身份校验、规范 `cwd` 精确匹配、`canAcceptDirectInput` 不为 `false`、状态为 `idle` 或 `notLoaded`，且最新回合已结束或无回合。新导入会对照目录校验模型和推理强度。非归档导入还会核验无活动或未核验的目标、队列为空，并在 `idle` 时确认无后台终端。
 - **已归档历史。** 传入 `archived: true` 时，已归档对话可用于发现和导入。原生归档会拒绝目标和队列读取，因此已归档导入会跳过这些检查，并保持未加载状态（`status: "archived"`）。
 - **已有注册与归属。** 若根线程已在所选精确项目中登记、归档状态匹配、处于非活动状态（`archived: true` 时为 `archived`，否则为 `idle` 或终态）、无队列预留或不确定状态，且未被隔离，导入会返回现有任务并附上 `already_registered: true`。此时省略 `access` 或 `approval_mode` 会保留已登记任务的当前偏好，显式传入的值则必须匹配（否则拒绝）。项目冲突、非根归属、活动状态或归档状态不匹配，或处于隔离状态时，会失败并返回 `scope_unverified` 或 `state_conflict`。新登记的导入会返回 `already_registered: false`（已归档时保持未加载，否则在已停止前提下恢复）。登记后的恢复若失败或结果不确定，任务可能仍保留为已登记状态。请使用 `codex_get` 和 `codex_resume` 检查并恢复，不要重新创建。
-- **账号范围与旧历史限制。** 在 Codex `0.180.0` 及更新版本上，原生列表、导入查找以及显式请求的 `codex_subagents` `refresh: true` 会发送 `currentAccountOnly: true`（定向查找时同时发送 `includedThreadIds`），且绝不放宽被拒绝的筛选条件。该参数属于原生可见性筛选，既不证明账号身份，也不保证隔离全部共享本地历史。较旧的 `0.167.0` 省略这些参数，保留项目、谱系与归属检查，并通过 `thread/list` 翻页扫描（最多 100 页，每页 100 条），不会改用直接按 ID 读取。任务组安全扫描始终不带账号筛选，以便仍能看到所有子代理。观测到 `account/updated` 或成功的 `account/login/completed` 通知时（排除 `success: false`，以及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`），服务器会失效实时会话授权、待处理表单和受影响游标，在不确定期间保留工作区占用，且不存储任何原始账号机密。上述机制不涵盖无人值守或未被观测到的账号切换。切换账号后请省略 `cursor` 重新开始原生列表。旧版 `v0.4-full` 的 `codex_sessions` `action: "list"` 在首次观测到切换前保留原生原始位置，之后改用绑定账号的 `nextCursor`，旧版输入参数保持不变。受阻或授权被撤销的任务需使用新的 `operation_id` 显式调用 `codex_resume`，支持时会在重新接入前复核根会话成员可见性。
-- **迁移说明（`v0.4-full`）。** `0.5.x` 期间仅显式的 `--tool-profile v0.4-full` 保留独立的 `codex_sessions`（`action: "list"` 和 `action: "import"`）。切勿借旧版路径绕过归属、确认或工具集检查。
+- **账号范围与旧历史限制。** 在 Codex `0.180.0` 及更新版本上，原生列表、导入查找以及显式请求的 `codex_subagents` `refresh: true` 会发送 `currentAccountOnly: true`（定向查找时同时发送 `includedThreadIds`），且绝不放宽被拒绝的筛选条件。该参数属于原生可见性筛选，既不证明账号身份，也不保证隔离全部共享本地历史。较旧的 `0.167.0` 省略这些参数，保留项目、谱系与归属检查，并通过 `thread/list` 翻页扫描（最多 100 页，每页 100 条），不会改用直接按 ID 读取。任务组安全扫描始终不带账号筛选，以便仍能看到所有子代理。观测到 `account/updated` 或成功的 `account/login/completed` 通知时（排除 `success: false`，以及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`），服务器会失效实时会话授权、待处理表单和受影响游标，在不确定期间保留工作区占用，且不存储任何原始账号机密。上述机制不涵盖无人值守或未被观测到的账号切换。切换账号后请省略 `cursor` 重新开始原生列表。受阻或授权被撤销的任务需使用新的 `operation_id` 显式调用 `codex_resume`，支持时会在重新接入前复核根会话成员可见性。
 
 ## Git 工作树
 
@@ -874,7 +920,7 @@ Worktree changes need the main checkout to be idle. Blocking tasks: TASK_ID.
 
 ## 计划
 
-计划让主代理可以一次说明若干步骤及其先后顺序，例如“在两个工作树中分别分析两种方案，然后实现其中一种，再进行审查”。`codex_plans` 仅在标准 `full` 工具集中提供（`core` 和 `v0.4-core` 会隐藏该工具）。从 `core` 切换到 `full` 需要明确授权、重启并使用 `--tool-profile full` 重新连接。在 `v0.4-core` 上，使用旧版计划操作须重启为 `--tool-profile v0.4-full`，如需使用 `validate` 或起始节点的 `settings` 则须显式选择 `--tool-profile full`。在显式 `--tool-profile v0.4-full` 上，`codex_plans` 仅通过私有的 `v04_plans` 路由处理 `submit`，`inspect`、`list` 和 `cancel` 仍走 `tool`。该配置拒绝 `validate`，并在新提交的 `action: "start"` 节点上拒绝 `settings`（`Plan node settings require --tool-profile full`）。已存回执查找仍会优先执行。服务器会在前置步骤成功后按常规限制启动下一步，绝不会自行重试、合并、部署或替主代理做决定。
+计划让主代理可以一次说明若干步骤及其先后顺序，例如“在两个工作树中分别分析两种方案，然后实现其中一种，再进行审查”。`codex_plans` 仅在标准 `full` 工具集中提供（`core` 会隐藏该工具）。从 `core` 切换到 `full` 需要明确授权、重启并使用 `--tool-profile full` 重新连接。已存回执查找仍会优先执行。服务器会在前置步骤成功后按常规限制启动下一步，绝不会自行重试、合并、部署或替主代理做决定。
 
 | `action` | 参数 | 作用 |
 |---|---|---|
@@ -884,7 +930,7 @@ Worktree changes need the main checkout to be idle. Blocking tasks: TASK_ID.
 | `list` | `offset`（0）、`limit`（20） | 计划列表，最新计划排在前面 |
 | `cancel` | `plan_id`、`operation_id` | 阻止新步骤启动，并要求中断正在运行的步骤。`cancel` 返回时，运行中的步骤可能还在收尾 |
 
-计划（`spec`）必须包含 `version: 1`、`name`（最多 64 个字符）和 1 至 16 个 `nodes`，另可指定 `max_parallel`（1 至 4，默认 2）。规范化计划总大小不得超过 65,536 个 UTF-8 字节。
+计划（`spec`）必须包含 `version: 1`、`name`（最多 64 个字符）和 1 至 16 个 `nodes`，另可指定 `max_parallel`（1 至 4，默认 2）和可选的 `needs_resolution`（省略，或原样回显计算出的无序节点 ID 对）。规范化计划总大小不得超过 65,536 个 UTF-8 字节（按含转义的紧凑 JSON 计量）。
 
 建议先用无需操作键的 `validate` 预览，并在 `action: "start"` 节点上显式传入只读且需人工审核的 `settings`。
 
@@ -927,8 +973,8 @@ Worktree changes need the main checkout to be idle. Blocking tasks: TASK_ID.
 | `id` | 必填。简短的名称，可用字母、数字、`.`、`_` 或 `-`，最多 32 个字符 |
 | `action` | 必填。取值为 `start`（新任务）、`send`（后续指令）或 `review`（代码审查） |
 | `target` | 必填。对于 `start`，使用 `{"project_id": ...}` 或绝对路径 `{"workdir": ...}`。对于 `send` 和 `review`，使用 `{"node": ID}` 指向经 `after` 链条到达的直接或间接前置 `start` 节点 |
-| `prompt` | 新建的 `start` 和 `send` 节点必填且不得为空（仅 `review` 可省略 `prompt` 或传入空字符串，已保存的旧版空提示仅在身份核验时可读），最多 16,384 个 UTF-8 字节。保存至执行前，因此提示词和 `settings` 均不得包含任何看起来像密码、令牌或密钥的内容 |
-| `settings` | 仅 `start` 节点可选（`access`、`approval_mode`、`collaboration_mode`、`model`、`effort`、`service_tier`）。`send`、`review` 和 `v0.4-full` 均拒绝 |
+| `prompt` | 新建的 `start` 和 `send` 节点必填且不得为空（仅 `review` 可省略 `prompt` 或传入空字符串，已保存的旧版空提示仅在身份核验时可读），最多 16,384 个 UTF-8 字节（按字节而非字符计算，例如 `6,000` 个汉字可能占 `18,000` 字节并超过上限）。保存至执行前，因此提示词和 `settings` 均不得包含任何看起来像密码、令牌或密钥的内容 |
+| `settings` | 仅 `start` 节点可选（`access`、`approval_mode`、`collaboration_mode`、`model`、`effort`、`service_tier`）。`send` 和 `review` 均拒绝 |
 | `after` | 可选，列出本步骤直接依赖且必须先成功完成的其他步骤 `id`。仅直接依赖会参与 `handoff` 引用 |
 | `priority` | 整数 `-10` 至 `10`（默认 `0`）。优先级较高的步骤先启动，等待时间较长的步骤会自动提权以免饥饿 |
 | `on_failure` | `stop`（默认）在失败（包括派发前的同步失败）后将后续 `pending` 和 `ready` 步骤标记为 `skipped`（原因 `plan_stopped`）。`continue` 仅跳过依赖该步骤的后续步骤 |
@@ -958,7 +1004,7 @@ Worktree changes need the main checkout to be idle. Blocking tasks: TASK_ID.
 | `task_deleted` | 计划取消后，该步骤的任务已被删除，结果仍然未知 |
 | `not_started` | 该步骤的任务[未送达 Codex](#未送达-codex-的任务) |
 
-**在 `ask_parent` 请求上查看 `handoff_from`。** 在该节点的活跃回合中，针对经 `ask_parent` 生成的精确实时 `parent_question`，`codex_plans` 的 `action: "inspect"` 可在 `nodes[].pending_requests[]` 中附上 `handoff_from`，列出符合条件的直接前置依赖节点 ID 数组。`handoff_from` 仅作指引，绝不授予权限，绝不提供答案，也不会写入 `submit` 或 `cancel` 回执（两者均省略指引）。回答时请在 `nodes` 中查找每个列出的节点 ID，跟随其固定的 `result_ref` 工具与参数（标准 `codex_evidence` 的 `view: "result"`，或显式 `v0.4-full` 上 `codex_get` 的 `view: "result"`），核对其中获准的同项目上下文，再用 `pending_request_id` 和仅包含获准摘录的 `response.text` 调用 `codex_respond`。缺少上下文时切勿作答，也切勿绕过审批、假定子任务可直接访问 MCP 或披露跨项目信息。遇到作用域过期、观测到账号切换、内存核验丢失、broker 重启、计划结束、`cancel_requested`、`handoff: false`、待处理审批（或任何非 `ask_parent` 请求），或前置依赖证据不完整、缺失、过期或为空（`agent_claims`、`observed_commands`、`reported_changes`、`artifacts` 计数全为零且 `terminal_preview.summary` 为空）时，服务器不会附上 `handoff_from`。`inspect` 严格以只读方式读取证据，绝不会创建或修复缺失、损坏的证据索引，对于未建索引的大型结果（超过 `16 KiB`）也可能不附上 `handoff_from`。已有回执与计划正文身份保持不变，也不会自动启动任何工作。
+**在 `ask_parent` 请求上查看 `handoff_from`。** 在该节点的活跃回合中，针对经 `ask_parent` 生成的精确实时 `parent_question`，`codex_plans` 的 `action: "inspect"` 可在 `nodes[].pending_requests[]` 中附上 `handoff_from`，列出符合条件的直接前置依赖节点 ID 数组。`handoff_from` 仅作指引，绝不授予权限，绝不提供答案，也不会写入 `submit` 或 `cancel` 回执（两者均省略指引）。回答时请在 `nodes` 中查找每个列出的节点 ID，跟随其固定的 `result_ref` 工具与参数（`codex_evidence` 的 `view: "result"`），核对其中获准的同项目上下文，再用 `pending_request_id` 和仅包含获准摘录的 `response.text` 调用 `codex_respond`。缺少上下文时切勿作答，也切勿绕过审批、假定子任务可直接访问 MCP 或披露跨项目信息。遇到作用域过期、观测到账号切换、内存核验丢失、broker 重启、计划结束、`cancel_requested`、`handoff: false`、待处理审批（或任何非 `ask_parent` 请求），或前置依赖证据不完整、缺失、过期或为空（`agent_claims`、`observed_commands`、`reported_changes`、`artifacts` 计数全为零且 `terminal_preview.summary` 为空）时，服务器不会附上 `handoff_from`。`inspect` 严格以只读方式读取证据，绝不会创建或修复缺失、损坏的证据索引，对于未建索引的大型结果（超过 `16 KiB`）也可能不附上 `handoff_from`。已有回执与计划正文身份保持不变，也不会自动启动任何工作。
 
 **等待或调度期间的账号变更。** 观测到 `account/updated` 或成功的 `account/login/completed` 通知（排除 `success: false` 及受支持已审核构建上已知同归属方的 `workspaceRoutingReady`）后，服务器会撤销实时会话授权、待处理表单和受影响的游标，丢弃过期的排队通知，并以 `-32601` 拒绝过期的传入请求，同时在不确定期间保留工作区占用。等待和计划调度期间会再次触发作用域复核，你可能需要使用新的 `operation_id` 显式调用 `codex_resume` 核验受阻任务。
 
@@ -1069,7 +1115,7 @@ broker 停止、崩溃或更新时，它启动的 Codex 进程也会结束。新
 | `acknowledged_turn_status`、`acknowledged_event_seq` | 由上述调用设置，分别记录最新回合是如何结束的，以及此次确认覆盖到任务事件历史中的哪个位置。早于该位置的内容不会再次触发警告，新的回合或后台命令则会 |
 | `commands_preview`、`commands_truncated` | 最多列出五条当时已知正在运行的命令（已缩短并隐藏敏感信息），并说明是否还有更多命令 |
 
-请查看系统进程列表，停止残留进程，然后对该任务调用 `codex_resume`。只有这次显式调用才能解除这项占用。此后任务为 `idle`，`turn_status` 会说明意外中断的回合如何结束，通常为 `interrupted`。这次调用只记录你已经查看过（`acknowledged: true`），无法证明进程都已退出。[核对报告](#核对报告)会继续将 `processes_unverified` 列在 `unknown` 下，直到下一回合开始。子代理如果有这类记录，整个任务组都会保持占用，直到该子代理本身被恢复。如果任务已经归档，请先恢复（调用 `codex_organize` 并指定 `action: "restore"`，仅限 `full`），或将它删除。拒绝消息会指出是哪个任务，并列出两种处理方法。两个 `core` 工具集均需显式交接给 `full`（旧版客户端交接给 `v0.4-full`）。
+请查看系统进程列表，停止残留进程，然后对该任务调用 `codex_resume`。只有这次显式调用才能解除这项占用。此后任务为 `idle`，`turn_status` 会说明意外中断的回合如何结束，通常为 `interrupted`。这次调用只记录你已经查看过（`acknowledged: true`），无法证明进程都已退出。[核对报告](#核对报告)会继续将 `processes_unverified` 列在 `unknown` 下，直到下一回合开始。子代理如果有这类记录，整个任务组都会保持占用，直到该子代理本身被恢复。如果任务已经归档，请先恢复（调用 `codex_organize` 并指定 `action: "restore"`，仅限 `full`），或将它删除。拒绝消息会指出是哪个任务，并列出两种处理方法。`core` 工具集需显式交接给 `full`。
 
 在 Linux 上，`process_state.os_process_check` 会显示服务器能在项目中看到的残留进程数，供你判断。计数为零是好迹象，但无法证明所有进程都已退出，因为服务器只能看到 Codex 自己的沙箱进程。
 
@@ -1173,33 +1219,33 @@ Codex could not resume this conversation. Inspect its history before retrying
 
 ## MCP 2026-07-28 与 Tasks
 
-使用 MCP `2026-07-28` 的客户端按所选工具集获得相同的工具列表（`full` 为 `29` 个，`core` 为 `16` 个且 `codex_list` 仅限 `source: "bridge"`，显式 `v0.4-full` 为 `34` 个，显式 `v0.4-core` 为 `17` 个）。使用更早 MCP 版本的客户端保留原有握手与传输流程，工具目录仍由 `--tool-profile` 决定。在 `2026-07-28` 上有三处行为不同。
+使用 MCP `2026-07-28` 的客户端按所选工具集获得相同的工具列表（`full` 为 `29` 个，`core` 为 `16` 个且 `codex_list` 仅限 `source: "bridge"`）。使用更早 MCP 版本的客户端保留原有握手与传输流程，工具目录仍由 `--tool-profile` 决定。在 `2026-07-28` 上有三处行为不同。
 
 **无需握手。** 每个请求都要注明协议版本和客户端的能力。服务器回复 `server/discover` 时无需启动 broker 或 Codex。仅支持 stdio 传输。
 
-**审批提示框。** 在新版协议中，仅当提案受支持且客户端具备表单能力时，`codex_prompt_human` 请求才会返回 `input_required` 并附上表单，否则请求保持 `pending`。继续处理时，必须传回服务器下发的 `requestState`、单个输入键和匹配的 `pending_request_id`。显式旧版 `mode: "prompt"` 和当前的 `codex_prompt_human` 可以继续同一个已验证绑定。旧版省略 `mode` 的表单只能在 `v0.4` 工具集和匹配的旧请求上沿用原始省略 `mode` 路径继续。`details` 调用不能用来回答提示表单。表单只能使用一次，不可重放，5 分钟后过期，并与展示的提案、版本和修改内容绑定。仍可通过 `codex_respond` 拒绝。
+**审批提示框。** 在新版协议中，仅当提案受支持且客户端具备表单能力时，`codex_prompt_human` 请求才会返回 `input_required` 并附上表单，否则请求保持 `pending`。继续处理时，必须传回服务器下发的 `requestState`、单个输入键和匹配的 `pending_request_id`。过期或未核验的旧版表单须经全新的人工审核。`details` 调用不能用来回答提示表单。表单只能使用一次，不可重放，5 分钟后过期，并与展示的提案、版本和修改内容绑定。在 5 分钟过期临界点已确认送达的审查会返回已存回执，不会因表单过期而显得失败，结果不确定的投递仍保持 `uncertain: true`，绝不能盲目重试。仍可通过 `codex_respond` 拒绝。
 
-**Tasks（可选）。** 如果客户端在启动回合的调用中声明了 Tasks 扩展，结果中会包含一个 MCP 任务及其独立的 `taskId`。支持此功能的调用有 `codex_start`、发送后续指令的 `codex_send`、`codex_review`、`codex_compact`，以及对空闲任务调用的 `codex_send`（`mode: "delegate"`）。`taskId` 只代表这一个回合，与 Codex 对话的桥接 `id` 和 `task_id` 不同。
+**Tasks（可选）。** 在默认的 `--task-mode auto` 下，如果客户端在启动回合的调用中声明了 Tasks 扩展，结果中可能包含一个 MCP 任务及其独立的 `taskId`。支持此功能的调用有 `codex_start`、发送后续指令的 `codex_send`、`codex_review`、`codex_compact`，以及对空闲任务调用的 `codex_send`（`mode: "delegate"`）。部分客户端会自动等待 Tasks 句柄到达终态并阻塞调用方。进行交互式委派且等待中的代理需要亲自回答 `ask_parent` 时，请使用 `python3 server.py serve --task-mode acknowledgment` 启动服务器。该选项仅影响新受理的调用，返回带 `id` 的普通桥接记录，已有 Tasks 句柄仍可继续使用。`taskId` 只代表这一个回合，与 Codex 对话的桥接 `id` 和 `task_id` 不同。
 
 | `tasks/get` 状态 | 查看内容 | 下一步操作 |
 |---|---|---|
-| `working` | 有 `statusMessage` 时查看提示 | 继续轮询直到状态变化。若提示需要恢复，调用 `codex_resume` 并检查历史记录 |
-| `input_required` | `inputRequests` 与 `_meta["codex-local-mcp/pendingRequests"]`（合计最多显示 32 条，包含被动条目） | 下发了表单时，与人工审核并使用对应任务专属键调用 `tasks/update`。`parent_question` 请用精确归属任务的 `pending_request_id` 调用 `codex_respond`。被动查看或外部审核请用 `codex_requests`（`view: "details"` 和 `pending_request_id`）或 `server.py review PENDING_ID` |
+| `working` | 有 `statusMessage`、`_meta["codex-local-mcp/pendingRequests"]` 或 `_meta["codex-local-mcp/recovery"]` 时查看提示（省略 `inputRequests`，绝不返回空映射） | 任务运行中或等待被动阻塞项（无已下发的可操作键，例如 `parent_question`、无回合的 `elicitation`、正在提交的答复、作用域未核验或客户端不支持表单）时继续轮询。对于 `parent_question`，请用服务器下发的 `pending_request_id` 和 `response.text` 调用 `codex_respond`（无人工表单，不转移同意权限）。其他被动查看或外部审核请用 `codex_requests`（`view: "details"` 和 `pending_request_id`）或运行 `server.py review PENDING_ID`。若未解决的已绑定回合出现 `_meta["codex-local-mcp/recovery"]`，请先用 `codex_history`（先 `kind: "turns"` 再用 `items_read`）检查，再使用新的 `operation_id` 调用 `codex_resume` |
+| `input_required` | `inputRequests` 中的一个或多个已下发可操作键，以及 `_meta["codex-local-mcp/pendingRequests"]`（合计最多显示 32 条，包含被动条目） | 与人工审核已下发的表单，仅对已下发的键发送 `tasks/update`。混合子代理阻塞项保留各自的作用域和归属方。对于 `parent_question`，请用精确归属任务的 `pending_request_id` 和 `response.text` 调用 `codex_respond` |
 | `completed`（`result.isError` 为 `false`） | `result.structuredContent.summary`、`native_execution`、`result_id`、`result_revision`、`summary_artifact_id`（保留时）、`artifacts`（最多 32 个）、`evidence_complete`、`evidence_gaps`、`summary_truncated`、`artifacts_truncated` | 从 `result.structuredContent.native_execution.task_id`（或 `id`）取得 `task_id`。有 `summary_artifact_id` 时用 `codex_evidence` 的 `view: "artifact"` 读取，有 `result.structuredContent.next_steps[0]`（返回的工具集感知链接）时按其指示用 `codex_evidence` 的 `view: "result"` 分页读取 |
 | `completed`（`result.isError` 为 `true`） | `result.structuredContent.ok: false`、错误码 `native_rejected` 以及脱敏的 `result.structuredContent.native_error`（上限 4,096 字节） | 如实报告失败，并在所绑定的 `task_id` 和 `turn_id` 上检查历史记录 |
 | `cancelled` | 仅含终态状态（无 `result` 载荷） | 如实报告回合已中断，按需检查对话 |
 
 - **结果字段与分页。** `result.structuredContent.summary` 长度有界（脱敏并经 JSON 转义后上限为 16 KiB）。`evidence_complete` 和 `evidence_gaps` 反映采集完整性，`summary_truncated` 和 `artifacts_truncated` 反映展示限制。若 `summary_truncated` 为 `true` 且完整回答已保留，`result.structuredContent.summary_artifact_id` 会指向该已捕获的回答。请在原 `task_id`（取自 `result.structuredContent.native_execution.task_id` 或 `result.structuredContent.id`）上用 `codex_evidence` 的 `view: "artifact"` 分页获取，先拼接各页解码后的字节并校验 SHA-256，再按 UTF-8 JSON 解码并读取其 `text` 字段。保留了摘要产物或省略了更多产物引用时，`result.structuredContent.next_steps[0]` 会固定 `codex_evidence` 的 `view: "result"` 及 `task_id`、`turn_id` 和 `result_id` 以便稳定分页（请跟随返回的工具集感知链接，不要自行猜测操作名）。若完整回答未保留，则没有 `summary_artifact_id`，`evidence_complete` 为 `false`，且 `evidence_gaps` 包含 `summary_unavailable`。分页不能重建缺失的数据。其他产物字节请在同一个 `task_id` 上用 `codex_evidence` 的 `view: "artifact"` 和 `artifact_id` 按字节偏移读取。`codex_send`（`mode: "delegate"`）的结果会保留原回合绑定的委派约定，并在读取时重新计算时间过期状态，不含后续任务状态。
-- **轮询与重试的区别。** 轮询 `tasks/get` 会跨越后续回合和 broker 重启，返回原回合的有界终态结果。在句柄仍保留期间，重试启用 Tasks 的 `tools/call` 会复用原任务句柄。使用相同 `operation_id` 重试普通操作时，返回其已保存的确认信息（`request_id` 输入仅在 `v0.4-full` 和 `v0.4-core` 上接受）。请将 MCP `taskId` 与桥接 `id` 和 `task_id` 区分开。
-- **失败与过期。** 已结束的 MCP 任务会保持结束状态。后续回合会获得新的 `taskId`。已完成的 MCP 任务若结果已按操作者的保留策略过期，会返回 `result_expired`。若原回执已不再保留，会返回 `not_found`。
-- **关联子代理阻塞项。** 只有已核验的关联工作才会出现在父任务的 `input_required` 视图中。仅有父子谱系不会授予可见性或权限，子任务保留所有权和权限。先按范围过滤，再应用合计 32 条上限（含被动条目）。客户端缺少表单能力时不会下发任何表单。仅拒绝表单也只在客户端支持表单时展示，外部检查仍可通过 `codex_requests` 或被动审核完成。缺少实时授权的关联工作可被动显示，只有经过核验的当前归属任务才能下发表单。缺少 `turnId` 的对话线程级 `elicitation` 请求保持待处理状态，须通过 `codex_prompt_human` 或 `server.py review PENDING_ID` 处理。
-- **混合 `tasks/update` 与部分投递。** 若另有有效活跃键，Tasks 更新可跳过能安全识别的过期键（已消费、已替代、已解决的请求、未知的 32 位十六进制键，或接收时已确定超时的表单键），让有效活跃答复继续送达。提案或修订号发生变更时必须重新轮询。在 `accept` 中传入格式错误的未知键，或整批已无剩余有效键（含仅剩过期键，或发送 `accept` 时已无活跃键），都会失败并返回 `stale_request`。活跃输入仍须通过当前身份、授权、过期与一次性检查。内联 `codex_prompt_human` 后续响应（以及 `v0.4-full` / `v0.4-core` 上的旧版 `codex_review_request` 后续响应）仍须精确匹配其下发的单个键。若批次在至少派发一条答复后失败，会返回 `uncertain: true` 和 `retryable: false`，并附带 `mcp_task_id` 和 `task_id`。请调用 `tasks/get` 并检查 `codex_requests` 和 `codex_events`，绝不要重发整批答复。
+- **轮询与重试的区别。** 轮询 `tasks/get` 会跨越后续回合和 broker 重启，返回原回合的有界终态结果。在句柄仍保留期间，重试启用 Tasks 的 `tools/call` 会复用原任务句柄。使用相同 `operation_id` 重试普通操作时，返回其已保存的确认信息。请将 MCP `taskId` 与桥接 `id` 和 `task_id` 区分开。
+- **失败与过期。** 已结束的 MCP 任务会保持结束状态。后续回合会获得新的 `taskId`。已完成的 MCP 任务若结果已按操作者的保留策略过期，会返回 `result_expired`。若原回执已不再保留，会返回 `not_found`。只含过程评论而无最终答复的实时完成事件，以及缺少经核验最终文本的遗漏完成，都可能返回空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和绑定范围的 `codex_history` 条目下一步建议。缺少摘要并不代表操作失败。已发布的终态记录在重启后仍保持不可变，空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件。
+- **关联子代理阻塞项。** 只有已核验的关联工作才会出现在父任务的 `tasks/get` 视图中。仅有父子谱系不会授予可见性或权限，混合子代理阻塞项保留各自的作用域和归属方。先按范围过滤，再应用合计 32 条上限（含被动条目）。被动阻塞项（无已下发的可操作键，含 `parent_question`、无回合的 `elicitation`、正在提交的答复、作用域未核验或客户端不支持表单）保持 `working`，提供 `statusMessage` 与 `_meta["codex-local-mcp/pendingRequests"]` 并省略 `inputRequests`。仅在下发一个或多个可操作表单键时才会返回 `input_required`。仅拒绝表单也只在客户端支持表单时展示，外部检查仍可通过 `codex_requests` 或被动审核完成。只有经过核验的当前归属任务才能下发表单，且 `tasks/update` 仅适用于已下发的键。缺少 `turnId` 的对话线程级 `elicitation` 请求保持待处理状态，须通过 `codex_prompt_human` 或 `server.py review PENDING_ID` 处理。
+- **混合 `tasks/update` 与部分投递。** `tasks/update` 仅应用于已下发的键。若另有有效活跃键，Tasks 更新可跳过能安全识别的过期键（已消费、已替代、已解决的请求、未知的 32 位十六进制键，或接收时已确定超时的表单键），让有效活跃答复继续送达。提案或修订号发生变更时必须重新轮询。在 `accept` 中传入格式错误的未知键，或整批已无剩余有效键（含仅剩过期键，或发送 `accept` 时已无活跃键），都会失败并返回 `stale_request`。活跃输入仍须通过当前身份、授权、过期与一次性检查。在 5 分钟过期临界点已确认送达的审查会返回已存回执，不会因过期而显得失败。内联 `codex_prompt_human` 后续响应仍须精确匹配其下发的单个键。若批次在至少派发一条答复后失败，会返回 `uncertain: true` 和 `retryable: false`，并附带 `mcp_task_id` 和 `task_id`。请调用 `tasks/get` 并检查 `codex_requests` 和 `codex_events`，绝不要重发整批答复。
 - **取消。** `tasks/cancel` 会像 `codex_interrupt` 一样中断回合，收到确认并不表示回合已经停止，仍需轮询 `tasks/get` 确认实际结束，并将返回的状态、结果与已存操作结果区分开。broker 仅在内部检查私有存储标记（`operation_rejected` 和 `operation_refused`，不会暴露在公开任务错误中）以判断是否允许重试。在确认尚未发出的写入前失败（`uncertain: false`），且错误码为 `state_conflict`、`stale_turn`、`scope_unverified`（包括观测到账号切换后），或属于可重试的 `transport_unavailable`、`native_timeout` 时，请先检查并重新核验原任务、原线程和实时 `inProgress` 回合，仅在仍需中断时才显式对原句柄重复调用 `tasks/cancel`。桥接服务会在原生写入锁处再次核对该绑定与信任快照。对于已进入终态的任务，`tasks/cancel` 仅返回确认而不发送另一次中断。请通过 `tasks/get` 获取最终状态。在中断已被接受、结果不确定或已被原生明确拒绝（即使 `uncertain` 为 `false`，原生拒绝也是最终结果）后，重复请求取消绝不会发送第二次中断。`tasks/cancel` 绝不会自动重试，绝不会中断后续或替换回合，并发重试时绝不会发出重复原生写入，也绝不会重放可能已送达的中断请求。常规带键的 `codex_interrupt` 调用会让遭到拒绝的 `operation_id` 继续绑定到已保存的错误，直至你传入新的 `operation_id`。[预算触发的协作式停止](#任务组用量与预算)则会对未发出的中断请求自行执行次数有限的重试。
 - **保留期限。** 服务器最多保留 1,024 个 MCP 任务（每个任务在 64 KiB 以内最多保留 128 条输入历史记录），每个任务结束后再保留 24 小时。对应的 Codex 对话不受影响。
 
 此版本不支持 HTTP 传输、其他 Tasks 方法、订阅、资源、提示词、采样和 URL 表单。
 
-上述支持遵循已发布的规范和固定 Schema。官方 MCP Python SDK `2.4.1` 已通过仅用于测试的 Tasks 扩展和模拟原生后端调用了桥接服务。这些新版路径的实际终端用户界面和真实服务使用仍未验证。Codex `0.180.0` 的客户端探测是独立检查，连接的是合成服务器，并非本桥接服务的真实账户测试。对于子进程监管可能在前端退出时终止 broker 的宿主（例如 Windows 上的 Python SDK v2 客户端），请先在客户端外部启动持久的共享 broker。详见[手动运行 broker](installation.zh-CN.md#手动运行-broker)和[验证状态](development.zh-CN.md#验证状态)。
+上述支持遵循已发布的规范和固定 Schema。官方 MCP Python SDK `2.4.1` 已通过仅用于测试的 Tasks 扩展和模拟原生后端调用了桥接服务，CI 则在全部三个操作系统的 Python `3.11` 和 `3.14` 独立虚拟环境中分别运行 `mcp==1.26.0` 和 `mcp==1.30.0` 的 `scripts/sdk_check.py` 以及 `mcp==2.4.1` 的 `scripts/sdk_check_v2.py`（未对未运行提交声明托管 CI 通过）。真实 Codex CLI `0.180.0` MCP 客户端经桥接 stdio 对接独立回环提供方（无真实账户推理）现已覆盖十条流程（八条自动流程含目标网络拒绝、两条确认流程、一次忽略关闭和一次显式取消，零次意外取消），其中无表单场景仅刻意移除了客户端能力。早先的 HTTP 回环探测（`tests.mcp_client_probe`）仍作为独立覆盖保留。终端用户界面与真实账户仍未测试，此处也不保证托管 CI 覆盖。对于子进程监管可能在前端退出时终止 broker 的宿主（例如 Windows 上的 Python SDK v2 客户端），请先在客户端外部启动持久的共享 broker。详见[手动运行 broker](installation.zh-CN.md#手动运行-broker)和[验证状态](development.zh-CN.md#验证状态)。
 
 ## 各项限制
 
@@ -1231,4 +1277,4 @@ Codex could not resume this conversation. Inspect its history before retrying
 python3 server.py call codex_events --args '{"task_id": "TASK", "after": 0, "wait_seconds": 25}'
 ```
 
-`--args -` 从 stdin 读取 JSON，这样 JSON 内容就不会出现在进程列表中。`call` 也支持 `--tool-profile {full,core,v0.4-full,v0.4-core}`（默认 `full`），可在迁移诊断时显式使用 `v0.4-full` 或 `v0.4-core`。
+`--args -` 从 stdin 读取 JSON，这样 JSON 内容就不会出现在进程列表中。`call` 也支持 `--tool-profile {full,core}`（默认 `full`）。

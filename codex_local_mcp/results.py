@@ -44,16 +44,40 @@ class CatalogResult(dict):
             raise BridgeError(f"{label} tool catalog exceeds {budget} bytes", code="result_too_large")
 
 
+def _text_block(value):
+    return {"type": "text", "text": json.dumps(value, ensure_ascii=False)}
+
+
 def tool_result(value, *, structured=True):
-    result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}], "isError": False}
+    result = {"content": [_text_block(value)], "isError": False}
     if structured:
         result["structuredContent"] = value
     return result
 
 
+def _body_size(value):
+    # The unescaped text fallback is the exact JSON of structuredContent.
+    body = tool_result(value, structured=False)["content"][0]["text"]
+    return len(body.encode("utf-8")) + encoded_size(body)
+
+
+# The wrappers add a fixed number of bytes. Use the same null payload on
+# both sides to measure the adjustment for the full frame and its newline.
+_FRAME_OVERHEAD = encoded_size({"jsonrpc": "2.0", "id": 0, "result": tool_result(None)}) + 1 - _body_size(None)
+
+
 def result_size(value):
-    # Budget the larger modern form, including the escaped duplicate text.
-    return encoded_size({"jsonrpc": "2.0", "id": 0, "result": tool_result(value)}) + 1
+    return _FRAME_OVERHEAD + _body_size(value)
+
+
+_EMPTY_LIST_BYTES = result_size([])
+
+
+def appended_size(value, *, first):
+    """Exact increase in result_size when appending one entry to an array."""
+    # Subtract the fixed envelope and brackets. Each later entry has a
+    # comma and space in both structuredContent and the JSON text fallback.
+    return result_size([value]) - _EMPTY_LIST_BYTES + (0 if first else 4)
 
 
 def bounded_result(value, budget=RESULT_BUDGET):

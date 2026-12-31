@@ -7,8 +7,8 @@ from codex_local_mcp import tools
 from codex_local_mcp.backend import OptionalCapabilityUnavailable
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.native_sessions import RESTART, SOURCES
-from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
+from tests.history import catalog_for
 from tests.test_mcp_errors import call
 from tests.test_service import ServiceHarness
 

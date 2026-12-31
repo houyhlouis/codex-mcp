@@ -4,7 +4,7 @@ POSITIVE = ("models", "model_pages", "skills", "refresh", "capabilities", "child
 INVALID = {
     "zero": ("models", {"limit": 0}),
     "too_many": ("models", {"limit": 201}),
-    "models_with_task": ("models", {"task_id": "T1"}),
+    "models_with_provider": ("models", {"model_provider": "other"}),
     "models_access": ("models", {"access": "write"}),
     "missing_scope": ("skills", {}),
     "double_scope": ("skills", {"task_id": "T1", "project_id": "fixture-project"}),
@@ -15,7 +15,7 @@ INVALID = {
 }
 NEGATIVE = (*INVALID, "unsupported_reload")
 PREFLIGHT = ("project", "directory", "project_start", "directory_start")
-CONTROLS = ("stay_skills", "stay_capabilities", *PREFLIGHT)
+CONTROLS = ("stay_skills", "stay_capabilities", "models_with_task", *PREFLIGHT)
 UNAVAILABLE = "optional_native_capability_unavailable"
 
 
@@ -28,7 +28,7 @@ def seed(case):
 def kind(case):
     if case in INVALID:
         return INVALID[case][0]
-    if case in ("models", "model_pages"):
+    if case in ("models", "model_pages", "models_with_task"):
         return "models"
     if case in ("child", "capabilities", "stay_capabilities", "unsupported_profiles"):
         return "capabilities"
@@ -48,10 +48,17 @@ async def start(s, row, selector, body, workdir):
     # The name comes from the response. The caller permits this one start
     # with read access and a human reviewer, only after a verified lookup.
     name, = body["enabled_skills"]
+    before = len(s.f.native)
     result = await s.call("codex_start", {**selector, "operation_id": "start-selected-skill",
         "access": "read", "approval_mode": "ask", "skills": [name], "prompt": "Inspect the parser."})
     records = [r for r in s.f.native if r["method"] in ("thread/start", "turn/start")]
     s.expect([r["method"] for r in records] == ["thread/start", "turn/start"], "expected one thread and turn")
+    project = {"cwd": str(workdir), "includeLayers": False}
+    expected = [*catalog(100, None, workdir), ("config/read", project, True),
+                ("skills/list", {"cwds": [str(workdir)], "forceReload": False}, True)]
+    s.expect([(r["method"], r["params"], r["ack"]) for r in s.f.native[before:-2]] == expected
+             and records[0]["params"].get("modelProvider") == "test"
+             and records[0]["params"].get("allowProviderModelFallback") is False, "provider or configuration drift")
     for record in records:
         params = record["params"]
         s.expect(record["ack"] and params["cwd"] == str(workdir)
@@ -66,6 +73,13 @@ async def start(s, row, selector, body, workdir):
              "selected skill binding")
     s.expect(sum(r["method"] == "skills/list" for r in s.f.native) == 2, "start must recheck the skill")
     row.update(selected=name, task_id=result["id"], turn_id=result["turn_id"])
+
+
+def catalog(limit, cursor, project=None):
+    reads = [("config/read", {"includeLayers": False}, True)]
+    if project is not None:
+        reads.append(("config/read", {"includeLayers": False, "cwd": str(project)}, True))
+    return [*reads, ("configRequirements/read", None, True), ("model/list", {"limit": limit, "cursor": cursor}, True)]
 
 
 async def run(s, profile, case, merged, release):
@@ -94,18 +108,29 @@ async def run(s, profile, case, merged, release):
     if case in INVALID:
         await s.call(name, {**selector, **INVALID[case][1]},
                      reject="not_found" if case == "unknown_task" else "invalid_arguments")
+    elif not merged and case == "models_with_task":
+        await s.call(name, {"task_id": "T1"}, reject="invalid_arguments")
     elif choice == "models":
         entries, cursor = [], None
-        limit = 1 if case == "model_pages" else 100
+        scoped = case == "models_with_task"
+        limit = 1 if scoped or case == "model_pages" else 100
+        args = {**selector, **({"limit": 1} if limit == 1 else {}), **({"task_id": "T1"} if scoped else {})}
         while True:
-            args = {**selector, "limit": 1} if case == "model_pages" else selector
             body = await s.call(name, {**args, **({"cursor": cursor} if cursor is not None else {})})
             s.expect(not merged or body["kind"] == choice, "wrong model kind")
+            if merged:
+                expected.extend(catalog(limit, str(len(entries)) if entries else None, f.project if scoped else None))
+            else:
+                # The archived implementations passed the raw native cursor through.
+                expected.append(("model/list", {"limit": limit, "cursor": cursor}, True))
             entries.extend(body["data"])
-            expected.append(("model/list", {"limit": limit, "cursor": cursor}, True))
             cursor = body["nextCursor"]
             if cursor is None:
+                s.expect("next_reads" not in body, "terminal discovery suggested another read")
                 break
+            if merged:
+                s.expect(isinstance(cursor, str) and cursor and cursor != str(len(entries)) and body.get("next_reads") == [
+                    {"tool": name, "arguments": {**args, "cursor": cursor}, "unit": "cursor"}], "model page scope")
         check_models(s, entries)
         row.update(models=entries)
     elif choice == "capabilities":

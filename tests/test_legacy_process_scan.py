@@ -6,13 +6,13 @@ import sqlite3
 from contextlib import closing
 from unittest.mock import patch
 
-from codex_local_mcp import catalog_routes, processes
-from codex_local_mcp.profiles import ToolProfile
+from codex_local_mcp import processes
 from codex_local_mcp.results import error_envelope
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError, private_file
 from codex_local_mcp.store import SCHEMA_V1, Store
 from codex_local_mcp.tools import dispatch
+from tests.history import ToolProfile, catalog_routes
 from tests.test_service import ServiceHarness
 
 

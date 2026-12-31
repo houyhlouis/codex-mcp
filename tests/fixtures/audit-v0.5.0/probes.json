@@ -1,0 +1,1550 @@
+{
+  "choices": {
+    "full": [
+      {
+        "tool": "codex_plans",
+        "field": "action",
+        "choice": "submit",
+        "arguments": {
+          "action": "submit",
+          "spec": {
+            "version": 1,
+            "name": "Inspect",
+            "nodes": [
+              {
+                "id": "a",
+                "action": "start",
+                "target": {
+                  "project_id": "P1"
+                },
+                "prompt": "Inspect parser"
+              }
+            ]
+          },
+          "operation_id": "plans-submit"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_plans",
+        "field": "action",
+        "choice": "inspect",
+        "arguments": {
+          "action": "inspect",
+          "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_plans",
+        "field": "action",
+        "choice": "list",
+        "arguments": {
+          "action": "list"
+        },
+        "direct_v3": [
+          "RT-27"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_plans",
+        "field": "action",
+        "choice": "cancel",
+        "arguments": {
+          "action": "cancel",
+          "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "operation_id": "plans-cancel"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_plans",
+        "field": "action",
+        "choice": "validate",
+        "arguments": {
+          "action": "validate",
+          "spec": {
+            "version": 1,
+            "name": "Inspect",
+            "nodes": [
+              {
+                "id": "a",
+                "action": "start",
+                "target": {
+                  "project_id": "P1"
+                },
+                "prompt": "Inspect parser",
+                "settings": {
+                  "access": "read",
+                  "approval_mode": "ask"
+                }
+              },
+              {
+                "id": "review",
+                "action": "review",
+                "after": [
+                  "a"
+                ],
+                "target": {
+                  "node": "a"
+                }
+              }
+            ]
+          }
+        },
+        "direct_v3": [
+          "RT-68"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_status",
+        "field": "view",
+        "choice": "health",
+        "arguments": {
+          "view": "health"
+        },
+        "direct_v3": [
+          "RT-16",
+          "RT-43"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_status",
+        "field": "view",
+        "choice": "limits",
+        "arguments": {
+          "view": "limits"
+        },
+        "direct_v3": [
+          "RT-40",
+          "RT-41",
+          "RT-44"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_projects",
+        "field": "action",
+        "choice": "list",
+        "arguments": {
+          "action": "list"
+        },
+        "direct_v3": [
+          "RT-39"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_projects",
+        "field": "action",
+        "choice": "select",
+        "arguments": {
+          "action": "select",
+          "path": "/project"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_projects",
+        "field": "action",
+        "choice": "create",
+        "arguments": {
+          "action": "create",
+          "path": "/project"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_worktrees",
+        "field": "action",
+        "choice": "plan",
+        "arguments": {
+          "action": "plan",
+          "name": "parser",
+          "project_id": "P1"
+        },
+        "direct_v3": [
+          "RT-28"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_worktrees",
+        "field": "action",
+        "choice": "create",
+        "arguments": {
+          "action": "create",
+          "name": "parser",
+          "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "operation_id": "worktrees-create",
+          "project_id": "P1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_worktrees",
+        "field": "action",
+        "choice": "inspect",
+        "arguments": {
+          "action": "inspect",
+          "project_id": "P1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_worktrees",
+        "field": "action",
+        "choice": "handoff",
+        "arguments": {
+          "action": "handoff",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_worktrees",
+        "field": "action",
+        "choice": "cleanup",
+        "arguments": {
+          "action": "cleanup",
+          "project_id": "P1",
+          "operation_id": "worktrees-cleanup"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_options",
+        "field": "kind",
+        "choice": "models",
+        "arguments": {
+          "kind": "models"
+        },
+        "direct_v3": [
+          "RT-45",
+          "RT-50"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_options",
+        "field": "kind",
+        "choice": "skills",
+        "arguments": {
+          "kind": "skills",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-46",
+          "RT-48",
+          "RT-69",
+          "RT-72"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_options",
+        "field": "kind",
+        "choice": "capabilities",
+        "arguments": {
+          "kind": "capabilities",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-47",
+          "RT-49"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_start",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "prompt": "Inspect parser",
+          "operation_id": "start",
+          "project_id": "P1"
+        },
+        "direct_v3": [
+          "RT-01"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_list",
+        "field": "source",
+        "choice": "bridge",
+        "arguments": {
+          "source": "bridge"
+        },
+        "direct_v3": [
+          "RT-02"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_list",
+        "field": "source",
+        "choice": "native",
+        "arguments": {
+          "source": "native",
+          "project_id": "P1"
+        },
+        "direct_v3": [
+          "RT-25",
+          "RT-57",
+          "RT-58"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "default",
+        "arguments": {
+          "view": "default",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-42"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "compact",
+        "arguments": {
+          "view": "compact",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-03"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "reconciliation",
+        "arguments": {
+          "view": "reconciliation",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-29"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "permissions",
+        "arguments": {
+          "view": "permissions",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_events",
+        "field": "view",
+        "choice": "default",
+        "arguments": {
+          "view": "default",
+          "after": 40,
+          "wait_seconds": 25
+        },
+        "direct_v3": [
+          "RT-04"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_events",
+        "field": "view",
+        "choice": "compact",
+        "arguments": {
+          "view": "compact"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_events",
+        "field": "view",
+        "choice": "outcome",
+        "arguments": {
+          "view": "outcome",
+          "task_ids": [
+            "T1"
+          ]
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_send",
+        "field": "mode",
+        "choice": "follow_up",
+        "arguments": {
+          "mode": "follow_up",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "operation_id": "send-follow_up"
+        },
+        "direct_v3": [
+          "RT-05"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_send",
+        "field": "mode",
+        "choice": "steer",
+        "arguments": {
+          "mode": "steer",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "expected_turn_id": "U1",
+          "operation_id": "send-steer"
+        },
+        "direct_v3": [
+          "RT-06",
+          "RT-64"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_send",
+        "field": "mode",
+        "choice": "delegate",
+        "arguments": {
+          "mode": "delegate",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "operation_id": "delegate"
+        },
+        "direct_v3": [
+          "RT-08",
+          "RT-55",
+          "RT-56"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_resume",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "operation_id": "resume"
+        },
+        "direct_v3": [
+          "RT-13"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_interrupt",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "expected_turn_id": "U1",
+          "operation_id": "interrupt"
+        },
+        "direct_v3": [
+          "RT-12"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_history",
+        "field": "kind",
+        "choice": "turns",
+        "arguments": {
+          "kind": "turns",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_history",
+        "field": "kind",
+        "choice": "items",
+        "arguments": {
+          "kind": "items",
+          "task_id": "T1",
+          "turn_id": "U1"
+        },
+        "direct_v3": [
+          "RT-14"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_requests",
+        "field": "view",
+        "choice": "list",
+        "arguments": {
+          "view": "list"
+        },
+        "direct_v3": [
+          "RT-23",
+          "RT-59"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_requests",
+        "field": "view",
+        "choice": "details",
+        "arguments": {
+          "view": "details",
+          "pending_request_id": "R1"
+        },
+        "direct_v3": [
+          "RT-11",
+          "RT-21"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_respond",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "pending_request_id": "R1",
+          "response": {
+            "text": "Use SQLite."
+          }
+        },
+        "direct_v3": [
+          "RT-09",
+          "RT-71"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_prompt_human",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "pending_request_id": "R1"
+        },
+        "direct_v3": [
+          "RT-10",
+          "RT-22"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_settings",
+        "field": "scope",
+        "choice": "get",
+        "arguments": {
+          "scope": "get",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-38"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_settings",
+        "field": "scope",
+        "choice": "next",
+        "arguments": {
+          "scope": "next",
+          "task_id": "T1",
+          "operation_id": "settings-next",
+          "access": "read"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_settings",
+        "field": "scope",
+        "choice": "current",
+        "arguments": {
+          "scope": "current",
+          "task_id": "T1",
+          "expected_turn_id": "U1",
+          "operation_id": "settings-current",
+          "model": "small"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_subagents",
+        "field": "refresh",
+        "choice": true,
+        "arguments": {
+          "refresh": true,
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-15"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_subagents",
+        "field": "refresh",
+        "choice": false,
+        "arguments": {
+          "refresh": false,
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_fork",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "operation_id": "fork"
+        },
+        "direct_v3": [
+          "RT-32"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_organize",
+        "field": "action",
+        "choice": "rename",
+        "arguments": {
+          "action": "rename",
+          "task_id": "T1",
+          "name": "parser",
+          "operation_id": "rename"
+        },
+        "direct_v3": [
+          "RT-24",
+          "RT-60"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_organize",
+        "field": "action",
+        "choice": "archive",
+        "arguments": {
+          "action": "archive",
+          "task_id": "T1",
+          "operation_id": "archive-archive"
+        },
+        "direct_v3": [
+          "RT-30"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_organize",
+        "field": "action",
+        "choice": "restore",
+        "arguments": {
+          "action": "restore",
+          "task_id": "T1",
+          "operation_id": "archive-unarchive"
+        },
+        "direct_v3": [
+          "RT-31"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_delete",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "confirm_thread_id": "H1",
+          "operation_id": "delete"
+        },
+        "direct_v3": [
+          "RT-34"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_compact",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "operation_id": "compact"
+        },
+        "direct_v3": [
+          "RT-33"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_revert",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "before_turn_id": "U1",
+          "confirm_history_only": true,
+          "operation_id": "revert"
+        },
+        "direct_v3": [
+          "RT-35"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_queue",
+        "field": "action",
+        "choice": "list",
+        "arguments": {
+          "action": "list",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_queue",
+        "field": "action",
+        "choice": "add",
+        "arguments": {
+          "action": "add",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "operation_id": "queue-add"
+        },
+        "direct_v3": [
+          "RT-07"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_queue",
+        "field": "action",
+        "choice": "update",
+        "arguments": {
+          "action": "update",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "queued_id": "Q1",
+          "operation_id": "queue-update"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_queue",
+        "field": "action",
+        "choice": "delete",
+        "arguments": {
+          "action": "delete",
+          "task_id": "T1",
+          "queued_id": "Q1",
+          "operation_id": "queue-delete"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_queue",
+        "field": "action",
+        "choice": "reorder",
+        "arguments": {
+          "action": "reorder",
+          "task_id": "T1",
+          "ordered_ids": [
+            "Q1"
+          ],
+          "operation_id": "queue-reorder"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_queue",
+        "field": "action",
+        "choice": "start",
+        "arguments": {
+          "action": "start",
+          "task_id": "T1",
+          "operation_id": "queue-start"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_review",
+        "field": "target",
+        "choice": "uncommittedChanges",
+        "arguments": {
+          "target": "uncommittedChanges",
+          "task_id": "T1",
+          "operation_id": "review-uncommittedChanges"
+        },
+        "direct_v3": [
+          "RT-17"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_review",
+        "field": "target",
+        "choice": "baseBranch",
+        "arguments": {
+          "target": "baseBranch",
+          "task_id": "T1",
+          "branch": "main",
+          "operation_id": "review-baseBranch"
+        },
+        "direct_v3": [
+          "RT-18"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_review",
+        "field": "target",
+        "choice": "commit",
+        "arguments": {
+          "target": "commit",
+          "task_id": "T1",
+          "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "operation_id": "review-commit"
+        },
+        "direct_v3": [
+          "RT-19"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_review",
+        "field": "target",
+        "choice": "custom",
+        "arguments": {
+          "target": "custom",
+          "task_id": "T1",
+          "instructions": "Inspect errors",
+          "operation_id": "review-custom"
+        },
+        "direct_v3": [
+          "RT-20"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_terminals",
+        "field": "action",
+        "choice": "list",
+        "arguments": {
+          "action": "list",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-37"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_terminals",
+        "field": "action",
+        "choice": "terminate",
+        "arguments": {
+          "action": "terminate",
+          "task_id": "T1",
+          "process_id": "B1",
+          "operation_id": "terminals-terminate"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_terminals",
+        "field": "action",
+        "choice": "clean",
+        "arguments": {
+          "action": "clean",
+          "task_id": "T1",
+          "operation_id": "terminals-clean"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_goal",
+        "field": "action",
+        "choice": "get",
+        "arguments": {
+          "action": "get",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_goal",
+        "field": "action",
+        "choice": "set",
+        "arguments": {
+          "action": "set",
+          "task_id": "T1",
+          "user_requested": true,
+          "operation_id": "goal-set",
+          "objective": "Inspect parser"
+        },
+        "direct_v3": [
+          "RT-36"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_goal",
+        "field": "action",
+        "choice": "clear",
+        "arguments": {
+          "action": "clear",
+          "task_id": "T1",
+          "user_requested": true,
+          "operation_id": "goal-clear"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_evidence",
+        "field": "view",
+        "choice": "diff",
+        "arguments": {
+          "view": "diff",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-51"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_evidence",
+        "field": "view",
+        "choice": "result",
+        "arguments": {
+          "view": "result",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-52",
+          "RT-53",
+          "RT-54"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_evidence",
+        "field": "view",
+        "choice": "artifact",
+        "arguments": {
+          "view": "artifact",
+          "task_id": "T1",
+          "artifact_id": "A1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_import",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "thread_id": "H1",
+          "confirm_stopped": true,
+          "operation_id": "sessions-import",
+          "project_id": "P1"
+        },
+        "direct_v3": [
+          "RT-26",
+          "RT-70"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      }
+    ],
+    "core": [
+      {
+        "tool": "codex_status",
+        "field": "view",
+        "choice": "health",
+        "arguments": {
+          "view": "health"
+        },
+        "direct_v3": [
+          "RT-16",
+          "RT-43"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_status",
+        "field": "view",
+        "choice": "limits",
+        "arguments": {
+          "view": "limits"
+        },
+        "direct_v3": [
+          "RT-40",
+          "RT-41",
+          "RT-44"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_projects",
+        "field": "action",
+        "choice": "list",
+        "arguments": {
+          "action": "list"
+        },
+        "direct_v3": [
+          "RT-39"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_projects",
+        "field": "action",
+        "choice": "select",
+        "arguments": {
+          "action": "select",
+          "path": "/project"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_projects",
+        "field": "action",
+        "choice": "create",
+        "arguments": {
+          "action": "create",
+          "path": "/project"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_options",
+        "field": "kind",
+        "choice": "models",
+        "arguments": {
+          "kind": "models"
+        },
+        "direct_v3": [
+          "RT-45",
+          "RT-50"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_options",
+        "field": "kind",
+        "choice": "skills",
+        "arguments": {
+          "kind": "skills",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-46",
+          "RT-48",
+          "RT-69",
+          "RT-72"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_options",
+        "field": "kind",
+        "choice": "capabilities",
+        "arguments": {
+          "kind": "capabilities",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-47",
+          "RT-49"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_start",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "prompt": "Inspect parser",
+          "operation_id": "start",
+          "project_id": "P1"
+        },
+        "direct_v3": [
+          "RT-01"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_list",
+        "field": "source",
+        "choice": "bridge",
+        "arguments": {
+          "source": "bridge"
+        },
+        "direct_v3": [
+          "RT-02"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "default",
+        "arguments": {
+          "view": "default",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-42"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "compact",
+        "arguments": {
+          "view": "compact",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-03"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "reconciliation",
+        "arguments": {
+          "view": "reconciliation",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-29"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_get",
+        "field": "view",
+        "choice": "permissions",
+        "arguments": {
+          "view": "permissions",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_events",
+        "field": "view",
+        "choice": "default",
+        "arguments": {
+          "view": "default",
+          "after": 40,
+          "wait_seconds": 25
+        },
+        "direct_v3": [
+          "RT-04"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_events",
+        "field": "view",
+        "choice": "compact",
+        "arguments": {
+          "view": "compact"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_events",
+        "field": "view",
+        "choice": "outcome",
+        "arguments": {
+          "view": "outcome",
+          "task_ids": [
+            "T1"
+          ]
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_send",
+        "field": "mode",
+        "choice": "follow_up",
+        "arguments": {
+          "mode": "follow_up",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "operation_id": "send-follow_up"
+        },
+        "direct_v3": [
+          "RT-05"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_send",
+        "field": "mode",
+        "choice": "steer",
+        "arguments": {
+          "mode": "steer",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "expected_turn_id": "U1",
+          "operation_id": "send-steer"
+        },
+        "direct_v3": [
+          "RT-06",
+          "RT-64"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_send",
+        "field": "mode",
+        "choice": "delegate",
+        "arguments": {
+          "mode": "delegate",
+          "task_id": "T1",
+          "prompt": "Inspect parser",
+          "operation_id": "delegate"
+        },
+        "direct_v3": [
+          "RT-08",
+          "RT-55",
+          "RT-56"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_resume",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "operation_id": "resume"
+        },
+        "direct_v3": [
+          "RT-13"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_interrupt",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "task_id": "T1",
+          "expected_turn_id": "U1",
+          "operation_id": "interrupt"
+        },
+        "direct_v3": [
+          "RT-12"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_history",
+        "field": "kind",
+        "choice": "turns",
+        "arguments": {
+          "kind": "turns",
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_history",
+        "field": "kind",
+        "choice": "items",
+        "arguments": {
+          "kind": "items",
+          "task_id": "T1",
+          "turn_id": "U1"
+        },
+        "direct_v3": [
+          "RT-14"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_requests",
+        "field": "view",
+        "choice": "list",
+        "arguments": {
+          "view": "list"
+        },
+        "direct_v3": [
+          "RT-23",
+          "RT-59"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_requests",
+        "field": "view",
+        "choice": "details",
+        "arguments": {
+          "view": "details",
+          "pending_request_id": "R1"
+        },
+        "direct_v3": [
+          "RT-11",
+          "RT-21"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_respond",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "pending_request_id": "R1",
+          "response": {
+            "text": "Use SQLite."
+          }
+        },
+        "direct_v3": [
+          "RT-09",
+          "RT-71"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_prompt_human",
+        "field": null,
+        "choice": null,
+        "arguments": {
+          "pending_request_id": "R1"
+        },
+        "direct_v3": [
+          "RT-10",
+          "RT-22"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_subagents",
+        "field": "refresh",
+        "choice": true,
+        "arguments": {
+          "refresh": true,
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-15"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_subagents",
+        "field": "refresh",
+        "choice": false,
+        "arguments": {
+          "refresh": false,
+          "task_id": "T1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_evidence",
+        "field": "view",
+        "choice": "diff",
+        "arguments": {
+          "view": "diff",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-51"
+        ],
+        "prefill_schema_valid": false,
+        "prefill_frontend_error": "invalid_arguments"
+      },
+      {
+        "tool": "codex_evidence",
+        "field": "view",
+        "choice": "result",
+        "arguments": {
+          "view": "result",
+          "task_id": "T1"
+        },
+        "direct_v3": [
+          "RT-52",
+          "RT-53",
+          "RT-54"
+        ],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      },
+      {
+        "tool": "codex_evidence",
+        "field": "view",
+        "choice": "artifact",
+        "arguments": {
+          "view": "artifact",
+          "task_id": "T1",
+          "artifact_id": "A1"
+        },
+        "direct_v3": [],
+        "prefill_schema_valid": true,
+        "prefill_frontend_error": null
+      }
+    ]
+  },
+  "events_after_zero": {
+    "full": "codex_events view=outcome uses cursors; after, event_offset and event_seq must be zero",
+    "core": "codex_events view=outcome uses cursors; after, event_offset and event_seq must be zero"
+  },
+  "plan_6000_snow_characters": {
+    "code": "too_large",
+    "message": "Node a prompt exceeds 16384 UTF-8 bytes."
+  },
+  "rt15_cached": {
+    "first_choice": true,
+    "arguments_correct": false,
+    "schema_valid": true
+  }
+}

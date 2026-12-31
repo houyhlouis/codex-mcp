@@ -5,8 +5,8 @@ from pathlib import Path
 from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_MODERN_CATALOG_BUDGET
 from codex_local_mcp.mcp_modern import META_SERVER
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.results import catalog_bytes
+from tests.history import ToolProfile, catalog_for
 from tests.mcp_wire import capture_mcp_wire, revision_fixture, message_shape
 
 

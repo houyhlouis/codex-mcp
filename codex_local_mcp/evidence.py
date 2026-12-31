@@ -29,6 +29,13 @@ def preview(text, limit=INLINE_BYTES):
     return {"summary": text[:end], "summary_truncated": end < len(text)}
 
 
+def message_projection(item):
+    text = item.get("text", "")
+    return redact({"id": item["id"], "type": "agentMessage", "text": text[:16384],
+                   **({"phase": item["phase"]} if item.get("phase") in ("commentary", "partial_answer", "final_answer") else {}),
+                   "text_truncated": len(text) > 16384, "projection_only": True})
+
+
 def migrate(db):
     for statement in (
         "CREATE TABLE artifacts (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, turn_id TEXT NOT NULL, kind TEXT NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, content BLOB, path TEXT, source_seq INTEGER, created_at REAL NOT NULL, file_version TEXT, redaction_count INTEGER NOT NULL, source_locator TEXT)",
@@ -158,10 +165,13 @@ def observe(db, task_id, method, params, seq, *, capture_files=True, redaction_c
     item = params.get("item") or {}
     if method == "turn/completed" and value:
         # The last item may arrive only in the completion. Keep an existing
-        # item event authoritative and avoid capturing its bytes twice.
-        if (params.get("threadId") != task["thread_id"] or native_turns.nested(params["turn"], scope)
-                or db.execute("""SELECT 1 FROM evidence_entries WHERE task_id=? AND turn_id=?
-                    AND category='agent_claims' AND item_key=?""", (task_id, turn_id, str(value.get("id") or method))).fetchone()):
+        # answer authoritative and avoid capturing its bytes twice.
+        if params.get("threadId") != task["thread_id"] or native_turns.nested(params["turn"], scope):
+            return
+        previous = db.execute("""SELECT json_extract(data,'$.reported.phase') FROM evidence_entries
+            WHERE task_id=? AND turn_id=? AND category='agent_claims' AND item_key=?""",
+            (task_id, turn_id, str(value.get("id") or method))).fetchone()
+        if previous and not native_turns.supersedes_progress(previous[0], value):
             return
         item = value
     item_id = item.get("id") or params.get("itemId")
@@ -173,6 +183,8 @@ def observe(db, task_id, method, params, seq, *, capture_files=True, redaction_c
             # This is the digest of the redacted text, not the entire JSON
             # item. It lets completion verify a preview even without an item ID.
             reported["text_sha256"] = hashlib.sha256(value["text"].encode()).hexdigest()
+            if value.get("phase") in ("commentary", "partial_answer"):
+                reported["phase"] = value["phase"]
         put(db, task_id, turn_id, category, item_id or method, seq,
             {"source": source, "reported": reported,
              "content_redacted": bool(redaction_count), "redaction_count": redaction_count})
@@ -201,6 +213,20 @@ class Evidence:
         self.store, self.db = store, store.db
         self._cache = ArtifactCache()
         self.pages = RevisionPages(self.db)
+
+    def recover_item(self, task_id, thread_id, turn_id, item, *, original=None):
+        """Reuse the source of a matching projection across repeated history reads."""
+        digest = hashlib.sha256(canonical(item)).hexdigest()
+        key = (task_id, turn_id, item["id"])
+        cached = self.db.execute("""SELECT r.source_seq FROM recovered_items r
+            JOIN events e ON e.seq=r.source_seq AND e.task_id=r.task_id AND e.kind='bridge/recovered_item'
+            WHERE r.task_id=? AND r.turn_id=? AND r.item_id=? AND r.sha256=?""", (*key, digest)).fetchone()
+        if cached:
+            return cached[0]
+        seq = self.store.event(task_id, "bridge/recovered_item", {"threadId": thread_id, "turnId": turn_id,
+            "item": original or item, "source": "native_history", "observed_at": time.time()})
+        self.db.execute("INSERT OR REPLACE INTO recovered_items VALUES (?,?,?,?,?)", (*key, digest, seq))
+        return seq
 
     def hydrate_history(self, task_id, turn_id, fallback_status):
         status, seen = fallback_status, False
@@ -250,7 +276,31 @@ class Evidence:
         ref = artifact(self.db, task_id, turn_id, data, redaction_count=int(safe != text))
         return {**result, "artifact_id": ref["artifact_id"]}
 
-    def capture(self, task_id, turn_id, *, hydrate=False, terminal_message=None):
+    def _completed_message(self, task_id, thread_id, turn_id, claims):
+        """Only the exact item's completion can fill an empty live turn event."""
+        if not claims:
+            return None
+        latest = claims[-1]
+        source = latest["source"]
+        if (source.get("method") != "item/completed" or source.get("task_id") != task_id
+                or source.get("thread_id") != thread_id or source.get("turn_id") != turn_id):
+            return None
+        item = latest["reported"]
+        if item.get("phase") not in (None, "final_answer"):
+            return None
+        if "artifact_id" in item and "type" not in item:
+            # The reference alone has no phase. Verify the journal item
+            # before using it, including for large commentary messages.
+            row = self.db.execute("""SELECT data FROM events
+                WHERE seq=? AND task_id=? AND kind='item/completed'""", (source["event_seq"], task_id)).fetchone()
+            event = json.loads(row[0]) if row else {}
+            item = event.get("item")
+            if (event.get("turnId") != turn_id or event.get("threadId") != thread_id
+                    or hashlib.sha256(canonical(item)).hexdigest() != latest["reported"]["sha256"]):
+                return None
+        return item if native_turns.is_answer(item, turn_id, thread_id) else None
+
+    def capture(self, task_id, turn_id, *, hydrate=False, terminal=None, recovered=False):
         if not turn_id:
             raise BridgeError("No observed result for this task and turn", code="not_found")
         turn = self.db.execute("SELECT * FROM turns WHERE task_id=? AND turn_id=?", (task_id, turn_id)).fetchone()
@@ -276,6 +326,15 @@ class Evidence:
             gaps = [*gaps, "historical_evidence"]
         prior_completeness = old.get("evidence_completeness", {})
         complete = not historical and (bool(head.get("evidence_complete")) if current else prior_completeness.get("events_complete", prior_completeness.get("complete", False)))
+        terminal_message, omitted_message = native_turns.terminal_answer(terminal or {}, turn_id, turn["thread_id"])
+        if recovered and terminal_message:
+            # Save the full final item before the immutable revision used by
+            # Tasks and plan dependencies. The projection pass reuses its event.
+            existing = self.db.execute("""SELECT json_extract(data,'$.reported.phase') FROM evidence_entries
+                WHERE task_id=? AND turn_id=? AND category='agent_claims' AND item_key=?""",
+                (task_id, turn_id, terminal_message["id"])).fetchone()
+            if not existing or native_turns.supersedes_progress(existing[0], terminal_message):
+                self.recover_item(task_id, turn["thread_id"], turn_id, message_projection(terminal_message), original=terminal_message)
         value = {"format_version": RESULT_VERSION, "task_id": task_id, "thread_id": turn["thread_id"], "turn_id": turn_id,
                  "status": turn["status"], "evidence_completeness": {"complete": complete, "gaps": gaps},
                  **{key: [] for key in CATEGORIES}}
@@ -285,11 +344,29 @@ class Evidence:
         # completion received without its item event, keep a bounded copy now,
         # before a follow-up can replace the task projection. Later evidence
         # revisions must not alter this observation or change a stable digest.
+        claims = value["agent_claims"]
+        first_terminal_claim = (turn["status"] in TERMINAL and old.get("status") not in TERMINAL
+                                and bool(claims) and claims[-1]["source"].get("method") == "item/completed")
         if "terminal_preview" in old:
             value["terminal_preview"] = old["terminal_preview"]
-        elif terminal_message and (not value["agent_claims"]
-                or value["agent_claims"][-1]["reported"].get("text") != terminal_message["text"]):
-            value["terminal_preview"] = self._terminal_preview(task_id, turn_id, terminal_message, value["agent_claims"])
+        elif recovered or terminal is not None or first_terminal_claim:
+            # The current task summary is a progress projection. A live
+            # completion may omit its items, while recovery must always
+            # supply its own freshly verified answer.
+            if recovered:
+                gaps = [*gaps, "recovery"]
+                complete = False
+            elif omitted_message:
+                terminal_message = self._completed_message(task_id, turn["thread_id"], turn_id, claims)
+            if not terminal_message:
+                value["terminal_preview"] = {"summary": "", "summary_truncated": False, "summary_status": "unavailable"}
+            elif recovered or not claims or claims[-1]["reported"].get("text") != terminal_message["text"]:
+                value["terminal_preview"] = self._terminal_preview(task_id, turn_id, terminal_message, claims)
+                if recovered:
+                    value["terminal_preview"]["summary_status"] = "final"
+        if value.get("terminal_preview", {}).get("summary_status") == "unavailable":
+            gaps = [*gaps, "summary_may_be_stale"]
+            complete = False
         known = {ref["artifact_id"] for ref in value["artifacts"]}
         for row in self.db.execute("SELECT id,kind,sha256,size_bytes,path,source_seq,redaction_count FROM artifacts WHERE task_id=? AND turn_id=? ORDER BY id", (task_id, turn_id)):
             if row["id"] not in known:

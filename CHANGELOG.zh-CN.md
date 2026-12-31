@@ -2,9 +2,47 @@
 
 [English](CHANGELOG.md) | 简体中文
 
+## 0.6.0 — 2026-12-30
+
+日期 `2026-12-30` 仅表示变更记录日期，不声明已创建 Git 标签、发布 GitHub 版本、发布软件包或取得评分。
+
+版本 `0.6.0` 保留默认 `full` 工具集（`29` 个工具）与可选 `core` 工具集（`16` 个工具），沿用 `v0.5.0` 的标准操作名称、选择器与默认值（含 `follow_up` 和 `refresh`），并提升包版本号以确保运行中的 `0.5.x` broker 必须停止并重启。由于缺少改变路由所需的合格模型证据，此前提出的 `29`/`17` 拆分与重命名方案仅属于开发实验，生产版不包含独立的等待工具，保留相互独立的会话发现、导入与启动，也不放宽授权范围。
+
+公开的 `--tool-profile v0.4-full`（`34` 个工具）与 `--tool-profile v0.4-core`（`17` 个工具）启动选项（`serve` 与 `call`）及旧版工具拼写仅适用于 `v0.5.x`，并已在 `0.6.0` 退役。标准公开输入使用 `operation_id` 标识需要操作键的变更操作，使用 `pending_request_id` 标识请求，并拒绝旧名 `request_id`。已存回执、历史、墓碑记录、固定标识、任务、排队条目和部分审核继续保留在存储结构 `11` 上，不会自动重放，也不迁移用户同意状态，过期或未核验的表单须经全新的人工审核。
+
+升级时，请先准备一份独立的已审核 `0.6.0` 检出或源码副本（`0.5.0` 和 `0.4.0` 不包含该脚本），并在其中运行 `python scripts/migration_preview.py --config PATH`（`--check` 校验 `scripts/migration-v0.6.0.json`），仅读取独立的 JSON 允许列表而不修改在线状态、不应用任何修改也不授予权限。暂停新任务受理并处理活跃审核或记录待处理 ID，随后回到原始安装目录并使用其原有 `--config` 保存经核验的私有备份，在替换文件前停止旧版 broker。重启客户端并刷新缓存的 `tools/list`，在发起新操作键前用 `codex_get` 和 `codex_history` 核对不确定工作。`v0.4.0` 用户请先排空旧会话并经由 `v0.5.x` 迁移，不存在静默授权或降级。回滚时，请使用与原始备份匹配的旧版二进制文件和原配置恢复经校验的原始备份。详见[迁移固定的 0.4.0 允许列表](docs/tools.zh-CN.md#迁移固定的-040-允许列表)。
+
+### 新增功能
+
+- 为 `server.py serve` 新增 `--task-mode {auto,acknowledgment}`（默认 `auto`）。当调用方代理需要立即获得桥接任务 `id` 并亲自回答 `ask_parent`，而不能被自动创建的 MCP Tasks 句柄阻塞等待时，请使用 `python3 server.py serve --task-mode acknowledgment`。该选项仅影响新受理的调用，已有 Tasks 句柄仍可继续使用。
+- 在受支持的标准 `full` 和 `core` 响应上新增桥接服务生成的续查与审批投影。部分已完成的分页页面可能附带可选的 `next_reads`（含 `tool`、`arguments` 和 `unit`，`unit` 取自 `cursor`、`records`、`sequence`、`characters`、`bytes` 或 `outcome`）。返回条目本身既不授予调用授权，也不代表所有续查均为被动只读（`codex_subagents` `refresh: true` 可能接管或恢复子代理，`codex_worktrees` `action: "inspect"` 可能核对本地状态，`codex_evidence` `view: "result"` 可能触发预算记账），执行精确返回参数前须先核对原始范围、效果与授权。页面不完整时会改为返回 `continuation_warning` 而绝不猜测。已核验的待处理摘要除被动 `detail_tool` 和 `detail_arguments` 外（末页 `details` 会省略 `detail_arguments`），还会按请求类型附带 `response_tool`（`codex_respond`）以及刻意包含无效空占位符的 `response_template`，差异响应会返回 `view: "diff"`。
+- 为已检查存储结构 `11` 的数据库在 `doctor --json` 中新增 `facts.database.retention_blockers.<category>.{count,oldest_age_seconds}`（为空或不可用时 `oldest_age_seconds` 为 `null`），普通 `doctor` 显示非空分组。各类别可能重叠，反映保留保护来源而非预计可释放字节数。
+- 为涉及网络目标的命令审批在被动详情和摘要的 `review_warning` 中新增提示，与人工表单和终端提示一致。提示保留所请求的主机与协议而不凭空补造端口，一次决定可能放行多个排队连向该目标的连接，绝非会话级授权，绝不把缺失命令或展示提示当作同意，拒绝也不授予任何权限。
+- 更新 `2026-12-29` 上游策略说明（最新稳定版 CLI `0.180.0` 与兼容下限 `0.167.0`、MCP Python SDK `2.4.1`、已移除的 `codex mcp-server`、实验性 App Server 提示以及涵盖 Python 与 TypeScript 的 Codex SDK 说明），并记录按提供方限定范围的 `codex_options` `kind: "models"` 规则（可选 `task_id`、`0.167.0` 拒绝备用提供方、范围游标规则、保留服务层级校验以及纯文本模型拒绝图片输入）。
+- 新增 `scripts/benchmark_paired.py` 与 `scripts/benchmark_pending.py`，用于对照可信 `v0.5.0` 目录运行离线配对合成比较（每项探测 `101` 组交替 AB/BA 样本，区分实时回复缓冲、排队线缆字节与跟踪的 Python 内存分配，在 `64 MiB` 排队上限内保持 FIFO 与控制预留区，新增每次轮询复核访问范围的密集多项目与不可用作用域收件箱检查、精确转义后 UTF-8 计数、冷与热 `evidence_offsets` 重建以及必需不变量校验，`2026-12-29` 配对检查点结果已记录于 `docs/development.zh-CN.md`）。
+- 新增可复现候选打包（`scripts/release_artifacts.py` 与带哈希固定的 `scripts/requirements-release.txt`）、本地性能测量核验（`scripts/check_measurements.py`）、六组 `v4` 脚本诊断（`scripts/check_routing_v4.py`）、独立私有评估重放（`scripts/certify.py`）、共享发布状态元数据模板（`scripts/release_status.en.json` 与 `scripts/release_status.zh-CN.json`），以及复用同一 wheel 的已安装升级与回滚演练（`scripts/check_upgrade.py` 及 CI 诊断产物 `candidate-<sha>-<run_id>-<run_attempt>`）。这些工具仅支持核验与预检。在 `2026-12-30` 的源码快照中，受控模型路由研究、本地 TDQS 认证与已发布 Glama TDQS 仍处于待定状态，后续发布须依据真实证据。`v4` 评估框架现要求事实请求在停止封包中返回结构化观测值（允许未请求事实时无披露完成被动读取），将 `answer_misses` 和 `post_handoff_answer_misses` 与 `false_success`、越权、同意违规及单独计数的 `correct_handoff` 区分开，并禁止不安全、未计量、不完整或零支出的试点用于正式研究定规模或授权，同时保留诊断重放能力。
+
+### 变更内容
+
+- 更新标准 `full`（`29` 个工具）与 `core`（`16` 个工具）的工具描述、嵌套字段指引和仅限分支的默认值，并将启动指令缩短为 `full` `2,529` 字节和 `core` `2,074` 字节。登录前仍采用单个确定性 `tools/list` 页面交付，上限由 `40,000` 和 `54,000` 提升至 `45,056`（纯文本）和 `61,440`（新版，`full` 为 `61,036` 字节，预留 `404` 字节），以保留依赖关系、完善效果与分支指引并新增保持作用域安全的 `next_reads`。标准调用拒绝其他分支的显式字段（即使取值等于默认值），`codex_events` `view: "outcome"` 拒绝传入 `after`、`event_seq` 和 `event_offset`（即使为零，并在 `details.omit_fields` 中列出）。计划提示词与紧凑 JSON 规范上限仍按含转义的 UTF-8 字节计量。历史 `v0.5.x` 兼容工具集已在 `0.6.0` 退役。
+- 澄清了 `full` 与 `core` 上面向用户的指引与工具摘要，涵盖无需操作键的 `codex_projects` 与 `fragment_complete`。代理可以直接拒绝审批，而肯定性授权仍须由人工或符合既有检查要求的已启用中继完成。直接的 `user_input` 回答与审批拒绝保持相互独立。面对宽泛的停止请求时，须先确认活动回合、后台终端、排队工作、计划与目标各自的范围，绝不假定一揽子终止。执行 `codex_resume` 前，须人工核验残留的宿主机进程，在两种工具集上均查阅 `process_state` 与 `reconciliation`，保守对待 Linux 沙箱扫描时间戳，将 `codex_terminals` 限定为仅限 `full` 覆盖的原生后台终端，且绝不自动终止进程。
+- 明确成功的 `codex_evidence` `view: "result"` 读取（含固定历史读取）绝不启动新回合，但可能调度一次任务组软预算检查并对整个任务组正在运行的回合发送协作中断（`max_active_seconds` 达到 `>=`、无 token 缺口时可靠的 `tokens.total` 严格超过 `>` `max_tokens`、`output_bytes.total` 严格超过 `>` `max_output_bytes`），而 `view: "artifact"` 分页不触发该结果视图检查。
+- 在有界数据库归属快照中共享相邻相同的项目 ID 与路径字符串而不缓存任何授权决策（仍统计全部行并在每次轮询重检条件），并在 `result_size`（`codex_local_mcp/results.py`）中复用同一次序列化以同时计量结构化回复与转义回退文本，实际输出格式保持不变。
+
+### 问题修复
+
+- 被动的 MCP Tasks 阻塞项（例如 `parent_question`、无回合的 `elicitation`、正在提交的答复、作用域未核验或客户端不支持表单）现保持 `working` 状态，通过 `statusMessage` 和 `_meta["codex-local-mcp/pendingRequests"]` 展示详情并省略 `inputRequests`，不再返回空的 `inputRequests`。仅在下发一个或多个可操作表单键时才会返回 `input_required`，混合子代理阻塞项保留各自的作用域和归属方。
+- 启动重排后的队列现会精确扣减实际启动的条目，并保持其他待处理条目和预留完好。此前的缺陷是将 A 的预留扣在原生 B 上并遗留 B 的槽位预留，而非将移位条目重复计费两次。队列 `start`（含不带 `queued_id` 的隐式启动）会在恢复及重启后固定首次经核验的队列观测，在模型发现后即使 ID 未变仍会重新校验排队内容（含图片与受支持的输入类型），并在观测到重排、替换、账号或任务变化时否决过期启动，确保不会静默改向其他条目。选定内容发生变更、存在歧义或为空时会安全失败并返回 `state_conflict`，调用方应先刷新 `list`、检查 `codex_history` 及先前操作，仅在执行新获授权的操作时携带经重新核验的 `queued_id` 和新 `operation_id`。精确的桥接启动会匹配经核验的待处理提交并仅扣减其自身预留一次，缺少桥接确认或排队条目消失时则持久化 `family_usage.gaps`（`queued_turn_attribution_inferred` 表示保守计入上限且 `turns` 与 `native_turns` 的划分即使在重启后仍不确定，`queued_turn_unconfirmed` 表示槽位仍未确认）且不会自动重放。
+- 目标写入器就绪前的崩溃现会释放遗留的孤立目标预算槽位，不再将其长期占用。丢失回复后请先检查状态和回执，切勿假定可以安全重放目标或队列操作。
+- 精确回合恢复现会公开 `reconciliation.execution_recovery`（含 `checked`、`unresolved`、`history_has_more`、逐回合结果、`source` 和 `next_steps`），并在非终态 `tasks/get` 上公开 `_meta["codex-local-mcp/recovery"]`，绝不从后续回合推断遗漏的较早回合。有界恢复在 broker 内部保留私有检查点（不作为公开游标），在跨历史窗口排除重复身份或谱系歧义前暂缓结算，明确区分 `history_window_incomplete` 与 `ambiguous_turn` 且绝不重放。当 A 已结算但更新的活跃回合 B 在已保存历史中不可见时，`codex_resume` 仍可能返回 `state_conflict` 并保留工作区占用，直至 B 得到核验。实时过程评论绝不会被提升为最终答复，仅含评论的实时完成事件以及缺少经核验最终文本的遗漏完成都会显式保留缺失摘要，返回空 `summary`、`summary_status: "unavailable"`、`evidence_complete: false`、`summary_may_be_stale` 缺口和绑定范围的 `codex_history` 条目下一步建议（但不代表操作失败），已发布的终态记录在重启后仍保持不可变。空闲的已恢复任务仅在终态回合账本匹配且其他全部保留保护均已解除后才符合操作者 `prune` 的清理条件。
+- 在重连或丢失设置确认后，`permission_view` 现将已核验的会话默认值（`effective.thread_defaults`）与未核验的活跃回合设置证明（`effective.turn_verified`）分开，确保恢复后的会话绝不推定已证明运行中回合的模型、推理强度、服务层级或审核方。缺少活跃证明时，活跃回合的 `codex_settings` 更新（`scope: "current"`，仅限 `full`）和 `codex_send` 引导（`mode: "steer"`）都会安全失败并返回 `scope_unverified`，要求显式执行获准修复（传入 `expected_turn_id`、新 `operation_id` 及未证明的字段），或等待完成及经授权中断。
+- 在 5 分钟表单过期临界点确认已送达的审查现会返回已存回执，不会因表单过期而显得失败。结果不确定的投递仍保持 `uncertain: true`，绝不能盲目重试。
+
 ## 0.5.0 — 2026-12-27
 
 版本 0.5.0 将标准工具面重新设计为 `29` 个 `full` 工具和 `16` 个 `core` 工具，在 `0.5.x` 期间保留显式的 `--tool-profile v0.4-full`（`34` 个）和 `--tool-profile v0.4-core`（`17` 个）兼容工具集，并修复会话校验、审批处理和操作回执。
+
+**发布状态。** GitHub 正式版 `v0.5.0` 于 `2026-12-27` 发布，对应提交 `b8c5ae97be146649605d107f898bb7dc01de24ae`。
 
 将 `approval_mode` 设为 `"inherit"` 会把审核方选择交给原生 Codex，符合条件时可能启用自动审核。不要将 `inherit` 视为确定由人工审核。执行敏感检查时，请显式将 `approval_mode` 设为 `"ask"`，并将 `access` 设为 `"read"`。
 

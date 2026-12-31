@@ -2,6 +2,11 @@
 
 from dataclasses import dataclass
 
+REPOSITORY = "houyhlouis/codex-mcp"
+REPOSITORY_ID = 1450335811
+WORKFLOW_ID = 411271446
+WORKFLOW = ".github/workflows/tests.yml"
+
 CANARY = "protocol-canary"
 SCHEMAS = "Verify MCP fixtures against the pinned upstream specifications"
 CLIENT = "Exercise Codex as a client of a synthetic MCP server"
@@ -64,14 +69,20 @@ REQUIRED.update({
 REQUIRED["routing"] = Job(
     "ci-routing", "CI routing controls", "ubuntu-latest",
     SETUP + ("Install routing dependencies", "Run positive routing controls", "Run negative routing controls",
-             "Verify scripted routing reports", "Preserve scripted routing reports"),
+             "Verify scripted routing reports", "Preserve scripted routing reports",
+             "Capture both profiles and run scripted v4 controls", "Independently replay all scripted v4 trials",
+             "Preserve scripted v4 diagnostics only"),
 )
 REQUIRED["upgrade"] = Job(
     "ci-upgrade", "CI upgrade and rollback", "ubuntu-latest",
-    SETUP + ("Install upgrade dependencies", "Rehearse upgrade and rollback", "Preserve upgrade and rollback reports"),
+    SETUP + ("Install pinned release tools in an isolated environment",
+             "Verify migration manifest and build the release candidate", "Rehearse upgrade and rollback",
+             "Verify the release candidate against both installed upgrades", "Preserve upgrade and rollback reports",
+             "Preserve the verified release candidate"),
 )
 CANARY_JOB = Job(
     "latest", "Latest CLI canary", "ubuntu-latest",
     SETUP + ("Schema validator dependency", "Install current Codex CLI",
-             "Check for native protocol drift and account-free stdio", "Report canary result"),
+             "Check for native protocol drift and account-free stdio", "Preserve stable CLI canary evidence",
+             "Report canary result"),
 )

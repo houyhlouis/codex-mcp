@@ -28,7 +28,16 @@ SETTINGS = DESIGN["model_evidence"]["fixed_settings"]
 @lru_cache(maxsize=1)
 def surfaces():
     frozen = v2.load_arms()
-    arms = {"B": frozen["B"], "C": frozen["C"], **{a.name: a for a in v2.load_candidates().values()}}
+    arms = {"B": frozen["B"], "C": frozen["C"]}
+    # V3's candidates shipped in 0.5. Pin the original discovery bytes so
+    # changing the development catalog cannot change the historical control.
+    release = v2.RELEASE.with_name("audit-v0.5.0")
+    for profile in ("full", "core"):
+        name = f"candidate-{profile}"
+        catalog, instructions = DESIGN["surface"]["sha256"][name]
+        tools = v2._verified(release / f"tools-list-{profile}.json", catalog)
+        text = v2._verified(release / f"instructions-{profile}.txt", instructions)
+        arms[name] = v2.Arm(name, json.loads(tools)["tools"], text.decode("utf-8"))
     for name, arm in arms.items():
         m = arm.measurements()
         if [m["catalog_sha256"], m["instructions_sha256"]] != DESIGN["surface"]["sha256"][name]:

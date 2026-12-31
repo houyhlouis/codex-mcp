@@ -7,14 +7,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from codex_local_mcp import forms, plans
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.mcp_call import invoke_tool
-from codex_local_mcp.operation_arguments import check
 from codex_local_mcp.operation_contracts import DEFAULT_HINTS, OPERATIONS, effective_hints
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch, tool_failure, validate
+from tests.history import ToolProfile, catalog_for, check, frontend_call
+from tests.history.transport import invoke_tool
 from tests.contract_clients import MOVED, ProfileHarness, route
 from tests.test_legacy_catalog import FROZEN
 
@@ -76,7 +74,7 @@ ORIGINAL = {new: old for old, new in MOVED.items()}
 def broker_example(profile, op, selector, values):
     """Predict the original call independently of the production router."""
     pair = op.name, selector
-    if profile.legacy or pair not in ORIGINAL:
+    if ToolProfile(profile).legacy or pair not in ORIGINAL:
         return op.name, arguments(op.name, values)
     original, selected = ORIGINAL[pair]
     expected = dict(values)
@@ -88,9 +86,9 @@ def broker_example(profile, op, selector, values):
 
 def broker_check(profile, name, values):
     target, decoded = frontend_call(name, values, profile)
-    op = profile.operations[target] if profile.legacy else OPERATIONS[target]
-    # v0.4 discovery checks the asserted offset against the signed cursor
-    # inside children.page, after removing it from the new page arguments.
+    op = profile.operations[target] if ToolProfile(profile).legacy else OPERATIONS[target]
+    # The archived child snapshot checks an asserted offset against its
+    # signed cursor after removing it from the new page arguments.
     checked = dict(decoded)
     if profile.broker_method(target, decoded) == "v04_subagents" and "cursor" in decoded and decoded["refresh"]:
         checked.pop("offset", None)
@@ -132,6 +130,8 @@ def sample(field, schema):
 def denied_cases(op, choice):
     yield "negative", choice.negative
     yield "unknown", {**choice.example, "untrusted": True}
+    if op.name == "codex_options" and choice.example["kind"] == "models":
+        yield "unverified provider", {**choice.example, "task_id": "T", "model_provider": "foreign"}
     for field in op.required(choice):
         yield "missing " + field, {k: v for k, v in choice.example.items() if k != field}
     for field in sorted(op.properties.keys() - op.allowed(choice)):
@@ -361,10 +361,10 @@ class OperationContractTest(unittest.TestCase):
                         for other in {"operation_id", "pending_request_id"} - supplied.keys():
                             with self.assertRaises(BridgeError):
                                 broker_check(profile, name, {**supplied, other: "unused"})
-                        # Host-injected defaults from a different operation
-                        # cannot be silently consumed by a translated route.
+                        # Intentionally inject the old registry defaults, even
+                        # where they no longer appear in current discovery.
                         injected = {**op.defaults, **supplied}
-                        if choice.target and injected.keys() - op.allowed(choice):
+                        if not profile.legacy and injected.keys() - op.allowed(choice):
                             with self.assertRaises(BridgeError):
                                 frontend_call(name, injected, profile)
                         else:
@@ -700,7 +700,7 @@ class BrokerMatrixTest(ProfileHarness):
                 service.public_request.return_value = {"id": "R1", "kind": "parent_question", "task_id": "T1"}
                 self.calls.clear()
                 with (patch.object(self, "service", service),
-                      patch("codex_local_mcp.children.page", AsyncMock(return_value={})) as snapshot):
+                      patch("tests.history.dispatch.snapshot", AsyncMock(return_value={})) as snapshot):
                     reply = await self.invoke(profile, revision, name, choice.example)
                 self.assertIs(reply["ok"], True)
                 (channel, called, sent), = self.calls
@@ -714,7 +714,7 @@ class BrokerMatrixTest(ProfileHarness):
                     self.assertNotIn("operation_id", reply)
                 if target == "codex_subagents" and profile.legacy:
                     self.assertEqual(channel, "v04_subagents")
-                    snapshot.assert_awaited_once_with(service, **expected, snapshots=True,
+                    snapshot.assert_awaited_once_with(service, **expected,
                                                       asserted_offset=expected["offset"])
                     control.assert_not_called()
                     continue

@@ -9,11 +9,27 @@ from unittest.mock import patch
 from codex_local_mcp.results import encoded_size
 
 
-async def measure(harness, operation, samples, *, prepare=None):
+def rounds(samples):
+    """The paired runner replaces this iterator in its two isolated workers."""
+    return range(samples)
+
+
+def latency(elapsed):
+    percentiles = statistics.quantiles(elapsed, n=100, method="inclusive")
+    return {"samples": len(elapsed), "p50_us": round(statistics.median(elapsed), 1),
+            "p95_us": round(percentiles[94], 1), "p99_us": round(percentiles[98], 1),
+            "max_us": round(max(elapsed), 1), "elapsed_us": elapsed}
+
+
+async def measure(harness, operation, samples, *, prepare=None, verify=None):
     """The optional async setup runs before each independently instrumented request."""
     if prepare is None:
         async def prepare():
             pass
+
+    def check(reply):
+        if verify is not None:
+            verify(reply)
 
     await prepare()
     raw_decode = json.JSONDecoder.raw_decode
@@ -27,15 +43,17 @@ async def measure(harness, operation, samples, *, prepare=None):
     # Include direct raw_decode calls during an old revision's one-time rebuild.
     with patch.object(json.JSONDecoder, "raw_decode", decode):
         reply = await operation()
+    check(reply)
     metrics = {"largest_decode_bytes": max(sizes, default=0), "total_decoded_bytes": sum(sizes),
                "response_bytes": encoded_size(reply)}
     await prepare()
     tracemalloc.start()
     try:
-        await operation()
+        reply = await operation()
         metrics["python_peak_bytes"] = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
+    check(reply)
 
     await prepare()
     db = harness.store.db
@@ -53,18 +71,19 @@ async def measure(harness, operation, samples, *, prepare=None):
     db.set_trace_callback(trace)
     db.set_progress_handler(step, 1)
     try:
-        await operation()
+        reply = await operation()
     finally:
         db.set_trace_callback(None)
         db.set_progress_handler(None, 0)
+    check(reply)
     metrics.update(sql_statements=statements, vm_steps=steps)
 
     elapsed = []
-    for _ in range(samples):
+    for _ in rounds(samples):
         await prepare()
         start = time.perf_counter_ns()
-        await operation()
+        reply = await operation()
         elapsed.append((time.perf_counter_ns() - start) / 1000)
-    metrics.update(p50_us=round(statistics.median(elapsed), 1),
-                   p95_us=round(statistics.quantiles(elapsed, n=100, method="inclusive")[94], 1))
+        check(reply)
+    metrics.update(latency(elapsed))
     return metrics

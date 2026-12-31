@@ -107,8 +107,7 @@ def summaries(service, parent, heads):
         yield summary
 
 
-async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=False, offset=0,
-               *, snapshots=False, asserted_offset=None):
+async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=False, offset=0):
     if cursor is not None and offset:
         raise BridgeError("Use cursor or offset separately", code="invalid_arguments")
     parent = _parent(service, task_id, cursor is not None)
@@ -116,7 +115,7 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
         await service.ensure_backend()
         _confirm_scope(service, parent, _reader(service))
     codec = Continuation(service.store.scan_identity(), "subagents", RESTART,
-                         "id-asc-v04" if snapshots else "id-asc", _scope(parent), refresh, archived,
+                         "id-asc", _scope(parent), refresh, archived,
                          _reader(service) if refresh else None, limit=100000)
     phase, state = codec.read(cursor) if cursor is not None else ("discover" if refresh else "deliver", None)
     records, token, next_offset = [], None, None
@@ -124,7 +123,7 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
         native, count, checkpoint = None, 0, None
         if state:
             native, offset, count, checkpoint = state
-            if (asserted_offset is not None and asserted_offset != offset) or not service.backend.alive:
+            if not service.backend.alive:
                 raise codec.expired()
         after = await discover(service, parent, native, limit, archived)
         if after is not None:
@@ -141,14 +140,12 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
         else:
             phase, state = "deliver", None
 
-    if phase == "deliver" or snapshots:
-        # v0.4 clients see this verified local window on each discovery
-        # response. Only the canonical delivery phase advances a keyset.
-        watermark, last, consumed = state if state and not snapshots else (service.store.task_watermark(), "", offset)
+    if phase == "deliver":
+        watermark, last, consumed = state or (service.store.task_watermark(), "", offset)
         heads = service.store.child_heads(parent, archived, watermark, last, offset, limit + 1)
         size = 0
         for record in summaries(service, parent, heads[:limit]):
-            size += result_size(record if snapshots else evidence_routes.budget(record, "full"))
+            size += result_size(evidence_routes.budget(record, "full"))
             if size > PAGE_BUDGET:
                 if not records:
                     raise BridgeError("Child metadata exceeds the page budget", code="result_too_large")
@@ -156,12 +153,7 @@ async def page(service, task_id, cursor=None, limit=50, refresh=True, archived=F
             records.append(record)
         if len(records) < len(heads):
             next_offset = consumed + len(records)
-            if not snapshots:
-                token = codec.issue("deliver", [watermark, records[-1]["id"], next_offset])
-
-    if snapshots:
-        from .legacy_catalog import child_page
-        return child_page(task_id, refresh, archived, limit, offset, records, token, next_offset)
+            token = codec.issue("deliver", [watermark, records[-1]["id"], next_offset])
 
     steps = []
     if token is not None:

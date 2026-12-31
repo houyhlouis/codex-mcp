@@ -1,4 +1,5 @@
 import io
+import json
 import shutil
 import tarfile
 import tempfile
@@ -8,44 +9,87 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import __version__
-from scripts import release_metadata
+from scripts import release_status
 from scripts.release_check import REPO, inspect_wheel, inspect_sdist, check, console_entry, release_version
-from scripts.release_metadata import BASE, EDITIONS, RELEASE, REPOSITORY, Release, require_finalized
+from scripts.release_metadata import BRIDGE, EDITIONS, RELEASE, REPOSITORY, Release, require_finalized
 
 
-def write_release_fixture(root, version, *, draft=False):
+def write_publication(root, release):
+    directory = root / "scripts/publications"
+    directory.mkdir(exist_ok=True)
+    commit = release.commit
+    api = release_status.API
+    record = {
+        "tested_sha": commit,
+        "tag_commit": {"sha": commit, "url": f"{api}/commits/{commit}", "html_url": f"{REPOSITORY}/commit/{commit}"},
+        "release": {"id": 5, "tag_name": release.tag, "url": f"{api}/releases/5", "draft": False,
+                    "html_url": f"{REPOSITORY}/releases/tag/{release.tag}", "prerelease": False,
+                    "published_at": f"{release.published}T00:00:00Z"},
+    }
+    path = directory / (release.tag + ".json")
+    path.write_text(json.dumps(record), encoding="utf-8")
+    return path
+
+
+def model_commands(latest, version, cn):
+    labels = [("已发布的" if cn else "Released") + f" `{latest.tag}`"]
+    if latest.version != version:
+        labels.append(f"`{version}` `full`")
+    body = json.dumps({"kind": "models", "limit": 3})
+    commands = (("bash", "macOS / Linux", f"python3 server.py call codex_options --args '{body}'"),
+                ("powershell", "Windows PowerShell", f"'{body}' | py -3 server.py call codex_options --args -"))
+    return "".join(f"\n{label} {platform}\n\n```{language}\n{command}\n```\n"
+                   for language, platform, command in commands for label in labels)
+
+
+def write_release_fixture(root, version, *, draft=False, publication=None):
     """Minimal synthetic checkout for offline builds and tag-gate tests."""
-    latest, previous = release_metadata.LATEST, release_metadata.PREVIOUS
-    published = version == latest.version
+    latest = publication or BRIDGE
     (root / "codex_local_mcp").mkdir(exist_ok=True)
     (root / "docs").mkdir(exist_ok=True)
+    (root / "scripts").mkdir(exist_ok=True)
+    archive = Path("tests/fixtures") / f"audit-{BRIDGE.tag}" / "release.json"
+    (root / archive).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REPO / archive, root / archive)
+    if publication:
+        write_publication(root, publication)
+    day = "2026-12-29"
+    status = release_status.read_object(REPO / release_status.STATUS)
+    status.update(version=version, github={"latest": latest.tag}, change_date=None if draft else day,
+                  glama=release_status.pending_glama(version))
+    status["pypi"]["version_http"] = {version: 404, BRIDGE.version: 404}
+    status["pypi"]["published"] = None
+    (root / release_status.STATUS).write_text(json.dumps(status), encoding="utf-8")
     (root / "pyproject.toml").write_text(
         f'[project]\nname="codex-local-mcp"\nversion="{version}"\ndependencies=[]\n', encoding="utf-8")
     (root / "codex_local_mcp/__init__.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
     for suffix in EDITIONS:
         cn = suffix == ".zh-CN.md"
-        day = latest.published if published else "2027-01-01"
+        language = "zh-CN" if cn else "en"
+        template = Path("scripts") / f"release_status.{language}.json"
+        shutil.copyfile(REPO / template, root / template)
         heading = ("（未发布）" if cn else " (unreleased)") if draft else f" — {day}"
         lead = ("此版本未发布。" if cn else "This version is unreleased.") if draft else ("更新。" if cn else "Changes.")
         notes = f"## {version}{heading}\n\n{lead}\n\n### History\n\nStage 4 ({version}, unreleased)\n\n"
-        for release in (latest, previous):
+        for release in dict.fromkeys((latest, BRIDGE, RELEASE)):
             if release.version != version:
                 notes += f"## {release.version}\n\n"
             notes += f"GitHub `{release.tag}` {release.published} `{release.commit}`\n\n"
         (root / ("CHANGELOG" + suffix)).write_text(notes, encoding="utf-8")
-        current = ("未发布的" if cn else "unreleased") if draft else ("版本" if cn else "version")
-        title = "最新发布" if cn else "Latest published release"
-        intro = (f"{current} `{version}`. {title} [`{latest.tag}`]({REPOSITORY}/releases/tag/{latest.tag}) "
-                 f"`{latest.published}` `{latest.commit}`.\n\n")
+        rendered = release_status.render(root, suffix, latest, status)
+        intro = f"{release_status.START}\n{rendered}\n{release_status.END}\n\n"
         reports = " / ".join(f"`v{v}` `codex-local-mcp {v}`" for v in dict.fromkeys((latest.version, version)))
-        guide = (intro + f"`--version` {reports}\n\n"
+        guide = (f"`--version` {reports}\n\n"
                  f"git clone --branch {latest.tag} {REPOSITORY}.git\ngit fetch --tags\n"
                  f"GitHub Desktop\ngit checkout --detach {latest.tag}\ngit checkout --detach TAG_OR_REVIEWED_SHA\n")
-        if not published:
+        if not publication:
             guide += (f"[`{latest.tag}` README]({REPOSITORY}/blob/{latest.tag}/README{suffix})\n"
                       "git checkout --detach REVIEWED_COMMIT_SHA\n")
-        for page in ("README", "docs/installation"):
-            (root / (page + suffix)).write_text(guide, encoding="utf-8")
+        for page in release_status.PAGES:
+            body = guide if page in ("README", "docs/installation") else ""
+            if page == "docs/installation":
+                body += model_commands(latest, version, cn)
+            (root / (page + suffix)).write_text(intro + body, encoding="utf-8")
 
 
 class ReleaseCheckTest(unittest.TestCase):
@@ -72,12 +116,13 @@ class ReleaseCheckTest(unittest.TestCase):
                     archive.writestr(name, data)
         return path
 
-    def sdist(self, *, version=__version__, missing=None, readme=b"Readme", description=b"Readme"):
+    def sdist(self, *, version=__version__, missing=None, readme=b"Readme", description=b"Readme", changes=None):
         files = {name: b"# module" for name in self.modules}
         files["codex_local_mcp/__init__.py"] = f"__version__ = {version!r}\n".encode()
         files.update({"PKG-INFO": f"Name: codex-local-mcp\nVersion: {version}\n\n".encode() + description,
             "pyproject.toml": f'[project]\nname="codex-local-mcp"\nversion="{version}"\ndependencies=[]\n'.encode(),
             "README.md": readme, "LICENSE": b"MIT"})
+        files.update(changes or {})
         path = self.directory / "fixture.tar.gz"
         with tarfile.open(path, "w:gz") as archive:
             for name, data in files.items():
@@ -108,9 +153,8 @@ class ReleaseCheckTest(unittest.TestCase):
                 release_version(self.directory)
 
     def synthetic_checkout(self, *, draft):
-        upcoming = Release("1.2.3", "2027-01-02", "a" * 40)
+        upcoming = Release("1.2.3", "2026-12-30", "a" * 40)
         self.enterContext(patch("scripts.release_check.__version__", upcoming.version))
-        self.enterContext(patch.multiple(release_metadata, LATEST=RELEASE, PREVIOUS=BASE))
         write_release_fixture(self.directory, upcoming.version, draft=draft)
         return upcoming
 
@@ -132,23 +176,23 @@ class ReleaseCheckTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "finalization date"):
             require_finalized(self.directory, version)
         mutations = [
-            ("pyproject.toml", version, RELEASE.version),
-            ("codex_local_mcp/__init__.py", version, RELEASE.version),
+            ("pyproject.toml", version, BRIDGE.version),
+            ("codex_local_mcp/__init__.py", version, BRIDGE.version),
             ("CHANGELOG.md", " (unreleased)", ""),
             ("CHANGELOG.zh-CN.md", "（未发布）", ""),
             ("CHANGELOG.md", "is unreleased", "was published"),
             ("CHANGELOG.zh-CN.md", "此版本未发布", "此版本已发布"),
-            ("CHANGELOG.md", RELEASE.commit, BASE.commit),
-            ("CHANGELOG.zh-CN.md", BASE.published, RELEASE.published),
+            ("CHANGELOG.md", BRIDGE.commit, RELEASE.commit),
+            ("CHANGELOG.zh-CN.md", RELEASE.published, BRIDGE.published),
             ("README.md", f"unreleased `{version}`", f"released `{version}`"),
-            ("README.zh-CN.md", RELEASE.published, BASE.published),
-            ("README.md", f"--branch {RELEASE.tag}", f"--branch {BASE.tag}"),
-            ("README.md", f"checkout --detach {RELEASE.tag}", f"checkout --detach {BASE.tag}"),
-            ("README.zh-CN.md", f"releases/tag/{RELEASE.tag}", f"releases/tag/{BASE.tag}"),
-            ("docs/installation.md", f"codex-local-mcp {version}", f"codex-local-mcp {RELEASE.version}"),
-            ("docs/installation.zh-CN.md", f"blob/{RELEASE.tag}/README.zh-CN.md", f"blob/{RELEASE.tag}/README.md"),
+            ("README.zh-CN.md", BRIDGE.published, RELEASE.published),
+            ("README.md", f"--branch {BRIDGE.tag}", f"--branch {RELEASE.tag}"),
+            ("README.md", f"checkout --detach {BRIDGE.tag}", f"checkout --detach {RELEASE.tag}"),
+            ("README.zh-CN.md", f"releases/tag/{BRIDGE.tag}", f"releases/tag/{RELEASE.tag}"),
+            ("docs/installation.md", f"codex-local-mcp {version}", f"codex-local-mcp {BRIDGE.version}"),
+            ("docs/installation.zh-CN.md", f"blob/{BRIDGE.tag}/README.zh-CN.md", f"blob/{BRIDGE.tag}/README.md"),
             ("docs/installation.md", "checkout --detach TAG_OR_REVIEWED_SHA", "pull"),
-            ("docs/installation.zh-CN.md", RELEASE.commit, BASE.commit),
+            ("docs/installation.zh-CN.md", BRIDGE.commit, RELEASE.commit),
         ]
         with patch("scripts.release_check.importlib.util.find_spec", return_value=None) as build:
             self.assertEqual(check(self.directory), 0)
@@ -166,38 +210,39 @@ class ReleaseCheckTest(unittest.TestCase):
         stale = [
             ("CHANGELOG.md", "Changes.", "This unreleased candidate"),
             ("CHANGELOG.zh-CN.md", "更新。", "本候选版本尚未发布。"),
-            ("CHANGELOG.zh-CN.md", "2027-01-01", "2027-01-03"),
+            ("CHANGELOG.zh-CN.md", "2026-12-29", "2027-01-03"),
             ("README.md", f"version `{version}`", f"unreleased `{version}`"),
             ("README.zh-CN.md", f"版本 `{version}`", f"候选 `{version}`"),
             ("docs/installation.md", f"version `{version}`", f"`{version}` candidate"),
             ("docs/installation.zh-CN.md", f"版本 `{version}`", f"未发布的 `{version}`"),
         ]
         self.reject_changes(stale, lambda: require_finalized(self.directory, version))
-        with patch.multiple(release_metadata, LATEST=upcoming, PREVIOUS=RELEASE):
-            with self.assertRaises(ValueError):
-                require_finalized(self.directory, version)
-            write_release_fixture(self.directory, version)
-            self.assertEqual(release_version(self.directory, guides=True), version)
+        path = write_publication(self.directory, upcoming)
+        self.assertTrue(path.exists())
+        with self.assertRaises(ValueError):
             require_finalized(self.directory, version)
-            write_release_fixture(self.directory, version, draft=True)
-            with self.assertRaisesRegex(ValueError, "finalization date"):
-                require_finalized(self.directory, version)
+        write_release_fixture(self.directory, version, publication=upcoming)
+        self.assertEqual(release_version(self.directory, guides=True), version)
+        require_finalized(self.directory, version)
+        write_release_fixture(self.directory, version, draft=True, publication=upcoming)
+        with self.assertRaisesRegex(ValueError, "finalization date"):
+            require_finalized(self.directory, version)
 
     def test_clean_summary_does_not_hide_a_stale_download_upgrade_or_inspection_status(self):
         version = self.synthetic_checkout(draft=False).version
         for suffix in EDITIONS:
             if suffix == ".md":
-                history = (f"Upgrade from the old `{RELEASE.version}` candidate to `{version}`.\n\n"
+                history = (f"Upgrade from the old `{BRIDGE.version}` candidate to `{version}`.\n\n"
                            f"| 2026-12-26 ({version}, unreleased) | Stage 4 | Offline checks |")
                 stale = (f"**Testing the unreleased `{version}` candidate.**",
-                         f"Upgrade from `{RELEASE.tag}` to the `{version}` candidate.",
-                         f"Glama inspected `{RELEASE.tag}`. Unreleased `{version}` has no verified TDQS.")
+                         f"Upgrade from `{BRIDGE.tag}` to the `{version}` candidate.",
+                         f"Glama inspected `{BRIDGE.tag}`. Unreleased `{version}` has no verified TDQS.")
             else:
-                history = (f"从旧的 `{RELEASE.version}` 候选版本升级到 `{version}`。\n\n"
+                history = (f"从旧的 `{BRIDGE.version}` 候选版本升级到 `{version}`。\n\n"
                            f"| 2026-12-26（{version}，尚未发布） | 第 4 阶段 | 离线检查 |")
                 stale = (f"**试用尚未发布的 `{version}` 候选版本。**",
-                         f"从 `{RELEASE.tag}` 升级到 `{version}` 候选版本。",
-                         f"Glama 检查了 `{RELEASE.tag}`。尚未发布的 `{version}` 没有经过验证的 TDQS。")
+                         f"从 `{BRIDGE.tag}` 升级到 `{version}` 候选版本。",
+                         f"Glama 检查了 `{BRIDGE.tag}`。尚未发布的 `{version}` 没有经过验证的 TDQS。")
             for name in ("README", "docs/installation"):
                 path = self.directory / (name + suffix)
                 clean = path.read_text(encoding="utf-8") + "\n" + history + "\n\n"
@@ -244,6 +289,32 @@ class ReleaseCheckTest(unittest.TestCase):
                 inspect_sdist(self.sdist(missing=name), __version__, self.modules)
         with self.assertRaises(ValueError):
             inspect_sdist(self.sdist(version="9.0.0"), __version__, self.modules)
+
+    def test_source_checks_reject_same_version_stale_contents_or_unexpected_files(self):
+        info = f"codex_local_mcp-{__version__}.dist-info/"
+        generated = {info + name: b"" for name in ("WHEEL", "RECORD", "top_level.txt")}
+        metadata = ("PKG-INFO", "SOURCES.txt", "entry_points.txt", "top_level.txt", "dependency_links.txt")
+        source = {"codex_local_mcp.egg-info/" + name: b"" for name in metadata}
+        source.update({"setup.cfg": b"", "tests/test_example.py": b"# checked"})
+        with tarfile.open(self.sdist(changes=source)) as archive:
+            for member in archive:
+                output = self.directory / member.name.split("/", 1)[1]
+                output.parent.mkdir(exist_ok=True)
+                output.write_bytes(archive.extractfile(member).read())
+        for inspect, build in (
+            (inspect_wheel, lambda delta: self.wheel(generated | delta)),
+            (inspect_sdist, lambda delta: self.sdist(changes=source | delta)),
+        ):
+            inspect(build({}), __version__, source=self.directory)
+            for delta in ({"extra.pth": b"unused"}, {"codex_local_mcp/diagnostics.py": b"# stale"}):
+                with self.subTest(inspect=inspect.__name__, delta=delta), self.assertRaises(ValueError):
+                    inspect(build(delta), __version__, source=self.directory)
+        source["tests/test_example.py"] = b"# stale"
+        with self.assertRaisesRegex(ValueError, "differs from source"):
+            inspect_sdist(self.sdist(changes=source), __version__, source=self.directory)
+        generated[info + "licenses/LICENSE"] = b"Other"
+        with self.assertRaisesRegex(ValueError, "LICENSE"):
+            inspect_wheel(self.wheel(generated), __version__, source=self.directory)
 
     def test_build_absence_has_clear_skip_and_ci_can_require_it(self):
         with patch("scripts.release_check.importlib.util.find_spec", return_value=None), patch("builtins.print") as output:

@@ -2,10 +2,8 @@
 
 import json
 
-from codex_local_mcp.catalog_routes import frontend_call
-from codex_local_mcp.operation_arguments import check
-from codex_local_mcp.operation_contracts import LEGACY_PLANS, OPERATIONS
-from codex_local_mcp.profiles import ToolProfile
+from tests.history import LEGACY_PLANS, ToolProfile, check, frontend_call
+from codex_local_mcp.operation_contracts import OPERATIONS
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.trusted_inputs import validate
 

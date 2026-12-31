@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import approval_routes, decisions, outcomes, tool_progress
 from .pagination import TaskScan
-from .results import bounded_result, result_size, REQUEST_PAGE_BUDGET
+from .results import appended_size, bounded_result, result_size, REQUEST_PAGE_BUDGET
 from .security import BridgeError, project_boundaries
 
 PAGE_BUDGET = 6 * 1024 * 1024
@@ -89,6 +89,7 @@ def list_tasks(service, offset=0, limit=50, view="default", cursor=None):
             task = {k: v for k, v in task.items() if k not in ("process_scan", "workspace_execution_project")}
         else:
             task = service.lifecycle.view(service.store.get("tasks", task["id"]))
+            task["active_settings"] = service.trust.current_settings(task)
         if project.get("removed"):
             task["project_removed"] = True
         record = bounded_result(decisions.task_view(task), 128 * 1024)
@@ -106,7 +107,7 @@ def list_tasks(service, offset=0, limit=50, view="default", cursor=None):
             "next_cursor": scan.advance(last, consumed) if more else None}
 
 
-def request_page(service, task_id=None, cursor=None, limit=50, *, include_descendants=True):
+def request_page(service, task_id=None, cursor=None, limit=50, *, include_descendants=True, checkpoint=False):
     if task_id:
         service.task(task_id, allow_deleted=True, light=True)
     exact = task_id is not None and not include_descendants
@@ -139,18 +140,22 @@ def request_page(service, task_id=None, cursor=None, limit=50, *, include_descen
     if after > service.store.db.execute("SELECT COALESCE(MAX(rowid),0) FROM requests").fetchone()[0]:
         raise BridgeError("Pending-request cursor is ahead of this request list; restart without a cursor", code='invalid_arguments')
     pending = list(service.store.records("requests", statuses=("pending",), **scope, light=True, after=after, limit=limit + 1))
-    summaries, served, last = [], [], after
+    summaries, last = [], after
+    size = result_size({"requests": []})
     for seq, request in pending[:limit]:
         # Commit the cursor only after the largest served link fits. Never
         # store the profile-specific arguments on a request or a receipt.
-        served.append(approval_routes.link(request, approval_routes.BUDGET_PROFILE))
-        if summaries and result_size({"requests": served}) > REQUEST_PAGE_BUDGET:
+        size += appended_size(approval_routes.largest_link(request), first=not summaries)
+        if size > REQUEST_PAGE_BUDGET:
+            if not summaries:
+                raise BridgeError("Pending request metadata exceeds its budget", code="result_too_large")
             break
         summaries.append(request)
         last = seq
     more = any(seq > last for seq, _ in pending)
     return {"requests": summaries, "next_cursor": prefix + str(last) if more else None,
-            "has_more": more, "total": service.store.request_count(**scope)}
+            "has_more": more, "total": service.store.request_count(**scope),
+            **({"_requests_tail": prefix + str(last)} if checkpoint and summaries and not more else {})}
 
 
 async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, include_descendants=True,
@@ -172,7 +177,8 @@ async def events(service, after=0, limit=100, wait_seconds=0, task_id=None, incl
     async with service.changed:
         while True:
             result = service.store.events(after, limit, task_id, family_root=family_root, event_offset=event_offset, event_seq=event_seq, compact=view == "compact")
-            page = service.request_page(task_id, requests_cursor, requests_limit, include_descendants=include_descendants)
+            page = service.request_page(task_id, requests_cursor, requests_limit,
+                                        include_descendants=include_descendants, checkpoint=result["has_more"])
             remaining = deadline - clock()
             if result["events"] or page["total"] or remaining <= 0:
                 break

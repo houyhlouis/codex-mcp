@@ -37,9 +37,9 @@ Use the `codex` MCP server for coding tasks that benefit from a persistent Codex
 - Supported `full`-only controls include `codex_plans`, `codex_worktrees`, `codex_settings`, `codex_fork`, `codex_organize` (`rename`, `archive`, `restore`), `codex_delete`, `codex_compact`, `codex_revert`, `codex_queue`, `codex_review`, `codex_terminals`, `codex_goal`, `codex_list` (`source: "native"`), and `codex_import`. On `core`, ask for explicit authorization to restart with `--tool-profile full` before calling hidden tools.
 - A queued message may run immediately. Check state before editing or re-adding it.
 - Set or change persistent goals (`codex_goal`) only when the user explicitly asks.
-- On `full` only, discover native CLI sessions passively with `codex_list` (`source: "native"`), which returns `sessions[].thread_id`. Import with `codex_import` only after the user confirms the session is stopped elsewhere. Neither `core` profile authorizes native discovery or import.
+- On `full` only, discover native CLI sessions passively with `codex_list` (`source: "native"`), which returns `sessions[].thread_id`. Import with `codex_import` only after the user confirms the session is stopped elsewhere. The `core` profile does not authorize native discovery or import.
 - For `codex_history` continuations, reuse returned `items_read`, `read`, `after`, `images[].read`, and `metadata.next` argument objects verbatim and pass `nextCursor` as `cursor` within the same `task_id`, `kind`, and `turn_id` until `null`. Restart without `cursor` after any scope, connection, or build change.
-- Legacy `--tool-profile` options remain supported through `0.5.x` with `v0.4.0` tool names, `request_id` inputs, and numeric scan offsets (`codex_list` `offset`, `codex_subagents` `refresh` with `offset`, and global `codex_events` `tasks_offset`). `v0.4-full` retains `34` tools. `v0.4-core` retains `17` tools. Do not send legacy names or `request_id` to canonical `full` or `core` connections.
+- Version `0.6.0` supports only `full` (`29` tools) and `core` (`16` tools) and retires the `v0.5.x`-only `v0.4-full` and `v0.4-core` launch options and legacy tool spellings. Do not send legacy names or `request_id` to `0.6.0` connections.
 
 ## Plans and safe handoff
 
@@ -47,7 +47,7 @@ Use the `codex` MCP server for coding tasks that benefit from a persistent Codex
 - Preview first with keyless `action: "validate"`. Place optional `settings` directly on `action: "start"` nodes (such as `{"access": "read", "approval_mode": "ask"}`).
 - Call `action: "submit"` with a fresh `operation_id` only after explicit authorization, because `submit` can start paid work immediately.
 - Check `action: "inspect"` regularly and handle each step's questions and approvals like any task.
-- When `inspect` attaches `handoff_from` to a live `ask_parent` question, treat it as guidance only. Look up each listed node's pinned `result_ref` (`codex_evidence` `view: "result"`, or legacy `codex_get` `view: "result"` on `v0.4-full`), verify same-project scope, and pass only authorized excerpts in `codex_respond` `response.text`. Never disclose cross-project data or assume a child has MCP access.
+- When `inspect` attaches `handoff_from` to a live `ask_parent` question, treat it as guidance only. Look up each listed node's pinned `result_ref` (`codex_evidence` `view: "result"`), verify same-project scope, and pass only authorized excerpts in `codex_respond` `response.text`. Never disclose cross-project data or assume a child has MCP access.
 - Hold an `uncertain` step and inspect `codex_get`, `codex_history`, `reconciliation`, outstanding processes, and known claims before acting. Do not assume the step succeeded, never replay an uncertain mutation, and never automatically delete an uncertain step or run `codex_resume`, cancel, or interrupt. Require explicit user instruction before any disruptive intervention (including `codex_delete`).
 
 ## Recovery

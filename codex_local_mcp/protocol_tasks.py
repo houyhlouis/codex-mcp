@@ -8,10 +8,12 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
-from . import approval_routes, approvals, authority, decisions, forms, tool_progress
+from . import approval_routes, approvals, authority, decisions, execution_recovery, forms, tool_progress
 from .execution_results import acknowledged_turn, check_receipt, terminal_projection
 from .lifecycle import TERMINAL
 from .mcp_presentation import review_form, review_notice
+from .operation_contracts import REVIEW_OPERATION
+from .profiles import ToolProfile
 from .security import BridgeError
 from .tools import (arguments, dispatch, result_envelope, error_envelope, tool_result, encoded_size, RESULT_BUDGET,
                     pending_review, request_summary)
@@ -33,7 +35,7 @@ LIVE_INPUT_FIELDS = ("item_id", "form_hash", "expires_at", "deny_only")
 
 
 def _valid_binding(value):
-    review = value.get("tool_name") == "codex_review_request"
+    review = value.get("tool_name") == REVIEW_OPERATION
     if not review and value.get("tool_name") not in TASK_TOOLS:
         return False
     # Older records can omit this field. When present it must describe the
@@ -113,15 +115,26 @@ def _expiry_clock(now):
     raise ValueError("Execution expiry time must be finite")
 
 
-def _expired_metadata(key, raw, now):
+def execution_retention(key, raw, now):
+    """Classify one execution for read-only diagnostics and offline expiry."""
     # A future or damaged layout is not ours to delete during offline cleanup.
     if not isinstance(key, str) or not re.fullmatch(PREFIX + r"[a-f0-9]{32}", key) or not isinstance(raw, str):
-        return False
+        return "unknown", None
     try:
         value = _decode(raw)
-        return key == PREFIX + value["id"] and bool(value.get("thread_id")) and _expired(value, now)
+        if key != PREFIX + value["id"] or not value.get("thread_id"):
+            return "unknown", None
+        if _expired(value, now):
+            return "expired", None
+        if value["state"] in FINAL:
+            return "terminal", value["terminal_at"]
+        return ("review" if value["tool_name"] == REVIEW_OPERATION else "active"), value["created_at"]
     except (BridgeError, ValueError, TypeError, OverflowError, RecursionError, UnicodeError):
-        return False
+        return "unknown", None
+
+
+def _expired_metadata(key, raw, now):
+    return execution_retention(key, raw, now)[0] == "expired"
 
 
 def expired_execution_keys(store, now: float) -> dict[str, str]:
@@ -199,6 +212,27 @@ def _write_terminals(store, updates):
         INSERT INTO metadata(key,value) SELECT key,value FROM fitted WHERE length(CAST(value AS BLOB))<=?
         ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
         (json.dumps(updates), RECORD_BYTES, *("$." + field for field in LIVE_INPUT_FIELDS), RECORD_BYTES))
+
+
+def recovery_handles(store, task_id, thread_id):
+    """Validate receipts only for pending executions on the verified owner."""
+    for record in _executions(store):
+        if (record.get("bridge_task_id") == task_id and record.get("thread_id") == thread_id
+                and record.get("tool_name") in TASK_TOOLS and record["state"] not in FINAL):
+            yield record, check_receipt(store, record)
+
+
+def settle_recovered(store, execution_ids):
+    """Start these retention clocks in the same transaction as the recovered turns."""
+    clock, pending = time.time(), []
+    for execution_id in execution_ids:
+        record = read_execution(store, execution_id, now=clock)
+        if record["state"] not in FINAL:
+            pending.append((execution_id, record["revision"], (record["bridge_task_id"], record["turn_id"], record["thread_id"])))
+    for start in range(0, len(pending), EXECUTION_BATCH):
+        updates = dict(_terminal_updates(store, pending[start:start + EXECUTION_BATCH], clock))
+        if updates:
+            _write_terminals(store, updates)
 
 
 def _maintain_executions(store, clock, skip=None, *, receipt=None):
@@ -299,10 +333,11 @@ class ProtocolTasks:
 
     async def handle(self, action, params):
         shapes = {"create": {"name", "arguments"}, "get": {"taskId"}, "update": {"taskId", "inputResponses"},
-            "cancel": {"taskId"}, "review_begin": {"request_id"}, "review_answer": {"request_id", "requestState", "inputResponses"}}
+            "cancel": {"taskId"}, "review_begin": {"request_id", "mode"},
+            "review_answer": {"request_id", "requestState", "inputResponses"}}
         if action not in shapes:
             raise BridgeError("Unsupported MCP task operation", code="unsupported_task_operation")
-        optional = {"form", "mode"} if action in ("review_begin", "review_answer") else {"form"}
+        optional = {"form", "mode"} if action == "review_answer" else {"form"}
         if (not isinstance(params, dict) or set(params) - (shapes[action] | optional) or not shapes[action] <= params.keys()
                 or ("mode" in params and params["mode"] != "prompt")
                 or type(params.get("form", False)) is not bool):
@@ -317,7 +352,7 @@ class ProtocolTasks:
         if action == "cancel":
             return await self.cancel(params["taskId"])
         if action == "review_begin":
-            return await self.review_begin(params["request_id"], form=form, mode=params.get("mode"))
+            return await self.review_begin(params["request_id"], form=form, mode=params["mode"])
         return await self.review_answer(params["requestState"], params["request_id"], params["inputResponses"],
                                         form=form, mode=params.get("mode"))
 
@@ -370,21 +405,21 @@ class ProtocolTasks:
             # Task augmentation is optional. Accepted work still returns its
             # ordinary bounded acknowledgement when the handle budget is full.
             return {"resultType": "complete", **tool_result(result, structured=True)}
-        return {"resultType": "task", **self.seed(record)}
+        # A replay can find an old input_required record. A handle carries
+        # no forms. Only a fresh poll can offer a round for this client.
+        handle = {"resultType": "task", **self.seed(record)}
+        if handle["status"] == "input_required":
+            handle["status"] = "working"
+        return handle
 
-    def pending(self, record, *, limit=INPUT_LIMIT + 1):
-        result = []
+    def pending(self, record):
         if record["cancel_requested"] or not self.service.backend.alive:
-            return result
-        # Filter before limiting. An unrelated sibling's inbox cannot hide
-        # an approval on the bound execution or one of its dependencies.
+            return
         for _, request in self.store.records("requests", family_id=record["bridge_task_id"],
                 generation=self.service.backend.generation, statuses=("pending", "answering")):
-            if self.service.dependencies.scope(record, request) is not None:
-                result.append(request)
-                if len(result) >= limit:
-                    break
-        return result
+            scope = self.service.dependencies.scope(record, request)
+            if scope is not None:
+                yield request, scope
 
     @staticmethod
     def input_binding(request):
@@ -398,13 +433,9 @@ class ProtocolTasks:
         turn = self.service.lifecycle.turn(record["bridge_task_id"], record["turn_id"])
         if turn and turn["thread_id"] != record["thread_id"]:
             raise BridgeError("MCP execution native identity changed", code="scope_unverified")
-        if turn and turn["status"] in TERMINAL:
-            fields = {"state": TURN_TO_TASK[turn["status"]], "native_status": turn["status"]}
-        else:
-            requests = self.pending(record, limit=1)
-            fields = {"state": "input_required" if requests else "working"}
-        if all(record.get(key) == value for key, value in fields.items()):
+        if not turn or turn["status"] not in TERMINAL:
             return record
+        fields = {"state": TURN_TO_TASK[turn["status"]], "native_status": turn["status"]}
         return update_execution(self.store, record["id"], fields, expected=record["revision"])
 
     def final_result(self, record):
@@ -431,35 +462,48 @@ class ProtocolTasks:
         result = {"resultType": "complete", **self.seed(record)}
         if record["state"] == "completed":
             result["result"] = self.final_result(record)
-        elif record["state"] == "input_required":
-            requests = self.pending(record)
-            visible = requests[:INPUT_LIMIT]
-            for deny_only in (False, True):
-                issued, bindings, details = self.prepare_inputs(record, visible, form, deny_only=deny_only)
+        elif record["state"] not in FINAL:
+            result = self.live_result(record, form)
+        elif record["state"] == "failed":
+            raise BridgeError("MCP task has no retained protocol failure", code="state_invalid")
+        if encoded_size(result) > RESULT_BUDGET:
+            raise BridgeError("MCP task result exceeds the response budget; use ordinary paged tools", code="result_too_large")
+        return result
+
+    def live_result(self, record, form):
+        for deny_only in (False, True):
+            issued, bindings, details, more = self.prepare_inputs(record, self.pending(record), form, deny_only=deny_only)
+            status = "input_required" if issued else "working"
+            result = {"resultType": "complete", **self.seed(record), "status": status}
+            if not details:
+                break
+            result["_meta"] = {"codex-local-mcp/pendingRequests": details}
+            if issued:
                 result["inputRequests"] = issued
-                result["_meta"] = {"codex-local-mcp/pendingRequests": details}
-                # Allow for the longer public link on every visible entry.
-                # Labels and server metadata still need their own reserve.
-                if encoded_size(approval_routes.protocol(result, approval_routes.BUDGET_PROFILE)) <= RESULT_BUDGET - 2048:
-                    break
-            if bindings != record["inputs"]:
-                record = update_execution(self.store, record["id"], {"inputs": bindings}, expected=record["revision"])
-                result.update(self.seed(record))
-            result["statusMessage"] = self.waiting_message(record, details, issued, len(requests) > INPUT_LIMIT)
-        elif record["state"] == "working":
+            result["statusMessage"] = self.waiting_message(record, details, issued, more)
+            # Reserve the longest public proposal links plus server metadata.
+            if all(encoded_size(approval_routes.protocol(result, profile)) <= RESULT_BUDGET - 2048
+                   for profile in ToolProfile):
+                break
+        else:
+            # The denial-only fallback still has to fit. Never spend a
+            # form key or supersede an older binding for an unseen reply.
+            raise BridgeError("MCP task result exceeds the response budget; use ordinary paged tools", code="result_too_large")
+        if bindings != record["inputs"] or status != record["state"]:
+            record = update_execution(self.store, record["id"], {"state": status, "inputs": bindings},
+                                      expected=record["revision"])
+            result.update(self.seed(record))
+        if not details:
             task = self.service.task(record["bridge_task_id"], allow_deleted=True, light=True)
-            if task["status"] in ("needs_resume", "uncertain") or not self.service.backend.alive:
-                result["statusMessage"] = "Native execution needs recovery; use codex_resume and inspect the bound history"
+            if hint := execution_recovery.unresolved_hint(self.service, task, record):
+                result["_meta"] = {"codex-local-mcp/recovery": hint}
+                result["statusMessage"] = hint["next_step"]
             elif record["cancel_requested"]:
                 result["statusMessage"] = "Interrupt acknowledged; native completion is not yet confirmed"
             elif (task.get("thread_id") == record["thread_id"] and task.get("turn_id") == record["turn_id"]
                     and task.get("verified_generation") == record["generation"]
                     and (progress := tool_progress.current(self.service, task))):
                 result["statusMessage"] = progress
-        elif record["state"] == "failed":
-            raise BridgeError("MCP task has no retained protocol failure", code="state_invalid")
-        if encoded_size(result) > RESULT_BUDGET:
-            raise BridgeError("MCP task result exceeds the response budget; use ordinary paged tools", code="result_too_large")
         return result
 
     @staticmethod
@@ -512,71 +556,111 @@ class ProtocolTasks:
             form = self.denial_form(reason or "Combined proposals exceed the human UI budget", request) if request["kind"] in (
                 "command_approval", "file_approval", "permissions", "elicitation") else None
             convert = None
+        if form and request["kind"] in ("command_approval", "file_approval"):
+            # A native callback may offer only session-wide or structured
+            # decisions. Even a denial-only fallback needs a usable choice.
+            choice = form["requestedSchema"]["properties"]["decision"]
+            live = self.service.raw_requests.get(request["id"])
+            if live is None:
+                return None, None, True
+            offered = live.get("availableDecisions")
+            if offered is not None:
+                choice["enum"] = [item for item in choice["enum"] if item in offered]
+            if not choice["enum"]:
+                form, convert = None, None
         return form, convert, denied
 
     def prepare_inputs(self, record, requests, form_capability, *, deny_only=False):
-        bindings, issued, details = dict(record["inputs"]), {}, []
-        task = record["tool_name"] in TASK_TOOLS
-        for request in requests:
-            if task:
-                scope = self.service.dependencies.scope(record, request)
-                if not scope or not scope.verified:
-                    details.append({"id": request["id"], "task_id": request["task_id"], "pending_request_id": request["id"],
-                        "kind": request["kind"], "status": request["status"], "scope_verified": False,
-                        "next_step": "No verified live binding. Inspect codex_requests and the native session."})
+        # Give actual forms first use of both the visible page and the
+        # one-shot ledger. A backlog of passive dependencies (including an
+        # in-flight response) cannot hide a later direct or child approval.
+        bindings, issued, details, passive = dict(record["inputs"]), {}, [], []
+        total = 0
+        for request, scope in requests:
+            total += 1
+            if len(issued) == INPUT_LIMIT or not form_capability and total > INPUT_LIMIT:
+                break
+            verified = scope is None or scope.verified
+            available = verified and request["status"] == "pending" and request["kind"] != "parent_question"
+            # A turnless elicitation may be reviewed independently, never
+            # as a human answer authorized by this turn's execution.
+            if available and form_capability and (scope is None or request["params"].get("turnId") is not None):
+                form, _, denied = self.plan(request, deny_only=deny_only)
+                if form:
+                    detail = request_summary(self.service.public_request(request))
+                    self.bind_input(record, request, scope, detail, bindings, issued, form, denied)
+                    if "input_key" in detail:
+                        details.append(detail)
+                        continue
+                    if len(passive) < INPUT_LIMIT:
+                        passive.append((detail, None, None))
                     continue
-            detail = request_summary(self.service.public_request(request))
+            if len(passive) >= INPUT_LIMIT:
+                continue
+            if not verified:
+                detail = {"id": request["id"], "task_id": request["task_id"], "pending_request_id": request["id"],
+                    "kind": request["kind"], "status": request["status"], "scope_verified": False,
+                    "next_step": "No verified live binding. Inspect codex_requests and the native session."}
+            else:
+                detail = request_summary(self.service.public_request(request))
+                if request["status"] != "pending":
+                    detail["next_step"] = "A response is in progress. Poll again before taking further action."
+                elif request["kind"] == "parent_question":
+                    detail["next_step"] = "Answer with codex_respond using pending_request_id and response.text."
+            passive.append((detail, request if available else None, scope))
+
+        for detail, request, scope in passive[:INPUT_LIMIT - len(details)]:
+            # Preserve the existing explicit denial path without issuing a
+            # form or deriving human authority from an input key.
+            if request is not None:
+                self.bind_input(record, request, scope, detail, bindings, issued, None, True)
             details.append(detail)
-            if request["kind"] == "parent_question":
-                detail["next_step"] = "Answer with codex_respond using pending_request_id and response.text."
+        return issued, bindings, details, total > INPUT_LIMIT
+
+    def bind_input(self, record, request, scope, detail, bindings, issued, form, denied):
+        identity = self.input_binding(request)
+        if scope is not None:
+            identity["scope_hash"] = scope.digest
+        form_hash = _form_hash(form) if form else None
+        key = None
+        for previous, old in bindings.items():
+            if old.get("request_id") != request["id"] or old.get("consumed") or old.get("superseded"):
                 continue
-            if request["status"] != "pending":
-                detail["next_step"] = "A response is in progress. Poll again before taking further action."
-                continue
-            identity = self.input_binding(request)
-            if task:
-                identity["scope_hash"] = scope.digest
-            # Native MCP elicitation may have no turn correlation. Show it as
-            # pending, but keep positive responses on ordinary human review.
-            scoped = task and request["params"].get("turnId") is None
-            form, _, denied = self.plan(request, deny_only=deny_only) if form_capability and not scoped else (None, None, True)
-            form_hash = _form_hash(form) if form else None
-            key = None
-            for previous, old in bindings.items():
-                if old.get("request_id") != request["id"] or old.get("consumed") or old.get("superseded"):
-                    continue
-                # Pre-upgrade direct forms never had authority over descendants.
-                legacy = "scope_hash" not in old and request["task_id"] == record["bridge_task_id"]
-                if (all(old.get(k) == v or k == "scope_hash" and legacy for k, v in identity.items())
-                        and (not old.get("issued") or _valid_deadline(old.get("expires_at"))
-                             and time.time() < old["expires_at"])
-                        and (not form or old.get("issued") and old.get("form_hash") == form_hash)):
-                    key, binding = previous, old
-                else:
-                    bindings[previous] = {**old, "superseded": True}
-            if key is None:
-                key, binding = uuid.uuid4().hex, {**identity, "consumed": False, "issued": False}
-                if key in bindings:
-                    raise BridgeError("MCP form key collision. Poll again for a new key", code="state_conflict")
-            if form:
-                binding = {**binding, "issued": True, "deny_only": denied,
-                    "form_hash": form_hash, "expires_at": binding.get("expires_at", time.time() + REVIEW_AGE_SECONDS)}
-            if key not in bindings:
-                trial = {**record, "inputs": {**bindings, key: binding}}
-                # Reserve room for future state and revision changes. Preserve
-                # every spent key even if this request needs external review.
-                if len(bindings) >= INPUT_HISTORY_LIMIT or len(json.dumps(
-                        trial, ensure_ascii=False, separators=(",", ":")).encode()) > RECORD_BYTES - 128:
-                    detail["next_step"] = "Task form history is full. Inspect codex_requests for external review."
-                    continue
-            if form:
-                issued[key] = {"method": "elicitation/create", "params": form}
-            bindings[key] = binding
-            detail["input_key"] = key
-        return issued, bindings, details
+            # Pre-upgrade direct forms never had authority over descendants.
+            legacy = "scope_hash" not in old and request["task_id"] == record["bridge_task_id"]
+            if (all(old.get(k) == v or k == "scope_hash" and legacy for k, v in identity.items())
+                    and (not old.get("issued") or _valid_deadline(old.get("expires_at"))
+                         and time.time() < old["expires_at"])
+                    and (not form or old.get("issued") and old.get("form_hash") == form_hash)):
+                key, binding = previous, old
+            else:
+                bindings[previous] = {**old, "superseded": True}
+        if key is None:
+            key, binding = uuid.uuid4().hex, {**identity, "consumed": False, "issued": False}
+            if key in bindings:
+                raise BridgeError("MCP form key collision. Poll again for a new key", code="state_conflict")
+        if form:
+            binding = {**binding, "issued": True, "deny_only": denied,
+                "form_hash": form_hash, "expires_at": binding.get("expires_at", time.time() + REVIEW_AGE_SECONDS)}
+        if key not in bindings:
+            trial = {**record, "inputs": {**bindings, key: binding}}
+            # Reserve room for future state and revision changes. Preserve
+            # every spent key even if this request needs external review.
+            if len(bindings) >= INPUT_HISTORY_LIMIT or len(json.dumps(
+                    trial, ensure_ascii=False, separators=(",", ":")).encode()) > RECORD_BYTES - 128:
+                detail["next_step"] = "Task form history is full. Inspect codex_requests for external review."
+                return
+        if form:
+            issued[key] = {"method": "elicitation/create", "params": form}
+        bindings[key] = binding
+        detail["input_key"] = key
 
     def check_binding(self, record, binding, request, *, claimed=False):
-        if (record["state"] != "input_required" or record["cancel_requested"]
+        # A parallel poll without forms can show working while an earlier
+        # form is still live. Recheck the exact binding and native authority.
+        task = record["tool_name"] in TASK_TOOLS
+        live = record["state"] not in FINAL if task else record["state"] == ("completed" if claimed else "input_required")
+        if (not live or record["cancel_requested"]
                 or request["status"] != ("answering" if claimed else "pending")
                 or binding.get("request_id") != request["id"]):
             raise BridgeError("MCP elicitation is no longer pending", code="stale_request")
@@ -591,7 +675,6 @@ class ProtocolTasks:
         if ("turn_id" not in binding or binding["turn_id"] != params.get("turnId")
                 or "item_id" not in binding or binding["item_id"] != params.get("itemId")):
             raise BridgeError("MCP input belongs to a different native request", code="stale_request")
-        task = record["tool_name"] in TASK_TOOLS
         if task:
             scope = self.service.dependencies.scope(record, request)
             if not scope or not scope.verified or "scope_hash" in binding and binding["scope_hash"] != scope.digest:
@@ -606,7 +689,7 @@ class ProtocolTasks:
     def input_record(self, record):
         if record["tool_name"] in TASK_TOOLS:
             return self.task_record(record["id"])
-        return read_execution(self.store, record["id"])
+        return self.review_record(record["id"])
 
     def bound_plan(self, request, binding):
         plan, convert, denied = self.plan(request, deny_only=binding["deny_only"])
@@ -620,7 +703,8 @@ class ProtocolTasks:
         # change was the pending -> answering claim made by this delivery.
         latest = self.input_record(record)
         binding = record["inputs"][key]
-        if latest["inputs"].get(key) != binding or binding.get("consumed") is not True:
+        if (latest["inputs"].get(key) != binding or binding.get("consumed") is not True
+                or record["tool_name"] == REVIEW_OPERATION and record != latest):
             raise BridgeError("MCP elicitation changed before delivery", code="stale_request")
         self.check_binding(latest, binding, current, claimed=True)
         if binding["issued"]:
@@ -712,6 +796,15 @@ class ProtocolTasks:
             raise BridgeError("No issued elicitation remains outstanding. Refresh tasks/get", code="stale_request")
         return live
 
+    def consume_input(self, record, key):
+        # Completing the one-shot form means only that it was consumed.
+        # Delivery is recorded separately by approvals, under the request ID.
+        # No write to expiring form state may follow a confirmed delivery.
+        changes = {"inputs": {**record["inputs"], key: {**record["inputs"][key], "consumed": True}}}
+        if record["tool_name"] == REVIEW_OPERATION:
+            changes["state"] = "completed"
+        return update_execution(self.store, record["id"], changes, expected=record["revision"])
+
     async def apply_inputs(self, record, responses, *, form=False):
         if not isinstance(responses, dict) or len(responses) > INPUT_LIMIT:
             raise BridgeError("tasks/update requires at most 32 inputResponses", code="invalid_arguments")
@@ -720,23 +813,25 @@ class ProtocolTasks:
         for key, answer in responses.items():
             self.input_plan(record, key, answer, form=form)
         results, attempted = [], False
+        def guard(current):
+            nonlocal attempted
+            self.check_write(record, key, current)
+            attempted = True
+
         try:
             for key, answer in responses.items():
                 latest = self.input_record(record)
                 request, response, human = self.input_plan(latest, key, answer, form=form)
-                ledger = dict(latest["inputs"])
-                ledger[key] = {**ledger[key], "consumed": True}
-                record = update_execution(self.store, record["id"], {"inputs": ledger}, expected=latest["revision"])
+                record = self.consume_input(latest, key)
                 if response is not None:
-                    attempted = True
                     results.append(await dispatch(self.service, "codex_respond", {"pending_request_id": request["id"], "response": response,
                         **({"review_source": "host_elicitation"} if human else {}),
                         **({"proposal_hash": request["proposal_hash"]} if request["kind"] == "file_approval" and request.get("proposal_hash") else {})},
-                        human=human, guard=lambda current: self.check_write(record, key, current)))
+                        human=human, guard=guard))
         except Exception as exc:
             if not isinstance(exc, BridgeError):
                 exc = BridgeError.from_dict(error_envelope(exc)["error"])
-            if attempted:
+            if attempted or exc.uncertain:
                 exc.uncertain, exc.retryable = True, False
                 exc.ids.setdefault("task_id", record["bridge_task_id"])
                 exc.next_steps = ["Inspect codex_requests and codex_events before retrying. Earlier input responses may already have been sent.", *exc.next_steps]
@@ -744,7 +839,7 @@ class ProtocolTasks:
                     exc.ids["mcp_task_id"] = record["id"]
                     exc.next_steps.insert(0, "Use tasks/get for outstanding inputs. Do not resend the batch.")
             raise exc
-        return record, results
+        return results
 
     async def update(self, execution_id, responses, *, form=False):
         await self.apply_inputs(self.task_record(execution_id), responses, form=form)
@@ -886,35 +981,44 @@ class ProtocolTasks:
                 update_execution(self.store, execution_id, {"cancel_requested": True}, expected=latest["revision"])
         return {"resultType": "complete"}
 
-    async def review_begin(self, request_id, *, form=False, mode=None):
+    async def review_begin(self, request_id, *, form=False, mode="prompt"):
+        if mode != "prompt":
+            raise BridgeError("Review requires explicit prompt intent", code="invalid_arguments")
         request = self.service.review_request(request_id)
-        if not form or self.plan(request)[0] is None:
-            pending = pending_review(self.service.public_request(request))
-            if form and request["kind"] not in forms.KINDS:
-                pending["next_step"] = "Use codex_respond for parent questions; otherwise use the local review command"
-            return {"resultType": "complete", **tool_result(result_envelope(pending, pending_request_id=request_id, request_id_kind="pending_request"), structured=True)}
-        record = update_execution(self.store, uuid.uuid4().hex, {"state": "input_required", "tool_name": "codex_review_request",
-            "operation_id": uuid.uuid4().hex, "bridge_task_id": request["task_id"], "thread_id": request["params"].get("threadId"),
-            "turn_id": request["params"].get("turnId"), "generation": request["generation"], "cancel_requested": False,
-            "expires_at": time.time() + REVIEW_AGE_SECONDS, "inputs": {}})
-        issued, bindings, _ = self.prepare_inputs(record, [request], True)
-        if encoded_size({"resultType": "input_required", "requestState": record["id"], "inputRequests": issued}) > RESULT_BUDGET - 2048:
-            issued, bindings, _ = self.prepare_inputs(record, [request], True, deny_only=True)
-        # Bind intent privately. A pre-mode form can only be resumed without a mode.
-        for binding in bindings.values():
-            binding["review_mode"] = mode
-        record = update_execution(self.store, record["id"], {"inputs": bindings}, expected=record["revision"])
-        return {"resultType": "input_required", "requestState": record["id"], "inputRequests": issued}
+        if form:
+            record = {"id": uuid.uuid4().hex, "state": "input_required", "tool_name": REVIEW_OPERATION,
+                "operation_id": uuid.uuid4().hex, "bridge_task_id": request["task_id"], "thread_id": request["params"].get("threadId"),
+                "turn_id": request["params"].get("turnId"), "generation": request["generation"], "cancel_requested": False,
+                "expires_at": time.time() + REVIEW_AGE_SECONDS, "inputs": {}}
+            for deny_only in (False, True):
+                issued, bindings, _, _ = self.prepare_inputs(record, [(request, None)], True, deny_only=deny_only)
+                if not issued:
+                    break
+                reply = {"resultType": "input_required", "requestState": record["id"], "inputRequests": issued}
+                if encoded_size(reply) <= RESULT_BUDGET - 2048:
+                    # Preserve the human prompt intent on this exact issuance.
+                    for binding in bindings.values():
+                        binding.update(review_mode=mode, expires_at=record["expires_at"])
+                    update_execution(self.store, record["id"], {**record, "inputs": bindings})
+                    return reply
+        pending = pending_review(self.service.public_request(request))
+        if form and request["kind"] not in forms.KINDS:
+            pending["next_step"] = "Use codex_respond for parent questions; otherwise use the local review command"
+        return {"resultType": "complete", **tool_result(result_envelope(pending, pending_request_id=request_id,
+            request_id_kind="pending_request"), structured=True)}
 
-    async def review_answer(self, request_state, request_id, responses, *, form=False, mode=None):
+    def review_record(self, request_state):
         try:
-            record = read_execution(self.store, request_state)
+            return read_execution(self.store, request_state)
         except BridgeError as exc:
             if exc.code == "not_found":
                 raise BridgeError("Review state expired or unknown. Refresh pending requests before asking again.",
                                   code="stale_request") from exc
             raise
-        if (record.get("tool_name") != "codex_review_request" or record["state"] != "input_required"
+
+    async def review_answer(self, request_state, request_id, responses, *, form=False, mode="prompt"):
+        record = self.review_record(request_state)
+        if (record.get("tool_name") != REVIEW_OPERATION or record["state"] != "input_required"
                 or len(record["inputs"]) != 1):
             raise BridgeError("No active human review matches this state", code="stale_request")
         binding, = record["inputs"].values()
@@ -923,16 +1027,15 @@ class ProtocolTasks:
             raise BridgeError("Review state belongs to a different request", code="stale_request")
         if not isinstance(responses, dict) or set(responses) != set(record["inputs"]):
             raise BridgeError("Review response does not match the issued elicitation", code="stale_request")
-        if binding.get("review_mode") != mode:
-            if binding.get("review_mode") is None and mode == "prompt":
-                raise BridgeError("This form was issued without a mode. Continue in the original v0.4 profile "
-                                  "without mode or offset", code="stale_request")
-            raise BridgeError("Continue with the original review mode", code="stale_request")
-        if mode == "prompt" and not form:
+        # A binding without explicit prompt intent is permanently stale.
+        # Do not change the pending proposal or reinterpret a prior answer.
+        if binding.get("review_mode") != "prompt" or mode != "prompt":
+            raise BridgeError("This form has expired. Request a fresh human review.", code="stale_request",
+                              next_steps=["Read codex_requests, then use codex_prompt_human for a fresh review"])
+        if not form:
             raise BridgeError("Prompt responses require form elicitation on this request", code="human_review_required",
                 next_steps=["Restore form support, run server.py review REQUEST_ID locally, or deny with codex_respond"])
-        record, results = await self.apply_inputs(record, responses, form=form)
-        update_execution(self.store, record["id"], {"state": "completed"}, expected=record["revision"])
+        results = await self.apply_inputs(record, responses, form=form)
         result = results[0] if results else {"status": "pending", "request_id": request_id,
             "next_step": "Review was declined, dismissed, or unavailable; no Codex decision was sent"}
         return {"resultType": "complete", **tool_result(result_envelope(result, pending_request_id=request_id, request_id_kind="pending_request"), structured=True)}

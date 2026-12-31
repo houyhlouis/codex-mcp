@@ -10,6 +10,7 @@ from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch, tool_catalog, validate, BY_NAME
 from tests.helpers import thread_wakeups
+from tests.test_catalog_delivery import catalog_limit
 from tests.test_service import ServiceHarness
 
 
@@ -674,8 +675,10 @@ class ExecutionPlanTest(ServiceHarness):
             {"action": "inspect", "plan_id": result["plan_id"]})
 
     async def test_catalog_stays_inside_the_existing_limits(self):
-        self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog("2024-11-05")})), 40000)
-        self.assertLessEqual(len(catalog_bytes({"tools": tool_catalog("2025-06-18")})), 54000)
+        for revision in ("2024-11-05", "2025-06-18"):
+            catalog = tool_catalog(revision)
+            self.assertIn("codex_plans", {tool["name"] for tool in catalog})
+            self.assertLessEqual(len(catalog_bytes({"tools": catalog})), catalog_limit(revision))
 
 
 class ManagedPlanTest(ServiceHarness):

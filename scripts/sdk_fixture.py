@@ -1,4 +1,4 @@
-"""Shared fake-backed stdio environment for the two isolated SDK clients."""
+"""Shared fake-backed stdio environment for the isolated SDK clients."""
 
 import asyncio
 import base64
@@ -18,16 +18,20 @@ from mcp import StdioServerParameters
 from mcp.client.stdio import get_default_environment
 
 from codex_local_mcp.config import load_config
+from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_contracts import effective_hints
 from codex_local_mcp.profiles import CORE_TOOLS, ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import ERROR_RESULT, output_schema
 from codex_local_mcp.security import private_dir
 from codex_local_mcp.tools import BY_NAME
-from tests.helpers import install_fake_codex, read_fake_history, write_config, stop_test_broker, temp_root
+from tests.helpers import install_fake_codex, managed_test_broker, read_fake_history, write_config, temp_root
 from tests.test_history_reads import command, image, pictures
+from tests.test_input_guidance import rich
 
 
 EVIDENCE_BYTES = "# 雪\nprint('fixture')\n".encode()
+RETIRED_NAMES = ("codex_archive", "codex_capabilities", "codex_delegate", "codex_diff", "codex_models",
+                 "codex_rename", "codex_review_request", "codex_sessions", "codex_skills", "codex_usage")
 
 
 @asynccontextmanager
@@ -51,10 +55,20 @@ async def sdk_bridge(expected_version):
         environment = {"CODEX_HOME": config.codex_home, "HOME": str(home), "USERPROFILE": str(home)}
         params = StdioServerParameters(command=sys.executable, args=[str(server), "--config", str(config_path), "serve"],
             env=environment, encoding_error_handler="strict")
-        try:
-            yield base / "projects" / "test", config, params
-        finally:
-            await stop_test_broker(config)
+        # Each broker must be stopped by its owner before the SDK can
+        # terminate the frontend's Windows Job Object and its children.
+        yield base / "projects" / "test", config, params
+
+
+async def check_retired_profiles(server, config):
+    """A stale launch configuration must stop before contacting the broker."""
+    for profile in ("v0.4-full", "v0.4-core"):
+        command = [server.command, *server.args, "--tool-profile", profile]
+        result = await asyncio.to_thread(subprocess.run, command, env=get_default_environment() | server.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        assert result.returncode == 2 and result.stdout == b"", (profile, result.returncode)
+        assert b"--tool-profile" in result.stderr and profile.encode() in result.stderr
+        assert b"Traceback" not in result.stderr and not config.state_dir.exists()
 
 
 async def check_lazy_start(client, config, *, native_version="0.167.0"):
@@ -74,22 +88,28 @@ async def check_lazy_start(client, config, *, native_version="0.167.0"):
     assert (config.state_dir / "fake-history.json").is_file()
 
 
-async def start_shared_broker(server):
+async def start_shared_broker(server, config, shared):
     # On Windows the SDK closes a Job Object containing the stdio frontend
     # and all its children. Give the persistent broker its own lifetime.
-    command = [server.command, *server.args[:server.args.index("serve")], "start"]
-    result = await asyncio.to_thread(subprocess.run, command, env=get_default_environment() | server.env,
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=30)
-    return json.loads(result.stdout)["pid"]
+    async def start():
+        command = [server.command, *server.args[:server.args.index("serve")], "start"]
+        result = await asyncio.to_thread(subprocess.run, command, env=get_default_environment() | server.env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=True, timeout=30)
+        return json.loads(result.stdout)["pid"]
+
+    await shared.enter_async_context(managed_test_broker(config, start=start))
 
 
-def check_catalog(response, protocol, profile):
+def check_catalog(response, protocol, profile, instructions):
+    assert instructions == instructions_for(profile)
+    assert "nextCursor" not in response.model_dump(by_alias=True, exclude_unset=True)
     tools = [tool.model_dump(by_alias=True, mode="json", exclude_unset=True) for tool in response.tools]
+    assert len(tools) == (16 if profile == "core" else 29)
+    assert set(RETIRED_NAMES).isdisjoint(tool["name"] for tool in tools)
     assert {tool["name"] for tool in tools} == set(CORE_TOOLS if profile == "core" else BY_NAME)
     assert tools == catalog_for(protocol, profile)
     for tool in tools:
-        # Keep the expected policy independent of the generator. Only the
-        # all-default combination can omit annotations on the SDK wire.
+        # Explicit effects must survive the actual SDK wire/model round trip.
         short = tool["name"].removeprefix("codex_")
         passive = short in ("status", "options", "list", "get", "events", "history", "requests")
         destructive = short not in ("projects", "fork")
@@ -97,7 +117,9 @@ def check_catalog(response, protocol, profile):
         assert effective_hints(tool.get("annotations")) == {
             "readOnlyHint": passive, "destructiveHint": destructive,
             "openWorldHint": open_world, "idempotentHint": False}, short
-        assert ("annotations" in tool) == (passive or not destructive or not open_world), short
+        assert tool["annotations"]["readOnlyHint"] is passive, short
+        if not passive:
+            assert tool["annotations"]["destructiveHint"] is destructive, short
         schema = tool["inputSchema"]
         assert "request_id" not in schema["properties"]
         Draft202012Validator.check_schema(schema)
@@ -105,8 +127,11 @@ def check_catalog(response, protocol, profile):
         # Validate the schema after the real SDK's wire/model round trip.
         # Every branch, including local references, must still be usable.
         inputs = Draft202012Validator(schema)
-        for selector, choice in ToolProfile(profile).operations[tool["name"]].choices.items():
+        op = ToolProfile(profile).operations[tool["name"]]
+        for selector, choice in op.choices.items():
             inputs.validate(choice.example)
+            for args in rich(op, choice):
+                inputs.validate(args)
             assert not inputs.is_valid(choice.negative), (tool["name"], selector, choice.negative)
         if short == "events":
             for args in ({"event_offset": 1}, {"event_offset": 1, "event_seq": 0}):
@@ -279,6 +304,17 @@ async def check_options(client, project, task_id=None):
         assert not body(await client.call_tool("codex_projects", {}))["projects"]
         assert not body(await client.call_tool("codex_list", {}))["tasks"]
     else:
+        saved = await read("models", task_id=task_id, limit=1)
+        assert saved["data"] == first["data"] and saved["nextCursor"] != first["nextCursor"]
+        link, = saved["next_reads"]
+        assert link["tool"] == "codex_options" and link["unit"] == "cursor"
+        assert link["arguments"] == {"kind": "models", "task_id": task_id, "limit": 1, "cursor": saved["nextCursor"]}
+        end = await read(**link["arguments"])
+        assert end["data"] == last["data"] and end["nextCursor"] is None
+        wrong = await client.call_tool("codex_options", {"kind": "models", "limit": 1, "cursor": saved["nextCursor"]})
+        error = body(wrong, "codex_options", failed=True)["error"]
+        assert error["code"] == "cursor_expired" and error["cursor_kind"] == "models"
+        assert error["resume_cursor"] is None and saved["nextCursor"] not in json.dumps(error)
         skills = await read("skills", task_id=task_id)
         assert not skills["force_reload"] and skills["scope"]["task_id"] == task_id
         assert Path(skills["scope"]["workdir"]) == project

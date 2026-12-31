@@ -14,13 +14,13 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import diagnostics, windows
 from codex_local_mcp.incidents import export_incident, preview, write_export
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
 from codex_local_mcp.results import catalog_bytes
 from codex_local_mcp.retention import backup
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store, SCHEMA_VERSION
 from codex_local_mcp.tools import dispatch
+from tests.history import ToolProfile
 from tests import test_mcp_modern as modern
 from tests import test_diagnostics as doctor
 from tests.helpers import temp_root
@@ -71,8 +71,8 @@ class TaskReviewTest(ServiceHarness):
             "threadId": record["thread_id"], "serverName": "fixture", "mode": "form", "message": "Offline form",
             "requestedSchema": {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}}})
         pending = (await self.request("tasks/get", {"taskId": created["taskId"]}))["result"]
-        self.assertEqual(pending["status"], "input_required")
-        self.assertEqual(pending["inputRequests"], {})
+        self.assertEqual(pending["status"], "working")
+        self.assertNotIn("inputRequests", pending)
         detail = pending["_meta"]["codex-local-mcp/pendingRequests"][0]
         positive = await self.request("tasks/update", {"taskId": created["taskId"], "inputResponses": {
             detail["input_key"]: {"action": "accept", "content": {"answer": "Person's answer"}}}})

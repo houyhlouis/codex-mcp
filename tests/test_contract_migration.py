@@ -3,11 +3,10 @@
 import json
 from collections import Counter
 
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, validate
+from tests.history import ToolProfile, catalog_for, frontend_call
 from tests.contract_clients import MOVED, ProfileHarness, route
 from tests.test_legacy_catalog import FROZEN
 from tests.test_operation_identity import historical_inputs, old_fingerprint, release_selector

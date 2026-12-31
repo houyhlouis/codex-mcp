@@ -42,10 +42,14 @@ def validate(value, schema, path="envelope"):
     from .tools import validate as check
     try:
         check(value, schema, path)
-        if len(canonical(value)) > ENVELOPE_BYTES:
-            raise BridgeError("Decision envelope exceeds the 32 KiB limit", code="invalid_arguments")
+        size = len(canonical(value))
     except BridgeError as exc:
         raise DecisionError(str(exc), code=exc.code) from exc
+    except UnicodeError as exc:
+        raise DecisionError("Decision envelope needs valid Unicode text", code="invalid_arguments") from exc
+    if size > ENVELOPE_BYTES:
+        raise DecisionError(f"Decision envelope uses {size} UTF-8 bytes in compact JSON. Limit is {ENVELOPE_BYTES} bytes.",
+                            code="invalid_arguments", details={"observed_bytes": size, "allowed_bytes": ENVELOPE_BYTES})
 
 
 def identifier(value):
@@ -205,6 +209,8 @@ def record_contract(service, task_id, record, delivery):
 
 
 def task_view(task):
+    # The native provider binds future requests and is private to the broker.
+    task = {k: v for k, v in task.items() if k != "native_model_provider"}
     fields = {}
     if task.get("delegation_contract"):
         fields["delegation_contract"] = state(task["delegation_contract"])

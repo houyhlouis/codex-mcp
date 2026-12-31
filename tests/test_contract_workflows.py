@@ -9,9 +9,9 @@ from pathlib import Path
 from codex_local_mcp import worktrees as git
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS, NATIVE_OBSERVATIONS
 from codex_local_mcp.operation_contracts import OPERATIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, dispatch
+from tests.history import ToolProfile
 from tests.contract_clients import ProfileHarness, route
 from tests.helpers import read_fake_history, thread_wakeups
 from tests.native_wire import wait_for
@@ -41,7 +41,7 @@ class ContractWorkflowsTest(ProfileHarness):
                     yield profile, version
 
     def receipt_for(self, receipt, profile):
-        # Only a pending summary's passive link differs on these task receipts.
+        # Pending summary guidance is rendered for each client after replay.
         if not profile.legacy or not receipt.get("pending_requests"):
             return receipt
         expected = deepcopy(receipt)
@@ -49,6 +49,8 @@ class ContractWorkflowsTest(ProfileHarness):
             rid = request["pending_request_id"]
             self.assertEqual(request["detail_tool"], "codex_requests")
             self.assertEqual(request["detail_arguments"], {"view": "details", "pending_request_id": rid})
+            self.assertEqual(request.pop("response_tool"), "codex_respond")
+            self.assertEqual(request.pop("response_template")["pending_request_id"], rid)
             request.update(detail_tool="codex_review_request",
                            detail_arguments={"mode": "details", "pending_request_id": rid})
         return expected

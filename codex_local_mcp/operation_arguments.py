@@ -6,14 +6,13 @@ An old *outcome* takes precedence over any newly tightened input rule.
 """
 
 from .authority import validate_settings_reviewer
-from .operation_contracts import KEY, LEGACY_PLANS, OPERATIONS, PENDING, SCOPE, TURN
+from .operation_contracts import CORE_OPERATIONS, KEY, OPERATIONS, PENDING, PUBLIC_OPERATIONS, SCOPE, TURN
 from .security import BridgeError
 from .trusted_inputs import validate
 
 
 _FIELDS = {"request_id", *(field for op in OPERATIONS.values() for field in op.properties)}
 _SCHEMAS = {name: op.input_schema() for name, op in OPERATIONS.items()}
-_LEGACY_PLAN_SCHEMA = LEGACY_PLANS.input_schema()
 _LEGACY_DEFAULTS = {"confirm_stopped": False, "user_requested": False}
 
 
@@ -44,7 +43,13 @@ def _identity(op, result):
 
 def _inapplicable(op, selector, key):
     if op.name == "codex_events" and selector == "outcome":
-        return _error("codex_events view=outcome uses cursors; after, event_offset and event_seq must be zero")
+        # A correction can retain the caller's exact scope and opaque tokens
+        # without echoing untrusted task IDs, map keys or cursor contents.
+        return _error("For codex_events view=outcome omit after, event_seq and event_offset, even when zero. "
+                      "Reuse per-task tokens in cursors.",
+                      next_steps=["Retry the same outcome read without after, event_seq or event_offset. "
+                                  "Keep the selection and any returned cursors."],
+                      details={"omit_fields": ["after", "event_seq", "event_offset"]})
     if op.name == "codex_send" and key == "contract":
         return _error("Use contract only with codex_send mode=delegate")
     if op.name == "codex_send" and selector == "steer" and key in TURN:
@@ -113,13 +118,12 @@ def arguments(name, values, *, registry=OPERATIONS):
     if op.identity == PENDING and result.get("mode") == "details":
         result.setdefault("offset", 0)
     allowed, defaults = op.allowed(choice), op.defaults
-    # A host may copy defaults from every property into every branch. Drop
-    # only those literal defaults, never a supplied non-default or a false
-    # confirmation on a mutation. Do this before computing the fingerprint.
+    # Today's schemas publish only applicable defaults. Reject explicit
+    # sibling fields even when equal to a default. The private decoder keeps
+    # historical normalization for old receipt identities.
+    public = registry is PUBLIC_OPERATIONS or registry is CORE_OPERATIONS
     for key in sorted(result.keys() - allowed):
-        # Translated choices must reject fields borrowed from another tool,
-        # even when a caller supplies its literal default (e.g. inbox paging).
-        if not choice.target and result[key] == defaults.get(key, _LEGACY_DEFAULTS.get(key)):
+        if not public and not choice.target and result[key] == defaults.get(key, _LEGACY_DEFAULTS.get(key)):
             del result[key]
         # Only historical send/review fields may reach receipt lookup on
         # an inapplicable branch. A new public sibling has no such receipts.
@@ -204,9 +208,7 @@ def _diagnose(op, selector, choice, values, failure):
         try:
             canonical = plans.validate(values["spec"])
         except plans.PlanError as exc:
-            return _error(str(exc), details={"plan_error": exc.code})
-        if op is LEGACY_PLANS and any("settings" in n for n in canonical["nodes"]):
-            return _error("Plan node settings require --tool-profile full", details={"plan_error": "invalid_plan"})
+            return _error(str(exc), details=exc.details)
         if any(n["action"] != "start" and "node" not in n["target"] for n in canonical["nodes"]):
             return _error("send and review nodes must name an earlier start node as target",
                           details={"plan_error": "invalid_target"})
@@ -223,7 +225,7 @@ def check(op, args):
     selector = op.select(values)
     choice = op.choices[selector]
     try:
-        validate(values, _LEGACY_PLAN_SCHEMA if op is LEGACY_PLANS else _SCHEMAS[op.name])
+        validate(values, _SCHEMAS[op.name])
     except BridgeError as exc:
         raise _diagnose(op, selector, choice, values, exc) from None
     if op.name == "codex_events" and selector == "outcome":

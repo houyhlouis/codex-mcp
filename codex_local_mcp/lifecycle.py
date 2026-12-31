@@ -253,7 +253,27 @@ class Lifecycle:
                 "usage_scope": "cumulative", "evidence_complete": source in ("event", "ack"),
                 "evidence_gaps": ["recovery"] if source == "recovery" else (["missing_turn_started"] if source == "implicit" else [])})
 
-    def complete(self, task_id: str, turn_id: str, status: TerminalStatus, error=None, *, native=None) -> dict:
+    def _finish_turn(self, task_id, turn_id, status, error, native, recovered):
+        if self.store.resources:
+            self.store.resources.complete(task_id, turn_id, native, recovered=recovered)
+        self.store.db.execute("UPDATE turns SET status=?,error=?,revision=revision+1 WHERE task_id=? AND turn_id=?",
+                              (status, json.dumps(error), task_id, turn_id))
+
+    def settle_historical(self, task_id, native):
+        """Close a known non-head row. Never begin a turn or consume the head's reservation."""
+        turn_id, status = native["id"], native["status"]
+        with self.store.transaction():
+            current = self.store.task_head(task_id)
+            turn = self.turn(task_id, turn_id)
+            if (not turn or turn["thread_id"] != current["thread_id"] or current.get("turn_id") == turn_id
+                    or status not in TERMINAL or native_turns.nested(native, native_turns.for_task(self.store, task_id))):
+                raise BridgeError("Historical turn ownership changed during recovery", code="state_conflict")
+            if turn["status"] in TERMINAL:
+                return
+            self._finish_turn(task_id, turn_id, status, redact(native.get("error")), native, True)
+            self.store.evidence.capture(task_id, turn_id, terminal=native, recovered=True)
+
+    def complete(self, task_id: str, turn_id: str, status: TerminalStatus, error=None, *, native=None, recovered=False) -> dict:
         scope = native_turns.for_task(self.store, task_id)
         if native_turns.nested(native, scope):
             return self.store.get("tasks", task_id)
@@ -271,17 +291,13 @@ class Lifecycle:
                 if self.store.resources and native:
                     self.store.resources.complete(task_id, turn_id, native, recovered=True)
                 return task
-            if self.store.resources:
-                self.store.resources.complete(task_id, turn_id, native)
-            self.store.db.execute("UPDATE turns SET status=?,error=?,revision=revision+1 WHERE task_id=? AND turn_id=?",
-                                  (status, json.dumps(error), task_id, turn_id))
-            message = native_turns.final_message(native, turn["thread_id"])
+            self._finish_turn(task_id, turn_id, status, error, native, recovered)
             if task.get("turn_id") != turn_id:
                 # A completion can arrive after the next turn has begun. Its
                 # evidence is still owned by the old turn, never the new head.
                 if not self.store.db.execute("SELECT 1 FROM result_expirations WHERE task_id=? AND turn_id=?",
                                              (task_id, turn_id)).fetchone():
-                    self.store.evidence.capture(task_id, turn_id, terminal_message=message)
+                    self.store.evidence.capture(task_id, turn_id, terminal=native, recovered=recovered)
                 return task
             for claim in self.store.claims(task_id=task_id):
                 if claim["kind"] == "turn" and claim["data"].get("turn_id") == turn_id:
@@ -290,9 +306,7 @@ class Lifecycle:
             if not task.get("archived") and not task.get("deleted"):
                 fields["status"] = "queued" if (task.get("queue_reservation") or {}).get("after_turn_id") == turn_id else status
             task = self._write(task_id, fields)
-            if not message and task.get("projection_turn_id") == turn_id and task.get("summary"):
-                message = {"type": "agentMessage", "text": task["summary"]}
-            self.store.evidence.capture(task_id, turn_id, terminal_message=message)
+            self.store.evidence.capture(task_id, turn_id, terminal=native, recovered=recovered)
             return task
 
     def project(self, task_id: str, turn_id: str | None, fields: dict) -> dict:
@@ -326,7 +340,9 @@ class Lifecycle:
         task = self.store.get("tasks", task_id)
         if task.get("turn_id") != turn_id or task["status"] not in ("running", "waiting") or task.get("turn_status") in TERMINAL:
             return task
-        return self.project(task_id, turn_id, {"active_settings": {**task.get("active_settings", {}), **values,
+        # Only the live grant can supply earlier overrides. A stored projection
+        # may predate a resume even when the native turn id is unchanged.
+        return self.project(task_id, turn_id, {"active_settings": {**values,
             "turn_id": turn_id, "acknowledgement": acknowledgement}})
 
     def wait(self, task_id: str, turn_id: str | None, blocking: bool = True) -> dict:
@@ -371,7 +387,8 @@ class Lifecycle:
             fields["status"] = "needs_resume"
         return self._write(task_id, fields)
 
-    def recover(self, task_id: str, turn: dict | None, active: bool, *, expected_revision: int, adopted: bool = False) -> dict:
+    def recover(self, task_id: str, turn: dict | None, active: bool, *, expected_revision: int, adopted: bool = False,
+                bound=None) -> dict:
         task = self.store.get("tasks", task_id)
         if task["revision"] != expected_revision:
             return task
@@ -379,6 +396,7 @@ class Lifecycle:
         turn = native_turns.root_view(turn, scope)
         with self.store.transaction():
             if turn:
+                proof = bound.turns.get(turn["id"]) if bound else None
                 if task.get("turn_id") != turn["id"] and native_turns.recorded_root(self.store, task, known=(turn["id"],)) == turn["id"]:
                     # Older bridges projected turn.id from a nested start.
                     # Only this task's own journal can prove that alias.
@@ -402,7 +420,8 @@ class Lifecycle:
                 if turn.get("status") in TERMINAL:
                     if task.get("turn_status") not in TERMINAL:
                         self.gap(task_id, "recovery")
-                    task = self.complete(task_id, turn["id"], turn["status"], turn.get("error"), native=turn)
+                    task = self.complete(task_id, turn["id"], turn["status"], turn.get("error"),
+                                         native=proof or turn, recovered=proof is not None)
             # History was read after the resume ACK; its turn facts take
             # precedence over that older thread-activity snapshot.
             running = turn.get("status") == "inProgress" if turn else False
@@ -414,9 +433,9 @@ class Lifecycle:
             if turn:
                 fields["recovered_turn_status"] = turn["status"]
                 fields["turn_status"] = self.turn(task_id, turn["id"])["status"]
-                for item in turn.get("items", []):
-                    if item.get("type") == "agentMessage":
-                        fields["summary"] = item.get("text", "")
+                message = native_turns.final_message(proof or turn, task["thread_id"])
+                if message:
+                    fields["summary"] = message["text"]
             task = self._write(task_id, fields)
             return self.gap(task_id, "recovery")
 

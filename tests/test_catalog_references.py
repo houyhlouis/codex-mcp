@@ -7,15 +7,14 @@ import re
 import unittest
 from unittest.mock import patch
 
-from codex_local_mcp import catalog_routes, processes, projects
+from codex_local_mcp import processes, projects
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
 from codex_local_mcp.operation_contracts import OPERATIONS
 from codex_local_mcp.operations import WorkspaceBusy
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.results import error_envelope
 from codex_local_mcp.security import BridgeError, FULL_PROFILE_RESTART
 from codex_local_mcp.tools import arguments, dispatch, request_summary, validate
+from tests.history import ToolProfile, catalog_for, catalog_routes, instructions_for
 from scripts.routing.protocol import load_arms
 from tests.test_catalog_clarity import calls
 from tests.test_mcp_errors import call

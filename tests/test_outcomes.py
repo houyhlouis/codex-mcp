@@ -127,9 +127,26 @@ class OutcomeTest(ServiceHarness):
             with self.subTest(values=values), self.assertRaises(BridgeError) as error:
                 await self.outcome(**values)
             self.assertEqual(error.exception.code, "cursor_expired")
-        for field in ("after", "event_seq", "event_offset"):
-            with self.assertRaisesRegex(BridgeError, "uses cursors"):
-                await self.outcome(task_id=tasks[0]["id"], **{field: 1})
+        fields = ("after", "event_seq", "event_offset")
+        for field in fields:
+            with self.subTest(field=field):
+                args = {"task_id": tasks[0]["id"], field: 1}
+                with self.assertRaises(BridgeError) as error:
+                    await self.outcome(**args)
+                self.assertEqual(error.exception.code, "invalid_arguments")
+                self.assertIn("omit after, event_seq and event_offset, even when zero", str(error.exception))
+                self.assertIn("Reuse per-task tokens in cursors", str(error.exception))
+                omitted = error.exception.details["omit_fields"]
+                self.assertEqual(omitted, list(fields))
+                retry = {k: v for k, v in args.items() if k not in omitted}
+                page = await self.outcome(**retry, cursors=first["cursors"])
+                self.assertEqual(page["outcomes"], [])
+                self.assertEqual(page["cursors"], first["cursors"])
+                # The direct broker still normalizes old zero defaults. Both
+                # current MCP profiles require callers to omit them entirely.
+                legacy = await self.outcome(**retry, cursors=first["cursors"], **{field: 0})
+                self.assertEqual(legacy["outcomes"], [])
+                self.assertEqual(legacy["cursors"], first["cursors"])
         with self.assertRaisesRegex(BridgeError, "tasks_offset applies only"):
             await self.outcome(task_id=tasks[0]["id"], tasks_offset=1)
 

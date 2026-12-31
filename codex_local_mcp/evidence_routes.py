@@ -85,8 +85,6 @@ def _recovery(report, profile):
 
 
 def result(name, value, profile, args=None):
-    if profile.legacy:
-        return value
     if name == "codex_events":
         if value.get("view") == "outcome":
             return _rows(value, "outcomes", outcome, profile)
@@ -121,7 +119,7 @@ def _wrapped(reply, profile):
 
 
 def protocol(value, profile):
-    if profile.legacy or value.get("resultType") != "complete":
+    if value.get("resultType") != "complete":
         return value
     if value.get("status") == "completed":
         return _field(value, "result", _wrapped, profile)

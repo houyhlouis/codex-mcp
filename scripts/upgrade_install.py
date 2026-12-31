@@ -19,6 +19,8 @@ from scripts import release_check
 REPO = Path(__file__).resolve().parents[1]
 BASE = "620a44e70ed50b1d7b6054f76a51e8fab21f5bc2"
 RELEASE = "55498873463dc6eb97123da183c8c443ac9b612a"
+BRIDGE = "b8c5ae97be146649605d107f898bb7dc01de24ae"
+REVISIONS = {"0.3.0": BASE, "0.4.0": RELEASE, "0.5.0": BRIDGE}
 BUILD_FILES = ("pyproject.toml", "LICENSE", "README.md")
 
 
@@ -31,10 +33,10 @@ def check(condition, message):
         raise CheckFailed(message)
 
 
-def archive_sources(old, *, packaged):
+def archive_sources(old, version):
     # No user-selected revision, network fallback, replacement object or checkout.
-    commit, version = (RELEASE, "0.4.0") if packaged else (BASE, "0.3.0")
-    files = ("server.py", "codex_local_mcp", "tests/fake_codex.py", *(BUILD_FILES if packaged else ()))
+    commit = REVISIONS[version]
+    files = ("server.py", "codex_local_mcp", "tests/fake_codex.py", *(BUILD_FILES if version != "0.3.0" else ()))
     archive = subprocess.run(["git", "--no-replace-objects", "archive", "--format=tar", commit, "--", *files],
         cwd=REPO, timeout=30, capture_output=True,
         env=dict(os.environ, GIT_ALLOW_PROTOCOL="", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1"))
@@ -99,11 +101,11 @@ class Installation:
 
 
 class Installer:
-    def __init__(self, base, release, candidate_wheel):
+    def __init__(self, base, sources, candidate_wheel):
         self.base = base
         self.digests = {}
         self.wheels = {}
-        for root, version in ((release, "0.4.0"), (REPO, __version__)):
+        for version, root in {**sources, __version__: REPO}.items():
             stage = base / ("build-" + version)
             stage.mkdir()
             if root == REPO and candidate_wheel:

@@ -15,17 +15,18 @@ from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import mcp
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.mcp_call import invoke_tool
 from codex_local_mcp.mcp_presentation import review_form
 from codex_local_mcp.operation_contracts import OPERATIONS, effective_hints
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import encoded_size
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from codex_local_mcp.tools import BY_NAME, validate
+from tests.history import ToolProfile
+from tests.history.dispatch import dispatch
+from tests.history.transport import invoke_tool
 from tests.contract_clients import route
 from tests.helpers import ControlledService
 from tests.native_wire import RecordingAppServer, wait_for
-from tests.test_catalog_delivery import listing
+from tests.test_catalog_delivery import field_schema, listing
 from tests.test_service import ServiceHarness
 
 try:
@@ -357,7 +358,7 @@ class AuditWorkflowTest(ServiceHarness):
                 self.assertEqual({k: old[3][k] for k in new[3]}, new[3])
         for _, _, name, _, schema in live:
             if name == "codex_events":
-                cursor = schema["properties"]["tasks_cursor"]
+                cursor = field_schema(schema, "tasks_cursor")
                 self.assertEqual((cursor["type"], cursor["minLength"], cursor["maxLength"]), ("string", 1, 2048))
                 self.assertIn("tasks_next_cursor", cursor["description"])
         self.assertEqual(rejected, {p: expected["cases_per_revision"][p.base] * len(MCP_VERSIONS)

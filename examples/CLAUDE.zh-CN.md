@@ -37,9 +37,9 @@
 - 仅限 `full` 的受支持控制工具包括 `codex_plans`、`codex_worktrees`、`codex_settings`、`codex_fork`、`codex_organize`（`rename`、`archive`、`restore`）、`codex_delete`、`codex_compact`、`codex_revert`、`codex_queue`、`codex_review`、`codex_terminals`、`codex_goal`、`codex_list`（`source: "native"`）和 `codex_import`。在 `core` 上调用隐藏工具前，请先请求明确授权以使用 `--tool-profile full` 重启。
 - 加入队列的消息可能立即执行。编辑或再次添加之前请先检查状态。
 - 只有用户明确要求时，才能设置或更改持久目标（`codex_goal`）。
-- 仅在 `full` 工具集上，用 `codex_list`（`source: "native"`）被动发现原生 CLI 会话，返回值包含 `sessions[].thread_id`。仅在用户确认该会话已在其他地方停止后，再用 `codex_import` 导入。两个 `core` 工具集均不授权原生发现或导入。
+- 仅在 `full` 工具集上，用 `codex_list`（`source: "native"`）被动发现原生 CLI 会话，返回值包含 `sessions[].thread_id`。仅在用户确认该会话已在其他地方停止后，再用 `codex_import` 导入。`core` 工具集不授权原生发现或导入。
 - 继续读取 `codex_history` 时，请原样复用返回的 `items_read`、`read`、`after`、`images[].read` 和 `metadata.next` 参数对象，并在同一 `task_id`、`kind` 和 `turn_id` 范围内将 `nextCursor` 作为 `cursor` 传入直到 `null`。作用域、连接或构建版本变化后，请省略 `cursor` 重新开始。
-- 旧版 `--tool-profile` 选项在整个 `0.5.x` 期间保持支持，保留 `v0.4.0` 工具名、`request_id` 输入和数值扫描偏移（`codex_list` 的 `offset`、`codex_subagents` 配合 `refresh` 的 `offset` 以及全局 `codex_events` 的 `tasks_offset`）。`v0.4-full` 保留 `34` 个工具。`v0.4-core` 保留 `17` 个工具。切勿在标准的 `full` 或 `core` 连接上发送旧版名称或 `request_id`。
+- 版本 `0.6.0` 仅支持 `full`（`29` 个工具）与 `core`（`16` 个工具），并已退役仅适用于 `v0.5.x` 的 `v0.4-full` 和 `v0.4-core` 启动选项及旧版工具拼写。切勿向 `0.6.0` 连接发送旧版名称或 `request_id`。
 
 ## 计划与安全交接
 
@@ -47,7 +47,7 @@
 - 先使用无需操作键的 `action: "validate"` 预览。可选的 `settings` 直接放在 `action: "start"` 节点上（例如 `{"access": "read", "approval_mode": "ask"}`）。
 - 仅在获得明确授权后，才携带新的 `operation_id` 调用 `action: "submit"`，因为 `submit` 可能立即启动付费工作。
 - 定期调用 `action: "inspect"` 查看计划，并按普通任务流程处理各步骤的问题和审批。
-- 当 `inspect` 在实时 `ask_parent` 问题上附加 `handoff_from` 时，请仅将其视为指引。逐个查找所列节点的固定 `result_ref`（`codex_evidence` 的 `view: "result"`，在旧版 `v0.4-full` 上为 `codex_get` 的 `view: "result"`），核验同项目范围后，只将获准摘录填入 `codex_respond` 的 `response.text`。切勿泄露跨项目数据，也不要假定子任务具有 MCP 访问权限。
+- 当 `inspect` 在实时 `ask_parent` 问题上附加 `handoff_from` 时，请仅将其视为指引。逐个查找所列节点的固定 `result_ref`（`codex_evidence` 的 `view: "result"`），核验同项目范围后，只将获准摘录填入 `codex_respond` 的 `response.text`。切勿泄露跨项目数据，也不要假定子任务具有 MCP 访问权限。
 - 遇到 `uncertain` 步骤时先保持等待，并检查 `codex_get`、`codex_history`、`reconciliation`、可能仍在运行的进程以及已知占用记录再决定下一步。绝不能假定步骤已成功，绝不能重放结果不确定的变更操作，也绝不能自动删除不确定的步骤或自动执行 `codex_resume`、取消或中断。执行任何破坏性干预（包括 `codex_delete`）前，必须取得用户的明确指示。
 
 ## 恢复

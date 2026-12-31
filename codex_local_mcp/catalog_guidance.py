@@ -1,48 +1,132 @@
 """Decision guidance for the operation registry, independent of wire versions."""
 
-from . import decisions
+from . import decisions, plans
 from .catalog_routes import ToolNames, available
 
 
-# Resolve sibling names when building the effective profile. The schemas carry
-# numeric constraints and selector rules. Examples and workflows travel with
-# server instructions instead of being repeated on this one-frame surface.
+# A selective client can see just these summaries. Keep the action, decisive
+# prerequisite, consequence and nearest alternative together at that point.
 _DESCRIPTIONS = {
-    "status": "Broker health, sign-in, version, inbox or account limits. Task/family usage via {get}.",
-    "projects": "List/register directories for {start}. No key.",
-    "options": "Models, efforts and tiers. Access varies. Enabled project skills for {start}/{send}. Task input, collaboration and permissions. Children via {subagents}.",
-    "start": "New persistent chat (default write). Continue via {send}.",
-    "list": "Bridge tasks, newest first. Inspect via {get}.",
-    "get": "Task state, usage and claims. Poll {events}. Output via {evidence}.",
-    "events": "Wait or replay. Finish fragments then set after=cursor.",
-    "send": "Continue, steer or ask parent to delegate. Check {subagents}. Answer via {respond}.",
-    "resume": "Reconnect, reconcile intent and claims without replay. Check {history}.",
-    "interrupt": "Request active turn stop. Verify via {events}.",
-    "history": "Read saved native turns/items. Live via {events}.",
-    "requests": "List pending IDs and kinds or read a proposal without prompting. Ask via {prompt_human}.",
-    "respond": "Answer approvals/user_input via human or relay. Denials exempt.",
-    "prompt_human": "Ask a human to review a request. It stays pending without forms. Read via {requests}.",
-    "subagents": "Find children (refresh=true or cached refresh=false). Follow cursor=nextCursor until null. For can_accept_direct_input=false use {send} mode=delegate on parent.",
-    "evidence": "Read turn results, captured artifacts or current Codex diff and reported files. No Git audit. Results check budget.",
-    "plans": "Submitting a graph may start work immediately. Cancel blocks new steps and requests interrupts. One chat via {queue}.",
-    "worktrees": "Git checkouts. Inspect may register/reconcile. Others need worktrees=true. Handoff saves patch. Cleanup removes checkout.",
-    "settings": "Task settings. Pending approvals keep reviewer.",
-    "fork": "Copy idle chat without work or goal.",
-    "organize": "Rename a chat, archive or restore an idle family. Keeps history and IDs. Copy via {fork}. Permanent removal via {delete}.",
-    "delete": "Permanently delete idle family. Audit stays. Hide via {organize} action=archive.",
-    "compact": "Compact idle history. May use quota. Poll {events}.",
-    "revert": "Remove logical root turn and all later history. Idle family only. Files and audit stay. Preserve via {fork}.",
-    "queue": "Schedule prompts. Add may run now. Steer via {send}.",
-    "review": "Run code review turn on idle task. Poll {events}. Approvals via {prompt_human}.",
-    "terminals": "List/stop background processes.",
-    "goal": "Active goals can continue work and use quota. Family caps via {settings}.",
-    "import": "Take ownership of a stopped native root from {list}. May resume it. Returns a bridge task id.",
+    "settings": (
+        "Read task settings (get), change an active turn by ID (current) or save defaults (next). "
+        "Root budgets apply immediately even on next. Pending approvals keep their reviewer."
+    ),
+    "events": (
+        "Wait up to 25s for completion or blockers (view=outcome, reuse per-task tokens). Children by default. "
+        "For journal replay, finish fragments before after=cursor. Check fragment_complete."
+    ),
+    "goal": (
+        "Get a task's persistent objective. Set, pause or clear only on explicit user request. "
+        "Active goals may start more work and spend quota. Family caps via {settings}."
+    ),
+    "options": (
+        "List models (efforts, tiers), enabled skills or capabilities "
+        "(task input, collaboration, permissions). No access guarantee."
+    ),
+    "terminals": (
+        "List a task's background processes. Terminate one process_id or clean all on explicit request. "
+        "File changes stay. Stop turns via {interrupt}."
+    ),
+    "resume": (
+        "Reconnect an owned task after restart. Check host for surviving OS processes first. "
+        "Reconciles turns and claims without replay. New work via {send}."
+    ),
+    "get": (
+        "Inspect task state, usage and claims (default/compact), recovery (reconciliation) or receipts "
+        "(permissions). Wait via {events}. Output via {evidence}."
+    ),
+    "send": (
+        "Prompt a task. Use follow_up when idle, steer by active turn ID. "
+        "Delegate asks the parent (turn ID if active) without targeting or promising a child. "
+        "All may spend quota and write if allowed. Check {subagents}."
+    ),
+    "worktrees": (
+        "Plan a Git worktree, create by plan_id. Inspect may register or reconcile. Handoff saves a patch. "
+        "Dirty or ignored files block cleanup. Cleanup removes checkout and branch by default, no prompt. No merge/push."
+    ),
+    "compact": (
+        "Summarize an idle chat's context to free space. May use quota. No undo. "
+        "Poll {events}. To trim history use {revert}."
+    ),
+    "plans": (
+        "Validate dependencies without saving or running. Submit may start paid work now. "
+        "List plans, inspect by ID or cancel to block new steps and request interrupts. One chat via {queue}."
+    ),
+    "projects": (
+        "List registered projects. Select registers existing folders. Create can make one. "
+        "No operation_id. {start} uses project_id."
+    ),
+    "respond": (
+        "Answer pending_request_id. Use response.text for ask_parent. Approvals/user_input need a human "
+        "({prompt_human}) or enabled relay. Agent may deny approvals. File approvals need a reviewed hash. Check receipt."
+    ),
+    "queue": (
+        "List queued prompts by chat. Update, delete or start by ID, or reorder. "
+        "Add may run now and spend quota. No hold option. Steer via {send}."
+    ),
+    "fork": (
+        "Copy chat history to a new task in the same project. "
+        "Requires an idle family. No work or copied goal. Rename via {organize}."
+    ),
+    "evidence": (
+        "Read turn output (pin result_id), artifact bytes or current Codex diff and file list. No Git audit. "
+        "Result reads may stop tasks at soft budget caps. Check gaps. State via {get}."
+    ),
+    "import": (
+        "Take ownership of a native root from {list} in its project after all clients stop. "
+        "May reopen with write access. Returns a bridge task ID. For owned tasks use {resume}."
+    ),
+    "interrupt": (
+        "Request a stop for the active turn ID from {get}. Verify via {events} "
+        "after acknowledgement. File changes stay."
+    ),
+    "requests": (
+        "List pending IDs and kinds or read proposal details without prompting. "
+        "Page inbox by cursor and details by character. Ask via {prompt_human}."
+    ),
+    "start": (
+        "Start a new persistent chat with one project, prompt and fresh operation_id. "
+        "Uses quota. Can write by default. Poll the task ID via {events}. Continue via {send}."
+    ),
+    "subagents": (
+        "List cached descendants with refresh=false. Default refresh=true may adopt/resume. "
+        "Set cursor=nextCursor until null. If can_accept_direct_input=false use {send} mode=delegate on parent."
+    ),
+    "status": (
+        "Check broker version, sign-in and inbox (health) or account limits (limits). "
+        "Task/family usage via {get}."
+    ),
+    "delete": (
+        "Permanently delete an idle chat and its descendants with owner confirmation. Audit stays. "
+        "Hide via {organize} action=archive."
+    ),
+    "history": (
+        "Read saved native history. Use turns for IDs and items for messages or commands by turn. "
+        "Follow scoped read links. Live via {events}."
+    ),
+    "list": "Find bridge tasks newest first. Pass tasks[].id to {get}. Follow next_cursor.",
+    "prompt_human": (
+        "Ask a human to review a pending request. Submission sends the decision. "
+        "Missing, dismissed or expired forms leave it pending. Read via {requests}."
+    ),
+    "review": (
+        "Run a code review on an idle task using quota. Poll {events}. Read findings by turn via {evidence}. "
+        "Approvals via {prompt_human}."
+    ),
+    "revert": (
+        "Remove a logical turn and all later chat history. Confirm on an idle family using {history} logical_turn_id. "
+        "Files and audit stay. Copy first via {fork}."
+    ),
+    "organize": (
+        "Rename a chat, archive or restore an idle family. Keeps history and IDs. "
+        "Copy via {fork}. Permanent removal via {delete}."
+    ),
 }
 
 _SIBLINGS = {
-    "send": ("queue", " Later via {queue}.", " Queueing needs full profile."),
+    "send": ("queue", " Queue via {queue}.", " Queueing needs full profile."),
     "prompt_human": ("review", " Code review via {review}.", " Code review needs full profile."),
-    "list": ("import", " Find native project sessions without registering. Take ownership via {import}.",
+    "list": ("import", " Find one project's roots (source=native) without registering. Adopt via {import}.",
              " Native discovery needs full profile."),
 }
 
@@ -57,21 +141,21 @@ def describe(name, profile="full"):
 
 
 _COMMON = {
-    "response.decision": "Approval or ask_parent. No authority",
-    "task_ids[]": "{list} task id",
+    "response.decision": "Approval choice or ask_parent guidance",
+    "task_ids[]": "{list} id",
     "task_id": "{list} id",
-    "operation_id": "New or exact retry",
-    "pending_request_id": "Open {requests} id",
+    "operation_id": "Fresh. Check before exact retry",
+    "pending_request_id": "{requests} live ID",
     "project_id": "{projects} id",
     "workdir": "Absolute project dir",
     "requests_cursor": "pending_requests_next_cursor",
-    "requests_limit": "Inbox/page",
+    "requests_limit": "Inbox rows/page",
     "model": "{options} model id",
     "effort": "Reasoning level",
     "access": "Project sandbox",
-    "approval_mode": "ask human or approve_for_me native",
+    "approval_mode": "ask human, approve_for_me native",
     "collaboration_mode": "Plan first",
-    "service_tier": "Model priority",
+    "service_tier": "Model tier or default",
     "images": "Project-relative PNG/JPEG/WebP/GIF",
     "context_files": "Project-relative UTF-8 paths",
     "skills": "Exact {options} enabled_skills names",
@@ -81,57 +165,59 @@ _COMMON = {
 }
 
 _FIELDS = {
-    "status": dict(view="Only health pages the inbox. No billing changes"),
-    "projects": dict(action="select registers, create also makes directory", path="Absolute target", offset="Skip projects", limit="Projects/page"),
-    "plans": dict(action="validate checks conflicts without running or saving", plan_id="From submit/list",
-                  operation_id="submit/cancel only. New or exact retry",
+    "status": dict(view="Inbox only on health"),
+    "projects": dict(action="select/create persist", path="Absolute target",
+                     offset="Skip projects", limit="Projects/page"),
+    "plans": dict(action="validate previews conflicts", plan_id="From submit/list",
                   offset="Skip plans", limit="Plans/page",
-                  spec="after for dependencies. Serialize shared paths. Only start takes settings. "
-                       "start/send need a nonempty prompt. send/review target start ancestor"),
-    "worktrees": dict(action="Repeat plan to create", repo="Absolute Git root", name="Branch/folder",
-                      project_id="Cleanup or replace repo/path", base="Local starting ref", plan_id="From plan for create",
+                  spec=f"{plans.SPEC_BYTES} UTF-8 bytes with defaults, compact JSON"),
+    "worktrees": dict(action="All except inspect need worktrees=true", repo="Absolute Git root", name="Branch/folder",
+                      project_id="Cleanup or replace repo/path", base="Local ref", plan_id="Repeat plan to create",
                       path="Absolute checkout", task_id="Finished task id", keep_branch="Preserve on cleanup",
                       offset="Skip tasks/claims", limit="Tasks/claims/page"),
-    "options": dict(kind="Skills need one task_id, project_id or workdir", cursor="Model nextCursor",
-                    limit="Models/page", task_id="Required for capabilities",
-                    force_reload="Refresh the project's skills"),
+    "options": dict(kind="Skills need one task_id, project_id or workdir", cursor="Scoped nextCursor",
+                    limit="Models/page", task_id="{list} id for skills or models (saved provider). Required for capabilities.",
+                    force_reload="Refresh skills"),
     "start": dict(prompt="First instruction"),
-    "list": dict(source="Bridge tasks or native threads", view="Bridge detail/summary",
-                 archived="Native archived only", cursor="Same scope next_cursor", limit="Rows/page"),
-    "get": dict(view="Compact summary, recovery or permission receipts",
+    "list": dict(source="Bridge tasks or native roots", view="Bridge default or compact summary",
+                 archived="Native archives", cursor="Same scope next_cursor", limit="Rows/page"),
+    "get": dict(view="Compact skips details",
                 subagents_offset="subagents_next_offset", subagents_limit="Children/page",
                 claims_offset="workspace_claims_next_offset", claims_limit="Claims/page",
                 offset="receipts_next_offset", limit="Receipts/page"),
-    "evidence": dict(view="Latest diff, turn result, artifact bytes",
-                     turn_id="Result turn, default current", result_id="Pin revision across pages",
+    "evidence": dict(view="Result records, artifact bytes or latest diff",
+                     turn_id="{get} turn_id, latest unless pinned", result_id="Pin revision across pages",
                      artifact_id="From result.artifacts", offset="Next record or byte",
-                     limit="Result records or artifact bytes"),
-    "events": dict(view="Journal, headers or outcome", task_id="Omit for all", task_ids="Bridge id batch",
-                   after="Journal cursor", wait_seconds="Long poll seconds", include_descendants="Track children",
-                   event_seq="Keep fragment sequence", event_offset="next_event_offset",
-                   cursors="Reuse outcome tokens per task", tasks_cursor="Global tasks_next_cursor",
+                     limit="Default 50 records or 65536 bytes"),
+    "events": dict(view="compact for headers. For outcome omit after, event_seq and event_offset",
+                   task_id="{list} id or omit for all", task_ids="Outcome batch",
+                   after="Last journal seq", wait_seconds="Long poll seconds", include_descendants="Include children",
+                   event_seq="Keep fragment sequence", event_offset="next_event_offset chars",
+                   cursors="Outcome tokens by task", tasks_cursor="Global tasks_next_cursor",
                    limit="Events or outcomes/page"),
-    "send": dict(prompt="Next instruction", mode="follow_up idle, steer active, delegate starts or steers",
-                 expected_turn_id="If active, {get} turn_id",
-                 contract="Delegate guidance only, no authority. "
-                          f"Optional expiry in ttl_seconds ({decisions.TTL_MIN}–{decisions.TTL_MAX} seconds)"),
-    "history": dict(kind="Turns for IDs and items_read", turn_id="Native id for items only",
+    "send": dict(prompt="New instruction", mode="Only follow_up takes model overrides",
+                 expected_turn_id="Active {get} turn_id, even for delegate",
+                 contract=f"Guidance only. No grants. {decisions.ENVELOPE_BYTES} UTF-8 bytes, compact JSON"),
+    "history": dict(kind="Turns give items_read", turn_id="Native id for items",
                     cursor="Scoped nextCursor", limit="Turns or items/page"),
-    "requests": dict(view="Inbox or passive details", task_id="Family or omit for all", cursor="Inbox next_cursor",
-                     offset="Character next_offset", limit="Requests or detail characters/page"),
-    "respond": dict(proposal_hash="Reviewed file hash. Human if redacted", response="ask_parent uses text"),
-    "settings": dict(scope="Read, change this turn or set defaults", budget="Root family caps now. {{}} clears"),
-    "subagents": dict(task_id="{list} parent", cursor="Same scope nextCursor", limit="Children/page",
-                      refresh="May adopt/resume", archived="Archived only"),
+    "requests": dict(view="Inbox or proposal", task_id="{list} family or omit for all", cursor="Inbox next_cursor",
+                     offset="Character next_offset", limit="Default 50 rows or 65536 chars"),
+    "respond": dict(proposal_hash="Reviewed file proposal hash. Human if redacted",
+                    response="Follow response_template for kind"),
+    "settings": dict(scope="current/next require changes",
+                     access="next only, idle family", budget="Replace root family caps now. {{}} clears. Soft stops may overshoot"),
+    "subagents": dict(task_id="{list} parent id", cursor="Same scope nextCursor", limit="Children/page",
+                      refresh="Discover children", archived="Archived only"),
     "fork": dict(last_turn_id="Through {history} id"),
     "organize": dict(action="Archive hides, restore shows", name="Display name for rename only"),
-    "delete": dict(confirm_thread_id="Exact {get} thread_id"),
-    "revert": dict(before_turn_id="{history} logical_turn_id inclusive", confirm_history_only="Confirm history removal"),
-    "queue": dict(action="Attach on add/update", prompt="New or replacement", cursor="Queue nextCursor",
-                  limit="Prompts/page", queued_id="Listed id, optional for start", ordered_ids="Listed IDs in new order"),
+    "delete": dict(confirm_thread_id="Exact {get} thread_id. Task id only if verified never started"),
+    "revert": dict(before_turn_id="{history} logical_turn_id inclusive", confirm_history_only="Confirm removal"),
+    "queue": dict(action="Attachments on add/update", prompt="Add or replace", cursor="Queue nextCursor",
+                  limit="Prompts/page", queued_id="Listed ID. Start defaults to head", ordered_ids="Listed IDs in new order"),
     "review": dict(target="Changes to inspect", branch="Comparison base", commit="Revision SHA", instructions="Custom focus"),
-    "terminals": dict(action="terminate one, clean all", process_id="Listed process", cursor="Process nextCursor", limit="Processes/page"),
-    "goal": dict(action="get reads, clear removes", user_requested="Explicit human request",
+    "terminals": dict(action="terminate one, clean all", process_id="From task process list",
+                      cursor="Process nextCursor", limit="Processes/page"),
+    "goal": dict(action="set changes at least one field", user_requested="Explicit human request",
                  objective="Desired outcome", status="Pause or resume", token_budget="Native goal tokens"),
     "import": dict(thread_id="sessions[].thread_id", access="Match prior or default write",
                    approval_mode="Match reviewer or inherit", archived="Archived only",
@@ -139,9 +225,19 @@ _FIELDS = {
 }
 
 
-def parameter(name, field, profile="full"):
+def parameter(name, field, profile="full", *, branch_defaults=None):
     if name == "codex_list" and field == "source" and not available("codex_import", profile):
         return "Bridge tasks"
     specific = _FIELDS.get(name.removeprefix("codex_"), {})
     guidance = specific[field] if field in specific else _COMMON[field]
+    if branch_defaults is None:
+        from .profiles import ToolProfile
+        branch_defaults = ToolProfile(profile).operations[name].branch_defaults
+    if field in branch_defaults:
+        default = branch_defaults[field]
+        rendered = str(default).lower() if isinstance(default, bool) else str(default)
+        if field.endswith("limit"):
+            guidance = f"Default {rendered} {guidance.lower().removesuffix('/page')}"
+        elif default != "default":
+            guidance += f", default {rendered}"
     return guidance.format_map(ToolNames(profile))

@@ -15,7 +15,8 @@ SPEC_BYTES = 65536
 PROMPT_BYTES = 16384
 HANDOFF_BYTES = 2048
 NODE_LIMIT = 16
-SETTING_VALUE = {"type": "string", "minLength": 1, "maxLength": 128,
+# A required non-whitespace character already rules out the empty string.
+SETTING_VALUE = {"type": "string", "maxLength": 128,
                  "pattern": r"^(?![\s\S]*[\x00-\x1f\x7f-\x9f])\s*\S"}
 START_SETTINGS = {"type": "object", "additionalProperties": False, "minProperties": 1,
     "properties": {
@@ -33,28 +34,70 @@ CODES = frozenset(("invalid_plan", "cycle", "unknown_dependency", "duplicate_id"
 
 
 class PlanError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, **details):
         if code not in CODES:
             raise ValueError("Unknown plan error code")
         self.code, self.message = code, message
+        self.details = {"plan_error": code, **details}
         super().__init__(message)
 
 
+def _utf8(text):
+    # An escaped string can itself be larger than the graph limit.
+    for start in range(0, len(text), SPEC_BYTES):
+        yield text[start:start + SPEC_BYTES].encode("utf-8")
+
+
+def _prompt_limit(node_id, prompt):
+    size = sum(map(len, _utf8(prompt)))
+    if size > PROMPT_BYTES:
+        raise PlanError("too_large", f"Node {node_id} prompt uses {size} UTF-8 bytes. Limit is {PROMPT_BYTES} bytes.",
+                        node_id=node_id, observed_bytes=size, allowed_bytes=PROMPT_BYTES)
+
+
+def _encoded(value):
+    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    for chunk in encoder.iterencode(value):
+        yield from _utf8(chunk)
+
+
+def _oversize(value, size):
+    message = f"Plan uses {size} UTF-8 bytes in compact JSON. Limit is {SPEC_BYTES} bytes."
+    details = {"observed_bytes": size, "allowed_bytes": SPEC_BYTES}
+    nodes = value.get("nodes") if isinstance(value, dict) else None
+    if isinstance(nodes, list) and len(nodes) <= NODE_LIMIT:
+        # Report a single overlong prompt first, even on an oversized graph.
+        for node in nodes:
+            if isinstance(node, dict) and _identifier(node.get("id")) and isinstance(node.get("prompt"), str):
+                _prompt_limit(node["id"], node["prompt"])
+        # Otherwise identify where the aggregate crossed the limit, holding
+        # graph metadata fixed. Count each separating comma exactly once.
+        remaining = size
+        for index in reversed(range(len(nodes))):
+            node = nodes[index]
+            remaining -= sum(map(len, _encoded(node))) + int(index > 0)
+            if remaining <= SPEC_BYTES:
+                if isinstance(node, dict) and _identifier(node.get("id")):
+                    details["node_id"] = node["id"]
+                    message += f" Node {node['id']} crosses the total limit."
+                break
+    return PlanError("too_large", message, **details)
+
+
 def _json(value):
-    chunks, size = [], 0
+    # Count the actual compact JSON including escaping. Keep at most one
+    # plan's worth of bytes, even when measuring a rejected request.
+    data, size = bytearray(), 0
     try:
-        encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        for chunk in encoder.iterencode(value):
-            if len(chunk) > SPEC_BYTES:
-                raise PlanError("too_large", "Plan exceeds 65536 UTF-8 bytes.")
-            data = chunk.encode("utf-8")
-            size += len(data)
-            if size > SPEC_BYTES:
-                raise PlanError("too_large", "Plan exceeds 65536 UTF-8 bytes.")
-            chunks.append(data)
+        for chunk in _encoded(value):
+            size += len(chunk)
+            if size <= SPEC_BYTES:
+                data.extend(chunk)
+        if size > SPEC_BYTES:
+            raise _oversize(value, size)
     except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
         raise PlanError("invalid_plan", "Plan must contain only JSON values and valid Unicode text.") from exc
-    return b"".join(chunks)
+    return bytes(data)
 
 
 def _identifier(value):
@@ -147,8 +190,7 @@ def validate(spec, *, stored=False) -> dict:
             raise PlanError("invalid_plan", f"Node {node_id} needs a prompt string.")
         if not stored and not prompt and action != "review":
             raise PlanError("invalid_plan", f"Node {node_id} needs a nonempty prompt.")
-        if len(prompt.encode("utf-8")) > PROMPT_BYTES:
-            raise PlanError("too_large", f"Node {node_id} prompt exceeds 16384 UTF-8 bytes.")
+        _prompt_limit(node_id, prompt)
         after = value.get("after", [])
         if not isinstance(after, list) or any(not _identifier(parent) for parent in after):
             raise PlanError("invalid_plan", f"Node {node_id} after must be a list of node ids.")

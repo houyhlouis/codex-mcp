@@ -14,6 +14,39 @@ from scripts import check_upgrade as upgrade
 
 
 class UpgradeCheckTest(unittest.TestCase):
+    def test_verified_backup_rejects_missing_private_files_or_uncheckpointed_writes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        db, history = root / "state.sqlite3", root / "fake-history.json"
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("PRAGMA user_version=11; CREATE TABLE schema_migrations(version INTEGER);")
+        db.chmod(0o600)
+        with self.assertRaisesRegex(upgrade.CheckFailed, "backup entry"):
+            upgrade.verified_backup(root)
+        history.write_bytes(b"{}")
+        if os.name != "nt":
+            history.chmod(0o644)
+            with self.assertRaisesRegex(upgrade.CheckFailed, "not private"):
+                upgrade.verified_backup(root)
+        history.chmod(0o600)
+        self.assertEqual(upgrade.verified_backup(root), upgrade.digest(root))
+        (root / "state.sqlite3-wal").write_bytes(b"not checkpointed")
+        with self.assertRaisesRegex(upgrade.CheckFailed, "WAL"):
+            upgrade.verified_backup(root)
+
+    def test_rehearsal_requires_provider_for_both_owners_and_no_fallback(self):
+        resumed = {"modelProvider": "test"}
+        fresh = {**resumed, "allowProviderModelFallback": False}
+        for left, right in ((resumed, fresh), ({}, fresh), ({"modelProvider": "other"}, fresh),
+                            (resumed, {"allowProviderModelFallback": False}), (resumed, resumed),
+                            (resumed, {**fresh, "allowProviderModelFallback": True})):
+            with self.subTest(resumed=left, fresh=right):
+                threads = {"old": {"options": left}, "new": {"options": right}}
+                if left == resumed and right == fresh:
+                    upgrade.check_providers(threads, "old", "new")
+                else:
+                    with self.assertRaisesRegex(upgrade.CheckFailed, "provider"):
+                        upgrade.check_providers(threads, "old", "new")
+
     def test_completed_handle_keeps_the_first_terminal_evidence_after_another_turn(self):
         binding = {"id": "T", "thread_id": "H", "turn_id": "first", "operation_id": "start"}
         old = {"structuredContent": {**binding, "status": "running"}}
@@ -90,14 +123,16 @@ class UpgradeCheckTest(unittest.TestCase):
 
 
 class UpgradeAsyncTest(unittest.IsolatedAsyncioTestCase):
-    async def test_historical_report_separates_candidate_compatibility_profiles(self):
+    async def test_historical_report_separates_bridge_and_candidate_profiles(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with (patch.object(upgrade, "snapshot"), patch.object(upgrade, "prepare", return_value={"turns": []}),
               patch.object(upgrade, "check_reopen"), patch.object(upgrade, "verify_receipts"),
-              patch.object(upgrade, "layout"), patch.object(upgrade, "digest", return_value={})):
+              patch.object(upgrade, "layout"), patch.object(upgrade, "digest", return_value={}),
+              patch.object(upgrade, "verified_backup", return_value={})):
             report = await upgrade.exercise(base)
         self.assertEqual(report["profiles"], ["full", "core"])
-        self.assertEqual(report["candidate_profiles"], ["v0.4-full", "v0.4-core"])
+        self.assertEqual(report["bridge_profiles"], ["v0.4-full", "v0.4-core"])
+        self.assertEqual(report["candidate_profiles"], ["full", "core"])
 
     async def test_history_and_journal_fail_on_skipped_or_repeated_records(self):
         data = {"history_id": "task", "turns": list(range(9)), "cursor": "old-native-cursor",

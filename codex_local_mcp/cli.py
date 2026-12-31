@@ -5,6 +5,7 @@ import os
 import sys
 
 from . import __version__, catalog_routes, forms
+from .authority import destination_notice
 from .broker import ensure_broker, rpc, run_broker, stop_broker
 from .config import load_config
 from .mcp import MCP, fetch_review_request
@@ -19,6 +20,8 @@ async def review(config, request_id):
     request = await fetch_review_request(config, request_id, exchange=rpc)
     schema, convert = review_schema(request)
     print(json.dumps(request, indent=2, ensure_ascii=False))
+    if notice := destination_notice(request):
+        print(notice)
     content = {}
     if request["kind"] == "user_input":
         for question in request["params"]["questions"]:
@@ -121,7 +124,7 @@ async def execute(args):
         return report["exit_code"]
     config = load_config(args.config, legacy_stop=args.command == "stop", defer_binary=args.command == "serve")
     if args.command == "serve":
-        await MCP(config, args.tool_profile).run()
+        await MCP(config, args.tool_profile, task_mode=getattr(args, "task_mode", "auto")).run()
         return
     if args.command == "broker":
         await run_broker(config)
@@ -162,8 +165,7 @@ def main():
 
     def add_tool_profile(cmd):
         cmd.add_argument("--tool-profile", choices=tuple(ToolProfile), default=ToolProfile.FULL,
-                         help="Frontend tools and argument names (default full). Choose v0.4-full or "
-                              "v0.4-core for clients using the older tool list and request_id aliases.")
+                         help="Frontend tool catalog (default full). Use core for the smaller set.")
 
     commands = {
         "serve": "Run the MCP stdio server (this is what MCP clients launch)",
@@ -176,6 +178,9 @@ def main():
         cmd = sub.add_parser(name, help=text, description=text)
         if name == "serve":
             add_tool_profile(cmd)
+            cmd.add_argument("--task-mode", choices=("auto", "acknowledgment"), default="auto",
+                             help="Use MCP Tasks when supported (auto), or return the bridge task ID at admission "
+                                  "so the caller can answer parent questions (acknowledgment).")
     cmd = sub.add_parser("call", help="Call an allowlisted tool for diagnosis")
     add_tool_profile(cmd)
     cmd.add_argument("tool")

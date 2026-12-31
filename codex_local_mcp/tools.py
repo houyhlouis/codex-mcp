@@ -2,9 +2,9 @@
 
 import hashlib
 
-from . import catalog_guidance, catalog_routes, forms
+from . import approval_routes, catalog_guidance, catalog_routes, forms
 from .operation_arguments import arguments, check, legacy_operation_arguments
-from .operation_contracts import LEGACY_PLANS, OPERATIONS, PUBLIC_OPERATIONS, PENDING, compact_schema, integer, string
+from .operation_contracts import OPERATIONS, PUBLIC_OPERATIONS, PENDING, REVIEW_OPERATION, compact_schema, integer, string
 from .profiles import ToolProfile
 from .result_contracts import (output_schema, object_schema, TEXT, FLAG, NUMBER, OBJECT, ARRAY,
                                NULLABLE_TEXT, NULLABLE_NUMBER, TASK_RESULT, ERROR_RESULT, SUCCESS_SCHEMAS)
@@ -27,13 +27,17 @@ def request_summary(request):
             "proposal_revision", "proposal_hash", "status", "created_at", "revision", "content_redacted", "redaction_count",
             "person_review_required", "review_warning", "permission_summary", "decision_summary")
     summary = dict(request) if small else {k: request.get(k) for k in keys}
+    if not small and approval_routes.unverified_scope(request) and not approval_routes.unverified_scope(summary):
+        # The complete permission_view may be too large for the inbox. Keep
+        # its failed scope check even if an earlier summary said verified.
+        summary["scope_verified"] = False
     params = json_text(request.get("params", {}))
     summary.update(content_bytes=len(text.encode("utf-8")),
         proposal_bytes=len(json_text(request.get("params", {}).get("proposedChanges", [])).encode("utf-8")),
         preview=params[:512], preview_truncated=len(params) > 512,
         # Stored summaries retain the original operation. Only the frontend
         # chooses the public name and the explicit, passive detail arguments.
-        details_truncated=not small, detail_tool="codex_review_request")
+        details_truncated=not small, detail_tool=REVIEW_OPERATION)
     if request.get("id"):
         summary.update(pending_request_id=request["id"], request_id_kind="pending_request")
     return summary
@@ -65,20 +69,23 @@ def request_detail(request, offset=None, limit=DETAIL_CHARS):
 def _descriptor(op, profile):
     name = op.name
     schema = compact_schema(op)
+    # Determine the scope of defaults once for all labels in this descriptor.
+    defaults = op.branch_defaults
+
+    def guidance(field):
+        return catalog_guidance.parameter(name, field, profile, branch_defaults=defaults)
+
     props = schema["properties"]
     for key, prop in props.items():
-        guidance = catalog_guidance.parameter(name, key, profile)
-        if guidance:
-            props[key] = {**prop, "description": guidance}
+        if text := guidance(key):
+            props[key] = {**prop, "description": text}
     if name == "codex_respond":
-        props["response"]["properties"]["decision"]["description"] = catalog_guidance.parameter(
-            name, "response.decision", profile)
+        props["response"]["properties"]["decision"]["description"] = guidance("response.decision")
     if name == "codex_events":
-        props["task_ids"]["items"] = {**props["task_ids"]["items"],
-            "description": catalog_guidance.parameter(name, "task_ids[]", profile)}
-    hints = op.annotations()
+        props["task_ids"]["items"] = {**props["task_ids"]["items"], "description": guidance("task_ids[]")}
     return {"name": name, "description": catalog_guidance.describe(name, profile),
-            "inputSchema": schema, **({"annotations": hints} if hints else {}), "outputSchema": output_schema(name, profile=profile)}
+            "inputSchema": schema, "annotations": op.annotations(),
+            "outputSchema": output_schema(name, profile=profile)}
 
 
 TOOLS = [_descriptor(op, "full") for op in PUBLIC_OPERATIONS.values()]
@@ -88,9 +95,6 @@ SELECTORS = {op.name: op for op in PUBLIC_OPERATIONS.values() if op.field}
 
 def tool_catalog(version, profile="full"):
     profile = ToolProfile(profile)
-    if profile.legacy:
-        from . import legacy_catalog
-        return legacy_catalog.tool_catalog(version, profile)
     tools = TOOLS if profile == "full" else [
         _descriptor(op, profile) for op in profile.operations.values() if profile in op.profiles]
     if version < "2025-06-18":
@@ -131,15 +135,22 @@ def tool_failure(exc, name, args):
     return failure
 
 
-def _option_result(name, result):
-    """Never shorten a selectable value or drop a row behind a native cursor."""
-    def fits(value):
-        # Both current profiles add a discriminator. The v0.4 replies omit
-        # it and the additional skill scope metadata.
-        return result_size(catalog_routes.present_result(name, value, ToolProfile.FULL)) <= RESULT_BUDGET
+OPTION_OPERATIONS = frozenset({"codex_models", "codex_skills", "codex_capabilities"})
 
-    if fits(result):
-        return result
+
+def _option_result(name, result, args):
+    def render(value):
+        shown = catalog_routes.present_result(name, value, ToolProfile.FULL, args)
+        return value if result_size(shown) <= RESULT_BUDGET else None
+
+    return render_options(name, result, render)
+
+
+def render_options(name, result, render):
+    """Render returns None on overflow. Never shorten a selection or drop a row behind a cursor."""
+    complete = render(result)
+    if complete is not None:
+        return complete
     omitted = []
 
     def brief(row, path):
@@ -161,16 +172,14 @@ def _option_result(name, result):
     if omitted:
         short = {**result, "data": data, "truncated": True, "truncated_fields": omitted[:100],
                  "truncated_fields_more": len(omitted) > 100, "original_bytes": encoded_size(result)}
-        if fits(short):
-            return short
+        rendered = render(short)
+        if rendered is not None:
+            return rendered
     raise BridgeError("Discovery exceeds the response budget. " + advice, code="result_too_large",
                       next_steps=[advice])
 
 
-async def dispatch(service, name, values, *, human=False, guard=None, child_snapshots=False, native_discovery=False,
-                   legacy_plan=False):
-    if child_snapshots and name != "codex_subagents":
-        raise BridgeError("Child snapshots require codex_subagents", code="invalid_arguments")
+async def dispatch(service, name, values, *, human=False, guard=None, native_discovery=False):
     review_source = None
     shown = human and name == "codex_respond" and "review_revision" in values
     if human and name == "codex_respond":
@@ -178,8 +187,6 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         review_source = values.pop("review_source", None)
         revision = values.pop("review_revision", None)
     args = arguments(name, values)
-    if legacy_plan and (name != "codex_plans" or args["action"] != "submit"):
-        raise BridgeError("The v0.4 plan route only accepts submit", code="invalid_arguments")
     if native_discovery and (name != "codex_sessions" or args.get("action") != "list"):
         raise BridgeError("Native discovery can only list conversations", code="invalid_arguments")
     try:
@@ -191,18 +198,8 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         if native_discovery:
             check(OPERATIONS[name], args)
             result = await service.sessions(**args, scoped_discovery=True)
-        elif child_snapshots:
-            from . import children
-            # arguments() validated the offset's type and bounds. For a v0.4
-            # discovery continuation it asserts the position in the signed
-            # token, so it must never also shift the local page.
-            if "cursor" in args and args["refresh"]:
-                args.pop("offset")
-            check(OPERATIONS[name], args)
-            result = await children.page(service, **args, snapshots=True, asserted_offset=values.get("offset"))
         else:
-            op = LEGACY_PLANS if legacy_plan else OPERATIONS[name]
-            result = await _dispatch(service, op, args, human=human, review_source=review_source, guard=guard)
+            result = await _dispatch(service, OPERATIONS[name], args, human=human, review_source=review_source, guard=guard)
     except BridgeError as exc:
         exc.retryable = _annotate_tool_error(name, args, exc.ids, exc.code, exc.retryable)
         raise
@@ -211,14 +208,24 @@ async def dispatch(service, name, values, *, human=False, guard=None, child_snap
         pending = OPERATIONS[name].identity == PENDING
         identity = {"pending_request_id" if pending else "operation_id": args["request_id"], "request_id_kind": "pending_request" if pending else "operation"}
     result = result_envelope(result, **identity)
-    if name in ("codex_models", "codex_skills", "codex_capabilities"):
-        return _option_result(name, result)
+    if name in OPTION_OPERATIONS:
+        return _option_result(name, result, args)
     # These owners have already committed a position to the returned rows.
     # Never truncate an opaque token or remove a row after that decision.
-    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", "codex_review_request", "codex_history")
-            or name == "codex_sessions" and args.get("action") == "list"):
-        measured = catalog_routes.native_listing(result) if native_discovery else result
-        if result_size(measured) > RESULT_BUDGET:
+    if (name in ("codex_list", "codex_subagents", "codex_events", "codex_requests", REVIEW_OPERATION,
+                 "codex_history", "codex_get", "codex_status")
+            or name in ("codex_sessions", "codex_queue", "codex_terminals", "codex_projects", "codex_plans",
+                        "codex_worktrees") and args.get("action") in ("list", "inspect")):
+        def present(profile):
+            return catalog_routes.present_result(name, result, profile, args)
+
+        if name == REVIEW_OPERATION:
+            measured = result_size(approval_routes.largest_rendering(result, present))
+        elif name == "codex_requests":
+            measured = max(result_size(present(profile)) for profile in ToolProfile)
+        else:
+            measured = result_size(present(ToolProfile.FULL))
+        if measured > RESULT_BUDGET:
             raise BridgeError("Result exceeds the response budget; request a smaller page", code='result_too_large')
         return result
     return bounded_result(result)
@@ -249,7 +256,7 @@ async def _dispatch(service, op, values, *, human=False, review_source=None, gua
     if name == "codex_respond":
         # An in-process check for issued forms. No tool argument can supply it.
         return await service.respond(**args, human=human, review_source=review_source, **({"guard": guard} if guard else {}))
-    if name == "codex_review_request":
+    if name == REVIEW_OPERATION:
         request = service.public_request(service.review_request(args["request_id"]))
         # MCP frontends handle prompts. Direct calls have no form capability.
         if args.get("mode") == "prompt":

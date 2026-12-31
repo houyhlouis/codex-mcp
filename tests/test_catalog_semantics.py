@@ -5,13 +5,11 @@ import json
 import unittest
 
 from codex_local_mcp import plans
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import catalog_for
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import arguments, request_detail, tool_catalog, validate
+from tests.history import catalog_for, frontend_call, instructions_for
 from tests.test_catalog_clarity import calls
 from tests.mcp_wire import RecordingMCP
 
@@ -31,7 +29,8 @@ class CatalogSemanticsTest(unittest.TestCase):
             instructions = " ".join(instructions_for(profile).split())
             self.assertIn("fresh operation_id for each keyed change", instructions)
             self.assertIn("Reuse only with identical arguments", instructions)
-            self.assertIn("Find pending_request_id and kind in codex_requests", instructions)
+            self.assertIn("If uncertain check codex_get and codex_events", instructions)
+            self.assertIn("Never replay blindly", instructions)
             self.assertNotRegex(instructions, r"\brequest_id\b")
             for version in MCP_VERSIONS:
                 keyed = pending = 0
@@ -44,10 +43,12 @@ class CatalogSemanticsTest(unittest.TestCase):
                         if name in ("codex_respond", "codex_requests", "codex_prompt_human"):
                             self.assertEqual(ids, {"pending_request_id"})
                             self.assertIn("codex_requests", props["pending_request_id"]["description"])
+                            self.assertIn("live", props["pending_request_id"]["description"].lower())
                             pending += 1
                         elif ids:
                             self.assertEqual(ids, {"operation_id"})
-                            self.assertIn("exact retry", props["operation_id"]["description"])
+                            for phrase in ("fresh", "check", "exact retry"):
+                                self.assertIn(phrase, props["operation_id"]["description"].lower())
                             keyed += 1
                 self.assertEqual((keyed, pending), (17 if profile == "full" else 4, 3))
                 released = catalog_for(version, "v0.4-" + profile)
@@ -76,7 +77,8 @@ class CatalogSemanticsTest(unittest.TestCase):
                                 arguments("codex_queue", args)
             cleanup = {"action": "cleanup", "project_id": "P", "operation_id": "K"}
             keep = catalog["codex_worktrees"]["inputSchema"]["properties"]["keep_branch"]
-            self.assertIs(keep["default"], False)
+            self.assertNotIn("default", keep)
+            self.assertIn("default false", keep["description"])
             self.assertIs(arguments("codex_worktrees", cleanup)["keep_branch"], False)
             self.assertIs(arguments("codex_worktrees", {**cleanup, "keep_branch": True})["keep_branch"], True)
 
@@ -84,17 +86,16 @@ class CatalogSemanticsTest(unittest.TestCase):
         base = {"pending_request_id": "R"}
         for profile in ("core", "full"):
             text = " ".join(instructions_for(profile).split())
-            self.assertIn("Read without prompting via codex_requests", text)
-            self.assertIn("Ask a human via codex_prompt_human", text)
+            self.assertIn("codex_requests", text)
+            self.assertIn("codex_prompt_human", text)
             self.assertIn("server.py review REQUEST_ID", text)
-            self.assertIn("Verify assembled text with detail_total_chars and detail_sha256", text)
-            self.assertIn("Follow next_offset to null", text)
+            self.assertIn("detail_total_chars", text)
+            self.assertIn("detail_sha256", text)
+            self.assertIn("null next_offset", text)
             self.assertNotRegex(text, r"(until|wait for)\s+detail_complete")
-            self.assertIn("pending_request_id and kind in codex_requests, codex_events or codex_status", text)
-            self.assertIn("match the reviewed proposal_hash", text)
             self.assertIn("Redacted files require a person", text)
             self.assertIn("human or configured approval_relay", text)
-            self.assertIn("cannot grant authority", text)
+            self.assertIn("approve_for_me is native", text)
             for version in MCP_VERSIONS:
                 with self.subTest(profile=profile, version=version):
                     catalog = {t["name"]: t for t in catalog_for(version, profile)}
@@ -103,11 +104,15 @@ class CatalogSemanticsTest(unittest.TestCase):
                     props = read["inputSchema"]["properties"]
                     self.assertEqual(props["view"]["enum"], ["list", "details"])
                     self.assertEqual(props["view"]["default"], "list")
-                    self.assertIn("passive details", props["view"]["description"])
+                    self.assertIn("proposal", props["view"]["description"])
+                    response = catalog["codex_respond"]["inputSchema"]["properties"]
+                    self.assertIn("response_template", response["response"]["description"])
+                    self.assertIn("Reviewed file proposal", response["proposal_hash"]["description"])
+                    self.assertIn("Human if redacted", response["proposal_hash"]["description"])
                     self.assertIn("without prompting", read["description"])
-                    self.assertIn("pending without forms", ask["description"])
+                    self.assertRegex(ask["description"], "dismissed.*expired.*pending")
                     self.assertIn("Character next_offset", props["offset"]["description"])
-                    self.assertIn("detail characters/page", props["limit"]["description"])
+                    self.assertRegex(props["limit"]["description"], "50 .*65536 char")
                     self.assertEqual(set(ask["inputSchema"]["properties"]), {"pending_request_id"})
                     self.rejects(read["inputSchema"], base)
                     self.rejects(ask["inputSchema"], {**base, "offset": 0})
@@ -162,8 +167,8 @@ class CatalogSemanticsTest(unittest.TestCase):
                 goal = catalog["codex_goal"]
                 schema = goal["inputSchema"]
                 props = schema["properties"]
-                self.assertIn("get reads, clear removes", props["action"]["description"])
-                self.assertRegex(goal["description"], r"Active goals.*continue work.*quota")
+                self.assertIn("at least one field", props["action"]["description"])
+                self.assertRegex(goal["description"], r"Active goals.*more work.*quota")
                 self.assertIn("Family caps via codex_settings", goal["description"])
                 self.assertIn("Native goal tokens", props["token_budget"]["description"])
                 self.assertIn("Explicit human request", props["user_requested"]["description"])
@@ -191,12 +196,15 @@ class CatalogSemanticsTest(unittest.TestCase):
             with self.subTest(version=version):
                 tool = catalog["codex_plans"]
                 schema = tool["inputSchema"]
-                self.assertIn("may start work immediately", tool["description"])
-                self.assertIn("Cancel blocks new steps and requests interrupts", tool["description"])
+                self.assertIn("may start paid work", tool["description"])
+                self.assertRegex(tool["description"], r"cancel.*block new steps.*interrupts")
                 spec = schema["properties"]["spec"]
-                self.assertRegex(spec["description"], r"after[^.]*dependenc")
-                self.assertRegex(spec["description"], r"send/review[^.]*start ancestor")
+                self.assertIn(f"{plans.SPEC_BYTES} UTF-8 bytes", spec["description"])
                 nodes = spec["properties"]["nodes"]
+                fields = nodes["items"]["properties"]
+                self.assertIn("dependenc", fields["after"]["description"].lower())
+                self.assertIn("send/review", fields["target"]["description"])
+                self.assertIn("start ancestor", fields["target"]["properties"]["node"]["description"].lower())
                 self.assertEqual((nodes["minItems"], nodes["maxItems"]), (1, 16))
                 parallel = spec["properties"]["max_parallel"]
                 self.assertEqual((parallel["minimum"], parallel["maximum"], parallel["default"]), (1, 4, 2))
@@ -213,12 +221,13 @@ class CatalogSemanticsTest(unittest.TestCase):
                 props = schema["properties"]
                 self.assertEqual(props["view"]["default"], "default")
                 self.assertEqual(set(props["view"]["enum"]), {"default", "compact", "permissions", "reconciliation"})
-                for phrase in ("Compact summary", "recovery", "permission receipts"):
-                    self.assertIn(phrase, props["view"]["description"])
+                self.assertIn("Compact", props["view"]["description"])
+                for phrase in ("recovery", "receipts", "permissions"):
+                    self.assertIn(phrase, catalog["codex_get"]["description"])
                 for field, meaning in (("requests_cursor", "pending_requests_next_cursor"),
-                        ("subagents_offset", "subagents_next_offset"), ("subagents_limit", "Children/page"),
-                        ("claims_offset", "workspace_claims_next_offset"), ("claims_limit", "Claims/page"),
-                        ("offset", "receipts_next_offset"), ("limit", "Receipts/page")):
+                        ("subagents_offset", "subagents_next_offset"), ("subagents_limit", "50 children"),
+                        ("claims_offset", "workspace_claims_next_offset"), ("claims_limit", "100 claims"),
+                        ("offset", "receipts_next_offset"), ("limit", "50 receipts")):
                     self.assertIn(meaning, props[field]["description"])
                 self.rejects(schema, {"task_id": "T", "view": "permissions", "limit": 201})
                 self.rejects(schema, {"task_id": "T", "view": "compact", "artifact_id": "A"})
@@ -227,20 +236,18 @@ class CatalogSemanticsTest(unittest.TestCase):
                 self.assertEqual(set(fields["view"]["enum"]), {"diff", "result", "artifact"})
                 self.assertIn("view", evidence["required"])
                 self.assertIn("record or byte", fields["offset"]["description"])
-                self.assertIn("Result records or artifact bytes", fields["limit"]["description"])
-                self.assertIn("Result turn, default current", fields["turn_id"]["description"])
+                self.assertIn("50 records or 65536 bytes", fields["limit"]["description"])
+                self.assertIn("artifact bytes", fields["view"]["description"])
+                self.assertIn("latest unless pinned", fields["turn_id"]["description"])
                 self.assertIn("Pin revision across pages", fields["result_id"]["description"])
                 self.assertIn("From result.artifacts", fields["artifact_id"]["description"])
                 self.rejects(evidence, {"task_id": "T", "view": "artifact"})
                 self.rejects(evidence, {"task_id": "T", "view": "result", "limit": 201})
                 for profile in ("core", "full"):
                     text = instructions_for(profile)
-                    self.assertIn("Check workspace claims via codex_get", text)
-                    self.assertIn("Agent claims, observed commands and gaps via codex_evidence", text)
-                    self.assertIn("Keep result_id and the original turn_id", text)
-                    self.assertIn("result.next_offset in records", text)
-                    self.assertIn("artifact.next_offset in bytes", text)
-                    self.assertIn("Decode each base64 page separately", text)
+                    self.assertIn("Pin result_id and turn_id", text)
+                    self.assertIn("next_reads", text)
+                    self.assertIn("gaps", text)
                     old = "v0.4-" + profile
                     legacy = {d["name"]: d for d in catalog_for(version, old)}
                     self.assertIn("codex_diff", legacy)
@@ -258,15 +265,15 @@ class CatalogSemanticsTest(unittest.TestCase):
         for version, catalog in catalogs():
             with self.subTest(version=version):
                 tool = catalog["codex_events"]
-                self.assertIn("Wait or replay", tool["description"])
-                self.assertIn("Finish fragments then set after=cursor", tool["description"])
+                self.assertRegex(tool["description"], r"Wait.*outcome.*journal replay")
+                self.assertIn("finish fragments before after=cursor", tool["description"])
                 props = tool["inputSchema"]["properties"]
                 self.assertEqual(props["wait_seconds"]["maximum"], 25)
                 self.assertIs(props["include_descendants"]["default"], True)
                 self.assertIn("Keep fragment sequence", props["event_seq"]["description"])
                 self.assertIn("next_event_offset", props["event_offset"]["description"])
-                self.assertIn("Journal, headers or outcome", props["view"]["description"])
-                self.assertIn("Reuse outcome tokens per task", props["cursors"]["description"])
+                self.assertRegex(props["view"]["description"], r"compact.*headers.*outcome")
+                self.assertRegex(props["cursors"]["description"].lower(), r"outcome tokens.*task")
                 self.assertIn("Global tasks_next_cursor", props["tasks_cursor"]["description"])
                 for profile in ("core", "full"):
                     text = " ".join(instructions_for(profile).split())
@@ -297,7 +304,7 @@ class CatalogSemanticsTest(unittest.TestCase):
                 self.assertEqual(access["default"], "write")
 
                 send = catalog["codex_send"]["inputSchema"]
-                self.assertIn("follow_up idle, steer active", send["properties"]["mode"]["description"])
+                self.assertRegex(catalog["codex_send"]["description"], r"follow_up.*idle.*steer.*active")
                 self.assertIn("codex_get turn_id", send["properties"]["expected_turn_id"]["description"])
                 base = {"task_id": "T", "prompt": "Go", "operation_id": "K"}
                 steering = {**base, "mode": "steer", "expected_turn_id": "U"}
@@ -310,14 +317,14 @@ class CatalogSemanticsTest(unittest.TestCase):
                 queue = catalog["codex_queue"]
                 props = queue["inputSchema"]["properties"]
                 self.assertIn("Add may run now", queue["description"])
-                self.assertIn("Listed id, optional for start", props["queued_id"]["description"])
+                self.assertRegex(props["queued_id"]["description"].lower(), "listed.*start defaults to head")
                 self.assertEqual(props["ordered_ids"]["minItems"], 1)
                 self.assertIs(props["ordered_ids"]["uniqueItems"], True)
                 self.rejects(queue["inputSchema"], {"action": "update", "queued_id": "Q",
                                                      "task_id": "T", "operation_id": "K"})
                 instructions = " ".join(instructions_for("full").split())
-                self.assertIn("Queue start uses task settings", instructions)
-                self.assertIn("Only follow_up takes model, effort and output_schema", instructions)
+                self.assertIn("codex_queue start uses task settings", instructions)
+                self.assertIn("Only follow_up takes model", send["properties"]["mode"]["description"])
                 self.assertIn("read", access["enum"])
                 self.assertIn('Use access="read" to inspect', instructions)
 
@@ -351,58 +358,51 @@ class ServedCatalogNotesTest(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(description.strip())
 
     async def test_action_scope_and_field_meanings_in_tools_list(self):
+        # Check the units, selector scope and ID sources at the actual field.
+        # The separate summary-only tests cover action and consequences.
         notes = {
-            ("codex_revert",): ("Remove logical root turn and all later history", "Idle family only", "Files and audit stay", "codex_fork"),
             ("codex_revert", "before_turn_id"): ("codex_history logical_turn_id", "inclusive"),
-            ("codex_revert", "confirm_history_only"): ("Confirm history removal",),
-            ("codex_settings",): ("Pending approvals keep reviewer",),
-            ("codex_settings", "scope"): ("Read", "change this turn", "set defaults"),
+            ("codex_revert", "confirm_history_only"): ("Confirm", "removal"),
+            ("codex_settings", "scope"): ("current", "next", "changes"),
+            ("codex_settings", "access"): ("next", "idle family"),
             ("codex_settings", "expected_turn_id"): ("Active codex_get turn_id",),
             ("codex_settings", "model"): ("codex_options", "model id"),
-            ("codex_settings", "budget"): ("Root family caps now", "{} clears"),
-            ("codex_projects",): ("register directories", "codex_start", "No key"),
-            ("codex_projects", "action"): ("select registers", "create also makes directory"),
+            ("codex_settings", "budget"): ("root family caps", "{} clears"),
+            ("codex_projects", "action"): ("select", "create", "persist"),
             ("codex_projects", "path"): ("Absolute",),
-            ("codex_worktrees",): ("Git checkouts", "Inspect may register/reconcile", "Handoff saves patch",
-                                   "Cleanup removes checkout", "Others need worktrees=true"),
-            ("codex_worktrees", "action"): ("Repeat plan to create",),
+            ("codex_worktrees", "action"): ("except inspect", "worktrees=true"),
             ("codex_worktrees", "project_id"): ("Cleanup", "repo/path"),
-            ("codex_worktrees", "plan_id"): ("From plan for create",),
+            ("codex_worktrees", "plan_id"): ("Repeat", "plan", "create"),
             ("codex_worktrees", "task_id"): ("Finished task",),
-            ("codex_worktrees", "keep_branch"): ("Preserve on cleanup",),
-            ("codex_list",): ("Bridge tasks", "native project sessions without registering", "ownership via codex_import"),
-            ("codex_list", "source"): ("Bridge tasks or native threads",),
-            ("codex_import",): ("Take ownership of a stopped native root", "bridge task id"),
+            ("codex_worktrees", "keep_branch"): ("Preserve", "cleanup", "default false"),
+            ("codex_list", "source"): ("Bridge tasks", "native"),
             ("codex_import", "confirm_stopped"): ("Stopped in all other clients",),
-            ("codex_terminals",): ("background processes",),
+            ("codex_import", "thread_id"): ("sessions[].thread_id",),
+            ("codex_import", "access"): ("prior", "default write"),
+            ("codex_import", "approval_mode"): ("reviewer", "inherit"),
             ("codex_terminals", "action"): ("terminate one", "clean all"),
-            ("codex_send",): ("ask parent to delegate", "codex_subagents"),
-            ("codex_send", "mode"): ("delegate starts or steers",),
-            ("codex_send", "expected_turn_id"): ("If active, codex_get turn_id",),
-            ("codex_send", "contract"): ("Delegate guidance only, no authority", "Optional expiry", "ttl_seconds", "60", "604800", "seconds"),
-            ("codex_respond",): ("approvals/user_input", "human or relay", "Denials exempt"),
-            ("codex_respond", "proposal_hash"): ("Reviewed file hash", "Human if redacted"),
-            ("codex_respond", "response"): ("ask_parent uses text",),
-            ("codex_respond", "response", "decision"): ("Approval or ask_parent", "No authority"),
-            ("codex_history",): ("saved native turns/items", "Live via codex_events"),
-            ("codex_history", "kind"): ("IDs", "items_read"),
-            ("codex_history", "turn_id"): ("Native id for items only",),
+            ("codex_terminals", "process_id"): ("list",),
+            ("codex_send", "mode"): ("follow_up", "model"),
+            ("codex_send", "expected_turn_id"): ("Active", "codex_get turn_id", "delegate"),
+            ("codex_send", "contract"): ("Guidance", "32768", "UTF-8 bytes"),
+            ("codex_send", "contract", "ttl_seconds"): ("60", "604800", "seconds"),
+            ("codex_respond", "response"): ("response_template",),
+            ("codex_respond", "response", "decision"): ("Approval", "ask_parent", "guidance"),
+            ("codex_history", "kind"): ("items_read",),
+            ("codex_history", "turn_id"): ("Native id", "items"),
             ("codex_history", "cursor"): ("Scoped nextCursor",),
-            ("codex_review",): ("code review turn on idle task", "Poll codex_events", "codex_prompt_human"),
             ("codex_review", "branch"): ("Comparison base",),
             ("codex_review", "commit"): ("Revision SHA",),
             ("codex_review", "instructions"): ("Custom focus",),
-            ("codex_options",): ("Task input, collaboration and permissions", "codex_subagents",
-                                 "Enabled project skills", "codex_start", "codex_send", "Models, efforts and tiers"),
-            ("codex_options", "task_id"): ("Required for capabilities",),
+            ("codex_options", "task_id"): ("codex_list id", "Required for capabilities", "skills",
+                                           "models (saved provider)"),
+            ("codex_options", "cursor"): ("Scoped nextCursor",),
             ("codex_options", "kind"): ("one task_id, project_id or workdir",),
-            ("codex_delete",): ("Permanently delete idle family", "Audit stays"),
-            ("codex_delete", "confirm_thread_id"): ("Exact codex_get thread_id",),
+            ("codex_delete", "confirm_thread_id"): ("Exact codex_get thread_id", "verified never started"),
             ("codex_organize", "name"): ("Display name", "rename only"),
             ("codex_organize", "action"): ("Archive hides", "restore shows"),
-            ("codex_options", "force_reload"): ("Refresh the project's skills",),
-            ("codex_status",): ("version", "sign-in", "Broker health", "inbox", "account limits", "codex_get"),
-            ("codex_status", "view"): ("Only health pages the inbox", "No billing changes"),
+            ("codex_options", "force_reload"): ("Refresh", "skills"),
+            ("codex_status", "view"): ("Inbox", "health"),
         }
         async for version, catalog in served_catalogs():
             for path, phrases in notes.items():
@@ -423,8 +423,13 @@ class ServedCatalogNotesTest(unittest.IsolatedAsyncioTestCase):
             options = catalog["codex_options"]["inputSchema"]
             self.assertEqual(options["required"], ["kind"])
             validate({"kind": "skills", "task_id": "T"}, options)
-            with self.assertRaises(BridgeError):
-                validate({"kind": "skills"}, options)
+            validate({"kind": "models"}, options)
+            validate({"kind": "models", "task_id": "T"}, options)
+            validate({"kind": "capabilities", "task_id": "T"}, options)
+            for invalid in ({"kind": "skills"}, {"kind": "capabilities"},
+                            {"kind": "models", "modelProvider": "untrusted"}):
+                with self.assertRaises(BridgeError):
+                    validate(invalid, options)
             contract = catalog["codex_send"]["inputSchema"]["properties"]["contract"]
             self.assertEqual(set(contract["required"]), {"version", "id"})
             self.assertEqual(contract["properties"]["version"]["const"], 1)

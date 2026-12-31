@@ -2,6 +2,7 @@
 
 import json
 
+from .history_text import hidden
 from .security import BridgeError
 
 NESTED_REVERT = "Revert requires a root turn id; use logical_turn_id from codex_history"
@@ -76,8 +77,55 @@ def nested(turn, scope=None):
     return bool(isinstance(turn, dict) and turn.get("rootTurnId") and turn.get("id") != logical_id(turn, scope))
 
 
+def recoverable(turn, scope, headers, bindings):
+    """A causal parent in another thread is not a local nested root."""
+    key, root = turn["id"], turn.get("rootTurnId")
+    if not scope.owns(key) or root and root != key and not scope.foreign(root):
+        return False
+    for binding in bindings:
+        if binding.native_id != key:
+            # A nested acknowledgement can only finish through its own
+            # logical root. Reject contradicting physical history.
+            physical = headers.get(binding.native_id)
+            if binding.native_id in headers and (not physical or physical.get("rootTurnId") != key):
+                return False
+    return True
+
+
 def event_id(params, scope=None):
     return logical_id(params.get("turn"), scope) or params.get("turnId")
+
+
+def is_answer(item, turn_id, thread_id):
+    """A live item and a saved item must meet the same final-text contract."""
+    return (isinstance(item, dict) and item.get("type") == "agentMessage"
+            and item.get("phase") in (None, "final_answer") and not hidden(item)
+            and isinstance(item.get("text"), str) and bool(item["text"])
+            and not item.get("text_truncated") and not item.get("projection_only")
+            and item.get("turnId", turn_id) == turn_id and item.get("threadId", thread_id) == thread_id)
+
+
+def supersedes_progress(phase, item):
+    """A native item ID can be reused when progress becomes an answer."""
+    return (phase not in (None, "final_answer") and item.get("type") == "agentMessage"
+            and item.get("phase") in (None, "final_answer") and bool(item.get("text")) and not hidden(item))
+
+
+def terminal_answer(turn, turn_id, thread_id):
+    """Distinguish an omitted item list from an explicitly unverified last message."""
+    items = turn.get("items", [])
+    if (hidden(turn) or not isinstance(items, list) or turn.get("id", turn_id) != turn_id
+            or turn.get("threadId", thread_id) != thread_id):
+        return None, False
+    for item in reversed(items):
+        if not isinstance(item, dict) or item.get("type") != "agentMessage":
+            continue
+        if not is_answer(item, turn_id, thread_id):
+            return None, False
+        if item.get("id") and sum(isinstance(other, dict) and other.get("id") == item["id"] for other in items) != 1:
+            return None, False
+        return item, False
+    return None, True
 
 
 def final_message(turn, thread_id):
@@ -86,6 +134,7 @@ def final_message(turn, thread_id):
     if isinstance(items, list):
         for item in reversed(items):
             if (isinstance(item, dict) and item.get("type") == "agentMessage" and isinstance(item.get("text"), str)
+                    and not hidden(item)
                     and item.get("turnId", turn.get("id")) == turn.get("id")
                     and item.get("threadId", thread_id) == thread_id):
                 return item

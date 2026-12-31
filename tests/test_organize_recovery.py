@@ -7,12 +7,12 @@ import unittest
 from contextlib import closing
 from unittest.mock import patch
 
-from codex_local_mcp import catalog_routes, processes, tools
+from codex_local_mcp import processes, tools
 from codex_local_mcp.contract import MCP_VERSIONS
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.results import error_envelope, tool_result
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.store import Store
+from tests.history import ToolProfile, catalog_routes
 from tests import test_audit_v040_baseline as audit, test_legacy_catalog
 from tests.helpers import stop_test_broker
 from tests.test_mcp_errors import call

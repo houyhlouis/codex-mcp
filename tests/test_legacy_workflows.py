@@ -6,7 +6,9 @@ from unittest.mock import patch
 
 from codex_local_mcp import tools
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_VERSIONS, NATIVE_OBSERVATIONS
-from codex_local_mcp.protocol_tasks import ProtocolTasks, read_execution
+from codex_local_mcp.protocol_tasks import read_execution
+from tests.history.dispatch import dispatch as archived_dispatch
+from tests.history.tasks import ProtocolTasks
 from scripts.routing.fixture import CHILDREN, trial_fixture
 from tests import test_audit_v040_baseline as audit
 from tests.test_legacy_catalog import LEGACY, MIGRATION, PROFILES, error_code
@@ -29,7 +31,7 @@ class LegacyWorkflowTest(unittest.IsolatedAsyncioTestCase):
             return await self.manager.handle(name, args)
         if method == "v04_subagents":
             self.assertEqual(name, "codex_subagents")
-            return await tools.dispatch(self.service, name, args, child_snapshots=True)
+            return await archived_dispatch(self.service, name, args, child_snapshots=True)
         self.assertEqual(method, "tool")
         return await tools.dispatch(self.service, name, args)
 
@@ -75,6 +77,10 @@ class LegacyWorkflowTest(unittest.IsolatedAsyncioTestCase):
                             expected = examples[name]
                             if name == "codex_send":
                                 request, = expected["pending_requests"]
+                                if not legacy:
+                                    request = {**request, "response_tool": "codex_respond", "response_template": {
+                                        "pending_request_id": request["pending_request_id"],
+                                        "response": {"answers": {"<each question ID>": {"answers": []}}}}}
                                 expected = {**expected, "pending_requests": [{**request,
                                     "detail_tool": "codex_review_request" if legacy else "codex_requests",
                                     "detail_arguments": {"mode" if legacy else "view": "details",
@@ -85,7 +91,8 @@ class LegacyWorkflowTest(unittest.IsolatedAsyncioTestCase):
                         if name == "codex_send":
                             replay = (await self.invoke(profile, name, args, caps=TASK_CAPS))["result"]
                             self.assertEqual(replay["taskId"], examples["task_handle"]["taskId"])
-                            self.assertEqual(replay["status"], "input_required")
+                            self.assertEqual(replay["status"], "working")
+                            self.assertNotIn("inputRequests", replay)
                             binding, = read_execution(self.store, replay["taskId"])["inputs"].values()
                             self.assertFalse(binding["consumed"])
                 consumed = json.loads(self.samples["pending"]["metadata"][1]["value"])

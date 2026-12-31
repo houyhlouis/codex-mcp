@@ -9,8 +9,8 @@ from pathlib import Path
 
 from codex_local_mcp.broker import rpc
 from codex_local_mcp.config import load_config
-from codex_local_mcp.profiles import ToolProfile
 from codex_local_mcp.tools import tool_catalog
+from tests.history import ToolProfile
 from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
 from tests.test_mcp import Client
 from tests.test_tool_profiles import compare_profiles

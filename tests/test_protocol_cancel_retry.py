@@ -8,6 +8,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 from codex_local_mcp.backend import AppServer, NATIVE_RPC_TIMEOUT
+from codex_local_mcp.contract import codex_compatibility
 from codex_local_mcp.protocol_tasks import PREFIX, ProtocolTasks, read_execution
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
@@ -29,6 +30,8 @@ class ActiveTurnServer(AppServer):
     hold_ack = reject = False
 
     async def start(self):
+        self.version = "codex-cli 0.167.0"
+        self.compatibility = codex_compatibility(self.version)
         self.closed = False
         self.generation += 1
         self.process = MemoryProcess()
@@ -47,10 +50,12 @@ class ActiveTurnServer(AppServer):
             result = {"data": [{"id": "fixture", "model": "fixture", "isDefault": True,
                 "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]}]}
         elif method == "config/read":
-            result = {"config": {}}
+            result = {"config": {"model_provider": "offline"}}
+        elif method == "configRequirements/read":
+            result = {"requirements": None}
         elif method in ("thread/start", "thread/read", "thread/resume"):
             result = {"thread": {"id": "thread", "cwd": str(self.project), "canAcceptDirectInput": True,
-                "source": "appServer", "sessionId": "thread", "ephemeral": False,
+                "source": "appServer", "sessionId": "thread", "ephemeral": False, "modelProvider": "offline",
                 "environments": [{"environmentId": "local", "cwd": str(self.project), "runtimeWorkspaceRoots": [str(self.project)]}],
                 "status": {"type": "idle" if method == "thread/start" else "active"}}}
             if method != "thread/read":

@@ -170,7 +170,8 @@ class FormAdaptersTest(ServiceHarness):
         self.assertEqual(inline["structuredContent"]["status"], "pending")
         self.assertIn("native Codex", inline["structuredContent"]["next_step"])
         task = await self.issue("task", request_id)
-        self.assertEqual(task["inputRequests"], {})
+        self.assertEqual(task["status"], "working")
+        self.assertNotIn("inputRequests", task)
         detail, = task["_meta"]["codex-local-mcp/pendingRequests"]
         self.assertIn("error", await self.answer("task", request_id, task, CONTENT, key=detail["input_key"]))
         self.assertEqual(self.replies(), [])

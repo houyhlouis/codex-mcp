@@ -49,7 +49,8 @@ class ThreadElicitationTest(ServiceHarness):
         task = self.service.get(self.task_id)
         self.assertEqual((task["turn_id"], task["status"], task["pending_requests_total"]), (self.turn_id, "waiting", 1))
         pending = await self.manager.get(self.handle, form=True)
-        self.assertEqual((pending["status"], pending["inputRequests"]), ("input_required", {}))
+        self.assertEqual(pending["status"], "working")
+        self.assertNotIn("inputRequests", pending)
         detail, = pending["_meta"]["codex-local-mcp/pendingRequests"]
         self.assertEqual(detail["id"], request_id)
         return detail["input_key"]

@@ -16,8 +16,7 @@ _OLD_ARCHIVE_STEP = re.compile(
     r"or use codex_delete with confirm_thread_id=\S+")
 
 
-def _handoff(profile):
-    return "v0.4-full" if profile.legacy else "full"
+HANDOFF = "full"
 
 
 def _matches(text, key, thread_id=None, *, warning=False):
@@ -111,7 +110,7 @@ def failure(error, profile):
     if profile.base == "core":
         advice = [profile.restart]
     return {**current, "message": " ".join([message, *advice]), "next_steps": steps,
-            "recovery_profile": _handoff(profile)}
+            "recovery_profile": HANDOFF}
 
 
 def _claims(owner, profile, threads):
@@ -147,11 +146,11 @@ def _recovery(owner, profile):
         if name in ("codex_archive", "codex_rename") and profile.base == "full":
             selection = args.get("action", "archive") if name == "codex_archive" else None
             op, choice = public_route(name, selection, profile)
-            if not profile.legacy:
+            if op.name != name:
                 item = {**item, "tool": op.name, "arguments": {**args, op.field: choice}}
         elif profile.base == "core" and name and (not available(name, profile) or name == "codex_resume" and key in archived):
             if key not in handoffs:
-                visible.append({"handoff": _handoff(profile), "task_id": key,
+                visible.append({"handoff": HANDOFF, "task_id": key,
                                 "reason": _guidance(key, None, profile)})
                 handoffs.add(key)
             continue

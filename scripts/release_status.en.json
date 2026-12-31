@@ -1,0 +1,12 @@
+{
+  "draft": "- This checkout tracks unreleased `{version}` as a future draft.",
+  "checkout": "- This checkout holds the dated source snapshot for version `{version}`, finalized on `{date}`, with GitHub publication pending.",
+  "published": "- This checkout matches the dated source snapshot for version `{version}` published on GitHub, finalized on `{date}`. Check separate release records for subsequent evidence.",
+  "github": "- The latest GitHub release is [`{tag}`]({release_url}), published `{published}` at `{commit}`.",
+  "pypi": "- On `{checked}`, PyPI returned HTTP `{http}` for `{package}` project JSON and both `{version}` and `{bridge}` version endpoints, so no package publication is verified.",
+  "pypi_published": "- On `{checked}`, the PyPI wheel and source distribution for [`{package}` `{version}`]({pypi_url}) matched the reviewed SHA-256 digests.",
+  "ci": "- CI for `{version}` must pass on the exact commit, including a reviewed manual CLI canary.",
+  "routing": "- At source freeze, controlled model routing for `{version}` was inconclusive. No paid study had run.",
+  "local": "- At source freeze, local TDQS for `{version}` was not certified, and linting alone does not establish a score.",
+  "glama": "- At source freeze, Glama TDQS for `{version}` was unverified, with the objective of grade `A` at `≥{target}` and no tool graded `C` or worse still open. `{owner}` should check at publication, after `{hours}` hours, and weekly thereafter, starting a corrective review within `{days}` business days of any miss. Check separate release records for subsequent evidence."
+}

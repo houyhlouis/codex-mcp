@@ -12,8 +12,9 @@ from unittest.mock import patch
 from codex_local_mcp import broker, cli, config, diagnostics, mcp, platforms
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError
+from tests.history import ToolProfile, catalog_for
+from tests.history.transport import execute
 from tests.helpers import temp_root, write_config
 
 
@@ -72,7 +73,7 @@ class OfflineDiscoveryTest(unittest.IsolatedAsyncioTestCase):
               patch.object(broker, "private_dir", side_effect=AssertionError("broker state access")) as private,
               patch.object(broker.subprocess, "Popen", side_effect=AssertionError("broker launch")) as launch,
               patch.object(asyncio, "create_subprocess_exec", side_effect=AssertionError("native launch")) as native):
-            await asyncio.wait_for(cli.execute(SimpleNamespace(command="serve", config=path, tool_profile=profile)), 5)
+            await asyncio.wait_for(execute(SimpleNamespace(command="serve", config=path, tool_profile=profile)), 5)
         private.assert_not_called()
         launch.assert_not_called()
         native.assert_not_called()

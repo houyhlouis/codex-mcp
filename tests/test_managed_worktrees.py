@@ -12,12 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_local_mcp import worktrees as git
-from codex_local_mcp.catalog_routes import frontend_call, present_result
 from codex_local_mcp.contract import MCP_VERSIONS
 from codex_local_mcp.platforms import IS_WINDOWS
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.security import BridgeError, project_path
 from codex_local_mcp.tools import arguments, dispatch, validate
+from tests.history import ToolProfile, catalog_for, frontend_call
+from tests.history.catalog_routes import present_result
 from tests.helpers import thread_wakeups
 from tests.test_service import ServiceHarness
 

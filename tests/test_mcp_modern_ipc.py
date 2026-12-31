@@ -65,10 +65,10 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 return await asyncio.wait_for(client.request(method, {**(params or {}), "_meta": {
                     META_VERSION: MCP_MODERN_VERSION, META_CAPABILITIES: {
                         "extensions": {MCP_TASKS_EXTENSION: {}}, "elicitation": {"form": {}}}}}), 25)
-            async def client(profile="full"):
+            async def client(profile="full", task_mode=None):
                 value = Client(config_path)
                 clients.append(value)
-                await asyncio.wait_for(value.start(tool_profile=profile), 25)
+                await asyncio.wait_for(value.start(tool_profile=profile, task_mode=task_mode), 25)
                 return value
             async def wait_native(value, task_id, status):
                 for _ in range(20):
@@ -91,7 +91,7 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 key, = form["inputRequests"]
                 answer = {"requestState": form["requestState"], "inputResponses": {key: {"action": "cancel"}}}
                 await asyncio.wait_for(first.close(), 8)
-                second = await client("v0.4-core")
+                second = await client("v0.4-core", task_mode="acknowledgment")
                 review = {"name": "codex_review_request", "arguments": {"pending_request_id": request_id, "mode": "prompt"}}
                 wrong = await call(second, "tools/call", {**review, **answer, "arguments": {"request_id": request_id}})
                 self.assertEqual(wrong["error"]["code"], -32602)
@@ -108,6 +108,22 @@ class ModernIPCTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.wait_for(wait_native(second, domain["id"], "completed"), 30)
                 completed = (await call(second, "tasks/get", {"taskId": created["taskId"]}))["result"]
                 self.assertEqual(completed["status"], "completed")
+                # Existing handles and issued reviews survive the mode change.
+                # A new interactive turn returns immediately, even with Tasks.
+                args = {"task_id": domain["id"], "prompt": "parent", "request_id": "ipc-parent"}
+                admission = (await call(second, "tools/call", {"name": "codex_send", "arguments": args}))["result"]
+                self.assertEqual(admission["resultType"], "complete")
+                self.assertNotIn("taskId", admission)
+                task = admission["structuredContent"]
+                self.assertEqual(task["id"], domain["id"])
+                waiting = await wait_native(second, task["id"], "waiting")
+                question, = waiting["pending_requests"]
+                self.assertEqual(question["kind"], "parent_question")
+                reply = await call(second, "tools/call", {"name": "codex_respond", "arguments": {
+                    "pending_request_id": question["id"], "response": {"text": "Use local tests"}}})
+                self.assertEqual(reply["result"]["structuredContent"]["receipt"]["decision_source"], "main_agent")
+                await wait_native(second, task["id"], "completed")
+                self.assertEqual((await call(second, "tasks/get", {"taskId": created["taskId"]}))["result"], completed)
             finally:
                 for value in clients:
                     if hasattr(value, "process") and value.process.returncode is None:

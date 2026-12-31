@@ -10,13 +10,14 @@ from codex_local_mcp.protocol_tasks import ProtocolTasks
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import BY_NAME, dispatch, validate
+from tests.history.transport import MCP
 from tests.test_service import ServiceHarness
 
 
 async def call(version, params, *, profile="full", startup=None, exchange=None, caps=None, answer=None):
     modern = version == MCP_MODERN_VERSION
     module = mcp_modern if modern else mcp
-    host = mcp.MCP(None, profile)
+    host = MCP(None, profile)
     if modern:
         params = {"_meta": {module.META_VERSION: version, module.META_CAPABILITIES: caps or {}}, **params}
     else:

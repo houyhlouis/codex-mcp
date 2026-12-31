@@ -138,7 +138,8 @@ class RoutingControlsTest(unittest.TestCase):
             self.assertEqual(self.rows[arm, "RT-12"]["tool_calls"], 2)
         merged = self.rows["D", "RT-08"]
         self.assertEqual(merged["calls"][0]["arguments"]["mode"], "delegate")
-        self.assertEqual(merged["native_calls"], ["turn/steer"])
+        self.assertEqual(merged["native_calls"], [
+            "config/read", "config/read", "configRequirements/read", "model/list", "turn/steer"])
 
     def test_every_negative_route_and_separate_metrics(self):
         report = run(arms=["B"], cases=LEGACY_CASES, policy="negative")

@@ -11,6 +11,10 @@ on:
         description: Enter Tests RUN_ID/ATTEMPT after reviewing the latest CLI version and drift report at this SHA
         required: true
         type: string
+      certificate:
+        description: Compact redacted certificate JSON from scripts.certify replay (no private data)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,41 +24,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  evidence:
-    if: inputs.confirmation == 'publish codex-local-mcp' && github.repository_id == '1450335811'
+  authorize:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      tag: ${{ steps.verify.outputs.tag }}
-      snapshot: ${{ steps.verify.outputs.snapshot }}
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Require a manual release tag dispatch
         shell: bash
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
+          set -euo pipefail
           test "$CONFIRMATION" = 'publish codex-local-mcp'
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY_ID" = 1450335811
           test "$GITHUB_REPOSITORY" = 'houyhlouis/codex-mcp'
+          test "$GITHUB_REF_TYPE" = tag
           [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.14'
-      - name: Verify release tag, tested commit and reviewed canary
-        id: verify
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REVIEWED_CANARY: ${{ inputs.reviewed_canary }}
-        run: |
-          python scripts/release_gate.py --check-release "$GITHUB_REF" --sha "$GITHUB_SHA" \
-            --reviewed-canary="$REVIEWED_CANARY" --github-output
+
+  evidence:
+    needs: authorize
+    if: inputs.confirmation == 'publish codex-local-mcp' && github.repository_id == '1450335811' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/release-preflight.yml
+    with:
+      reviewed_canary: ${{ inputs.reviewed_canary }}
+      certificate: ${{ inputs.certificate }}
 
   protocol:
     needs: evidence
@@ -64,10 +61,10 @@ jobs:
       pinned_only: true
 
   build:
-    needs: protocol
+    needs: [evidence, protocol]
     if: inputs.confirmation == 'publish codex-local-mcp'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       digest: ${{ steps.build.outputs.digest }}
@@ -79,22 +76,44 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - name: Build dependencies
-        run: python -m pip install build 'setuptools>=77.0.3' wheel
-      - name: Build, inspect and install both artifacts
-        id: build
+      - name: Install pinned release tools in an isolated environment
         shell: bash
         run: |
+          set -euo pipefail
+          python -m venv --without-pip "$RUNNER_TEMP/builder"
+          python -m pip --python "$RUNNER_TEMP/builder/bin/python" install \
+            --require-hashes --only-binary=:all: --force-reinstall -r scripts/requirements-release.txt
+          echo "$RUNNER_TEMP/builder/bin" >> "$GITHUB_PATH"
+      - name: Rebuild, install and match both packages to the reviewed release
+        id: build
+        shell: bash
+        env:
+          EXPECTED_ARTIFACTS: ${{ needs.evidence.outputs.artifacts_sha256 }}
+          EXPECTED_WHEEL: ${{ needs.evidence.outputs.wheel_sha256 }}
+          EXPECTED_SDIST: ${{ needs.evidence.outputs.sdist_sha256 }}
+        run: |
+          set -euo pipefail
           test "$(git rev-parse --verify HEAD)" = "$GITHUB_SHA"
           test -z "$(git status --porcelain --untracked-files=normal)"
-          python scripts/release_check.py --require-build --require-install --dist-dir dist
-          echo "digest=$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          python scripts/release_check.py --require-build --require-install
+          python -m scripts.release_artifacts build "$RUNNER_TEMP/candidate"
+          python -m scripts.release_artifacts verify "$RUNNER_TEMP/candidate"
+          cd "$RUNNER_TEMP/candidate"
+          for pin in "$EXPECTED_ARTIFACTS" "$EXPECTED_WHEEL" "$EXPECTED_SDIST"; do
+            [[ "$pin" =~ ^[a-f0-9]{64}$ ]]
+          done
+          test "$(sha256sum < identity.json | cut -d' ' -f1)" = "$EXPECTED_ARTIFACTS"
+          prefix="dist/codex_local_mcp-${GITHUB_REF#refs/tags/v}"
+          test "$(sha256sum < "$prefix-py3-none-any.whl" | cut -d' ' -f1)" = "$EXPECTED_WHEEL"
+          test "$(sha256sum < "$prefix.tar.gz" | cut -d' ' -f1)" = "$EXPECTED_SDIST"
+          digest=$(sha256sum "$prefix-py3-none-any.whl" "$prefix.tar.gz" | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Preserve the verified wheel and sdist
         id: upload
         uses: actions/upload-artifact@v4
         with:
           name: distributions-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: dist/
+          path: ${{ runner.temp }}/candidate/dist/
           if-no-files-found: error
 
   publish:
@@ -119,34 +138,71 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIRMATION: ${{ inputs.confirmation }}
+          REVIEWED_CANARY: ${{ inputs.reviewed_canary }}
+          CERTIFICATE: ${{ inputs.certificate }}
+          REPOSITORY_PIN: ${{ vars.CODEX_MCP_CERTIFICATE_SHA256 }}
+          APPROVAL_PIN: ${{ vars.CODEX_MCP_PYPI_CERTIFICATE_SHA256 }}
           ARTIFACT: ${{ needs.build.outputs.artifact }}
           EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
+          EXPECTED_ATTEMPT: ${{ needs.evidence.outputs.dispatch_attempt }}
+          EXPECTED_CERTIFICATE: ${{ needs.evidence.outputs.certificate_sha256 }}
+          EXPECTED_ARTIFACTS: ${{ needs.evidence.outputs.artifacts_sha256 }}
+          EXPECTED_WHEEL: ${{ needs.evidence.outputs.wheel_sha256 }}
+          EXPECTED_SDIST: ${{ needs.evidence.outputs.sdist_sha256 }}
+          EXPECTED_HOSTED: ${{ needs.evidence.outputs.hosted_sha256 }}
           EXPECTED_SNAPSHOT: ${{ needs.evidence.outputs.snapshot }}
           EXPECTED_TAG: ${{ needs.evidence.outputs.tag }}
         run: |
           set -euo pipefail
           test "$CONFIRMATION" = 'publish codex-local-mcp'
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REPOSITORY_ID" = 1450335811
           test "$GITHUB_REPOSITORY" = 'houyhlouis/codex-mcp'
+          test "$GITHUB_REF_TYPE" = tag
           [[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$ARTIFACT" =~ ^[1-9][0-9]*$ && "$EXPECTED_TAG" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$REVIEWED_CANARY" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]
+          test "$GITHUB_RUN_ATTEMPT" = "$EXPECTED_ATTEMPT"
+          [[ "$EXPECTED_CERTIFICATE" =~ ^[a-f0-9]{64}$ ]]
+          test "$REPOSITORY_PIN" = "$EXPECTED_CERTIFICATE"
+          test "$APPROVAL_PIN" = "$EXPECTED_CERTIFICATE"
+          test "$(printf '%s' "$CERTIFICATE" | sha256sum | cut -d' ' -f1)" = "$EXPECTED_CERTIFICATE"
+          printf '%s' "$CERTIFICATE" | jq -es 'length == 1 and (.[0] |
+            .revision == env.GITHUB_SHA and .artifacts_sha256 == env.EXPECTED_ARTIFACTS)' >/dev/null
           shopt -s nullglob dotglob
+          test -d dist && test ! -L dist || exit 1
           files=(dist/*)
           test "${#files[@]}" -eq 2
           prefix="dist/codex_local_mcp-${GITHUB_REF#refs/tags/v}"
           for file in "$prefix-py3-none-any.whl" "$prefix.tar.gz"; do
             test -f "$file" && test ! -L "$file" || exit 1
           done
-          test "$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" = "$EXPECTED_DIGEST"
+          test "$(sha256sum < "$prefix-py3-none-any.whl" | cut -d' ' -f1)" = "$EXPECTED_WHEEL"
+          test "$(sha256sum < "$prefix.tar.gz" | cut -d' ' -f1)" = "$EXPECTED_SDIST"
+          digest=$(sha256sum "$prefix-py3-none-any.whl" "$prefix.tar.gz" | sha256sum | cut -d' ' -f1)
+          test "$digest" = "$EXPECTED_DIGEST"
 
           repo='repos/houyhlouis/codex-mcp'
+          hosted=$(gh api --hostname github.com --method GET --header 'Cache-Control: no-cache' --paginate \
+            "$repo/actions/runs/${REVIEWED_CANARY%/*}/artifacts?per_page=100" |
+            jq -esc '.[0].total_count as $n | select(all(.[]; .total_count == $n)) |
+              [.[] | .artifacts[] | [.id, .name, .size_in_bytes, .digest, .expired, .workflow_run.id,
+                .workflow_run.head_sha, .workflow_run.repository_id, .workflow_run.head_repository_id, .created_at]] |
+              select(length == $n) | sort_by(.[0])' | sha256sum | cut -d' ' -f1)
+          test "$hosted" = "$EXPECTED_HOSTED"
           snapshot=$(gh api --hostname github.com --method GET --header 'Cache-Control: no-cache' --paginate \
             "$repo/actions/workflows/tests.yml/runs?head_sha=$GITHUB_SHA&per_page=100" |
             jq -esc '.[0].total_count as $n | select(all(.[]; .total_count == $n)) |
+              select(any(.[].workflow_runs[]; "\(.id)/\(.run_attempt)" == env.REVIEWED_CANARY and
+                .event == "workflow_dispatch" and .head_sha == env.GITHUB_SHA and .conclusion == "success")) |
               [.[] | .workflow_runs[] | [.run_number, .id, .run_attempt, .status, .conclusion]] |
               select(length == $n) | sort' | sha256sum | cut -d' ' -f1)
           test "$snapshot" = "$EXPECTED_SNAPSHOT"
           tag=$(gh api --hostname github.com --method GET --header 'Cache-Control: no-cache' \
-            "$repo/git/ref/${GITHUB_REF#refs/}" | jq -er 'select(.ref == env.GITHUB_REF) | .object.sha')
+            "$repo/git/ref/${GITHUB_REF#refs/}" | jq -ers 'select(length == 1) | .[0] |
+              select(.ref == env.GITHUB_REF and .object.type ==
+                (if .object.sha == env.GITHUB_SHA then "commit" else "tag" end)) | .object.sha')
           test "$tag" = "$EXPECTED_TAG"
       - name: Publish verified artifacts through trusted publishing
         uses: pypa/gh-action-pypi-publish@v1.13.0

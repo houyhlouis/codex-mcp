@@ -20,6 +20,7 @@ MAX_BYTES = 2 * FRAME_LIMIT
 # independent space for its protocol errors, including the original JSON-RPC id.
 ERROR_FRAMES = 256
 ERROR_BYTES = 2 * 1024 * 1024
+REPLY_BYTES = MAX_BYTES - ERROR_BYTES
 WRITE_IDLE_TIMEOUT = 5.0
 DRAIN_TIMEOUT = 1.0
 
@@ -74,7 +75,7 @@ class StdioOutput:
         # Reserve a whole possible frame *before* serializing it. The only
         # waiters here are the fixed number of admitted request handlers.
         return (self.queued_frames - self._error_frames >= MAX_FRAMES
-                or self.queued_bytes - self._error_bytes > MAX_BYTES - FRAME_LIMIT)
+                or self.queued_bytes > MAX_BYTES - FRAME_LIMIT)
 
     def reject(self, message):
         frame = _encode(message)
@@ -87,12 +88,20 @@ class StdioOutput:
 
     async def enqueue(self, message):
         async with self._lock:
-            while self.full and not self.disconnected.done():
+            required = 0
+            while not self.disconnected.done():
+                available = REPLY_BYTES - (self.queued_bytes - self._error_bytes)
+                if not self.full and required <= available:
+                    frame = _encode(message)
+                    required = len(frame)
+                    if required <= available:
+                        return self._post(frame, droppable="method" in message)
+                    # Only a near-limit frame can reach the rejection reserve.
+                    # Release its encoding before waiting for the next flush.
+                    del frame
                 self._space.clear()
                 await self._space.wait()
-            if self.disconnected.done():
-                raise asyncio.CancelledError
-            return self._post(_encode(message), droppable="method" in message)
+            raise asyncio.CancelledError
 
     async def send(self, message):
         sent = await self.enqueue(message)

@@ -8,7 +8,7 @@ from codex_local_mcp import outcomes, protocol_tasks
 from codex_local_mcp.catalog_routes import present_result
 from codex_local_mcp.retention import Retention
 from codex_local_mcp.security import BridgeError
-from codex_local_mcp.tools import BY_NAME, dispatch, encoded_size, result_size, validate
+from codex_local_mcp.tools import BY_NAME, arguments, dispatch, encoded_size, result_size, validate
 from tests.test_execution_maintenance import execution
 from tests.test_service import ServiceHarness
 
@@ -21,8 +21,9 @@ class StableScanTest(ServiceHarness):
 
     async def page(self, name, **options):
         view = "compact" if name == "codex_list" else "outcome"
-        result = await dispatch(self.service, name, {"view": view, **options})
-        served = present_result(name, result, "full")
+        args = arguments(name, {"view": view, **options})
+        result = await dispatch(self.service, name, args)
+        served = present_result(name, result, "full", args)
         validate(served, BY_NAME[name]["outputSchema"])
         if name == "codex_list":
             self.assertEqual(served["source"], "bridge")

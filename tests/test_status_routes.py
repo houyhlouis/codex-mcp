@@ -2,20 +2,21 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
-from codex_local_mcp.catalog_routes import frontend_call
+from codex_local_mcp import __version__
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
-from codex_local_mcp.mcp_presentation import instructions_for
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.result_contracts import output_schema
 from codex_local_mcp.results import result_envelope
 from codex_local_mcp.security import BridgeError
 from codex_local_mcp.tools import dispatch, validate
+from tests.history import ToolProfile, catalog_for, frontend_call, instructions_for
 from tests.native_wire import RecordingAppServer
 from tests.test_catalog_delivery import listing
 from tests.test_event_observation import EventHarness
 from tests.test_mcp_errors import call
 from tests.test_result_contract import Draft202012Validator, check_result
+from tests.test_service import ServiceHarness
 
 
 STATUS, USAGE = "codex_status", "codex_usage"
@@ -92,11 +93,50 @@ class StatusContractTest(unittest.IsolatedAsyncioTestCase):
             for body in (health, SNAPSHOT, {"rateLimits": {}}):
                 check_result(STATUS, result_envelope(body))
             incomplete = [{k: value for k, value in health.items() if k != missing} for missing in health]
+            if expanded:
+                # Historical replies omit the bridge version. Validate its type
+                # when present without changing the compact discovery schema.
+                incomplete.append({**health, "bridge_version": 1})
             for bad in (*incomplete, {}, {"rateLimits": None}, {"rateLimits": []}, {"rateLimitsByLimitId": {}}):
                 with self.assertRaises(BridgeError):
                     validate(result_envelope(bad), schema)
                 if Draft202012Validator:
                     self.assertFalse(Draft202012Validator(schema).is_valid(result_envelope(bad)))
+
+
+class StatusRecoveryTest(ServiceHarness):
+    automatic_reconciliation = True
+
+    async def test_reading_status_defers_claim_changes_until_active_use(self):
+        task = await self.start_task()
+        task_id = task["id"]
+        await self.until(task_id, ("completed",))
+        await self.reconciliation_idle()
+        for profile in CURRENT:
+            for view in ("health", "limits"):
+                with self.subTest(profile=profile, view=view):
+                    await self.service.backend.close()
+                    self.store.claim(task_id, "uncertain", "uncertain", {"reason": "schema_upgrade"})
+                    before = self.store.claims(task_id=task_id)
+                    self.assertTrue(before)
+                    writes = self.store.db.total_changes
+                    result = await dispatch(self.service, *frontend_call(STATUS, {"view": view}, profile))
+                    self.assertIn("bridge_version" if view == "health" else "rateLimits", result)
+                    await self.reconciliation_idle()
+                    self.assertEqual(self.store.claims(task_id=task_id), before)
+                    self.assertEqual(self.store.db.total_changes, writes)
+                    self.assertFalse(self.service.trust.verified(self.service.task(task_id)))
+
+                    # The reader is already running. Active use must still
+                    # perform the delayed startup check without loading a chat.
+                    await self.service.ensure_backend()
+                    await self.reconciliation_idle()
+                    self.assertFalse(self.store.claims(task_id=task_id))
+                    self.assertNotIn(task_id, self.service.loaded)
+
+        recovered = await self.service.resume(task_id)
+        self.assertEqual(recovered["thread_id"], task["thread_id"])
+        self.assertTrue(self.service.trust.verified(self.service.task(task_id)))
 
 
 class AccountReadsTest(EventHarness):
@@ -142,6 +182,31 @@ class AccountReadsTest(EventHarness):
                     self.assertEqual(await self.read(profile, {"view": "limits"}, version=version), legacy)
         self.assertEqual(self.native_calls(), [(LIMITS, {})] * (3 * len(MCP_VERSIONS)))
         self.assertEqual(self.store.db.total_changes, writes)
+
+    async def test_health_distinguishes_bridge_cli_and_schema_versions_without_private_diagnostics(self):
+        for version in MCP_VERSIONS:
+            for profile in CURRENT:
+                for values in ({}, {"view": "health"}):
+                    with self.subTest(version=version, profile=profile, values=values):
+                        health = await self.read(profile, values, version=version)
+                        self.assertEqual(health["bridge_version"], __version__)
+                        self.assertEqual(health["codex_version"], self.backend.version)
+                        self.assertEqual(health["state_schema_version"], self.store.schema_version)
+                        self.assertFalse({"pid", "fingerprint", "fingerprint_inputs", "environment_identity",
+                                          "account", "accountId"} & health.keys())
+        self.assertEqual(self.native_calls(), [(HEALTH, {"refreshToken": False})] * (4 * len(MCP_VERSIONS)))
+
+    async def test_status_does_not_schedule_recovery_for_a_held_turn(self):
+        task = await self.start_task("hold")
+        for view in ("health", "limits"):
+            with self.subTest(view=view):
+                await self.backend.close()
+                self.assertTrue(self.store.claims(task_id=task["id"]))
+                with patch.object(self.service, "schedule_reconciliation") as scheduled:
+                    await self.read(ToolProfile.FULL, {"view": view})
+                    scheduled.assert_not_called()
+                    await self.service.ensure_backend()
+                    scheduled.assert_called_once_with(task["id"])
 
     async def test_inbox_and_sign_in_continue_when_limits_are_unavailable(self):
         self.task("parent")

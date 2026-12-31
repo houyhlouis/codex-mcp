@@ -186,8 +186,8 @@ class PromptAdapterTest(ServiceHarness):
                 created, task, request = await self.proposal(execution=execution)
                 pending = await self.modern_prompt(created, request, caps=TASK_CAPS)
                 if created:
-                    self.assertEqual(pending["status"], "input_required")
-                    self.assertEqual(pending["inputRequests"], {})
+                    self.assertEqual(pending["status"], "working")
+                    self.assertNotIn("inputRequests", pending)
                     self.assertIn("local review", pending["statusMessage"])
                     summary = pending["_meta"]["codex-local-mcp/pendingRequests"][0]
                     denied = await self.request("tasks/update", {"taskId": created["taskId"], "inputResponses": {

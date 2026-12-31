@@ -19,7 +19,7 @@ SCAN_SECONDS = 2
 def archived_guidance(task):
     # Keep the persisted claim stable across upgrades and repeated hold()
     # calls. Each frontend projects the recovery choice for its own profile.
-    return (f"For archived task {task['id']}, use {tool_name('codex_archive', 'v0.4-full')} action=unarchive, then {tool_name('codex_resume')}; "
+    return (f"For archived task {task['id']}, use codex_archive action=unarchive, then {tool_name('codex_resume')}; "
             f"or use {tool_name('codex_delete')} with confirm_thread_id={task['thread_id']}")
 
 

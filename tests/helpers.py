@@ -5,7 +5,7 @@ import json
 import shutil
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 
 from codex_local_mcp.security import private_dir
@@ -142,6 +142,58 @@ async def stop_test_broker(config):
     """
     from codex_local_mcp.broker import stop_broker
     return await stop_broker(config, timeout=30)
+
+
+async def _finish_broker_call(operation):
+    # Both operations have their own deadlines. Cancelling to_thread does
+    # not stop the launcher, and a stop RPC must never be issued twice.
+    task = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # SDK task groups can cancel at every await. The offline tests
+        # can also run with only the standard library installed.
+        try:
+            from anyio import CancelScope
+        except ImportError:
+            scope = nullcontext()
+        else:
+            scope = CancelScope(shield=True)
+        with scope:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+            task.result()  # Keep genuine command failures visible.
+        raise
+
+
+@asynccontextmanager
+async def managed_test_broker(config, *, start=None):
+    """Own one lazy or explicitly started broker for exactly this scope."""
+    try:
+        pid = await _finish_broker_call(start()) if start is not None else None
+        yield
+    except BaseException:
+        # An assertion can fail before lazy startup has even created state.
+        if config.state_dir.exists():
+            await _finish_broker_call(stop_test_broker(config))
+        raise
+    else:
+        stopped = await _finish_broker_call(stop_test_broker(config))
+        assert stopped.get("stopped") and (start is None or stopped["pid"] == pid), stopped
+
+
+def write_history_fixture(state, fixture):
+    """Publish the first history override while the fake may still be reconciling."""
+    path = state / "fixture-history.json"
+    pending = path.with_suffix(".json.tmp")
+    try:
+        pending.write_text(json.dumps(fixture), encoding="utf-8")
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def read_fake_history(state):

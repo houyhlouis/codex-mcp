@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional black-box interoperability check using official mcp==1.26.0.
+"""Optional black-box interoperability check with official mcp 1.26.0 or 1.30.0.
 
 Uses the deterministic fake Codex process, not a real account. Install the MCP
 SDK in a separate test environment; it is not a server runtime dependency.
@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import sys
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -21,8 +22,12 @@ from mcp.types import ElicitResult
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 from codex_local_mcp.tools import TOOLS
-from scripts.sdk_fixture import (body, check_catalog, check_evidence, check_lazy_start, check_options, check_organization,
-                                 check_saved_history, prepare_project, sdk_bridge, wait_status)
+from scripts.sdk_fixture import (RETIRED_NAMES, body, check_catalog, check_evidence, check_lazy_start, check_options,
+                                 check_organization, check_retired_profiles, check_saved_history, prepare_project,
+                                 sdk_bridge, start_shared_broker, wait_status)
+from tests.helpers import managed_test_broker
+from tests.history import catalog_for as archived_catalog
+from tests.history.transport import server_script
 
 
 async def check_invalid_arguments(session, name, args, field, ids):
@@ -35,14 +40,24 @@ async def check_invalid_arguments(session, name, args, field, ids):
     assert not error["uncertain"] and not error["retryable"]
 
 
-async def check_tool_errors(session, unavailable, code):
-    await check_invalid_arguments(session, "codex_list", {"limit": 0}, "limit", {})
+async def unavailable_tool(session, unavailable, code):
     try:
         await session.call_tool(unavailable, {})
     except McpError as exc:
         assert exc.error.code == -32602 and exc.error.data["error"]["code"] == code
     else:
         raise AssertionError("Unavailable tool did not raise an MCP protocol error")
+
+
+async def check_retired_calls(session):
+    for name in RETIRED_NAMES:
+        await unavailable_tool(session, name, "invalid_arguments")
+    await check_invalid_arguments(session, "codex_prompt_human", {"request_id": "R"}, "pending_request_id", {})
+
+
+async def check_tool_errors(session, unavailable, code):
+    await check_invalid_arguments(session, "codex_list", {"limit": 0}, "limit", {})
+    await unavailable_tool(session, unavailable, code)
     body(await session.call_tool("codex_list", {"limit": 1}))
 
 
@@ -97,7 +112,10 @@ async def check_native_import(session, task):
 
 
 async def main():
-    async with sdk_bridge("1.26.0") as (project, config, params):
+    sdk = version("mcp")
+    if sdk not in ("1.26.0", "1.30.0"):
+        raise RuntimeError("Use an isolated environment with mcp==1.26.0 or mcp==1.30.0")
+    async with sdk_bridge(sdk) as (project, config, params), AsyncExitStack() as shared:
         reviewed = []
 
         async def elicit(context, params):
@@ -107,33 +125,65 @@ async def main():
             return ElicitResult(action="accept", content={"decision": "accept"})
 
         timeout = timedelta(seconds=30)
+        await check_retired_profiles(params, config)
+        core = params.model_copy(update={"args": [*params.args, "--tool-profile", "core"]})
+        async with stdio_client(core) as (read, write):
+            async with ClientSession(read, write, timeout) as session:
+                init = await session.initialize()
+                assert init.protocolVersion == "2025-11-25"
+                check_catalog(await session.list_tools(), init.protocolVersion, "core", init.instructions)
+                await check_retired_calls(session)
+                assert not config.state_dir.exists()
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write, timeout, elicitation_callback=elicit) as session:
                 init = await session.initialize()
                 assert init.protocolVersion == "2025-11-25"
                 assert init.serverInfo.name == "codex-local-mcp" and init.capabilities.tools.listChanged is False
-                check_catalog(await session.list_tools(), init.protocolVersion, "full")
-                await check_lazy_start(session, config)
-                await check_tool_errors(session, "codex_unknown", "invalid_arguments")
+                check_catalog(await session.list_tools(), init.protocolVersion, "full", init.instructions)
+                await check_retired_calls(session)
+                async with managed_test_broker(config):
+                    await check_lazy_start(session, config)
+                    await check_tool_errors(session, "codex_unknown", "invalid_arguments")
+                await start_shared_broker(params, config, shared)
                 skills = await prepare_project(session, project)
                 start = {"workdir": str(project), "prompt": "approval", "skills": skills}
                 task = body(await session.call_tool("codex_start", {**start, "operation_id": "sdk-start"}), "codex_start")
                 same = body(await session.call_tool("codex_start", {**start, "operation_id": "sdk-start"}), "codex_start")
                 assert task == same and task["operation_id"] == "sdk-start"
-                old = params.model_copy(update={"args": [*params.args, "--tool-profile", "v0.4-full"]})
+                # Only the fake-backed history adapter accepts the expired vocabulary.
+                profile = "v0.4-full"
+                old = params.model_copy(update={"args": [server_script(profile), *params.args[1:], "--tool-profile", profile]})
                 async with stdio_client(old) as (old_read, old_write):
                     async with ClientSession(old_read, old_write, timeout, elicitation_callback=elicit) as legacy:
-                        await legacy.initialize()
+                        hello = await legacy.initialize()
+                        assert hello.protocolVersion == init.protocolVersion
+                        listing = await legacy.list_tools()
+                        assert [t.model_dump(by_alias=True, mode="json", exclude_unset=True) for t in listing.tools] == (
+                            archived_catalog(hello.protocolVersion, profile))
                         old_skills = body(await legacy.call_tool("codex_skills", {"task_id": task["id"]}))
                         assert not {"kind", "enabled_skills", "scope", "force_reload"} & old_skills.keys()
                         assert old_skills["data"][0]["skills"][0]["name"] == skills[0]
                         replay = body(await legacy.call_tool("codex_start", {**start, "request_id": "sdk-start"}), "codex_start")
-                        pending = [{**row, "detail_tool": "codex_review_request", "detail_arguments": {
-                            "mode": "details", "pending_request_id": row["pending_request_id"]}}
-                            for row in task["pending_requests"]]
+                        pending = []
+                        for summary in task["pending_requests"]:
+                            row = summary.copy()
+                            identity = row["pending_request_id"]
+                            assert row["kind"] == "command_approval"
+                            assert row.pop("response_tool") == "codex_respond"
+                            assert row.pop("response_template") == {
+                                "pending_request_id": identity, "response": {"decision": None}}
+                            pending.append({**row, "detail_tool": "codex_review_request", "detail_arguments": {
+                                "mode": "details", "pending_request_id": identity}})
                         assert replay == {**task, "pending_requests": pending}
                         await check_review(legacy, task["id"], reviewed, explicit=False)
                         await check_saved_history(session, config, task, reader=legacy, deferred=False)
+                        assert len(reviewed) == 1
+                async with stdio_client(core) as (peer_read, peer_write):
+                    async with ClientSession(peer_read, peer_write, timeout) as peer:
+                        assert (await peer.initialize()).protocolVersion == init.protocolVersion
+                        retry = await peer.call_tool("codex_start", {**start, "operation_id": "sdk-start"})
+                        assert body(retry, "codex_start") == task
+                        await check_saved_history(session, config, task, reader=peer, deferred=False)
                         assert len(reviewed) == 1
                 pin = await check_evidence(session, task)
                 followup = body(await session.call_tool("codex_send", {"task_id": task["id"], "prompt": "approval",
@@ -147,18 +197,19 @@ async def main():
                 await check_organization(session, task)
                 ids = {"task_id": task["id"], "operation_id": "sdk-invalid-review"}
                 await check_invalid_arguments(session, "codex_review", {**ids, "commit": "a" * 40}, "commit", ids)
-        core = params.model_copy(update={"args": [*params.args, "--tool-profile", "core"]})
         async with stdio_client(core) as (read, write):
             async with ClientSession(read, write, timeout) as session:
-                assert (await session.initialize()).protocolVersion == init.protocolVersion
-                check_catalog(await session.list_tools(), init.protocolVersion, "core")
+                resumed = await session.initialize()
+                assert resumed.protocolVersion == init.protocolVersion
+                check_catalog(await session.list_tools(), init.protocolVersion, "core", resumed.instructions)
                 await check_options(session, project, task["id"])
                 await check_tool_errors(session, "codex_review", "tool_not_in_profile")
                 await check_tool_errors(session, "codex_organize", "tool_not_in_profile")
-        print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
-              f"pre-install initialize, lazy startup, {len(TOOLS)} tool schemas, full and core errors, structured results, "
-              "coding lifecycle, import assertions and retries, legacy and explicit review reads and forms, "
-              "cross-profile saved output and image reads passed")
+    print(f"Official MCP SDK {version('mcp')}, negotiated MCP {init.protocolVersion}: "
+          f"pre-install initialize, lazy startup, {len(TOOLS)} tool schemas, full and core errors, structured results, "
+          "retired profiles and calls rejected, coding lifecycle, import assertions and retries, "
+          "archived client replay, explicit review reads and forms, "
+          "cross-profile saved output and image reads passed")
 
 
 if __name__ == "__main__":

@@ -10,11 +10,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from codex_local_mcp import __version__, cli, mcp_presentation, tools
-from codex_local_mcp.catalog_routes import frontend_call
 from codex_local_mcp.contract import MCP_MODERN_VERSION, MCP_TASKS_EXTENSION, MCP_VERSIONS
-from codex_local_mcp.mcp import MCP
-from codex_local_mcp.profiles import ToolProfile, catalog_for
 from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_SERVER, META_VERSION
+from tests.history import ToolProfile, catalog_for, frontend_call
+from tests.history.transport import MCP
 from tests.mcp_wire import CATALOG_FIXTURE
 
 # Keep the independently expected order separate from the adapter registry and
@@ -67,11 +66,15 @@ def compare_profiles(test, full, core):
             test.assertEqual(descriptor["inputSchema"]["properties"]["source"]["enum"], ["bridge", "native"])
             test.assertIs(other["annotations"]["openWorldHint"], False)
             test.assertIs(other["annotations"]["readOnlyHint"], True)
-            for key in ("view", "limit"):
-                test.assertEqual(props[key], descriptor["inputSchema"]["properties"][key])
+            full_props = descriptor["inputSchema"]["properties"]
+            test.assertEqual(props["limit"], full_props["limit"])
+            # Bridge-only core can safely publish a default view. In full
+            # the same annotation would be invalid on a native listing.
+            test.assertNotIn("default", full_props["view"])
+            test.assertEqual(props["view"], {**full_props["view"], "default": "default"})
             if "outputSchema" in descriptor:
                 bridge = other["outputSchema"]["anyOf"][0]
-                test.assertEqual(set(bridge["properties"]), {"source", "tasks", "next_cursor", "ok"})
+                test.assertEqual(set(bridge["properties"]), {"source", "tasks", "next_cursor", "next_reads", "ok"})
                 test.assertEqual(bridge["not"], {"required": ["sessions"]})
                 test.assertIn("sessions", descriptor["outputSchema"]["anyOf"][0]["properties"])
                 # The error envelope and version fields are unchanged. The
@@ -79,12 +82,14 @@ def compare_profiles(test, full, core):
                 descriptor["outputSchema"]["anyOf"][0] = {
                     "required": ["source", "tasks", "next_cursor"],
                     "properties": {"ok": {"const": True}, "source": {"const": "bridge"},
-                                   "tasks": {"type": "array"}, "next_cursor": {"type": ["string", "null"]}},
+                                   "tasks": {"type": "array"}, "next_cursor": {"type": ["string", "null"]},
+                                   "next_reads": {"type": "array", "items": {"type": "object",
+                                                  "required": ["tool", "arguments", "unit"]}}},
                     "not": {"required": ["sessions"]}}
             descriptor["annotations"] = {"readOnlyHint": True, "openWorldHint": False}
             descriptor["inputSchema"] = {"type": "object", "additionalProperties": False,
                 "properties": {"source": {"enum": ["bridge"], "default": "bridge", "description": "Bridge tasks"},
-                               "view": descriptor["inputSchema"]["properties"]["view"],
+                               "view": {**full_props["view"], "default": "default"},
                                "cursor": {"type": "string", "minLength": 1, "maxLength": 2048,
                                           "description": "Same scope next_cursor"},
                                "limit": descriptor["inputSchema"]["properties"]["limit"]}}
@@ -99,11 +104,10 @@ def compare_profiles(test, full, core):
 class ProfileCLITest(unittest.TestCase):
     def test_serve_profile_choices_and_default(self):
         config = object()
-        for options, expected in (([], "full"), (["--tool-profile", "core"], "core"), (["--tool-profile", "full"], "full"),
-                                  (["--tool-profile", "v0.4-core"], "v0.4-core"), (["--tool-profile", "v0.4-full"], "v0.4-full")):
+        for options, expected in (([], "full"), (["--tool-profile", "core"], "core"), (["--tool-profile", "full"], "full")):
             with (self.subTest(options=options), patch("sys.argv", ["server.py", "serve", *options]),
                   patch.object(cli.os, "umask"), patch.object(cli, "load_config", return_value=config),
-                  patch.object(MCP, "run", autospec=True) as serve):
+                  patch.object(cli.MCP, "run", autospec=True) as serve):
                 cli.main()
                 frontend = serve.await_args.args[0]
                 self.assertIs(frontend.config, config)
@@ -111,6 +115,7 @@ class ProfileCLITest(unittest.TestCase):
 
     def test_invalid_profile_and_profile_on_other_command_are_parse_errors(self):
         for args in (["serve", "--tool-profile", "tiny"], ["call", "codex_queue", "--tool-profile", "tiny"],
+                     ["serve", "--tool-profile", "v0.4-core"], ["serve", "--tool-profile", "v0.4-full"],
                      ["broker", "--tool-profile", "core"], ["status", "--tool-profile", "v0.4-full"]):
             with (self.subTest(args=args), patch("sys.argv", ["server.py", *args]),
                   redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error):

@@ -1,0 +1,40 @@
+{
+  "source": "Independent summaries of the 2026-12-28 public Glama assessments. Each assessment_sha256 in panels.json covers the complete routed quality object including per-dimension justifications. These are reviewer observations, not guarantees of behavior.",
+  "server": {
+    "Disambiguation": "Several plausible routes start or restore a session, retrieve output or change idle history. Following sibling references still requires interpretation.",
+    "Naming Consistency": "The prefix and casing are predictable. Nouns alternate with verbs and some names require knowledge of the domain.",
+    "Tool Count": "The catalog has broad responsibilities. A caller must still scan many related lifecycle controls.",
+    "Completeness": "Most workflows have a route. The distinction between stopping work, cancelling dependencies and deleting a family needs clarification."
+  },
+  "tools": {
+    "codex_compact": "Quota and polling are clear. The summary leaves the transformation of idle history and its reversibility unclear.",
+    "codex_delete": "Permanent deletion, retained audit data and the archive alternative are explicit. Family scope and authorization are less clear.",
+    "codex_events": "Readers must infer the journal resource, live waiting versus replay, and the order of fragment and cursor updates.",
+    "codex_evidence": "The output types are named. Guidance for selecting a view and interpreting the budget warning is missing.",
+    "codex_fork": "The copy operation is apparent. Eligibility, the resulting object and what happens to outstanding work need explanation.",
+    "codex_get": "Sibling references help locate output. Four views and multiple independent continuation mechanisms remain implicit.",
+    "codex_goal": "The warning about spending omits the action, when to choose it, and how the selector changes prerequisites.",
+    "codex_history": "Saved history is distinguished from live events. Choosing between turn and item records requires understanding the schema.",
+    "codex_import": "The ownership change, possible resume and returned ID are described. The boundary with resuming an existing bridge task is unclear.",
+    "codex_interrupt": "The request and confirmation route are clear. Preconditions and repeat behavior are implicit.",
+    "codex_list": "The summary separates discovery, inspection and adoption. Scope-dependent arguments and page continuations need explanation.",
+    "codex_options": "The summary names several topics without explaining the lookup or how to choose among the three kinds.",
+    "codex_organize": "Actions, stable IDs and alternatives for copying or deleting are clear. Eligibility and failure conditions remain implicit.",
+    "codex_plans": "The description warns about submitting and cancelling work but omits how to select the other graph operations.",
+    "codex_projects": "The role of a project in starting work is apparent. Selection, creation and registration effects remain ambiguous.",
+    "codex_prompt_human": "The review route is identified. How a pending decision blocks progress and how it resolves are unspecified.",
+    "codex_queue": "Immediate execution on addition is disclosed. The summary leaves most supported changes and argument choices to the schema.",
+    "codex_requests": "Passive inspection is distinguished from asking a person. The two views and their separate paging rules remain implicit.",
+    "codex_respond": "The request target is named. A caller has little help selecting the right response shape or determining who can answer.",
+    "codex_resume": "Avoiding replay is valuable guidance. The target, trigger and side effects of restoring a session are underspecified.",
+    "codex_revert": "The removal boundary, retained data and copy alternative are useful. Specialized terms and missing behavior hints impede selection.",
+    "codex_review": "Review, polling and approvals are distinguished. Busy-task rejection and safe retries are left unstated.",
+    "codex_send": "The cross-references help locate related tools. The summary leaves the main action, mode conditions and retry identity implicit.",
+    "codex_settings": "The summary fails to distinguish inspection from changes to an active turn or later defaults.",
+    "codex_start": "New sessions and continuation are distinguished. Persistence, other effects and duplicate-safe retry guidance are missing.",
+    "codex_status": "Account and task information are separated. The caller still has to infer how to request health or limits.",
+    "codex_subagents": "Paging is covered. Which children are listed and what refreshing changes need explanation.",
+    "codex_terminals": "Listing, selective termination and cleanup are compressed together. The scope and consequences of stopping processes are unclear.",
+    "codex_worktrees": "The main side effects are mentioned. Selecting among the five operations and applying their prerequisites remains difficult."
+  }
+}

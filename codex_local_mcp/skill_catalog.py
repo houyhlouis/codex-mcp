@@ -33,7 +33,7 @@ def _owner(service, task):
     # The light task projection omits native permissions and approval policy.
     fields = ("thread_id", "session_id", "parent_task_id", "root_task_id", "project_id", "project",
               "access", "archived", "deleted", "native_cwd", "native_permission_profile", "native_approval_policy",
-              "approval_mode", "approvals_reviewer", "can_accept_direct_input")
+              "approval_mode", "approvals_reviewer", "can_accept_direct_input", "native_model_provider")
     return {**{k: task.get(k) for k in fields}, "epoch": service.protocol_epochs.get(task["id"], 0)}
 
 
