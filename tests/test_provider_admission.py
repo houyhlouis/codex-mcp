@@ -42,6 +42,12 @@ class ProviderAdmissionTest(ServiceHarness):
         self.backend.version = "codex-cli " + pin
         self.backend.compatibility = codex_compatibility(self.backend.version)
 
+    async def restart_backend(self):
+        # Match initial setup. Windows reads its sandbox configuration during
+        # startup, before the provider fixture intercepts guarded catalog reads.
+        with patch.object(self.backend, "call", self.original):
+            await self.service.ensure_backend()
+
     async def respond(self, method, params, **kwargs):
         self.calls.append((method, params))
         if method in ("config/read", "configRequirements/read", "model/list"):
@@ -550,6 +556,18 @@ class ProviderAdmissionTest(ServiceHarness):
         await self.service.send(tid, "permitted", "steer", turn)
         await self.service.interrupt(tid, turn)
 
+    async def test_windows_restart_reads_native_sandbox_before_guarded_provider_discovery(self):
+        await self.backend.close()
+        with (patch("codex_local_mcp.backend.IS_WINDOWS", True),
+              patch.object(self.backend, "send", wraps=self.backend.send) as send):
+            await self.restart_backend()
+        frames = [call.args[0] for call in send.await_args_list]
+        self.assertEqual([frame["method"] for frame in frames], ["initialize", "initialized", "config/read"])
+        self.assertEqual(frames[-1]["params"], {"includeLayers": False})
+        self.assertFalse(self.calls)
+        self.assertEqual((await self.page())["data"][0]["model"], "shared")
+        self.assertEqual([name for name, _ in self.calls], ["config/read", "configRequirements/read", "model/list"])
+
     async def test_new_backend_generation_cannot_reuse_overrides_of_a_surviving_turn(self):
         task = await self.start(prompt="hold", approval_mode="ask")
         tid, turn = task["id"], task["turn_id"]
@@ -559,7 +577,7 @@ class ProviderAdmissionTest(ServiceHarness):
         await self.backend.close()
         history[task["thread_id"]].update(fixture_stale_in_progress=True, fixture_drive_on_read="hold")
         (self.state / "fake-history.json").write_text(json.dumps(history), encoding="utf-8")
-        await self.service.ensure_backend()
+        await self.restart_backend()
         self.pin("0.167.0")
         self.assertGreater(self.backend.generation, generation)
         self.calls.clear()
