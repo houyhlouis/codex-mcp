@@ -18,7 +18,7 @@ from codex_local_mcp.diagnostics import render, validate_report
 from codex_local_mcp.incidents import validate_incident
 from codex_local_mcp.security import private_dir, private_file
 from tests import test_mcp
-from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config
+from tests.helpers import install_fake_codex, stop_test_broker, temp_root, write_config, write_history_fixture
 from tests.test_history_reads import image, pictures
 
 
@@ -68,7 +68,7 @@ class PrivateMaintenanceTest(unittest.IsolatedAsyncioTestCase):
         # deferred native bytes or private source keys into the bridge store.
         fixture = {"turns": [{"id": task["turn_id"], "status": "completed", "items": pictures(self.picture)[:1]}],
                    "sourceKey": self.source_key}
-        (self.state / "fixture-history.json").write_text(json.dumps({task["thread_id"]: fixture}), encoding="utf-8")
+        write_history_fixture(self.state, {task["thread_id"]: fixture})
         listing = await client.tool("codex_history", task_id=task["id"], kind="items", turn_id=task["turn_id"])
         self.assertTrue(listing["data"][0]["images"][0]["deferred"])
         self.check_private(json.dumps(listing))

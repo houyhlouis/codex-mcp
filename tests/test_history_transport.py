@@ -15,12 +15,30 @@ from codex_local_mcp.mcp_modern import META_CAPABILITIES, META_VERSION
 from tests.history import ToolProfile, catalog_for
 from tests.history.transport import server_script
 from tests import test_mcp
-from tests.helpers import install_fake_codex, read_fake_history, stop_test_broker, temp_root, write_config
+from tests.helpers import install_fake_codex, read_fake_history, stop_test_broker, temp_root, write_config, write_history_fixture
 from tests.test_history_reads import command
 from tests.test_result_contract import check_result, check_schema
 
 
 HISTORY = "codex_history"
+
+
+class HistoryFixtureTest(unittest.TestCase):
+    def test_interrupted_write_never_exposes_partial_history_to_the_fake(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory(dir=temp_root())))
+        published = state / "fixture-history.json"
+        fixture = {"thread": {"turns": []}}
+
+        def interrupt(path, data, **kwargs):
+            path.write_bytes(data[:1].encode("utf-8"))
+            self.assertFalse(published.exists())
+            raise OSError("interrupted write")
+
+        with patch.object(Path, "write_text", interrupt), self.assertRaisesRegex(OSError, "interrupted write"):
+            write_history_fixture(state, fixture)
+        self.assertEqual(list(state.iterdir()), [])
+        write_history_fixture(state, fixture)
+        self.assertEqual(json.loads(published.read_bytes()), fixture)
 
 
 class HistoryTransportTest(unittest.IsolatedAsyncioTestCase):
@@ -90,7 +108,7 @@ class HistoryTransportTest(unittest.IsolatedAsyncioTestCase):
                  {"type": "agentMessage", "id": "reply", "text": "saved 雪"},
                  {"type": "imageView", "id": "outside", "path": "/Users/Other/private/NEVER.png"}]
         fixture = {"turns": [{"id": task["turn_id"], "status": "completed", "items": items}]}
-        (state / "fixture-history.json").write_text(json.dumps({task["thread_id"]: fixture}), encoding="utf-8")
+        write_history_fixture(state, {task["thread_id"]: fixture})
         turn, = (await self.cli("full", {"task_id": task["id"]}))["data"]
         args = turn["items_read"]
         head = await self.cli("v0.4-core", {**args, "limit": 1})

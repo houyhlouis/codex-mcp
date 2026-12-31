@@ -185,6 +185,17 @@ async def managed_test_broker(config, *, start=None):
         assert stopped.get("stopped") and (start is None or stopped["pid"] == pid), stopped
 
 
+def write_history_fixture(state, fixture):
+    """Publish the first history override while the fake may still be reconciling."""
+    path = state / "fixture-history.json"
+    pending = path.with_suffix(".json.tmp")
+    try:
+        pending.write_text(json.dumps(fixture), encoding="utf-8")
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def read_fake_history(state):
     """Read the fake Codex thread store while the fixture may be rewriting it."""
     path = Path(state) / "fake-history.json"
